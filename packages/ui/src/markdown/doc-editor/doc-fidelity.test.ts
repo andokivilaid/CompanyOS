@@ -36,7 +36,7 @@ afterAll(() => {
 
 /** A real TipTap editor with the doc schema: the one doc artifacts and agent instructions use. */
 const openEditor = (markdown: string) =>
-  new Editor({ extensions: docExtensions({ editable: true, placeholder: () => '' }), content: markdownToHtml(markdown) });
+  new Editor({ extensions: docExtensions({ placeholder: () => '' }), content: markdownToHtml(markdown) });
 
 const save = (editor: Editor) => htmlToMarkdown(editor.getHTML());
 

@@ -65,7 +65,7 @@ function EndpointTile({ label, value, url }: { label: string; value: string; url
       aria-label={`${tI18nComplete.raw('texte21f935f11d7')} ${url}`}
       onClick={() => void copy(url)}
       className={cn(
-        'bg-popover border-border group relative flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-lg border px-4 py-3.5 text-left',
+        'bg-popover border-border group relative flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-xl border px-4 py-3.5 text-left',
         'hover:bg-muted transition-[background-color] duration-(--duration-normal)',
         'focus-visible:ring-ring/50 outline-none focus-visible:ring-2',
       )}
@@ -109,7 +109,7 @@ export function GatewayAccessTab({
   return (
     <div className="w-full space-y-5">
       <section
-        className="bg-popover border-border flex flex-col overflow-hidden rounded-xl border md:flex-row"
+        className="bg-popover border-border flex flex-col overflow-hidden rounded-2xl border md:flex-row"
         data-gateway-hero=""
       >
         <div className="flex flex-col justify-between gap-6 p-5 md:w-2/5 md:shrink-0">
@@ -119,11 +119,11 @@ export function GatewayAccessTab({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {canWrite ? (
-              <Button size="sm" onClick={() => setCreating(true)}>
+              <Button onClick={() => setCreating(true)}>
                 {tI18nComplete.raw('textb6cde9030cef')}
               </Button>
             ) : null}
-            <Button asChild size="sm" variant="secondary">
+            <Button asChild variant="secondary">
               {/* New tab: this page is often open over live work. */}
               <Link href={GATEWAY_DOCS_HREF} target="_blank" rel="noreferrer">
                 {t('readDocs')}

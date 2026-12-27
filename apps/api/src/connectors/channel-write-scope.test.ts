@@ -91,6 +91,27 @@ describe('Slack writes follow the link', () => {
     expect(await write('send_message', { channel: 'U0SOMEONE1', text: 'can you approve?' })).toBeNull();
   });
 
+  test('a broadcast thread reply passes the same checks as a plain thread reply', async () => {
+    for (const channel of ['C0ANY00001', 'G0PRIVATE1']) {
+      const reply = { channel, thread_ts: '100.000100', text: 'hi' };
+      expect(await write('send_message', { ...reply, reply_broadcast: true })).toBeNull();
+      expect(await write('send_message', reply)).toBeNull();
+    }
+    // The broadcast lands in the checked channel, so the post-check agrees.
+    const gate = await gateChannelWrite(
+      { projectId: MINE, userId: 'user-1', platform: 'slack', actionPath: 'send_message', args: { channel: 'C0ANY00001', thread_ts: '100.000100', text: 'hi', reply_broadcast: true } },
+      linkOf('linked').linkState,
+      READS,
+    );
+    expect(gate.misfire({ ok: true, channel: 'C0ANY00001', ts: '100.000200', message: { subtype: 'thread_broadcast' } })).toBeNull();
+  });
+
+  test('a broadcast in a private channel the person is not in is refused like any post', async () => {
+    const reply = { channel: 'G0EXEC', thread_ts: '100.000100', text: 'hi' };
+    expect((await write('send_message', { ...reply, reply_broadcast: true }))?.reason).toBe(SLACK_PRIVATE_CONVERSATION);
+    expect((await write('send_message', reply))?.reason).toBe(SLACK_PRIVATE_CONVERSATION);
+  });
+
   test('a session with no person posts only in public channels and DMs', async () => {
     const noPerson: SlackReadDeps = { ...READS, view: async () => ({ privateIds: new Set(['G0PRIVATE1']), allowedIds: new Set(), hasPerson: false }) };
     const gate = (channel: string) =>

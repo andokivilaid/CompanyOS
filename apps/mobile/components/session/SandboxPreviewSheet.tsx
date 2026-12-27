@@ -12,8 +12,9 @@
  * a preview row opens.
  *
  * The WebView carries the SDK's request headers (`authenticatedRequest`, the
- * live session token) ONLY for the sandbox-proxy origin (`isTrustedProxyUrl`),
- * exactly as `BrowserPage` does: any other origin must not see the token.
+ * live session token) and shared cookies ONLY for a sandbox-preview proxy URL
+ * (`isTrustedProxyUrl`), exactly as `BrowserPage` does: any other origin or
+ * API-host path must not see them.
  */
 
 import * as React from 'react';
@@ -79,7 +80,8 @@ function PreviewPage({ url, pageBackground, loading }: {
   pageBackground: string;
   loading: React.ReactElement;
 }) {
-  const trusted = isTrustedProxyUrl(url, API_URL);
+  const [currentUrl, setCurrentUrl] = React.useState(url);
+  const trusted = isTrustedProxyUrl(currentUrl, API_URL);
   const [credential, setCredential] = React.useState<
     { status: 'loading' } | { status: 'error' } | { status: 'ready'; headers: Record<string, string> }
   >({ status: 'loading' });
@@ -118,16 +120,17 @@ function PreviewPage({ url, pageBackground, loading }: {
   return (
     <WebView
       source={{
-        uri: url,
+        uri: currentUrl,
         headers: trusted && credential.status === 'ready' ? credential.headers : undefined,
       }}
       originWhitelist={['*']}
       onShouldStartLoadWithRequest={allowBrowserNavigation}
+      onNavigationStateChange={(nav) => setCurrentUrl(nav.url)}
       startInLoadingState
       renderLoading={() => loading}
       javaScriptEnabled
       domStorageEnabled
-      sharedCookiesEnabled
+      sharedCookiesEnabled={trusted}
       style={{ flex: 1, backgroundColor: pageBackground }}
     />
   );

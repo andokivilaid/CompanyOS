@@ -60,7 +60,12 @@ describe('naming project secrets in an App deployment', () => {
 
     const refused = await secretMappingRefusal(ctx(grant), loaded, PROJECT, { DB_URL: 'DATABASE_URL', LEAK: 'STRIPE_KEY' });
     expect(refused!.status).toBe(403);
-    expect(await refused!.json()).toMatchObject({ code: 'agent_scope_insufficient' });
+    expect(await refused!.json()).toMatchObject({
+      code: 'agent_secret_not_granted',
+      denied: ['STRIPE_KEY'],
+      request_access: { resource_type: 'secret', resource_id: 'STRIPE_KEY', level: 'use' },
+      ask: 'kortix access ask secret STRIPE_KEY --reason "<why>"',
+    });
 
     const unrestricted = { ...grant, env: 'all' };
     expect(await secretMappingRefusal(ctx(unrestricted), loaded, PROJECT, { LEAK: 'STRIPE_KEY' })).toBeNull();

@@ -282,7 +282,7 @@ const PROJECT_ROWS = [
   '| **** | `/x` | 1 | d |',
 ];
 const CONNECTOR_ROWS = [
-  '| gmail | Read mail | pipedream |',
+  '| gmail | Read mail | composio |',
   '| Name | Description | Source |',
   '|---|---|---|',
   '|  | x | y |',
@@ -290,7 +290,7 @@ const CONNECTOR_ROWS = [
   `| ${EN_DASH} | d | s |`,
 ];
 const SETUP_LINES = [
-  'gmail (pipedream)',
+  'gmail (composio)',
   'Created/updated 2 connectors:',
   '- a (b)',
   'x(y)',
@@ -432,7 +432,7 @@ describe('the project and connector parsers return what the regex parsers return
           'Project **app** at `/workspace/app` (proj-9)',
           'name: gmail',
           'description: Read mail',
-          'source: pipedream',
+          'source: composio',
           'env: GMAIL_TOKEN',
         ];
         return rows(
@@ -474,7 +474,7 @@ describe('the get parsers read each label as its regex did', () => {
     'description: Read mail',
     'description:d',
     'x description: y',
-    'source: pipedream',
+    'source: composio',
     'source:s',
     'x source: y',
     'env: GMAIL_TOKEN',
@@ -505,7 +505,7 @@ describe('the connector notes block parses', () => {
   const output = [
     'name: slack',
     'description: Post messages and read channels in the Acme workspace',
-    'source: pipedream',
+    'source: composio',
     'env: SLACK_BOT_TOKEN',
     'notes:',
     NOTES,
@@ -515,7 +515,7 @@ describe('the connector notes block parses', () => {
     expect(parseConnectorGetOutput(output)).toEqual({
       name: 'slack',
       description: 'Post messages and read channels in the Acme workspace',
-      source: 'pipedream',
+      source: 'composio',
       env: 'SLACK_BOT_TOKEN',
       notes: NOTES,
     });

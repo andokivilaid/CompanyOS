@@ -58,3 +58,24 @@ export function projectSessionsPollInterval(
   if (now - pollStartedAt >= PROJECT_SESSIONS_POLL_MAX_MS) return false;
   return PROJECT_SESSIONS_POLL_MS;
 }
+
+/** The open drawer refreshes its lists this often while a row runs. */
+export const DRAWER_RUNNING_POLL_MS = 10_000;
+
+interface RunningRow {
+  status: string;
+  working?: { state?: string } | null;
+}
+
+/**
+ * The open drawer's refresh interval: its pinned, shared and automated lists
+ * do not poll, so a running mark would stay after the run ends. While the
+ * drawer is open and a loaded row reads running (the drawer's `running`
+ * mark: status `running`, not idle), the lists refresh every 10 s; closed,
+ * or with nothing running, they do not.
+ */
+export function drawerRunningPollInterval(open: boolean, rows: readonly RunningRow[]): number | false {
+  if (!open) return false;
+  const running = rows.some((row) => row.status === 'running' && row.working?.state !== 'idle');
+  return running ? DRAWER_RUNNING_POLL_MS : false;
+}

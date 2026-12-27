@@ -1,9 +1,8 @@
 /**
- * Move a Pipedream or Composio connector to the Kortix MCP app for the same
- * service.
+ * Move a Composio connector to the Kortix MCP app for the same service.
  *
- * Kortix retires Pipedream and Composio. Their OAuth grants belong to their own
- * clients, so each owner signs in once more. A move keeps the connector's slug
+ * Kortix retires Composio. Its OAuth grants belong to its own client, so each
+ * owner signs in once more. A move keeps the connector's slug
  * and connection rows, so agent grants, session bindings and other kortix.yaml
  * references do not change. Its Composio event triggers are rewritten to the
  * Kortix events that replace them, in the same kortix.yaml commit.
@@ -31,62 +30,21 @@ import {
 } from '@kortix/db';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { logger } from '../lib/logger';
-import { decryptProjectSecret, encryptProjectSecret } from '../projects/surface';
+import { decryptProjectSecret, encryptProjectSecret, heldBodyOf, systemConfigWriter, type ConfigWriterRef } from '../projects/surface';
 import { db } from '../shared/db';
 import { ensureDefaultConnection } from './credentials';
 import { type CrudResult, type EditableManifest, upsertConnectorInManifest } from './manifest-crud';
 import { MCP_APPS, type McpApp, mcpAppAvailable, mcpAppForUrl, mcpAppIcon } from './mcp-apps';
 
 /**
- * The old provider's app slug → the Kortix catalogue app. Read from each
- * provider's live app list on 2026-10-19 (Pipedream `/v1/apps`, Composio
- * `/api/v3/toolkits`). Not mapped: data-center and bot editions
+ * The old provider's app slug → the Kortix catalogue app. Read from the
+ * provider's live app list on 2026-10-19 (Composio `/api/v3/toolkits`). Not mapped: data-center and bot editions
  * (`jira_data_center`, `slack_bot`, `slackbot`), database logins
  * (`neon_postgres`), multi-app bundles (`googlesuper`), a read-only edition
  * that would widen access (`supabase_read_mcp`), and Slack, which the Slack
  * channel replaces.
  */
 const MOVE_APPS = {
-  pipedream: {
-    airtable_oauth: 'airtable',
-    asana: 'asana',
-    attio: 'attio',
-    box: 'box',
-    canva: 'canva',
-    clickup: 'clickup',
-    close: 'close',
-    cloudflare_api_key: 'cloudflare',
-    confluence: 'atlassian',
-    dropbox: 'dropbox',
-    figma: 'figma',
-    github: 'github',
-    gmail: 'gmail',
-    google_calendar: 'google_calendar',
-    google_docs: 'google_docs',
-    google_drive: 'google_drive',
-    google_sheets: 'google_sheets',
-    granola: 'granola',
-    hubspot: 'hubspot',
-    intercom: 'intercom',
-    jira: 'atlassian',
-    jotform: 'jotform',
-    linear: 'linear',
-    linear_app: 'linear',
-    miro_custom_app: 'miro',
-    monday: 'monday',
-    neon_api_keys: 'neon',
-    notion: 'notion',
-    notion_api_key: 'notion',
-    paypal: 'paypal',
-    posthog: 'posthog',
-    sentry: 'sentry',
-    stripe: 'stripe',
-    supabase: 'supabase',
-    supabase_management_api: 'supabase',
-    vercel_token_auth: 'vercel',
-    webflow: 'webflow',
-    wix_api_key: 'wix',
-  },
   composio: {
     airtable: 'airtable',
     asana: 'asana',
@@ -148,7 +106,7 @@ const MOVE_APPS = {
 export type MovableProvider = keyof typeof MOVE_APPS;
 
 export function isMovableProvider(provider: string): provider is MovableProvider {
-  return provider === 'pipedream' || provider === 'composio';
+  return provider === 'composio';
 }
 
 /** The catalogue app a connector of a retired provider moves to, when this deployment can sign in to it. */
@@ -284,7 +242,7 @@ async function loadMoveConnection(connectionId: string) {
   return row ?? null;
 }
 
-/** The MCP server a marked connection of a Pipedream or Composio connector signs in to, else null. */
+/** The MCP server a marked connection of a Composio connector signs in to, else null. */
 export async function moveTargetUrlForConnection(connectionId: string): Promise<string | null> {
   const row = await loadMoveConnection(connectionId);
   return row ? (markedMoveApp(row)?.url ?? null) : null;
@@ -318,12 +276,8 @@ async function oldToolRules(projectId: string, connectorId: string, slug: string
   ];
 }
 
-function toolRulesRefusal(slug: string, provider: string, rules: string[]): string {
-  return `${slug} has tool rules for ${providerName(provider)} tool names (${rules.join(', ')}). The Kortix app names its tools differently, so those rules would stop matching. Remove them, move, then add rules for the new tool names.`;
-}
-
-function providerName(provider: string): string {
-  return provider === 'composio' ? 'Composio' : 'Pipedream';
+function toolRulesRefusal(slug: string, rules: string[]): string {
+  return `${slug} has tool rules for Composio tool names (${rules.join(', ')}). The Kortix app names its tools differently, so those rules would stop matching. Remove them, move, then add rules for the new tool names.`;
 }
 
 export interface EventTriggerRef {
@@ -410,7 +364,7 @@ export interface ConnectorMove {
   accounts: number;
 }
 
-/** Every Pipedream and Composio connector of the project, with the Kortix app it can move to. */
+/** Every Composio connector of the project, with the Kortix app it can move to. */
 export async function listConnectorMoves(projectId: string): Promise<ConnectorMove[]> {
   const rows = await db
     .select({
@@ -421,7 +375,7 @@ export async function listConnectorMoves(projectId: string): Promise<ConnectorMo
       config: connectors.config,
     })
     .from(connectors)
-    .where(and(eq(connectors.projectId, projectId), inArray(connectors.providerType, ['pipedream', 'composio'])));
+    .where(and(eq(connectors.projectId, projectId), eq(connectors.providerType, 'composio')));
   if (rows.length === 0) return [];
   const connections = await db
     .select({
@@ -463,15 +417,15 @@ export async function listConnectorMoves(projectId: string): Promise<ConnectorMo
 export type MoveResult =
   | { ok: true; status: 'sign_in'; connection_id: string; to: { slug: string; name: string; url: string } }
   | { ok: true; status: 'moved' }
-  | { ok: false; status: 400 | 404 | 409 | 502; error: string };
+  /** `body`: a config volume refusal's response body (`{ error, code, … }`), sent as it is; with 202, an agent's held change (P4.4). */
+  | { ok: false; status: 202 | 400 | 404 | 409 | 422 | 502 | 503; error: string; body?: Record<string, unknown> };
 
 /** Why this connector cannot move now, or null. Checked at the start and again at the switch. */
-async function moveBlocker(projectId: string, connectorId: string, slug: string, provider: string, to: McpApp): Promise<string | null> {
+async function moveBlocker(projectId: string, connectorId: string, slug: string, to: McpApp): Promise<string | null> {
   // Kortix's Google servers keep Composio's tool names: its rules still match after the move.
-  const keepsToolNames = provider === 'composio' && googleServiceForUrl(to.url) !== null;
+  const keepsToolNames = googleServiceForUrl(to.url) !== null;
   const rules = keepsToolNames ? [] : await oldToolRules(projectId, connectorId, slug);
-  if (rules.length > 0) return toolRulesRefusal(slug, provider, rules);
-  if (provider !== 'composio') return null;
+  if (rules.length > 0) return toolRulesRefusal(slug, rules);
   const unmapped = unmappedTriggers(await connectorEventTriggers(projectId, slug));
   return unmapped.length > 0 ? triggersRefusal(slug, unmapped) : null;
 }
@@ -486,6 +440,8 @@ export async function moveConnector(input: {
   slug: string;
   userId: string;
   connectionId?: string;
+  /** Who writes kortix.yaml (the request's writer). */
+  writer?: ConfigWriterRef;
 }): Promise<MoveResult> {
   const [connector] = await db
     .select({ connectorId: connectors.connectorId, providerType: connectors.providerType, config: connectors.config })
@@ -504,7 +460,7 @@ export async function moveConnector(input: {
     return {
       ok: false,
       status: 409,
-      error: `Only a Pipedream or Composio connector moves. ${input.slug} uses ${connector.providerType}.`,
+      error: `Only a Composio connector moves. ${input.slug} uses ${connector.providerType}.`,
     };
   }
   const app = (connector.config as { app?: unknown } | null)?.app;
@@ -513,10 +469,10 @@ export async function moveConnector(input: {
     return {
       ok: false,
       status: 409,
-      error: `Kortix has no connection for ${String(app ?? input.slug)} on this deployment yet. The connector keeps working through ${providerName(connector.providerType)}.`,
+      error: `Kortix has no connection for ${String(app ?? input.slug)} on this deployment yet. The connector keeps working through Composio.`,
     };
   }
-  const blocker = await moveBlocker(input.projectId, connector.connectorId, input.slug, connector.providerType, to);
+  const blocker = await moveBlocker(input.projectId, connector.connectorId, input.slug, to);
   if (blocker) return { ok: false, status: 409, error: blocker };
 
   const own = await db
@@ -530,8 +486,18 @@ export async function moveConnector(input: {
       isMoveMark(input.projectId, connection.connectionId, to.slug, connection.metadata?.move_to),
   );
   if (signedIn) {
-    const finished = await finishMarkedMove(signedIn.connectionId);
-    if (finished && !finished.ok) return { ok: false, status: finished.status === 409 ? 409 : 502, error: finished.error };
+    const finished = await finishMarkedMove(signedIn.connectionId, input.writer);
+    if (finished && !finished.ok) {
+      // An agent's change waits for a person: its held answer alone, with 202 (P4.4).
+      const held = heldBodyOf(finished);
+      if (held) return { ok: false, status: 202, error: finished.error, body: held };
+      // A config volume refusal keeps its status, code and body (422 a secret, 503 busy, 409 no kortix.yaml); a git failure answers 409 or 502, as before.
+      const status = finished.status;
+      if (finished.body && (status === 400 || status === 404 || status === 409 || status === 422 || status === 503)) {
+        return { ok: false, status, error: finished.error, body: finished.body };
+      }
+      return { ok: false, status: status === 409 ? 409 : 502, error: finished.error };
+    }
     return { ok: true, status: 'moved' };
   }
 
@@ -569,17 +535,14 @@ const OLD_PROVIDER_METADATA = sql.raw(
 );
 
 /**
- * The other accounts hold the old provider's binding (a Pipedream account id, a
- * Composio account), which no MCP server accepts: without it they read "not
+ * The other accounts hold the old provider's binding (a Composio account),
+ * which no MCP server accepts: without it they read "not
  * signed in" and their owners sign in again. Idempotent. `leftoversOnly` touches
  * only rows that still carry an old binding, so a native MCP connector's own
  * metadata is never stripped.
  */
 async function clearOldProviderBindings(connectorId: string, options: { leftoversOnly: boolean }): Promise<void> {
   await db.transaction(async (tx) => {
-    await tx
-      .delete(connectionCredentials)
-      .where(and(eq(connectionCredentials.connectorId, connectorId), eq(connectionCredentials.kind, 'connection')));
     await tx
       .update(connectorConnections)
       .set({ metadata: sql`${connectorConnections.metadata} - ${OLD_PROVIDER_METADATA}`, updatedAt: new Date() })
@@ -597,16 +560,16 @@ async function clearOldProviderBindings(connectorId: string, options: { leftover
 /**
  * Switch a connector to its Kortix app once its marked connection holds a
  * Kortix sign-in. Null when the connection is not a signed-in move. Called
- * after every OAuth sign-in on a Pipedream or Composio connector, and by a
+ * after every OAuth sign-in on a Composio connector, and by a
  * retried `moveConnector`.
  */
-export async function finishMarkedMove(connectionId: string): Promise<CrudResult | null> {
+export async function finishMarkedMove(connectionId: string, writer?: ConfigWriterRef): Promise<CrudResult | null> {
   const row = await loadMoveConnection(connectionId);
   if (!row || row.kind !== 'oauth2_delegated') return null;
   const app = markedMoveApp(row);
   if (!app) return null;
   // A rule or a trigger added after the move started still names the old provider's tools or events.
-  const blocker = await moveBlocker(row.projectId, row.connectorId, row.slug, row.providerType, app);
+  const blocker = await moveBlocker(row.projectId, row.connectorId, row.slug, app);
   if (blocker) {
     logger.warn('[connectors] connector move waits on old tool rules or triggers', { connectionId });
     return { ok: false, status: 409, error: blocker };
@@ -620,6 +583,8 @@ export async function finishMarkedMove(connectionId: string): Promise<CrudResult
     {
       alsoMutate: (manifest) => (triggers.length > 0 ? rewriteComposioTriggers(manifest, row.slug, triggers) : null),
       beforeSync: () => clearOldProviderBindings(row.connectorId, { leftoversOnly: false }),
+      // An OAuth finish has no request that may write: Kortix writes the move the person started.
+      writer: writer ?? systemConfigWriter(row.accountId),
     },
   );
   if (!result.ok) {

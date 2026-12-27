@@ -39,13 +39,13 @@ export function SavedSessionSkeletonRows({ shape }: { shape: SkeletonShape }) {
             <SkeletonBar
               phase={turn.prompt.phase}
               phases={phases}
-              className={cn('rounded-lg', turn.prompt.tall ? 'h-16' : 'h-10', turn.prompt.width)}
+              className={cn('rounded-xl', turn.prompt.tall ? 'h-16' : 'h-10', turn.prompt.width)}
             />
           </div>
           <div className="mt-5 space-y-4">
             {turn.tool ? (
               <div className="flex items-center gap-2">
-                <SkeletonBar phase={turn.tool.phase} phases={phases} className="size-4 rounded-sm" />
+                <SkeletonBar phase={turn.tool.phase} phases={phases} className="size-4 rounded-md" />
                 <SkeletonBar
                   phase={turn.tool.phase}
                   phases={phases}

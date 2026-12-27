@@ -25,13 +25,19 @@ const NOT_FOUND = /\b404\b|not found|no such file|does not exist/i;
  * read the app's cookies, storage or DOM). A file that is gone shows the tab's
  * `missing` state ("Remove tab"). Drive off: the same state.
  */
-export function SpaceFileView({ projectId, path, title, missing }: Pick<SpaceFile, 'path' | 'title' | 'missing'> & { projectId: string }) {
+export function SpaceFileView({
+  projectId,
+  path,
+  title,
+  missing,
+  loading = null,
+}: Pick<SpaceFile, 'path' | 'title' | 'missing'> & { projectId: string; /** While it loads. Default: nothing. */ loading?: ReactNode }) {
   const t = useTranslations('spaces');
   const { user } = useAuth();
   const availability = useDriveAvailability(projectId);
   const drive = useProjectDrive(projectId, availability.enabled);
 
-  if (availability.isLoading) return null;
+  if (availability.isLoading) return <>{loading}</>;
   if (!availability.enabled) return <>{missing}</>;
   if (drive.isError) {
     return (
@@ -39,22 +45,22 @@ export function SpaceFileView({ projectId, path, title, missing }: Pick<SpaceFil
         size="sm"
         title={t('folder.loadError')}
         action={
-          <Button variant="outline" size="sm" onClick={() => void drive.refetch()}>
+          <Button variant="outline" onClick={() => void drive.refetch()}>
             {t('view.retry')}
           </Button>
         }
       />
     );
   }
-  if (!drive.data) return null;
+  if (!drive.data) return <>{loading}</>;
   return (
     <DriveFilesProvider driveId={drive.data.driveId} userId={user?.id} personalFolder={drive.data.personalFolder}>
-      <DriveFile key={path} path={path} title={title} missing={missing} />
+      <DriveFile key={path} path={path} title={title} missing={missing} loading={loading} />
     </DriveFilesProvider>
   );
 }
 
-function DriveFile({ path, title, missing }: { path: string; title: string; missing: ReactNode }) {
+function DriveFile({ path, title, missing, loading }: { path: string; title: string; missing: ReactNode; loading: ReactNode }) {
   const t = useTranslations('spaces');
   const source = driveExplorerSource.useFileViewerSource();
   // The drive source reads explorer paths, which have no leading slash.
@@ -67,13 +73,13 @@ function DriveFile({ path, title, missing }: { path: string; title: string; miss
         size="sm"
         title={t('loadError')}
         action={
-          <Button variant="outline" size="sm" onClick={retry}>
+          <Button variant="outline" onClick={retry}>
             {t('view.retry')}
           </Button>
         }
       />
     );
-  if (isHtmlPath(path)) return <HtmlPage source={source} filePath={filePath} title={title} failed={failed} />;
+  if (isHtmlPath(path)) return <HtmlPage source={source} filePath={filePath} title={title} failed={failed} loading={loading} />;
   return (
     <FileSourceProvider value={source}>
       <FileContentRenderer
@@ -81,6 +87,7 @@ function DriveFile({ path, title, missing }: { path: string; title: string; miss
         filePath={filePath}
         showHeader={false}
         readOnly
+        docMarkdown
         className="h-full min-h-0"
         errorFallback={(error) => failed(error, () => window.location.reload())}
       />
@@ -101,11 +108,13 @@ function HtmlPage({
   filePath,
   title,
   failed,
+  loading,
 }: {
   source: ReturnType<typeof driveExplorerSource.useFileViewerSource>;
   filePath: string;
   title: string;
   failed: (error: string, retry: () => void) => ReactNode;
+  loading: ReactNode;
 }) {
   const content = source.useFileContent(filePath);
   if (content.error) {
@@ -113,7 +122,7 @@ function HtmlPage({
     const status = (content.error as { status?: number }).status;
     return <>{failed(status === 404 ? '404' : message, () => void content.refetch())}</>;
   }
-  if (!content.data) return null;
+  if (!content.data) return <>{loading}</>;
   const html = content.data.type === 'text' ? content.data.content : '';
   return (
     <iframe

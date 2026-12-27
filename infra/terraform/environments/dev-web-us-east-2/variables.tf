@@ -6,7 +6,7 @@ variable "aws_region" {
 variable "web_image" {
   description = "Immutable frontend image used to bootstrap the service. CI owns later task-definition revisions."
   type        = string
-  default     = "kortix/kortix-frontend:dev-latest"
+  default     = "935064898258.dkr.ecr.eu-central-1.amazonaws.com/kortix-dev/frontend:dev-latest"
 }
 
 variable "cloudflare_zone_id" {

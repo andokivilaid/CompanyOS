@@ -48,7 +48,7 @@ describe('AttachmentTile', () => {
     expect(html).toContain('font-medium');
     expect(html).toContain(TILE_SURFACE);
     expect(html).toContain('size-28');
-    expect(html).toContain('rounded-md');
+    expect(html).toContain('rounded-lg');
     expect(html).not.toContain('<svg'); // no leading icon — the badge says what it is
   });
 
@@ -151,47 +151,31 @@ describe('AttachmentTile', () => {
   });
 });
 
-describe('AttachmentTile preview (a pasted-text tile)', () => {
-  const markup = renderToStaticMarkup(
-    <AttachmentTile filename="Pasted text" preview={'first line\nsecond line'} />,
-  );
+describe('AttachmentTile for pasted text', () => {
+  const card = <AttachmentTile filename="Pasted text" pastedName="pasted-a1b2c3d4.txt" bytes={33_382} />;
 
-  test('shows the text, fading out at the bottom instead of an ellipsis, in the muted small ink', () => {
-    expect(markup).toContain('first line\nsecond line');
-    expect(markup).not.toContain('line-clamp');
-    expect(markup).toContain('mask-b-from-60%');
-    expect(markup).toContain('whitespace-pre-wrap');
-    expect(markup).toContain('text-muted-foreground');
+  test('is a card with its file name and size, not a square with a badge', () => {
+    const markup = renderToStaticMarkup(card);
+    expect(markup).toContain('>pasted-a1b2c3d4.txt<');
+    expect(markup).toContain('32.6 KB');
+    expect(markup).not.toContain('size-28');
+    expect(markup).not.toContain('uppercase');
   });
 
-  test('wears the pasted badge, not a filename or an extension', () => {
-    expect(markup).toMatch(/uppercase[^>]*>pasted<\/span>/);
-    expect(markup).not.toContain('>Pasted text<');
+  test('a paste sent as a file draws the same card; any other .txt stays a tile', () => {
+    const pasted = renderToStaticMarkup(<AttachmentTile filename="pasted-text-1.txt" mime="text/plain" />);
+    expect(pasted).toContain('>pasted-text-1.txt<');
+    expect(pasted).not.toContain('size-28');
+    expect(renderToStaticMarkup(<AttachmentTile filename="notes.txt" mime="text/plain" />)).toContain('size-28');
   });
 
-  test('is the size of every tile, with a folded corner', () => {
-    expect(markup).toContain(TILE_SURFACE);
-    expect(markup).toContain('rounded-tr-xl');
-    expect(markup).toMatch(/aria-hidden="true" class="[^"]*size-5[^"]*rounded-bl-sm/);
-  });
-
-  test('its first line reads as the title, and it shows no count', () => {
-    expect(markup).toContain('first-line:text-foreground');
-    expect(markup).not.toMatch(/\d words|characters/);
-  });
-
-  test('a pressable paste flips its fold to the resting fill on hover; an inert one does not', () => {
-    expect(markup).not.toContain('group-hover/paste:bg-popover');
+  test('opens on press and does not shrink; without a handler it is no button', () => {
+    expect(renderToStaticMarkup(card)).not.toContain('<button');
     const live = renderToStaticMarkup(
-      <AttachmentTile filename="Pasted text" preview="x" onOpen={() => {}} />,
+      <AttachmentTile filename="Pasted text" pastedName="pasted-x.txt" bytes={1} onOpen={() => {}} />,
     );
-    expect(live).toContain('group/paste');
-    expect(live).toContain('group-hover/paste:bg-popover');
-    // `bg-accent` is the resting fill in dark; the paste tile hovers to `bg-muted`.
-    expect(live).toContain('hover:bg-muted');
-    expect(live).not.toContain('hover:bg-accent');
-    // No press scale on a paste tile.
-    expect(live).not.toContain('active:scale-[0.96]');
+    expect(live).toContain('<button type="button" title="Pasted text" aria-label="Pasted text"');
+    expect(live).not.toContain('active:scale');
   });
 });
 

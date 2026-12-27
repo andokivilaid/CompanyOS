@@ -1,0 +1,28 @@
+schema_version = "1.4"
+multi_step_reward_strategy = "final"
+
+[metadata]
+capability = "artifacts"
+category = "artifacts"
+difficulty = "medium"
+
+[metadata.kortix]
+# Every trial runs in a workspace of its own, made for it and deleted after it.
+workspace = "fresh"
+budget_usd = 4
+
+[agent]
+timeout_sec = 1800.0
+
+[verifier]
+timeout_sec = 300.0
+
+[[steps]]
+name = "notes"
+# The trial stops at the first step that does not pass.
+min_reward = 1.0
+
+[[steps]]
+name = "explainer"
+# The trial stops at the first step that does not pass.
+min_reward = 1.0

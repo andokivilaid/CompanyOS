@@ -84,8 +84,10 @@ export function extractUpstreamErrorDetail(parsed: unknown): UpstreamErrorDetail
     }
   }
 
-  // Top-level `{message, code}` / `{message, type}`.
-  const message = typeof root.message === 'string' ? root.message : undefined;
+  // Top-level `{message, code}` / `{message, type}` or `{detail: "Forbidden"}`.
+  const message = typeof root.message === 'string' && root.message.length > 0
+    ? root.message
+    : typeof root.detail === 'string' ? root.detail : undefined;
   if (message && message.length > 0) {
     const code =
       typeof root.code === 'string' || typeof root.code === 'number'

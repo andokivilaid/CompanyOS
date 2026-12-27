@@ -40,7 +40,7 @@ export const listProjectAgentIdentities = listWorkspaceAgentIdentities;
 
 export async function getRolePermissions(accountId: string, roleId: string) {
   return unwrap(
-    await iamGet<{ role_id: string; key: string; actions: string[] }>(
+    await iamGet<{ role_id: string; key: string; actions: string[]; workspace_actions?: string[] }>(
       `/accounts/${accountId}/iam/roles/${roleId}/permissions`,
     ),
   );
@@ -97,7 +97,7 @@ export async function updateRole(
 
 export async function updateRolePermissions(accountId: string, roleId: string, actions: string[]) {
   return unwrap(
-    await backendApi.put<{ role_id: string; actions: string[] }>(
+    await backendApi.put<{ role_id: string; actions: string[]; workspace_actions?: string[] }>(
       `/accounts/${accountId}/iam/roles/${roleId}/permissions`,
       { actions },
       { showErrors: false },

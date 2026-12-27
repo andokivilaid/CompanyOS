@@ -1,9 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-
-const cli = join(import.meta.dir, '../index.ts');
 
 function validate(args: string[]) {
   const cwd = mkdtempSync(join(tmpdir(), 'validate-argv-'));
@@ -14,7 +13,7 @@ function validate(args: string[]) {
     delete env.KORTIX_TOKEN;
     delete env.KORTIX_SESSION_ID;
     delete env.KORTIX_API_URL;
-    return Bun.spawnSync([process.execPath, cli, 'validate', ...args], { cwd, env });
+    return Bun.spawnSync([...cliCommand, 'validate', ...args], { cwd, env });
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -71,7 +70,7 @@ describe('validate project tools', () => {
       delete env.KORTIX_TOKEN;
       delete env.KORTIX_SESSION_ID;
       delete env.KORTIX_API_URL;
-      const result = Bun.spawnSync([process.execPath, cli, 'validate', '--json', '--no-dockerfile-lint'], { cwd, env });
+      const result = Bun.spawnSync([...cliCommand, 'validate', '--json', '--no-dockerfile-lint'], { cwd, env });
       return { exitCode: result.exitCode, report: JSON.parse(result.stdout.toString()) as { valid: boolean; issues: Array<{ path: string; message: string; severity: string }> } };
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -110,7 +109,7 @@ describe('validate --fix', () => {
       writeFileSync(join(cwd, 'team/agents.yaml'), 'agents:\n  worker:\n    prompt: Work.\n    tools: all\n    # keep the checkout\n    repository_access: true\n');
       const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: '1', KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1', KORTIX_CONFIG_FILE: join(cwd, 'config.json') };
       delete env.KORTIX_TOKEN;
-      const run = (args: string[]) => Bun.spawnSync([process.execPath, cli, 'validate', '--no-dockerfile-lint', ...args], { cwd, env });
+      const run = (args: string[]) => Bun.spawnSync([...cliCommand, 'validate', '--no-dockerfile-lint', ...args], { cwd, env });
 
       const before = run(['--json']);
       expect(before.exitCode).toBe(0);
@@ -149,7 +148,7 @@ describe('a legacy format (kortix_version 2, kortix.toml)', () => {
     delete env.KORTIX_TOKEN;
     delete env.KORTIX_SESSION_ID;
     delete env.KORTIX_API_URL;
-    const run = (args: string[]) => Bun.spawnSync([process.execPath, cli, ...args], { cwd, env });
+    const run = (args: string[]) => Bun.spawnSync([...cliCommand, ...args], { cwd, env });
     const read = (path: string) => readFileSync(join(cwd, path), 'utf8');
     const exists = (path: string) => Bun.file(join(cwd, path)).size > 0;
     return { cwd, run, read, exists, done: () => rmSync(cwd, { recursive: true, force: true }) };
@@ -232,6 +231,69 @@ describe('a legacy format (kortix_version 2, kortix.toml)', () => {
       expect(result.exitCode).toBe(1);
       expect(result.stderr.toString()).toContain('Run `kortix validate --fix` to convert it');
       expect(p.read('kortix.yaml')).toBe(V2['kortix.yaml']);
+    } finally {
+      p.done();
+    }
+  });
+});
+
+describe('validate --fix never writes through a link out of the checkout', () => {
+  const FIXABLE = 'agents:\n  worker:\n    prompt: Work.\n    repository_access: true\n';
+  function linked(files: Record<string, string>, links: Record<string, string>) {
+    const cwd = mkdtempSync(join(tmpdir(), 'validate-link-'));
+    const outside = mkdtempSync(join(tmpdir(), 'validate-link-outside-'));
+    for (const [path, content] of Object.entries(files)) {
+      const base = path.startsWith('outside:') ? outside : cwd;
+      const rel = path.replace(/^outside:/, '');
+      mkdirSync(dirname(join(base, rel)), { recursive: true });
+      writeFileSync(join(base, rel), content);
+    }
+    for (const [at, target] of Object.entries(links)) symlinkSync(join(outside, target), join(cwd, at));
+    const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: '1', KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1', KORTIX_CONFIG_FILE: join(cwd, 'config.json') };
+    delete env.KORTIX_TOKEN;
+    delete env.KORTIX_SESSION_ID;
+    delete env.KORTIX_API_URL;
+    return {
+      run: (args: string[]) => Bun.spawnSync([...cliCommand, ...args], { cwd, env }),
+      outside: (path: string) => readFileSync(join(outside, path), 'utf8'),
+      done: () => {
+        rmSync(cwd, { recursive: true, force: true });
+        rmSync(outside, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test('an imported folder that is a link out: the import is refused and the outside file is unchanged', () => {
+    const p = linked({ 'kortix.yaml': '# demo\nimports:\n  - team/agents.yaml\nproject:\n  name: link-test\n', 'outside:agents.yaml': FIXABLE }, { team: '.' });
+    try {
+      const fixed = p.run(['validate', '--fix', '--no-dockerfile-lint']);
+      expect(fixed.exitCode).not.toBe(0);
+      expect(`${fixed.stdout}${fixed.stderr}`).toContain('import "team/agents.yaml" is not a path inside the repository');
+      expect(p.outside('agents.yaml')).toBe(FIXABLE);
+    } finally {
+      p.done();
+    }
+  });
+
+  test('a kortix.yaml that is a link out: --fix refuses it and the outside file is unchanged', () => {
+    const p = linked({ 'outside:kortix.yaml': `project:\n  name: link-test\n${FIXABLE}` }, { 'kortix.yaml': 'kortix.yaml' });
+    try {
+      const fixed = p.run(['validate', '--fix', '--no-dockerfile-lint']);
+      expect(fixed.exitCode).not.toBe(0);
+      expect(`${fixed.stdout}${fixed.stderr}`).toContain('kortix.yaml is outside the folder');
+      expect(p.outside('kortix.yaml')).toBe(`project:\n  name: link-test\n${FIXABLE}`);
+    } finally {
+      p.done();
+    }
+  });
+
+  test('a legacy split manifest whose imported folder is a link out: nothing outside is converted', () => {
+    const LEGACY = 'agents:\n  worker:\n    prompt: Work.\n    repository_access: false\n';
+    const p = linked({ 'kortix.yaml': 'kortix_version: 2\nimports:\n  - team/agents.yaml\nproject:\n  name: split\n', 'outside:agents.yaml': LEGACY }, { team: '.' });
+    try {
+      const fixed = p.run(['validate', '--fix', '--no-dockerfile-lint']);
+      expect(fixed.exitCode).not.toBe(0);
+      expect(p.outside('agents.yaml')).toBe(LEGACY);
     } finally {
       p.done();
     }

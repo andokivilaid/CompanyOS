@@ -23,6 +23,14 @@ let appCount = 0;
 // The project stores a Drive (`useFeatureFlag(id, 'artifacts')`).
 let artifactsAvailable = false;
 let paged: Record<string, any> = {};
+/** The options of each list's latest read, by its starter or view. */
+const pagedOptions: Record<string, any> = {};
+// iOS with the native context menu: `useSessionContextMenu` answers a menu.
+let nativeMenuOn = false;
+const nativeActions = [{ id: 'rename', title: 'Rename', section: 0 }];
+// The same actions as named screen-reader actions (`useSessionContextMenu`).
+const a11yActions = [{ name: 'rename', label: 'Rename' }];
+const ranA11y: string[] = [];
 const VirtualList = (props: any) => {
   // A virtualised list renders each cell as a PureComponent: a cell re-renders
   // only when its item or `renderItem` changes.
@@ -65,8 +73,10 @@ const fakes: Record<string, Record<string, unknown>> = {
     useAccounts: () => ({ data: [] }),
     // The Pinned query is keyed by its view, the three sections by their
     // starter. A test that sets no Pinned page gets an empty one.
-    useProjectSessionsPaged: (_: string, options: { startedBy?: string; view?: string }) =>
-      paged[options.view ?? options.startedBy ?? ''] ?? page([]),
+    useProjectSessionsPaged: (_: string, options: { startedBy?: string; view?: string }) => {
+      pagedOptions[options.view ?? options.startedBy ?? ''] = options;
+      return paged[options.view ?? options.startedBy ?? ''] ?? page([]);
+    },
   },
   '@kortix/sdk/react': {
     useCans: (_: unknown, actions: string[]) =>
@@ -83,8 +93,23 @@ const fakes: Record<string, Record<string, unknown>> = {
     THEME: { light: { mutedForeground: 'm', foreground: 'f', chromeBackground: 'c' }, dark: { mutedForeground: 'm', foreground: 'f', chromeBackground: 'c' } },
     withAlpha: (color: string) => color,
   },
-  '@/lib/ui/font-scale': { BUTTON_LABEL_MAX_FONT_SCALE: { sm: 1, lg: 1 } },
+  '@/lib/ui/font-scale': { BUTTON_LABEL_MAX_FONT_SCALE: { sm: 1, lg: 1 }, maxFontScaleForBox: () => 1 },
   '@/lib/haptics': { haptics: { tap() {}, selection() {} } },
+  '@/modules/kortix-context-menu': { NativeContextMenu: host('NativeContextMenu') },
+  '@/components/session/use-session-actions': {
+    useSessionContextMenu: () =>
+      nativeMenuOn
+        ? {
+            actions: nativeActions,
+            onPressAction() {},
+            accessibilityActions: a11yActions,
+            runAccessibilityAction: (name: string) => {
+              ranA11y.push(name);
+              return true;
+            },
+          }
+        : null,
+  },
 };
 const profile = { avatarUrl: null, displayName: 'Me' };
 const real = new Set([
@@ -97,6 +122,7 @@ const real = new Set([
   '@/lib/session/project-stack',
   '@/lib/session/nav-access',
   '@/stores/session-tree-store',
+  '@kortix/shared/session/session-starter',
   '@/components/session/SessionSubsessionTree',
 ]);
 const named = new Map<string, Set<string>>();
@@ -144,6 +170,7 @@ beforeEach(() => {
   held = null;
   appCount = 0;
   artifactsAvailable = false;
+  nativeMenuOn = false;
   // `p-1` is expanded below: its children block shows.
   paged = {
     me: page([row('s-1'), row('s-2'), row('p-1', { child_count: 2 })]),
@@ -183,6 +210,49 @@ const handlers = {
 };
 
 describe('ProjectLeftDrawer renders', () => {
+  test('iOS: the native context menu owns a row long press; elsewhere the row opens the sheet', async () => {
+    const props = { projectId: 'proj', ...handlers, open: true };
+    const rowFor = (id: string) =>
+      tree.root.find((node: any) => node.type === 'Pressable' && String(node.props.accessibilityLabel).startsWith(`${id}, `));
+    await act(async () => {
+      tree = create(React.createElement(Drawer.ProjectLeftDrawer, props));
+    });
+    expect(typeof rowFor('s-1').props.onLongPress).toBe('function');
+    expect(tree.root.findAll((node: any) => node.type === 'NativeContextMenu')).toHaveLength(0);
+    await act(async () => tree.unmount());
+
+    nativeMenuOn = true;
+    await act(async () => {
+      tree = create(React.createElement(Drawer.ProjectLeftDrawer, props));
+    });
+    expect(rowFor('s-1').props.onLongPress).toBeUndefined();
+    // The tap still opens the session (its navigation waits a frame).
+    const realRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((callback: () => void) => {
+      callback();
+      return 0;
+    }) as typeof requestAnimationFrame;
+    calls.length = 0;
+    try {
+      await act(async () => rowFor('s-1').props.onPress());
+    } finally {
+      globalThis.requestAnimationFrame = realRaf;
+    }
+    expect(calls).toContain('session:s-1');
+    const menus = tree.root.findAll((node: any) => node.type === 'NativeContextMenu');
+    expect(menus.length).toBeGreaterThan(0);
+    expect(menus[0].props.actions).toBe(nativeActions);
+    expect(menus[0].props.previewCornerRadius).toBe(12);
+    // VoiceOver cannot long-press the menu open: its actions are the row's
+    // named actions, and a double tap (`activate`) still opens the session.
+    const s1 = rowFor('s-1');
+    expect(s1.props.accessibilityActions).toEqual([{ name: 'activate' }, ...a11yActions]);
+    expect(s1.props.accessibilityHint).toBeUndefined();
+    ranA11y.length = 0;
+    await act(async () => s1.props.onAccessibilityAction({ nativeEvent: { actionName: 'rename' } }));
+    expect(ranA11y).toEqual(['rename']);
+  });
+
   test('opening and closing re-renders no session row and no Previous chats', async () => {
     const { useSessionTreeStore, parentKey, sectionKey } = await import('@/stores/session-tree-store');
     useSessionTreeStore.getState().setChoice(parentKey('proj', 'p-1'), true);
@@ -203,6 +273,37 @@ describe('ProjectLeftDrawer renders', () => {
     await act(async () => tree.update(React.createElement(Drawer.ProjectLeftDrawer, { ...props, open: false })));
     expect(renders.mark).toBe(before.mark);
     expect(childrenProps.at(-1).showLoader).toBe(false);
+  });
+
+  test('the open starts the slide first: the poll and the side reads switch on one frame later', async () => {
+    const frames: Array<() => void> = [];
+    const realRaf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((callback: () => void) => {
+      frames.push(callback);
+      return frames.length;
+    }) as typeof requestAnimationFrame;
+    try {
+      const props = { projectId: 'proj', ...handlers, open: false };
+      await act(async () => {
+        tree = create(React.createElement(Drawer.ProjectLeftDrawer, props));
+      });
+      expect(pagedOptions.me.poll).toBe(false);
+      expect(pagedOptions.others.enabled).toBe(false);
+      await act(async () => tree.update(React.createElement(Drawer.ProjectLeftDrawer, { ...props, open: true })));
+      // The opening commit only starts the slide: the queries do not change yet.
+      expect(pagedOptions.me.poll).toBe(false);
+      expect(pagedOptions.others.enabled).toBe(false);
+      await act(async () => frames.splice(0).forEach((frame) => frame()));
+      expect(pagedOptions.me.poll).toBe(true);
+      expect(pagedOptions.others.enabled).toBe(true);
+      expect(pagedOptions.automated.enabled).toBe(true);
+      // A close stops the poll in the closing commit; the side reads stay loaded.
+      await act(async () => tree.update(React.createElement(Drawer.ProjectLeftDrawer, { ...props, open: false })));
+      expect(pagedOptions.me.poll).toBe(false);
+      expect(pagedOptions.others.enabled).toBe(true);
+    } finally {
+      globalThis.requestAnimationFrame = realRaf;
+    }
   });
 
   test('a new session on screen re-renders only the rows it touches', async () => {
@@ -248,14 +349,14 @@ describe('ProjectLeftDrawer renders', () => {
     expect(selected[0]).toStartWith('Child 6, sub-session of ');
   });
 
-  test('the nav pills are Search, Files, Review and Apps: Notifications is the home bell', async () => {
+  test('the nav pills are Search, Files, Library and Review: Notifications is the home bell', async () => {
     await act(async () => {
       tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
     });
-    expect([...new Set(navPills.map((props) => props.label))]).toEqual(['Search', 'Files', 'Review', 'Apps']);
+    expect([...new Set(navPills.map((props) => props.label))]).toEqual(['Search', 'Files', 'library.title', 'Review']);
   });
 
-  test('a plain member sees neither Review nor Apps; an existing App brings Apps back', async () => {
+  test('a plain member sees neither Review nor Library; an existing App brings Library back', async () => {
     held = ['project.review.read'];
     await act(async () => {
       tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
@@ -267,24 +368,24 @@ describe('ProjectLeftDrawer renders', () => {
       tree.unmount();
       tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
     });
-    expect([...new Set(navPills.map((props) => props.label))]).toEqual(['Search', 'Files', 'Apps']);
+    expect([...new Set(navPills.map((props) => props.label))]).toEqual(['Search', 'Files', 'library.title']);
   });
 
-  test('Artifacts follows Files when the project stores a Drive and the caller may read artifacts', async () => {
+  test('Library follows Files when the project stores a Drive and the caller may read artifacts', async () => {
     artifactsAvailable = true;
     await act(async () => {
       tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
     });
-    expect([...new Set(navPills.map((props) => props.label))]).toEqual(['Search', 'Files', 'artifacts.title', 'Review', 'Apps']);
+    expect([...new Set(navPills.map((props) => props.label))]).toEqual(['Search', 'Files', 'library.title', 'Review']);
   });
 
-  test('no Drive, or no read leaf, hides Artifacts', async () => {
+  test('no Drive, or no read leaf, and no App hides Library', async () => {
     held = ['project.review.read'];
     artifactsAvailable = true;
     await act(async () => {
       tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
     });
-    expect(navPills.map((props) => props.label)).not.toContain('artifacts.title');
+    expect(navPills.map((props) => props.label)).not.toContain('library.title');
     held = ['project.artifact.read'];
     artifactsAvailable = false;
     navPills = [];
@@ -292,7 +393,7 @@ describe('ProjectLeftDrawer renders', () => {
       tree.unmount();
       tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
     });
-    expect(navPills.map((props) => props.label)).not.toContain('artifacts.title');
+    expect(navPills.map((props) => props.label)).not.toContain('library.title');
   });
 
 });
@@ -336,10 +437,9 @@ describe('ProjectLeftDrawer closes before it navigates', () => {
 
   test.each([
     ['Files', 'route:files'],
-    ['artifacts.title', 'route:artifacts'],
+    ['library.title', 'route:artifacts'],
     ['Search', 'route:sessions'],
     ['Review', 'page:page:review'],
-    ['Apps', 'page:page:apps'],
   ])('%s: the close lands in a frame of its own, the navigation in the next', async (label, move) => {
     await mount();
     await press(label);
@@ -643,5 +743,93 @@ describe('ProjectLeftDrawer past page one', () => {
       .map((node: any) => node.props.accessibilityLabel);
     expect(labels.some((label: string) => label.startsWith('sessions.pinnedSection'))).toBe(false);
     expect(labels.filter((label: string) => label.startsWith('s-1, '))).toHaveLength(1);
+  });
+});
+
+// KRTX-5918: Slack-started sessions stay out of the sidebar, with no control
+// to bring them back. A linked sender's session is the member's own row; an
+// unlinked one is the channel's, among the automated rows.
+describe('Slack-started sessions in the sidebar (KRTX-5918)', () => {
+  const linked = (id: string, extra: Record<string, unknown> = {}) => row(id, { metadata: { source: 'slack' }, ...extra });
+  const channel = (id: string) => row(id, { initiator: { type: 'channel', id: 'slack', label: 'Slack' } });
+  const scheduled = (id: string) => row(id, { initiator: { type: 'trigger', id: 'nightly', label: 'nightly' } });
+  const labels = (): string[] =>
+    tree.root.findAll((node: any) => node.type === 'Pressable').map((node: any) => String(node.props.accessibilityLabel));
+  const shows = (id: string) => labels().some((label) => label.startsWith(`${id}, `));
+  const texts = (): string[] =>
+    tree.root.findAll((node: any) => node.type === 'Text').map((node: any) => (node.children ?? []).join(''));
+  const showMore = () =>
+    tree.root.findAll((node: any) => node.type === 'Button' && node.findAll((n: any) => n.type === 'Text' && n.children[0] === 'Show more').length > 0);
+  const mount = async (projectId: string, extra: Record<string, unknown> = {}) => {
+    const { useSessionTreeStore, sectionKey } = await import('@/stores/session-tree-store');
+    for (const section of ['shared', 'automated'] as const) useSessionTreeStore.getState().setChoice(sectionKey(projectId, section), true);
+    await act(async () => {
+      tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId, ...handlers, open: true, ...extra }));
+    });
+  };
+
+  test('in-app and automated rows show, Slack rows do not, and no control mentions Slack, also after a restart', async () => {
+    paged.me = page([row('in-app'), linked('slack-mine')]);
+    paged.others = page([row('teammate'), linked('slack-shared')]);
+    paged.automated = page([channel('slack-channel'), scheduled('nightly-run')]);
+    const needsYouBySession = new Map([['slack-mine', { newestAt: 1 }]]);
+    for (let start = 0; start < 2; start++) {
+      await mount('slack-hidden', { needsYouBySession });
+      expect(['in-app', 'teammate', 'nightly-run'].filter(shows)).toEqual(['in-app', 'teammate', 'nightly-run']);
+      expect(['slack-mine', 'slack-shared', 'slack-channel'].filter(shows)).toEqual([]);
+      expect([...labels(), ...texts()].filter((label) => /slack/i.test(label))).toEqual([]);
+      expect(tree.root.findAll((node: any) => node.type === 'Switch')).toHaveLength(0);
+      if (start === 0) await act(async () => tree.unmount());
+    }
+  });
+
+  test('a Slack session the viewer pinned stays under Pinned', async () => {
+    paged.me = page([row('in-app'), linked('slack-pinned')]);
+    paged.pinned = page([linked('slack-pinned', { pinned_at: at, archived_at: null })]);
+    await mount('slack-pinned');
+    expect(labels().filter((label) => label.startsWith('slack-pinned, '))).toHaveLength(1);
+  });
+
+  test.each([
+    ['others', 'Shared', () => row('older')],
+    ['automated', 'Automated', () => scheduled('older')],
+  ] as const)('%s: Slack-only pages keep Show more until an older row is reached', async (list, title, older) => {
+    const pages: any[] = [{ items: [linked('slack-0')], next_cursor: 'c' }];
+    let reads = 0;
+    const projectId = `slack-pages-${list}`;
+    const fetchNextPage = async () => {
+      reads++;
+      // The drawer's own bounded read is 5 pages; the older row is on the 6th.
+      const last = reads === 6;
+      pages.push({ items: [last ? older() : linked(`slack-${reads}`)], next_cursor: last ? null : 'c' });
+      paged[list] = { ...paged[list], sessions: pages.flatMap((p) => p.items), hasNextPage: !last };
+      return { data: { pages: [...pages] }, hasNextPage: !last, isError: false };
+    };
+    paged = { me: page([]), others: page([]), automated: page([]), pinned: page([]) };
+    paged[list] = { ...page(pages[0].items), hasNextPage: true, fetchNextPage };
+    await mount(projectId);
+    expect(reads).toBe(5);
+    expect(labels()).toContain(`${title}, collapse`);
+    expect(tree.root.findAll((node: any) => node.props.accessibilityLabel === 'No sessions yet')).toHaveLength(0);
+    await act(async () => showMore()[0].props.onPress());
+    expect(reads).toBe(6);
+    expect(shows('older')).toBe(true);
+    expect(showMore()).toHaveLength(0);
+  });
+
+  test('Sessions collapsed over a Slack-only page keeps its header, so it can open again', async () => {
+    const { useSessionTreeStore, sectionKey } = await import('@/stores/session-tree-store');
+    useSessionTreeStore.getState().setChoice(sectionKey('slack-collapsed', 'sessions'), false);
+    paged.me = { ...page([linked('slack-1')]), hasNextPage: true };
+    await mount('slack-collapsed');
+    expect(labels()).toContain('Sessions, expand');
+    expect(shows('slack-1')).toBe(false);
+  });
+
+  test('only Slack sessions and no next page: the empty sidebar, no bare section header', async () => {
+    paged = { me: page([linked('slack-1')]), others: page([]), automated: page([channel('slack-2')]), pinned: page([]) };
+    await mount('slack-only');
+    expect(labels().filter((label) => /, (collapse|expand)$/.test(label))).toEqual([]);
+    expect(tree.root.findAll((node: any) => typeof node.type === 'string' && node.props.accessibilityLabel === 'No sessions yet')).toHaveLength(1);
   });
 });

@@ -11,7 +11,7 @@ describe('buildAdminConnectorViews', () => {
     const candidates = ['one', 'two'].map((slug) => ({
       slug,
       name: slug,
-      provider: 'pipedream',
+      provider: 'composio',
       platform: null,
       iconUrl: null,
       status: 'active',

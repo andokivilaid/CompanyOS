@@ -23,10 +23,10 @@ const SOURCE = [
   `    description: "${'A long description that goes past eighty characters, '.repeat(2).trim()}"`,
   '    tools: [read, bash]',
   '    # Its own machine: this agent builds images.',
-  '    sandbox: builder',
+  '    environment: builder',
   '    secrets: all',
   '',
-  '# More you can add here: sandbox.templates, tools, triggers.',
+  '# More you can add here: environments, tools, triggers.',
   '',
 ].join('\n');
 

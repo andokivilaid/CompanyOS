@@ -9,6 +9,8 @@
  * ask the product renders. The hosted tools (the Kortix tools the project
  * loads and the project's own, services/tools) run here in-process.
  */
+import { homedir } from 'node:os'
+import { resolve } from 'node:path'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import {
   DEFAULT_MAX_BYTES,
@@ -27,7 +29,8 @@ import { Type } from 'typebox'
 import type { RuntimeQuestion } from '@kortix/api-contract/transcript'
 import { runTool, sessionEnv, type HostedTool } from '@/services/tools/host'
 import { AGENT_SHELL_ENV } from '../shared/agent-env-file'
-import { PARKED, type QuestionBroker } from './interactions'
+import { isParked, reviewLinkNote, type QuestionBroker } from './interactions'
+import { createSharedFiles, type SharedFiles } from './shared-files'
 
 /** pi's own grep cap for one matching line. */
 const GREP_MAX_LINE_LENGTH = 500
@@ -52,11 +55,30 @@ const questionSchema = Type.Object({
         Type.Object({
           label: Type.String({ description: 'Choice label (1-5 words)' }),
           description: Type.String({ description: 'What choosing this means' }),
+          preview: Type.Optional(Type.Object({
+            path: Type.String({ minLength: 1, maxLength: 1024, description: 'Project-relative image or video path' }),
+            ref: Type.String({ pattern: '^[0-9a-f]{40}$', description: 'Full commit SHA containing the file' }),
+          }, { description: 'Include only when a visual helps compare options in Review. Keep the label and description useful without it.' })),
         }),
         { minItems: 1 },
       ),
+      files: Type.Optional(Type.Array(
+        Type.Union([
+          Type.Object({
+            path: Type.String({ minLength: 1, maxLength: 1024, description: 'Project-relative path of an image, video, page or document' }),
+            ref: Type.String({ pattern: '^[0-9a-f]{40}$', description: 'Full commit SHA containing the file' }),
+          }),
+          Type.Object({ artifact_id: Type.String({ description: 'Id of a published artifact' }) }),
+        ]),
+        { maxItems: 6, description: 'What the question is about, shown above the options. Add it whenever the person has to see something to answer.' },
+      )),
       multiple: Type.Optional(Type.Boolean({ description: 'Allow selecting several options' })),
       custom: Type.Optional(Type.Boolean({ description: 'Allow a free-text answer' })),
+      quorum: Type.Optional(Type.Integer({
+        minimum: 2,
+        maximum: 20,
+        description: 'Shared channel only: how many people must pick the same option before the answer counts. Omit to take the first answer.',
+      })),
     }),
     { minItems: 1 },
   ),
@@ -190,12 +212,13 @@ export function createQuestionTool(
     label: 'question',
     description:
       'Ask the user one or more questions. Use it when a decision needs the user, not to narrate progress. Each question has a short header, the full question, and 2-5 options. ' +
+      'An option picks a detail; it never approves an action that needs the person\'s yes (a sign-in, an invitation, an automation, sending): no option may say it starts one ("Gmail: I\'ll start the sign-in"). After the answer, say the whole action and ask for the yes. ' +
       'The answer comes back here when the person answers within a few minutes. Otherwise the question waits in their Review inbox, you continue, and the answer arrives later as a new message.',
     parameters: questionSchema,
     async execute(toolCallId, params) {
       const asked = params.questions as RuntimeQuestion[]
       const answers = await questions.ask(asked, ref(toolCallId))
-      if (answers === PARKED) return { content: [{ type: 'text', text: PARKED_QUESTION_RESULT }], details: { parked: true } }
+      if (isParked(answers)) return { content: [{ type: 'text', text: PARKED_QUESTION_RESULT + reviewLinkNote(answers.reviewUrl) }], details: { parked: true } }
       if (answers === null) throw new Error('The user dismissed the question.')
       const text = asked.map((q, i) => `${q.header}: ${(answers[i] ?? []).join(', ') || '(no answer)'}`).join('\n')
       // `details` becomes the part's `state.metadata`: the answers a client shows.
@@ -239,18 +262,33 @@ function hostedAgentTool(tool: HostedTool, cwd: string, caller: () => { sessionI
   }
 }
 
+/** pi's `read`, noting what the session saw of a file in a shared folder (./shared-files.ts). */
+function sharedReadTool(cwd: string, files: SharedFiles): AgentTool<any, any> {
+  const read = agentTool(createReadToolDefinition(cwd))
+  return {
+    ...read,
+    async execute(toolCallId, params, signal, onUpdate) {
+      const path = (params as { path?: unknown }).path
+      // The path as pi resolves it (`@` and `~`).
+      if (typeof path === 'string') await files.noteRead(resolve(cwd, path.replace(/^@/, '').replace(/^~(?=\/|$)/, homedir()))).catch(() => undefined)
+      return read.execute(toolCallId, params, signal, onUpdate)
+    },
+  }
+}
+
 /** Every tool a root agent and a subagent can be given: pi's workspace tools on this sandbox, then the hosted tools. */
 export function createWorkspaceTools(
   cwd: string,
   hosted: readonly HostedTool[] = [],
   caller: () => { sessionId: string; agent: string; turnId?: string } = () => ({ sessionId: '', agent: '' }),
+  files: SharedFiles = createSharedFiles(),
 ): AgentTool<any, any>[] {
   return [
     // PI_* session variables need an extension context; the agent env file carries the session's own.
     agentTool(createBashToolDefinition(cwd, { exposeSessionEnvironment: false, spawnHook: (spawn) => ({ ...spawn, env: shellEnv(spawn.env) }) })),
-    agentTool(createReadToolDefinition(cwd)),
-    agentTool(createWriteToolDefinition(cwd)),
-    agentTool(createEditToolDefinition(cwd)),
+    sharedReadTool(cwd, files),
+    agentTool(createWriteToolDefinition(cwd, { operations: files.write })),
+    agentTool(createEditToolDefinition(cwd, { operations: files.edit })),
     createGlobTool(cwd),
     createGrepTool(cwd),
     ...hosted.map((tool) => hostedAgentTool(tool, cwd, caller)),

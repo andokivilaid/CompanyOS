@@ -10,6 +10,7 @@ import {
   billingStateNeedsTopUp,
   freeGrantUnspentElsewhere,
   resolveBillingState,
+  walletAlertCopy,
   walletSeverity,
 } from './billing-gate-state';
 
@@ -206,6 +207,25 @@ describe('billingGateCopy — the gate never contradicts the modal it opens', ()
   });
 });
 
+// KRTX-5777: the sidebar row named "Add credits" on plans that sell no one-off
+// credits, where the dialog it opens raises the plan instead.
+describe('walletAlertCopy — the row names the action the account has', () => {
+  test('low and blocked say their state in words', () => {
+    expect(walletAlertCopy('low', testUiTranslator, true).label).toBe('Low balance');
+    expect(walletAlertCopy('blocked', testUiTranslator, true).label).toBe('Out of credits');
+  });
+
+  test('a plan that buys one-off credits adds credits', () => {
+    expect(walletAlertCopy('low', testUiTranslator, true).action).toBe('Add credits');
+    expect(walletAlertCopy('blocked', testUiTranslator, true).action).toBe('Add credits');
+  });
+
+  test('any other plan upgrades the plan', () => {
+    expect(walletAlertCopy('low', testUiTranslator, false).action).toBe('Upgrade plan');
+    expect(walletAlertCopy('blocked', testUiTranslator, false).action).toBe('Upgrade plan');
+  });
+});
+
 describe('billingDialogArgs', () => {
   test('a drained subscribed paid account opens the top-up modal, not the subscribe pitch', () => {
     const state = accountState({
@@ -362,6 +382,42 @@ describe('walletSeverity — the ONLY place a balance becomes an alert', () => {
       walletSeverity(accountState({ billing_state: 'active', credits: { total, lifetime_granted: 5, lifetime_purchased: 100 } }));
     expect(paid(5)).toBe(null);
     expect(paid(4.99)).toBe('low');
+  });
+
+  // KRTX-5733: the signup trial grants 500 credits ($5) while `monthly_credits`
+  // already reports the $50 plan it renews into. Ten percent of $50 is the $5
+  // ceiling, so the first cent spent turned "Low balance" on for the whole trial.
+  describe('a signup trial: the line follows the $5 it was given, not the $50 plan', () => {
+    const trial = (total: number, billing_state: AccountStateLike['billing_state'] = 'active') =>
+      walletSeverity(accountState({
+        billing_state,
+        has_active_subscription: true,
+        subscription: { subscription_id: 'sub_trial', status: 'trialing' },
+        tier: { can_purchase_credits: false, monthly_credits: 50 },
+        credits: { total, lifetime_granted: 5, lifetime_purchased: 0 },
+      }));
+
+    test.each([5, 4.99, 1, 0.5])('%s dollars of the trial grant left is silent', (total) => {
+      expect(trial(total)).toBeNull();
+    });
+
+    test.each([0.49, 0])('%s dollars left warns', (total) => {
+      expect(trial(total)).toBe('low');
+    });
+
+    test('a drained trial wallet is blocked, not low', () => {
+      expect(trial(0, 'out_of_credits')).toBe('blocked');
+    });
+
+    test('after the first renewal the plan grant sets the line again', () => {
+      const renewed = (total: number) => walletSeverity(accountState({
+        billing_state: 'active',
+        tier: { monthly_credits: 50 },
+        credits: { total, lifetime_granted: 55, lifetime_purchased: 0 },
+      }));
+      expect(renewed(5)).toBeNull();
+      expect(renewed(4.99)).toBe('low');
+    });
   });
 
   test('THE REGRESSION: a $0 wallet on an account the server calls `active` is NOT an alarm', () => {

@@ -38,17 +38,18 @@ function clearAllReminders(): void {
   const Notifications = getNotifications();
   if (!Notifications) return;
   enqueue(async () => {
-    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
-    const presented = await Notifications.getPresentedNotificationsAsync();
-    for (const request of scheduled) {
-      if (isReminderIdentifier(request.identifier)) {
-        await Notifications.cancelScheduledNotificationAsync(request.identifier);
-      }
-    }
-    for (const notification of presented) {
-      const id = notification.request.identifier;
-      if (isReminderIdentifier(id)) await Notifications.dismissNotificationAsync(id);
-    }
+    const [scheduled, presented] = await Promise.all([
+      Notifications.getAllScheduledNotificationsAsync(),
+      Notifications.getPresentedNotificationsAsync(),
+    ]);
+    await Promise.all([
+      ...scheduled
+        .filter((request) => isReminderIdentifier(request.identifier))
+        .map((request) => Notifications.cancelScheduledNotificationAsync(request.identifier)),
+      ...presented
+        .filter((notification) => isReminderIdentifier(notification.request.identifier))
+        .map((notification) => Notifications.dismissNotificationAsync(notification.request.identifier)),
+    ]);
   });
 }
 

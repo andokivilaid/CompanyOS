@@ -122,6 +122,9 @@ mock.module('@kortix/sdk/react', () => ({
   useVisibleAgents: () => [],
   useRuntimeProviders: () => ({ data: undefined }),
   useFeatureFlag: () => ({ enabled: false, isLoading: false }),
+  // The event log reads (the preview, the emitter health, the When field's seen types) answer empty.
+  useWorkspaceEvents: () => ({ data: { pages: [{ events: [] }] }, isLoading: false, isError: false }),
+  useWorkspaceEventTypes: () => ({ data: [] }),
   // A null project id keeps the real hooks idle; so do these.
   useProjectTriggerEventTypes: (projectId: string | null) => ({
     data: projectId ? catalog.types : undefined,
@@ -549,6 +552,21 @@ describe('options', () => {
     expectPatch({ session_mode: 'fresh', session_id: null, session_key: null });
   });
 
+  test('the access option and the read-only view name who else reads the runs', async () => {
+    const notes = (sheet: Mounted) =>
+      sheet.renderer.root.findAll((n) => n.type === 'p' && n.props['data-testid'] === 'trigger-readers-note').map((n) => textOf(n.props.children));
+    const session_readers = { humans: 'members' as const, agents: ['observer'] };
+    const editable = mountSheet({ session_readers });
+    await editable.openOptions();
+    const readOnly = mountSheet({ session_readers }, false);
+    for (const sheet of [editable, readOnly]) {
+      expect(notes(sheet)).toEqual([
+        'Every workspace member also has read access through the trigger. These agents also have read access through the trigger: Observer.',
+      ]);
+    }
+    expect(notes(mountSheet({}, false))).toEqual([]);
+  });
+
   test('a sharing selection is sent as session_access', async () => {
     const sheet = mountSheet();
     await sheet.openOptions();
@@ -800,7 +818,7 @@ describe('header controls follow one leaf each', () => {
   });
 });
 
-describe('an App event trigger', () => {
+describe('a legacy App event trigger', () => {
   const appTrigger: TriggerOverrides = {
     type: 'app',
     cron: null,
@@ -808,28 +826,15 @@ describe('an App event trigger', () => {
     filter: { 'event.name': 'reply.received', 'event.data.lead': 'x' },
   };
 
-  test('opens on its App and its event name; the event name is not a condition row', async () => {
+  test('reads as its event; a change to the Do fields keeps its type and its event filter', async () => {
     const sheet = mountSheet(appTrigger);
-    expect(sheet.inputById('trigger-app-event').props.value).toBe('reply.received');
-    expect(JSON.stringify(sheet.renderer.toJSON())).toContain('outreach');
+    expect(JSON.stringify(sheet.renderer.toJSON())).toContain('app.outreach.reply.received');
     await sheet.openOptions();
     const editor = at(sheet.renderer.root.findAll((n) => typeof n.type !== 'string' && Array.isArray(n.props?.rows)));
     expect(editor.props.rows).toEqual([{ path: 'event.data.lead', operator: 'equals', value: 'x' }]);
-  });
-
-  test('a new event name saves as the event.name condition, beside the other conditions', async () => {
-    const sheet = mountSheet(appTrigger);
-    await type(sheet.inputById('trigger-app-event'), 'reply.bounced');
+    await type(sheet.instruction(), 'Answer the reply');
     await sheet.save();
     await sheet.flush();
-    expectPatch({ filter: { 'event.data.lead': 'x', 'event.name': 'reply.bounced' } });
-  });
-
-  test('an emptied event name saves as any event: no event.name', async () => {
-    const sheet = mountSheet(appTrigger);
-    await type(sheet.inputById('trigger-app-event'), '');
-    await sheet.save();
-    await sheet.flush();
-    expectPatch({ filter: { 'event.data.lead': 'x' } });
+    expectPatch({ prompt_template: 'Answer the reply' });
   });
 });

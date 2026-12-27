@@ -15,6 +15,8 @@ export interface RuntimePromptFileWriteInput {
   externalId: string;
   sessionId: string;
   userId: string;
+  /** The binding the delivery forwards under (`deliveryCredentialBinding`). */
+  boundCredentialSessionId?: string | null;
   targetPath: string;
   filename: string;
   mime: string;
@@ -118,6 +120,8 @@ export async function materializePromptAttachments(input: {
   externalId: string;
   sessionId: string;
   userId: string;
+  /** The binding the delivery forwards under (`deliveryCredentialBinding`). */
+  boundCredentialSessionId?: string | null;
   accountId?: string;
   projectId?: string;
   materializationKey: string;
@@ -245,6 +249,7 @@ export async function materializePromptAttachments(input: {
               externalId: input.externalId,
               sessionId: input.sessionId,
               userId: input.userId,
+              ...(input.boundCredentialSessionId ? { boundCredentialSessionId: input.boundCredentialSessionId } : {}),
               commandId: input.materializationKey,
               attachmentId: candidate.resolved.attachmentId,
               partIndex: candidate.index,
@@ -270,6 +275,7 @@ export async function materializePromptAttachments(input: {
               externalId: input.externalId,
               sessionId: input.sessionId,
               userId: input.userId,
+              ...(input.boundCredentialSessionId ? { boundCredentialSessionId: input.boundCredentialSessionId } : {}),
               targetPath: reference.targetPath,
               filename: reference.filename,
               mime: reference.mime,
@@ -299,6 +305,7 @@ export async function materializePromptAttachments(input: {
             externalId: input.externalId,
             sessionId: input.sessionId,
             userId: input.userId,
+            ...(input.boundCredentialSessionId ? { boundCredentialSessionId: input.boundCredentialSessionId } : {}),
             targetPath: reference.targetPath,
             filename: reference.filename,
             mime: reference.mime,

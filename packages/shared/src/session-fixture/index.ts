@@ -22,3 +22,5 @@ export {
 } from './session';
 export { FIXTURE_MARKDOWN_DOCUMENT, FIXTURE_MARKDOWN_FENCES } from './markdown';
 export type * from './types';
+export { AUDIT_IMAGES, AUDIT_INDEX_PROMPT, AUDIT_T0, AUDIT_TURN_ERRORS, buildAuditTranscript, type AuditRow } from './audit';
+export { buildPiAuditSection, isPiAuditChildId, type PiAuditChild, type PiAuditSection, type PiRecord } from './pi-audit';

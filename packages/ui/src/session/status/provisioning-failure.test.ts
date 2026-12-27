@@ -9,6 +9,7 @@ import {
   provisioningFailurePresentation,
   inboxPromptToRequeue,
   recoveryPromptToSendOnRetry,
+  startFailurePresentation,
 } from './provisioning-failure';
 import type { SessionPrompt } from '@kortix/sdk';
 import { clearStartStash, writeStartStash } from '@kortix/sdk/react';
@@ -53,6 +54,56 @@ describe('provisioningFailurePresentation', () => {
       message: 'The sandbox provider could not start this session. Try again.',
       retryable: true,
     });
+  });
+});
+
+describe('startFailurePresentation', () => {
+  const failure = {
+    category: 'git-auth' as const,
+    message: "Kortix could not access this workspace's Git repository. Retrying automatically.",
+    retryable: true,
+  };
+  /** `/start` between two attempts: the failed box row is still `error`. */
+  const base = {
+    session: { stage: 'starting' as const, retriable: true, activelyStarting: false, failure, startError: null },
+    sandbox: { status: 'error', metadata: { failureCategory: 'git-auth', errorMessage: 'Stored copy.' } },
+    unmaterializedFailure: false,
+    sandboxLabel: 'session 1234abcd',
+    t: testUiTranslator,
+  };
+
+  test('shows no card while the server still retries a refused Git credential', () => {
+    expect(startFailurePresentation(base)).toBeNull();
+  });
+
+  test('shows the Git card once the server gives up', () => {
+    const blocked = { ...failure, message: 'Kortix could not access this repository after 4 attempts.' };
+    expect(
+      startFailurePresentation({
+        ...base,
+        session: { ...base.session, stage: 'failed', retriable: false, failure: blocked },
+      }),
+    ).toMatchObject({ title: 'Git access failed', message: blocked.message, gitAccess: true });
+  });
+
+  test('a failed row with no typed failure still shows its stored copy', () => {
+    expect(
+      startFailurePresentation({
+        ...base,
+        session: { ...base.session, stage: 'failed', retriable: false, failure: null },
+      }),
+    ).toMatchObject({ title: 'Git access failed', message: 'Stored copy.' });
+  });
+
+  test('a refused /start and a box that was never created keep their cards', () => {
+    const settled = { ...base, sandbox: null, session: { ...base.session, retriable: false, failure: null } };
+    expect(
+      startFailurePresentation({ ...settled, session: { ...settled.session, startError: new Error('Not allowed.') } }),
+    ).toMatchObject({ title: "Couldn't start session 1234abcd", message: 'Not allowed.' });
+    expect(startFailurePresentation({ ...settled, unmaterializedFailure: true })).toMatchObject({
+      message: 'The sandbox provider could not start this session. Try again.',
+    });
+    expect(startFailurePresentation(settled)).toBeNull();
   });
 });
 

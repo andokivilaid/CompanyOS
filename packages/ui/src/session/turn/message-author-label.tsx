@@ -105,7 +105,7 @@ function CopySessionId({ sessionId }: { sessionId: string }) {
       type="button"
       onClick={() => void copy(sessionId)}
       aria-label={`${tI18nComplete.raw('texte21f935f11d7')} ${sessionId}`}
-      className="group/copy text-foreground focus-visible:ring-ring flex max-w-full items-center gap-1 rounded-sm focus-visible:ring-2 focus-visible:outline-none"
+      className="group/copy text-foreground focus-visible:ring-ring flex max-w-full items-center gap-1 rounded-md focus-visible:ring-2 focus-visible:outline-none"
     >
       <span className="truncate font-mono leading-4">{sessionId}</span>
       <span

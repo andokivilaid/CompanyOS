@@ -31,7 +31,7 @@ describe('workflowCardModel', () => {
   test('a live run names the phase at work and the time; the ring counts the whole run', () => {
     const model = workflowCardModel(run(), { live: true, now: NOW, settled: false });
     expect(model.title).toBe('Kortix growth marketing deep dive');
-    expect(model.subtitle).toBe('Investigate 1 of 3 done · 1 failed · 7m 51s');
+    expect(model.subtitle).toBe('Investigate 1 of 3 done · 1 failed · 1 working · 7m 51s');
     expect(model.ring).toEqual({ done: 1, failed: 1, total: 3, ended: null });
     expect(model.headerOnly).toBe(false);
   });
@@ -52,6 +52,20 @@ describe('workflowCardModel', () => {
     expect(stopped.ring.ended).toBe('stopped');
     // A foreground run keeps its rows: there is no run session to open them in.
     expect(stopped.headerOnly).toBe(false);
+  });
+
+  test('a live run counts a starting agent without a session as waiting', () => {
+    const model = workflowCardModel(
+      run({
+        agents: [
+          { id: 'a1', label: 'Working', phase: 'Investigate', status: 'running', sessionId: 'ses_1', startedAt: 1_790_000_000_000 },
+          { id: 'a2', label: 'Queued', phase: 'Investigate', status: 'starting' },
+          { id: 'a3', label: 'Queued too', phase: 'Investigate', status: 'starting' },
+        ],
+      }),
+      { live: true, now: NOW, settled: false },
+    );
+    expect(model.subtitle).toContain('1 working · 2 waiting');
   });
 
   test('a call that returned while the run goes on says it runs in the background', () => {

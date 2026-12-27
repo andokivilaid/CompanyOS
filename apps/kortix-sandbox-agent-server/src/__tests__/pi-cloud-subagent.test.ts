@@ -2,20 +2,21 @@
  * cloudSpawnSession (RFC Pillar 1 keystone) against a fake fetch and a fake
  * clock. Covers: the create body (prompt, agent choice, inline instructions,
  * tool narrowing, depth), the parent link via the bearer, onSession with the
- * real child id, poll-to-idle, the final-report read-back, the depth gate, the
- * live-child cap, abort → stop, and task_id resume as a follow-up prompt.
+ * real child id, poll-to-idle, the final-report read-back, the depth gate,
+ * capacity queueing without a count cap, abort → stop, and task_id resume as a
+ * follow-up prompt.
  * Also routeSubagent: the per-call `session` choice, its default, the
  * fallback when separate is off or has no control plane, and task_id resume
  * per mode. Background (`run_in_background`): the create body asks the API to
- * notify the parent, the call returns once the child exists, a resume of a
- * background child does not wait, and the live cap counts background children
- * the API lists as working. Names, teammates and forks: the create body's
+ * notify the parent, the call returns once the child exists, and a resume of
+ * a background child does not wait. Names, teammates and forks: the create body's
  * metadata and runtime context, a name a working child holds, the name of a
  * finished child as a follow-up to that same child, and
  * `task_stop` by id and by name (`cloudStopChild`). No real time, no network.
  */
-import { describe, expect, test } from 'bun:test'
-import { FRONT_TOOLS, fetchFrontAgents, frontAgentsFromDetail, frontAgentsSection, frontCall, frontContextBlock, frontTaskName, frontThreadFilesFrom } from '@/harness/pi/front'
+import { describe, expect, spyOn, test } from 'bun:test'
+import { DISPATCH_TURN_NOTE, FRONT_TOOLS, dispatchAgentsSection, fetchFrontAgents, frontAgentsFromDetail, frontAgentsSection, frontCall, frontContextBlock, frontTaskName, frontThreadFilesFrom, withDispatchNote } from '@/harness/pi/front'
+import { FORK_PROMPT } from '@/harness/pi/extensions/subagents'
 import {
   childToolAllowlist,
   cloudChildToolDetails,
@@ -40,8 +41,6 @@ function api(fetchImpl: typeof fetch, over: Partial<CloudSubagentApi> = {}): Clo
     parentAgent: 'builder',
     depth: 0,
     maxDepth: 2,
-    maxLive: 4,
-    live: { count: 0 },
     fetchImpl,
     ...over,
   }
@@ -55,8 +54,11 @@ type Call = { url: string; method: string; headers: Record<string, string>; body
  * …/log answers `log` (a `SessionLogPage`); POST …/prompts and …/stop answer
  * 202. `onRow` runs before each row answer (a test clock ticks there).
  */
+type FakeCreate = { status: number; body: unknown; headers?: Record<string, string> }
+
 function fakeApi(opts: {
-  create?: { status: number; body: unknown }
+  create?: FakeCreate | FakeCreate[]
+  prompt?: FakeCreate | FakeCreate[]
   children?: unknown[]
   rows?: unknown[]
   log?: { status: number; body: unknown }
@@ -66,6 +68,8 @@ function fakeApi(opts: {
 }) {
   const calls: Call[] = []
   let rowIdx = 0
+  let createIdx = 0
+  let promptIdx = 0
   const rows = opts.rows ?? []
   const impl = (async (url: string, init?: RequestInit) => {
     const method = (init?.method ?? 'GET').toUpperCase()
@@ -73,8 +77,16 @@ function fakeApi(opts: {
     calls.push({ url, method, headers, ...(init?.body ? { body: JSON.parse(init.body as string) } : {}) })
     const path = new URL(url).pathname
     if (method === 'POST' && path.endsWith('/sessions')) {
-      const create = opts.create ?? { status: 201, body: { session_id: 'child-1' } }
-      return new Response(JSON.stringify(create.body), { status: create.status })
+      createIdx += 1
+      const list = Array.isArray(opts.create) ? opts.create : opts.create ? [opts.create] : []
+      const create = list[Math.min(createIdx - 1, list.length - 1)] ?? { status: 201, body: { session_id: `child-${createIdx}` } }
+      return new Response(JSON.stringify(create.body), { status: create.status, ...(create.headers ? { headers: create.headers } : {}) })
+    }
+    if (method === 'POST' && path.endsWith('/prompts')) {
+      promptIdx += 1
+      const list = Array.isArray(opts.prompt) ? opts.prompt : opts.prompt ? [opts.prompt] : []
+      const prompt = list[Math.min(promptIdx - 1, list.length - 1)] ?? { status: 202, body: {} }
+      return new Response(JSON.stringify(prompt.body), { status: prompt.status, ...(prompt.headers ? { headers: prompt.headers } : {}) })
     }
     if (method === 'POST') return new Response('{}', { status: 202 })
     if (path.endsWith('/sessions')) return new Response(JSON.stringify(opts.children ?? []), { status: 200 })
@@ -121,7 +133,7 @@ const logOf = (messages: LogMsg[]) => ({
   body: { session: {}, generation: 1, threads: [], thread_id: 'ses_child', messages: messages.map(logMessage), has_more: false },
 })
 
-const fast = { pollIntervalMs: 0, now: () => 0 }
+const fast = { pollIntervalMs: 0, now: () => 0, sleep: async () => {} }
 const WORKING = { status: 'running', working: { state: 'working', pending_delivery: false } }
 const IDLE = { status: 'running', working: { state: 'idle', since: '2026-10-24T10:00:00.000Z', pending_delivery: false } }
 const report = (text: string) => logOf([{ role: 'user', text: 'go' }, { role: 'assistant', text: 'step' }, { role: 'assistant', text }])
@@ -194,6 +206,23 @@ describe('cloudSpawnSession — create', () => {
     expect(body).not.toHaveProperty('initial_context')
   })
 
+  // KRTX-5325: My Kortix forks chat-made work to a named workspace agent. The child gets the
+  // conversation (fork_from_session_id), never My Kortix's agent, prompt or person-level access.
+  test('the coordinator forking to a workspace agent: the copy of the chat runs as that agent, on its own prompt', async () => {
+    const { impl, calls } = fakeApi({})
+    await cloudSpawnSession(
+      api(impl, { parentAgent: 'mykortix', coordinator: true }),
+      { title: 'Explainer', agent: 'worker', systemPrompt: 'unused', prompt: 'Make the explainer.', background: true, fork: true },
+      fast,
+    )
+    const body = calls.find((c) => c.method === 'POST')!.body
+    expect(body.agent_name).toBe('worker')
+    expect(body.fork_from_session_id).toBe(PARENT)
+    expect(body.runtime_context).not.toHaveProperty('kortix.agent.instructions')
+    // The named agent keeps its own prompt; the fork notice rides beside it.
+    expect(body.initial_context).toBe(FORK_PROMPT)
+  })
+
   test('an inline spec: instructions, model and its tools inside the parent narrowing', async () => {
     const { impl, calls } = fakeApi({ rows: [IDLE], log: report('done') })
     const result = await cloudSpawnSession(
@@ -248,9 +277,7 @@ describe('cloudSpawnSession — create', () => {
       status: 'error',
       error: 'child session did not settle within 1 min; the child session was stopped',
     })
-    // The slot is freed only because the child no longer runs.
     expect(calls.some((c) => c.method === 'POST' && c.url === 'https://api.example.com/v1/workspaces/proj-1/sessions/child-1/stop')).toBe(true)
-    expect(parent.live.count).toBe(0)
   })
 
   test('a colleague with its own access sends the list on the create', async () => {
@@ -265,15 +292,21 @@ describe('cloudSpawnSession — create', () => {
     expect(body.agent_name).toBe('mykortix')
   })
 
-  test('a colleague whose access waits for the person: no child, the API text, not an error', async () => {
-    const pending = { error: 'The person must allow this colleague access first (connector gmail).', code: 'COLLEAGUE_ACCESS_APPROVAL_REQUIRED', ask_id: 'access:a1' }
+  test.each([
+    ['one connector', ['gmail'], []],
+    ['a full list', [], Array.from({ length: 20 }, (_, i) => `SECRET_${i}_`.padEnd(64, 'X'))],
+  ])('a colleague whose access waits for the person (%s): no child, the API text, not an error', async (_name, connectors, secrets) => {
+    const pending = { error: `The person must allow this colleague access first (${[...connectors, ...secrets].join(', ')}).`, connectors, secrets, code: 'COLLEAGUE_ACCESS_APPROVAL_REQUIRED', ask_id: 'access:a1', review_url: 'https://kortix.test/workspaces/proj-1/review?id=access%3Aa1' }
     const { impl, calls } = fakeApi({ create: { status: 409, body: pending } })
     const result = await cloudSpawnSession(
       api(impl, { parentAgent: 'mykortix', coordinator: true }),
-      { title: 'x', agent: 'inline', systemPrompt: 'You check invoices.', ownPrompt: true, access: { connectors: ['gmail'], secrets: [] }, prompt: 'go' },
+      { title: 'x', agent: 'inline', systemPrompt: 'You check invoices.', ownPrompt: true, access: { connectors, secrets }, prompt: 'go' },
       fast,
     )
-    expect(result).toMatchObject({ sessionId: '', status: 'awaiting_approval', text: pending.error, askId: 'access:a1' })
+    expect(result).toMatchObject({ sessionId: '', status: 'awaiting_approval', askId: 'access:a1' })
+    // The agent reads the API's text and the Review link it can pass to whoever decides.
+    expect(result.text).toStartWith(pending.error)
+    expect(result.text).toContain(pending.review_url)
     // Nothing was polled: no child exists.
     expect(calls.filter((c) => c.method === 'GET' && !new URL(c.url).pathname.endsWith('/sessions'))).toEqual([])
   })
@@ -388,15 +421,211 @@ describe('cloudSpawnSession — guardrails', () => {
     expect(calls).toEqual([])
   })
 
-  test('the live-child cap refuses a call past it, counting parallel calls, and frees the slot after', async () => {
-    const { impl } = fakeApi({ rows: [WORKING, IDLE], log: report('done') })
-    const parent = api(impl, { maxLive: 1 })
-    const first = cloudSpawnSession(parent, { title: 'a', agent: 'general', systemPrompt: '', prompt: 'go' }, fast)
-    await expect(cloudSpawnSession(parent, { title: 'b', agent: 'general', systemPrompt: '', prompt: 'go' }, fast)).rejects.toThrow(
-      'At most 1 separate subagent sessions run at once for one session, and 1 are running. Wait for one to finish, or pass session: "same"',
+  test('more than 4 separate children start from one session at once: no count refusal', async () => {
+    const { impl, calls } = fakeApi({ rows: [WORKING, IDLE], log: report('done') })
+    const parent = api(impl)
+    const results = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        cloudSpawnSession(parent, { title: `child ${i}`, agent: 'general', systemPrompt: '', prompt: `go ${i}` }, fast),
+      ),
     )
-    expect((await first).status).toBe('completed')
-    expect(parent.live.count).toBe(0)
+    expect(results.map((r) => r.status)).toEqual(Array(6).fill('completed'))
+    expect(new Set(results.map((r) => r.sessionId)).size).toBe(6)
+    expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions'))).toHaveLength(6)
+  })
+
+  test('capacity pressure queues a create and starts it by itself when capacity returns', async () => {
+    const waits: number[] = []
+    const { impl, calls } = fakeApi({
+      create: [
+        { status: 429, body: { error: 'slow down' }, headers: { 'retry-after': '1' } },
+        { status: 503, body: { error: 'at capacity' }, headers: { 'retry-after': '0' } },
+        { status: 201, body: { session_id: 'child-1' } },
+      ],
+      rows: [IDLE],
+      log: report('done after queue'),
+    })
+    const result = await cloudSpawnSession(
+      api(impl),
+      { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go' },
+      { ...fast, sleep: async (ms) => { waits.push(ms) } },
+    )
+    expect(result).toMatchObject({ sessionId: 'child-1', status: 'completed', text: 'done after queue' })
+    const creates = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions'))
+    expect(creates).toHaveLength(3)
+    const keys = creates.map((c) => c.headers['idempotency-key'])
+    expect(typeof keys[0]).toBe('string')
+    expect(new Set(keys).size).toBe(1)
+    expect(waits).toEqual([1000, 0])
+  })
+
+  test('two 503s from the API are retried with the same idempotency key and the child starts', async () => {
+    const { impl, calls } = fakeApi({
+      create: [
+        { status: 503, body: { error: 'at capacity' } },
+        { status: 503, body: { error: 'at capacity' } },
+        { status: 201, body: { session_id: 'child-1' } },
+      ],
+      rows: [IDLE],
+      log: report('done after two 503s'),
+    })
+    const result = await cloudSpawnSession(
+      api(impl),
+      { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go' },
+      { ...fast, waitCeilingMs: 60_000 },
+    )
+    expect(result).toMatchObject({ sessionId: 'child-1', status: 'completed', text: 'done after two 503s' })
+    const creates = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions'))
+    expect(creates).toHaveLength(3)
+    expect(new Set(creates.map((c) => c.headers['idempotency-key'])).size).toBe(1)
+  })
+
+  test('a pending create (202, no session id) is asked again with the same key until 201', async () => {
+    const { impl, calls } = fakeApi({
+      create: [
+        { status: 202, body: { status: 'pending', session_id: null } },
+        { status: 202, body: { status: 'queued', session_id: null } },
+        { status: 201, body: { session_id: 'child-1' } },
+      ],
+      rows: [IDLE],
+      log: report('done after pending'),
+    })
+    const result = await cloudSpawnSession(
+      api(impl),
+      { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go' },
+      { ...fast, waitCeilingMs: 60_000 },
+    )
+    expect(result).toMatchObject({ sessionId: 'child-1', status: 'completed', text: 'done after pending' })
+    const creates = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions'))
+    expect(creates).toHaveLength(3)
+    expect(new Set(creates.map((c) => c.headers['idempotency-key'])).size).toBe(1)
+  })
+
+  test('a pending create polls the same key and cancels at the wait ceiling', async () => {
+    const { impl, calls } = fakeApi({
+      create: { status: 202, body: { status: 'pending', session_id: null } },
+    })
+    const result = await cloudSpawnSession(api(impl), { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go' }, { ...fast, waitCeilingMs: 0 })
+    expect(result).toMatchObject({ sessionId: '', status: 'error' })
+    expect(result.error).toContain('still pending')
+    const creates = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions'))
+    expect(creates).toHaveLength(1)
+    const cancel = calls.find((c) => c.method === 'POST' && c.url.endsWith('/session-create-commands/cancel'))
+    expect(cancel?.headers['idempotency-key']).toBe(creates[0]!.headers['idempotency-key'])
+  })
+
+  test('an abort while a create is pending cancels the keyed create and stops polling', async () => {
+    const abort = new AbortController()
+    const { impl, calls } = fakeApi({
+      create: [
+        { status: 202, body: { status: 'pending', session_id: null } },
+        { status: 503, body: {}, headers: { 'retry-after': '1' } },
+        { status: 201, body: { session_id: 'child-late' } },
+      ],
+    })
+    const result = await cloudSpawnSession(
+      api(impl),
+      { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go', signal: abort.signal },
+      { ...fast, waitCeilingMs: 5000, sleep: async () => { abort.abort() } },
+    )
+    expect(result).toMatchObject({ sessionId: '', status: 'aborted' })
+    expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions'))).toHaveLength(1)
+    const cancel = calls.find((c) => c.method === 'POST' && c.url.endsWith('/session-create-commands/cancel'))
+    expect(cancel?.headers['idempotency-key']).toBe(calls.find((c) => c.url.endsWith('/sessions'))!.headers['idempotency-key'])
+    expect(calls.some((c) => c.url.endsWith('/sessions/child-late/stop'))).toBe(false)
+  })
+
+  test('a capacity retry after a pending create shares the same wait ceiling', async () => {
+    let tick = 0
+    const { impl, calls } = fakeApi({
+      create: [
+        { status: 202, body: { status: 'pending', session_id: null } },
+        { status: 503, body: {}, headers: { 'retry-after': '2' } },
+        { status: 503, body: {}, headers: { 'retry-after': '2' } },
+      ],
+    })
+    const result = await cloudSpawnSession(
+      api(impl),
+      { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go' },
+      { pollIntervalMs: 0, waitCeilingMs: 4000, now: () => tick, sleep: async (ms) => { tick += ms ?? 0 } },
+    )
+    expect(result).toMatchObject({ sessionId: '', status: 'error' })
+    expect(tick).toBeLessThanOrEqual(4000)
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/session-create-commands/cancel'))).toBe(true)
+  })
+
+  test('cancelling a pending create that already created its session stops that child', async () => {
+    const abort = new AbortController()
+    const { impl, calls } = fakeApi({
+      create: { status: 202, body: { status: 'pending', session_id: null } },
+    })
+    const baseImpl = impl
+    const wrapped = (async (url: string, init?: RequestInit) => {
+      if ((init?.method ?? 'GET').toUpperCase() === 'POST' && url.endsWith('/session-create-commands/cancel')) {
+        calls.push({ url, method: 'POST', headers: { ...((init?.headers ?? {}) as Record<string, string>) } })
+        return new Response(JSON.stringify({ cancelled: false, session_id: 'child-later' }), { status: 200 })
+      }
+      return baseImpl(url, init)
+    }) as unknown as typeof fetch
+    const result = await cloudSpawnSession(
+      api(wrapped),
+      { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go', signal: abort.signal },
+      { ...fast, sleep: async () => { abort.abort() } },
+    )
+    expect(result).toMatchObject({ sessionId: '', status: 'aborted' })
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/sessions/child-later/stop'))).toBe(true)
+  })
+
+  test('a queued launch aborted by the parent creates no child and stops waiting', async () => {
+    const abort = new AbortController()
+    const { impl, calls } = fakeApi({ create: { status: 503, body: { error: 'at capacity' }, headers: { 'retry-after': '1' } } })
+    const result = await cloudSpawnSession(
+      api(impl),
+      { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go', signal: abort.signal },
+      { ...fast, sleep: async () => { abort.abort() } },
+    )
+    expect(result).toMatchObject({ sessionId: '', status: 'aborted' })
+    expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions'))).toHaveLength(1)
+  })
+
+  test('a beforeCreate gate that says no ends the launch without creating a child', async () => {
+    const { impl, calls } = fakeApi({})
+    const result = await cloudSpawnSession(
+      api(impl),
+      { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go', beforeCreate: async () => false },
+      fast,
+    )
+    expect(result).toMatchObject({ sessionId: '', status: 'aborted' })
+    expect(calls).toEqual([])
+  })
+
+  test('stopping a parent call stops all its children, more than 4 at once', async () => {
+    const abort = new AbortController()
+    const created: string[] = []
+    const { impl, calls } = fakeApi({ rows: [WORKING] })
+    const results = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        cloudSpawnSession(
+          api(impl),
+          {
+            title: `child ${i}`,
+            agent: 'general',
+            systemPrompt: '',
+            prompt: `go ${i}`,
+            signal: abort.signal,
+            onSession: (s) => {
+              created.push(s.sessionId)
+              if (created.length === 6) abort.abort()
+            },
+          },
+          fast,
+        ),
+      ),
+    )
+    expect(results.map((r) => r.status)).toEqual(Array(6).fill('aborted'))
+    expect(created).toHaveLength(6)
+    const stops = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/stop')).map((c) => c.url)
+    expect(new Set(stops).size).toBe(6)
   })
 
   test('an aborted call stops its child', async () => {
@@ -409,6 +638,31 @@ describe('cloudSpawnSession — guardrails', () => {
     )
     expect(result).toMatchObject({ sessionId: 'child-1', status: 'aborted' })
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/sessions/child-1/stop'))).toBe(true)
+  })
+
+  test.each([false, true])('aborting inside a detail read skips the next delay (read fails: %s)', async (readFails) => {
+    const abort = new AbortController()
+    const { impl, calls } = fakeApi({
+      rows: [WORKING],
+      onRow: () => {
+        abort.abort()
+        if (readFails) throw new Error('detail read failed')
+      },
+    })
+    const timer = spyOn(globalThis, 'setTimeout')
+    try {
+      const result = await cloudSpawnSession(
+        api(impl),
+        { title: 'a', agent: 'general', systemPrompt: '', prompt: 'go', signal: abort.signal },
+        fast,
+      )
+      expect(result).toMatchObject({ sessionId: 'child-1', status: 'aborted', text: '' })
+      expect(calls.filter((c) => c.method === 'GET' && c.url.endsWith('/sessions/child-1'))).toHaveLength(1)
+      expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions/child-1/stop'))).toHaveLength(1)
+      expect(timer).not.toHaveBeenCalledWith(expect.any(Function), fast.pollIntervalMs)
+    } finally {
+      timer.mockRestore()
+    }
   })
 
   // Each row poll moves the clock 30 s: the stall watch reads the log tail at most once a minute.
@@ -487,36 +741,21 @@ describe('cloudSpawnSession — background', () => {
       metadata: { notify_parent: true },
       runtime_context: { 'kortix.subagent.depth': 1 },
     })
-    // No wait, no read-back: only the child list (the cap) and the create.
-    expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual(['GET /v1/workspaces/proj-1/sessions', 'POST /v1/workspaces/proj-1/sessions'])
-    expect(parent.live.count).toBe(0)
+    // No wait, no read-back, no child list: only the create.
+    expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual(['POST /v1/workspaces/proj-1/sessions'])
   })
 
-  test('the live cap counts background children the API lists as working, and only those', async () => {
-    const working = [
-      { status: 'provisioning', metadata: BG },
-      { status: 'running', metadata: BG, working: { state: 'working' } },
-      // Not counted: finished, stopped, or a foreground child (this box counts those itself).
-      { status: 'running', metadata: BG, working: { state: 'idle' } },
-      { status: 'stopped', metadata: BG },
-      { status: 'running', metadata: {}, working: { state: 'working' } },
-    ]
-    const full = fakeApi({ children: working })
-    const parent = api(full.impl, { maxLive: 2 })
-    await expect(cloudSpawnSession(parent, { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go', background: true }, fast)).rejects.toThrow(
-      'At most 2 separate subagent sessions run at once for one session, and 2 are running.',
+  test('more than 4 background children start at once without reading the child list', async () => {
+    const { impl, calls } = fakeApi({})
+    const results = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        cloudSpawnSession(api(impl), { title: `bg ${i}`, agent: 'general', systemPrompt: '', prompt: 'go', background: true }, fast),
+      ),
     )
-    expect(full.calls.some((c) => c.method === 'POST')).toBe(false)
-    expect(parent.live.count).toBe(0)
-
-    const room = fakeApi({ children: working.slice(1) })
-    expect((await cloudSpawnSession(api(room.impl, { maxLive: 2 }), { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go', background: true }, fast)).status).toBe('started')
-  })
-
-  test('a blocking call counts the working background children too', async () => {
-    const { impl, calls } = fakeApi({ children: [{ status: 'provisioning', metadata: BG }] })
-    await expect(cloudSpawnSession(api(impl, { maxLive: 1 }), { title: 'x', agent: 'general', systemPrompt: '', prompt: 'go' }, fast)).rejects.toThrow('and 1 are running')
-    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    expect(results.map((r) => r.status)).toEqual(Array(6).fill('started'))
+    expect(new Set(results.map((r) => r.sessionId)).size).toBe(6)
+    expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/sessions'))).toHaveLength(6)
+    expect(calls.some((c) => c.method === 'GET' && c.url.includes('?parent='))).toBe(false)
   })
 
   test('a task_id resume of a background child sends the follow-up and does not wait', async () => {
@@ -541,6 +780,29 @@ describe('cloudSpawnSession — task_id resume', () => {
     expect(prompt.body.parts).toEqual([{ type: 'text', text: 'and the tests?' }])
     expect(typeof prompt.body.client_message_id).toBe('string')
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/sessions'))).toBe(false)
+  })
+
+  test('capacity pressure queues a follow-up prompt with the same client_message_id', async () => {
+    let tick = 0
+    const { impl, calls } = fakeApi({
+      prompt: [
+        { status: 503, body: { error: 'at capacity' }, headers: { 'retry-after': '1' } },
+        { status: 429, body: { error: 'slow down' }, headers: { 'retry-after': '0' } },
+        { status: 202, body: {} },
+      ],
+      rows: [OWN_IDLE, OWN_IDLE, IDLE],
+      log: report('follow-up after queue'),
+    })
+    const result = await cloudSpawnSession(
+      api(impl),
+      { sessionId: 'child-7', title: 'x', agent: 'general', systemPrompt: '', prompt: 'and the tests?' },
+      { ...fast, now: () => (tick += 1000) },
+    )
+    expect(result).toMatchObject({ sessionId: 'child-7', status: 'completed', text: 'follow-up after queue' })
+    const posts = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/prompts'))
+    expect(posts).toHaveLength(3)
+    expect(new Set(posts.map((p) => p.body.client_message_id)).size).toBe(1)
+    expect(new Set(posts.map((p) => p.body.client_sent_at_ms)).size).toBe(1)
   })
 
   test('a follow-up turn that fails returns error, never the previous turn report', async () => {
@@ -614,12 +876,12 @@ describe('subagent context and target', () => {
     expect(childToolAllowlist(['read'], ['read', 'bash'])).toEqual(['read'])
   })
 
-  test('cloudSubagentApiFrom is null without a control plane, and carries the session, depth and limits', () => {
+  test('cloudSubagentApiFrom is null without a control plane, and carries the session, depth and depth cap', () => {
     expect(cloudSubagentApiFrom({ apiUrl: 'https://a', projectId: 'p' })).toBeNull()
     expect(
-      cloudSubagentApiFrom({ apiUrl: 'https://a', projectId: 'p', sandboxToken: 't', sessionId: PARENT, context: { depth: 1, tools: ['read'] }, maxLive: 2, maxDepth: 3 }),
-    ).toEqual({ apiUrl: 'https://a', projectId: 'p', token: 't', sessionId: PARENT, depth: 1, maxDepth: 3, maxLive: 2, toolAllowlist: ['read'], live: { count: 0 } })
-    expect(cloudSubagentApiFrom({ apiUrl: 'https://a', projectId: 'p', sandboxToken: 't' })).toMatchObject({ depth: 0, maxDepth: 2, maxLive: 4 })
+      cloudSubagentApiFrom({ apiUrl: 'https://a', projectId: 'p', sandboxToken: 't', sessionId: PARENT, context: { depth: 1, tools: ['read'] }, maxDepth: 3 }),
+    ).toEqual({ apiUrl: 'https://a', projectId: 'p', token: 't', sessionId: PARENT, depth: 1, maxDepth: 3, toolAllowlist: ['read'] })
+    expect(cloudSubagentApiFrom({ apiUrl: 'https://a', projectId: 'p', sandboxToken: 't' })).toMatchObject({ depth: 0, maxDepth: 2 })
   })
 })
 
@@ -740,6 +1002,24 @@ describe('cloudSpawnSession — names, teammates, forks', () => {
     })
   })
 
+  test('a fork sends this session\'s history before the API copies it; a plain spawn does not', async () => {
+    const order: string[] = []
+    const { impl } = fakeApi({})
+    const recording = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (init?.method === 'POST') order.push('create')
+      return impl(url, init)
+    }) as typeof fetch
+    const flushHistory = async () => {
+      order.push('flush')
+      return true
+    }
+    await cloudSpawnSession(api(recording, { flushHistory }), { title: 'Try B (fork)', agent: 'inline', systemPrompt: 'f', prompt: 'try B', background: true, fork: true }, fast)
+    expect(order).toEqual(['flush', 'create'])
+    order.length = 0
+    await cloudSpawnSession(api(recording, { flushHistory }), { title: 'Plain', agent: 'inline', systemPrompt: 'p', prompt: 'do it', background: true }, fast)
+    expect(order).toEqual(['create'])
+  })
+
   test('a fork names this session as fork_from_session_id and runs as the parent agent', async () => {
     const { impl, calls } = fakeApi({})
     await cloudSpawnSession(api(impl), { title: 'Try B (fork)', agent: 'inline', systemPrompt: 'You are a fork.', prompt: 'try B', background: true, fork: true }, fast)
@@ -754,6 +1034,13 @@ describe('cloudSpawnSession — names, teammates, forks', () => {
     })
   })
 
+  test('subagentContextFrom marks a Kortix Bot session (all skills) only for the string all', () => {
+    expect(subagentContextFrom(JSON.stringify({ 'kortix.bot.skills': 'all' }))).toEqual({ depth: 0, allSkills: true })
+    expect(subagentContextFrom(JSON.stringify({ 'kortix.subagent.depth': 1, 'kortix.bot.skills': 'all' }))).toEqual({ depth: 1, allSkills: true })
+    expect(subagentContextFrom(JSON.stringify({ 'kortix.bot.skills': true }))).toEqual({ depth: 0 })
+    expect(subagentContextFrom(JSON.stringify({ 'kortix.bot.skills': 'deploy' }))).toEqual({ depth: 0 })
+  })
+
   test('subagentContextFrom reads the handle and the team lead', () => {
     expect(subagentContextFrom(JSON.stringify({ 'kortix.subagent.depth': 1, 'kortix.agent.handle': 'researcher', 'kortix.team.lead': PARENT }))).toEqual({ depth: 1, handle: 'researcher', teamLead: PARENT })
     expect(subagentContextFrom(JSON.stringify({ 'kortix.subagent.depth': 1, 'kortix.agent.handle': 'no spaces allowed' }))).toEqual({ depth: 1 })
@@ -764,6 +1051,11 @@ describe('cloudSpawnSession — names, teammates, forks', () => {
     expect(subagentContextFrom(JSON.stringify({ 'kortix.front': 'true' }))).toEqual({ depth: 0 })
     expect(subagentContextFrom(JSON.stringify({ 'kortix.subagent.depth': 1, 'kortix.front.thread': true }))).toEqual({ depth: 1, frontThread: true })
     expect(subagentContextFrom(JSON.stringify({ 'kortix.subagent.depth': 1, 'kortix.front.thread': 1 }))).toEqual({ depth: 1 })
+  })
+
+  test('subagentContextFrom marks an agent chat thread only for the boolean true', () => {
+    expect(subagentContextFrom(JSON.stringify({ 'kortix.agent_chat': true }))).toEqual({ depth: 0, agentChat: true })
+    expect(subagentContextFrom(JSON.stringify({ 'kortix.agent_chat': 'true' }))).toEqual({ depth: 0 })
   })
 
   test('subagentContextFrom marks a space watcher only for the boolean true', () => {
@@ -873,7 +1165,7 @@ describe('the router (front.ts) — routing', () => {
     expect(frontTaskName('!!!')).toBe('task')
   })
 
-  test('the roster: enabled, offered agents only; My Kortix and platform agents are left to the default line', () => {
+  test('the roster: enabled agents only (`hidden` restricts nothing); My Kortix and platform agents are left to the default line', () => {
     const detail = {
       config: {
         agents: [
@@ -886,7 +1178,7 @@ describe('the router (front.ts) — routing', () => {
         ],
       },
     }
-    expect(frontAgentsFromDetail(detail)).toEqual([{ name: 'researcher', description: 'Finds facts' }, { name: 'bare' }])
+    expect(frontAgentsFromDetail(detail)).toEqual([{ name: 'researcher', description: 'Finds facts' }, { name: 'internal' }, { name: 'bare' }])
     expect(frontAgentsFromDetail({})).toBeNull()
     expect(frontAgentsFromDetail(null)).toBeNull()
   })
@@ -902,6 +1194,58 @@ describe('the router (front.ts) — routing', () => {
     expect(section).toContain('(5 more agents are not listed.)')
     expect(section).not.toContain('- a40')
     expect(section).toContain(`${'d'.repeat(239)}…`)
+  })
+
+  test("My Kortix's roster: the agents, and the full list to read before it says that one is not here; nothing when there are none", () => {
+    const pick = 'Pick who does it from this list before any other tool call: when one of these is made for what the person asked you to do, your first tool call is `agent` with its name, also for a small task and when it mostly does other work. It takes the task from you directly, on its own computer: do not look for, open or clone the code or files first, not even to brief it.'
+    const lookUp = 'This list can miss an agent. When the person names one that is not listed, look it up with `kortix agents ls --json`. Only when that does not have it either, or shows it with `enabled: false`, say first that it is not available here.'
+    expect(dispatchAgentsSection([{ name: 'researcher', description: 'Finds facts' }, { name: 'bare' }])).toBe(`## Agents you can hand work to\n- researcher: Finds facts\n- bare\n${pick}\n${lookUp}`)
+    expect(dispatchAgentsSection([])).toBeNull()
+    expect(dispatchAgentsSection(null)).toContain('did not load. Read it with `kortix agents ls --json`')
+  })
+
+  // An agent left off the list was called unavailable, or its work was never handed to it (KRTX-5919 review).
+  test("My Kortix's roster names every agent past 40 and says what each is for, in fewer words", () => {
+    const agents = Array.from({ length: 45 }, (_, i) => ({ name: `agent${i + 1}`, description: `Job ${i + 1} ${'d'.repeat(900)}` }))
+    const lines = dispatchAgentsSection(agents)?.split('\n').slice(1, -2) ?? []
+    expect(lines.map((line) => line.split(':')[0])).toEqual(agents.map((agent) => `- ${agent.name}`))
+    expect(lines[39]).toBe(`- agent40: Job 40 ${'d'.repeat(592)}…`)
+    expect(lines[40]).toBe(`- agent41: Job 41 ${'d'.repeat(72)}…`)
+  })
+  // KRTX-5952: a list cut at 240 characters hid that an engineering agent also takes a direct bug fix, so My Kortix fixed it alone.
+  test("My Kortix's roster keeps the end of a long description, and says to pick from it before any other tool call", () => {
+    const engineering = `Runs ticket intake${', one more sweep'.repeat(25)}, and takes direct engineering tasks: a bug fix, a feature.`
+    expect(engineering.length).toBeGreaterThan(300)
+    const section = dispatchAgentsSection([{ name: 'engineering', description: engineering }])
+    expect(section).toContain(`- engineering: ${engineering}\n`)
+    expect(section).toContain('your first tool call is `agent` with its name')
+    expect(section).toContain('do not look for, open or clone')
+  })
+
+  // KRTX-5952: read from the turn's first prompt, the reminder sat beside a steered report and missed a steered request.
+  test('the hand-off reminder goes beside the newest words the person wrote and the model has not answered, never beside a platform message', () => {
+    const user = (text: string) => ({ role: 'user' as const, content: text, timestamp: 1 })
+    const image = { type: 'image' as const, data: 'aGk=', mimeType: 'image/png' }
+    const answered = { role: 'toolResult' as const, toolCallId: 'c1', toolName: 'bash', content: [], isError: false, timestamp: 1 }
+    const note = { type: 'text' as const, text: DISPATCH_TURN_NOTE }
+    const report = user('A background subagent you started has finished. This message is from the platform, not from the user.\ntask_id: c1')
+    const again = user('The person approved that call. Run exactly the same call again now.')
+    const platformTexts = new Set([again.content])
+    const noted = (...messages: Parameters<typeof withDispatchNote>[0][number][]) => withDispatchNote(messages, platformTexts)
+    const ask = user('Fix the upload bug')
+    const askNoted = { role: 'user' as const, content: [{ type: 'text' as const, text: 'Fix the upload bug' }, note], timestamp: 1 }
+
+    expect(noted(ask)).toEqual([askNoted])
+    expect(noted({ role: 'user', content: [{ type: 'text', text: 'Fix this' }, image], timestamp: 1 })).toEqual([{ role: 'user', content: [{ type: 'text', text: 'Fix this' }, image, note], timestamp: 1 }])
+    // Steered into a turn a report opened, alone or with another platform message behind it.
+    expect(noted(report, answered, ask)).toEqual([report, answered, askNoted])
+    expect(noted(answered, ask, again)).toEqual([answered, askNoted, again])
+    for (const platform of [report, again]) {
+      expect(noted(platform)).toBeNull()
+      expect(noted(ask, answered, platform)).toBeNull()
+    }
+    expect(noted(ask, answered)).toBeNull()
+    expect(noted()).toBeNull()
   })
 
   test('fetchFrontAgents reads /v1/workspaces/:id/detail with the box token, and answers null on a failure', async () => {

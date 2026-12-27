@@ -18,11 +18,11 @@ import { cn } from '../../lib/utils';
 import { TRIGGER_CARET_CLASS, triggerVariants } from '../../primitives/trigger-variants';
 import type { Agent } from '@kortix/sdk/react';
 import { agentDisplayName, isMyKortixAgentName } from '@kortix/shared';
-import { InlineCodeText } from '../../markdown/inline-code-text';
 import { CaretDownIcon, CheckIcon } from '@phosphor-icons/react';
 import { AgentMark } from '../../internal/components/agent-mark';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { composerSelectableAgents } from './composer-agent-access';
+import { primaryAgents as sdkPrimaryAgents } from '@kortix/sdk';
 
 /**
  * A place's own agents, listed first in the picker under `label` (a
@@ -38,8 +38,8 @@ export const FeaturedAgentsContext = createContext<{
 /**
  * Agents on screen before the popover grows a search field.
  *
- * The list caps at 320px and a row is two lines (~48px), so roughly six fit
- * without scrolling. Up to that point the whole set is readable in one glance
+ * Seven, the same threshold as the `chat_input` agent control, so both
+ * pickers grow a search field at the same roster size. Up to that point the whole set is readable in one glance
  * and a search field is pure chrome — it costs a row of height and a focus
  * stop to filter something the eye has already finished reading. Past it,
  * scanning becomes scrolling and search starts paying for itself.
@@ -73,7 +73,7 @@ export function agentDisplayLabel(agents: Agent[], selectedAgent: string | null)
  * rule for `AgentSelector` and the `chat_input` control: a host that lists its
  * agents (`offeredAgents`) offers only those and names them with `agentLabels`.
  */
-export function useComposerAgentChoices(agents: Agent[]) {
+export function useComposerAgentChoices(agents: Agent[], selectedAgent?: string | null, defaultAgent?: string | null) {
   const { offeredAgents, agentLabels } = useUiHostConfig();
   const offered = useMemo(
     () => {
@@ -83,13 +83,19 @@ export function useComposerAgentChoices(agents: Agent[]) {
     },
     [agents, offeredAgents],
   );
-  const primaryAgents = useMemo(() => composerSelectableAgents(offered), [offered]);
+  // Every agent a person may start; search reaches all of them.
+  const startable = useMemo(() => composerSelectableAgents(offered), [offered]);
+  // The list leads with primary agents, the one in use and the project default. A host that lists its agents chose them all.
+  const primaryAgents = useMemo(
+    () => (offeredAgents ? startable : sdkPrimaryAgents(startable, { include: [selectedAgent, defaultAgent] })),
+    [offeredAgents, startable, selectedAgent, defaultAgent],
+  );
   const label = useCallback(
     (name: string) =>
       agentLabels?.[name] ?? agentDisplayName(name, agents.find((a) => a.name === name)?.title),
     [agentLabels, agents],
   );
-  return { offered, primaryAgents, label, agentLabels };
+  return { offered, primaryAgents, startable, label, agentLabels };
 }
 
 export function AgentSelector({
@@ -103,7 +109,11 @@ export function AgentSelector({
   onOpenChange,
   compact = false,
   appearance = 'chip',
+  popoverAlign = 'start',
+  defaultAgent,
 }: {
+  /** The project's default agent: the list keeps it beside the primary agents. */
+  defaultAgent?: string | null;
   /** The trigger shows the agent's tile alone, no caret; the name is its tooltip. */
   compact?: boolean;
   agents: Agent[];
@@ -127,6 +137,8 @@ export function AgentSelector({
    * picker reads as one more field instead of a chip inside a frame.
    */
   appearance?: 'chip' | 'field';
+  /** Which edge of the trigger the list lines up with. A field at the right of a settings row opens at its end. */
+  popoverAlign?: 'start' | 'end';
 }) {
   const tHardcodedUi = useTranslations('hardcodedUi');
   const t = useTranslations('threads');
@@ -135,7 +147,7 @@ export function AgentSelector({
   const setOpen = onOpenChange ?? setInternalOpen;
   const [search, setSearch] = useState('');
 
-  const { offered, primaryAgents, label, agentLabels } = useComposerAgentChoices(agents);
+  const { offered, primaryAgents, startable, label, agentLabels } = useComposerAgentChoices(agents, selectedAgent, defaultAgent);
 
   // A `flash` state, a `prevAgentRef` feeding it, two effects and a 400ms
   // timer used to live here. Nothing ever READ `flash` — it was written on
@@ -149,14 +161,15 @@ export function AgentSelector({
   const filteredPrimary = useMemo(() => {
     const q = search.toLowerCase().trim();
     if (!q) return primaryAgents;
-    return primaryAgents.filter(
+    // A search reaches background agents too: the list hides them, it never locks them away.
+    return startable.filter(
       (a) =>
         a.name.toLowerCase().includes(q) ||
         (agentLabels?.[a.name] ?? '').toLowerCase().includes(q) ||
         (a.title ?? '').toLowerCase().includes(q) ||
         (a.description || '').toLowerCase().includes(q),
     );
-  }, [primaryAgents, search, agentLabels]);
+  }, [primaryAgents, startable, search, agentLabels]);
 
   const filteredMeta = useMemo(
     () => filteredPrimary.filter((a) => isMyKortixAgentName(a.name)),
@@ -168,20 +181,27 @@ export function AgentSelector({
   );
   // The place's agents, in its order, then every other agent.
   const featured = useContext(FeaturedAgentsContext);
-  const filteredFeatured = useMemo(
-    () =>
-      (featured?.names ?? []).flatMap((name) => {
-        const agent = filteredPrimary.find((a) => a.name === name);
-        return agent ? [agent] : [];
-      }),
-    [featured, filteredPrimary],
-  );
+  const filteredFeatured = useMemo(() => {
+    const names = featured?.names;
+    if (!names || names.length === 0) return [];
+    const byName = new Map(filteredPrimary.map((agent) => [agent.name, agent]));
+    return names.flatMap((name) => {
+      const agent = byName.get(name);
+      return agent ? [agent] : [];
+    });
+  }, [featured, filteredPrimary]);
+  const filteredFeaturedRest = useMemo(() => {
+    if (filteredFeatured.length === 0) return filteredPrimary;
+    const featuredSet = new Set(filteredFeatured);
+    return filteredPrimary.filter((agent) => !featuredSet.has(agent));
+  }, [filteredPrimary, filteredFeatured]);
 
   // Keyed off the FULL list, never the filtered one: deriving it from
   // `filteredPrimary` would make the field that is doing the filtering vanish
   // the moment a query narrowed the list past the threshold, taking the
   // user's own query with it.
-  const showSearch = primaryAgents.length >= SEARCH_MIN_AGENTS;
+  // Also whenever the list hides a background agent: search is the way to it.
+  const showSearch = startable.length >= SEARCH_MIN_AGENTS || startable.length > primaryAgents.length;
 
   // The trigger names the agent that will RUN, which is `selectedAgent` even
   // when the roster does not (yet) contain it: a session bound to `kortix`
@@ -189,14 +209,14 @@ export function AgentSelector({
   // happens to be first in someone else's list. The `primaryAgents[0]`
   // fallback stays only for a truly unresolved selection (no name at all),
   // matching the resolver's own first-accessible pre-selection.
-  const displayedName = resolveDisplayedAgentName(primaryAgents, selectedAgent);
+  const displayedName = resolveDisplayedAgentName(startable, selectedAgent);
   const displayName = displayedName ? label(displayedName) : agentDisplayLabel(offered, selectedAgent);
   // The trigger leads with the agent's pixel mark, the same face it has on the
   // Agents page and in every row below. Only for a real agent: a placeholder
   // name such as a trigger's `default` would get a mark of its own, and that
   // face would belong to no agent.
   const triggerMark =
-    displayedName && primaryAgents.some((agent) => agent.name === displayedName) ? (
+    displayedName && startable.some((agent) => agent.name === displayedName) ? (
       <AgentMark slug={displayedName} />
     ) : null;
   const field = appearance === 'field';
@@ -211,59 +231,27 @@ export function AgentSelector({
   );
 
   /**
-   * One agent: its mark, name and description (My Kortix: what picking it
-   * does), and a check when it is the one in use.
-   *
-   * No type badge and no group heading: My Kortix sorts first, a separator
-   * follows it, and its own line says what it does.
-   *
-   * Selection is shown ONCE, by the check plus the tinted row. It used to be
-   * said three times — check, tinted row, AND a heavier font weight on the
-   * name — which made the selected row's title render at a different weight
-   * from every other title for no added information.
+   * One agent: its mark and its name on one line, and a check when it is the
+   * one in use (the same mark the `chat_input` picker's `ChoiceRow` draws). No description: the name is what a user scans for,
+   * and a second line per row doubled the list's height for text nobody reads
+   * while switching. My Kortix still sorts first, behind a separator.
    */
-  const renderAgentItem = (agent: Agent, meta: boolean) => {
+  const renderAgentItem = (agent: Agent) => {
     const isSelected =
       selectedAgent === agent.name || (!selectedAgent && agent === primaryAgents[0]);
     return (
       <CommandItem
         key={agent.name}
         value={`agent-${agent.name}`}
-        // `items-start` is what pins the check to the top right: the row is
-        // two lines and a vertically-centred check floats between them,
-        // pointing at neither.
-        className={cn('items-start gap-2 py-2', isSelected && 'bg-primary/[0.06]')}
+        className={cn('gap-2', isSelected && 'bg-primary/[0.06]')}
         onSelect={() => {
           onSelect(agent.name);
           setOpen(false);
         }}
       >
-        {/* Every row leads with the agent's pixel mark, so the list is
-            scanned by face before names are read. The tile matches the text
-            block edge to edge: name (20px) plus description (16px) = 36px,
-            or the name line alone. */}
-        {agent.description || meta ? (
-          <AgentMark slug={agent.name} size={28} tile={36} />
-        ) : (
-          <AgentMark slug={agent.name} size={14} />
-        )}
-        <div className="min-w-0 flex-1">
-          <span className="text-foreground block truncate text-sm font-medium">{label(agent.name)}</span>
-          {/* My Kortix says what picking it does; an agent shows its own
-              description, two lines at most, never cut mid-word on one. */}
-          {meta ? (
-            <p className="text-muted-foreground text-xs">{t('myKortixRoutes')}</p>
-          ) : agent.description ? (
-            <p className="text-muted-foreground line-clamp-2 text-xs text-pretty">
-              <InlineCodeText text={agent.description} />
-            </p>
-          ) : null}
-        </div>
-        {isSelected && (
-          // `mt-0.5` optically centres the 16px check against the first line
-          // rather than the top edge of the text box.
-          <CheckIcon className="text-foreground mt-0.5 size-4 shrink-0" />
-        )}
+        <AgentMark slug={agent.name} size={14} />
+        <span className="text-foreground min-w-0 flex-1 truncate text-sm">{label(agent.name)}</span>
+        {isSelected ? <CheckIcon aria-hidden className="text-foreground size-3.5 shrink-0" /> : null}
       </CommandItem>
     );
   };
@@ -290,10 +278,8 @@ export function AgentSelector({
       <Button
         type="button"
         variant="ghost"
-        size="sm"
         disabled
         aria-label={unavailableHint ?? undefined}
-        className="text-muted-foreground rounded-lg hit-area-y-3"
       >
         <span className={cn('max-w-[100px] truncate', triggerLabelClassName)}>{displayName}</span>
         <CaretDownIcon className="size-3" />
@@ -320,9 +306,7 @@ export function AgentSelector({
       <Button
         type="button"
         variant="ghost"
-        size="sm"
         disabled
-        className="text-muted-foreground rounded-lg hit-area-y-3"
       >
         {triggerMark}
         <span className={cn('max-w-[100px] truncate', triggerLabelClassName)}>{displayName}</span>
@@ -338,9 +322,7 @@ export function AgentSelector({
       <Button
         type="button"
         variant="ghost"
-        size="sm"
         aria-label={compact ? `${t('selectAgent')}: ${displayName}` : t('selectAgent')}
-        className={cn('text-muted-foreground rounded-lg hit-area-y-3', compact && 'px-1.5')}
       >
         {compact ? (
           // The mark alone: the name is the tooltip and the menu's checked row.
@@ -378,9 +360,11 @@ export function AgentSelector({
           Same shape `mention-menu.tsx` uses. */}
       <CommandPopoverContent
         side="top"
-        align="start"
+        align={popoverAlign}
         sideOffset={8}
-        className="w-[min(340px,calc(100vw-1.5rem))]"
+        // In the phone drawer the wider gap starts the search text on the agent
+        // names: their mark is wider than the search glyph.
+        className="w-[min(16rem,calc(100vw-1.5rem))] max-md:[&_[data-slot=command-input-wrapper]]:gap-4"
       >
         {/*
           A search field over four agents is a control that costs a row of
@@ -432,7 +416,7 @@ export function AgentSelector({
                 heading={featured.label}
                 className="[&_[cmdk-group-items]]:flex [&_[cmdk-group-items]]:flex-col [&_[cmdk-group-items]]:gap-px"
               >
-                {filteredFeatured.map((agent) => renderAgentItem(agent, isMyKortixAgentName(agent.name)))}
+                {filteredFeatured.map((agent) => renderAgentItem(agent))}
               </CommandGroup>
               {filteredPrimary.length > filteredFeatured.length && (
                 <CommandGroup
@@ -440,9 +424,7 @@ export function AgentSelector({
                   heading={featured.restLabel}
                   className="[&_[cmdk-group-items]]:flex [&_[cmdk-group-items]]:flex-col [&_[cmdk-group-items]]:gap-px"
                 >
-                  {filteredPrimary
-                    .filter((agent) => !filteredFeatured.includes(agent))
-                    .map((agent) => renderAgentItem(agent, isMyKortixAgentName(agent.name)))}
+                  {filteredFeaturedRest.map((agent) => renderAgentItem(agent))}
                 </CommandGroup>
               )}
             </>
@@ -453,11 +435,11 @@ export function AgentSelector({
               forceMount
               className="[&_[cmdk-group-items]]:flex [&_[cmdk-group-items]]:flex-col [&_[cmdk-group-items]]:gap-px"
             >
-              {filteredMeta.map((agent) => renderAgentItem(agent, true))}
+              {filteredMeta.map((agent) => renderAgentItem(agent))}
               {filteredMeta.length > 0 && filteredProject.length > 0 && (
                 <CommandSeparator className="my-1" />
               )}
-              {filteredProject.map((agent) => renderAgentItem(agent, false))}
+              {filteredProject.map((agent) => renderAgentItem(agent))}
             </CommandGroup>
           )}
 

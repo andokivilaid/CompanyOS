@@ -151,11 +151,30 @@ export function installedAppRunner(
 const plannedRunner = (script: string, paths: ServicePaths) =>
   isEphemeralRunnerPath(script) ? paths.vendoredRunner : script;
 
+/**
+ * Another binary that carries this agent (the `kortix` CLI, a Bun executable)
+ * and runs it as `<command> <...args> <agent arguments>`. The service then runs
+ * that binary: no Node, no npm, no script on disk. Its updates swap the binary,
+ * and the restart watcher (`self-restart.ts`) follows `process.execPath`.
+ */
+let embeddedRunner: { command: string; args: string[] } | null = null;
+
+export function useEmbeddedRunner(runner: { command: string; args: string[] } | null): void {
+  embeddedRunner = runner;
+}
+
 function currentRunnerParts(
   vendor: (script: string, paths: ServicePaths) => string = vendorRunner,
 ): RunnerParts {
   const app = process.versions.electron ? null : installedAppRunner();
   if (app) return runnerPartsFor(app.script, { execPath: app.execPath, electron: 'installed-app' }, getServicePaths(), vendor);
+  if (embeddedRunner) {
+    return {
+      command: embeddedRunner.command,
+      args: [...embeddedRunner.args, 'run', '--service'],
+      env: serviceHomeEnv(getServicePaths().configDir),
+    };
+  }
   const script = process.argv[1];
   if (script && existsSync(script)) return runnerPartsFor(script, undefined, getServicePaths(), vendor);
   throw new Error(

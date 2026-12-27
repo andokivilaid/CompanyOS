@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
 import { WORKSPACE_LEGACY_REPLACEMENTS, canonicalWorkspaceRoute } from '../../shared/src/workspace-routes';
+import { OPERATION_CATALOG } from './core/rest/operations.generated';
 
 /**
  * Route contract: every Kortix API path the SDK sends a request to must exist
@@ -531,6 +532,9 @@ function allowlistReason(path: string): string | null {
 
 // ─── Source walk ────────────────────────────────────────────────────────────
 
+/** The generic operation caller (`callOperation`): its paths are the generated catalog's. */
+const GENERIC_OPERATION_CALLER = 'core/rest/operations.ts';
+
 function sdkSourceFiles(dir: string): Array<{ file: string; text: string }> {
   const out: Array<{ file: string; text: string }> = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -549,7 +553,9 @@ function sdkSourceFiles(dir: string): Array<{ file: string; text: string }> {
 
 describe('route contract: SDK → routes.generated.json', () => {
   const manifest = loadManifest(JSON.parse(readFileSync(MANIFEST, 'utf8')));
-  const { routes, unresolved } = collectSdkRoutes(sdkSourceFiles(SRC));
+  // `callOperation` takes its path from the generated operation catalog, not
+  // from a literal: the catalog test below holds every one of those paths.
+  const { routes, unresolved } = collectSdkRoutes(sdkSourceFiles(SRC).filter((f) => f.file !== GENERIC_OPERATION_CALLER));
 
   test('the extractor finds the SDK backend calls', () => {
     // A resolver regression that silently finds nothing must not pass. 2026-10-03:
@@ -587,6 +593,13 @@ describe('route contract: SDK → routes.generated.json', () => {
       .filter((r) => !legacyMeaning.has(`${r.method === 'ANY' ? 'GET' : r.method} ${toTemplate(`/v1${r.path}`)}`))
       .map((r) => `${r.method} /v1${r.path} → ${canonicalWorkspaceRoute(`/v1${r.path}`)}  (${r.file}:${r.line})`);
     expect(legacy).toEqual([]);
+  });
+
+  test('every operation `callOperation` can call is served by the API', () => {
+    const missing = OPERATION_CATALOG.filter(
+      (op) => !isServed({ method: op.method, path: op.path.replace(/\/:[A-Za-z]+(?=\/|$)/g, '/:param') }, manifest),
+    ).map((op) => `${op.id}: ${op.method} /v1${op.path}`);
+    expect(missing).toEqual([]);
   });
 
   test('every allowlist entry is still needed', () => {
@@ -683,4 +696,10 @@ describe('route contract extractor', () => {
       'POST /oauth/token',
     ]);
   });
+});
+
+test('workspace volume operations declare session write authority separately from reads', () => {
+  const volume = OPERATION_CATALOG.filter((op) => op.id.startsWith('sessions.workspace_volume.'));
+  expect(volume.filter((op) => op.method !== 'GET')).toHaveLength(4);
+  for (const op of volume) expect(op.action).toBe(op.method === 'GET' ? 'project.read' : 'project.session.start');
 });

@@ -10,7 +10,7 @@
  * renders plain in the theme's base colour and follows the newest line; the
  * block highlights once, when the fence closes.
  */
-import React, { createContext, memo, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, Text as RNText, View, type StyleProp, type ViewStyle } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
@@ -29,6 +29,7 @@ import { CODE_BLOCK, MARKDOWN_BORDER_WIDTH } from '@/lib/markdown/markdown-layou
 
 import { CopyButton } from './copy-button';
 import { markdownPalette, MONO_FONT } from './markdown-theme';
+import { CodeText } from './markdown-text';
 
 interface CodeBlockProps {
   code: string;
@@ -76,7 +77,7 @@ export const CodeBlock = memo(function CodeBlock({
   }, [isStreaming, language]);
 
   const fullHeight = useContext(CodeBlockFullHeightContext);
-  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   // Web pins the scroll to the newest lines while tokens arrive; without it the
   // 520pt clamp holds the reader at the top of a block growing underneath.
   const onContentSizeChange = useCallback(() => {
@@ -191,26 +192,16 @@ function CodeLines({
   wrap?: boolean;
 }) {
   const text = (
-    <RNText
-      selectable
+    <CodeText
+      lines={lines}
       style={{
         fontFamily: MONO_FONT,
         fontSize: CODE_BLOCK.fontSize,
         lineHeight: CODE_BLOCK.lineHeight,
         letterSpacing: CODE_BLOCK.letterSpacing,
         color,
-      }}>
-      {lines.map((line, lineIndex) => (
-        <React.Fragment key={lineIndex}>
-          {lineIndex > 0 ? '\n' : null}
-          {line.map((token, tokenIndex) => (
-            <RNText key={tokenIndex} style={{ color: token.color }}>
-              {token.content}
-            </RNText>
-          ))}
-        </React.Fragment>
-      ))}
-    </RNText>
+      }}
+    />
   );
   if (wrap) return <View style={SHEET_CODE_PADDING}>{text}</View>;
   return (

@@ -245,7 +245,7 @@ export function defineShellParity(): void {
             }
             if (
               request.method() === "POST" &&
-              path === `/v1/projects/${projectId}/sessions`
+              path === `/v1/workspaces/${projectId}/sessions`
             ) {
               creates.push(request.postDataJSON());
             }
@@ -303,7 +303,7 @@ export function defineShellParity(): void {
             (response) =>
               response.request().method() === "POST" &&
               new URL(response.url()).pathname ===
-                `/v1/projects/${projectId}/sessions`,
+                `/v1/workspaces/${projectId}/sessions`,
             { timeout: 60_000 },
           );
           await bar.locator("#prompt").fill(prompt);
@@ -314,7 +314,8 @@ export function defineShellParity(): void {
           const response = await created;
           expect(creates).toHaveLength(1);
           expect(creates[0]?.pending_prompt?.text).toBe(prompt);
-          if (isDeployedTarget()) {
+          // A local stack with a tunnel (`pnpm dev`) creates sessions too.
+          if (isDeployedTarget() || response.ok()) {
             expect(response.ok()).toBe(true);
             await expect(page).toHaveURL(
               new RegExp(`/workspaces/${projectId}/sessions/[^/?#]+`),

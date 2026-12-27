@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://kortix.com/schema/kortix.schema.json
+#
+# Benchmark fixture: the Kortix workspace manifest. Agents, what each may use,
+# triggers and environments live here, committed beside your files.
+# Reference: https://kortix.com/docs/developers#kortixyaml-reference
+
+project:
+  name: "Benchmark fixture"
+  description: A Kortix workspace.
+
+# Built-in agents. My Kortix, the agent you talk to, does the work itself and
+# brings in the agents below for parallel work. Delete this key or set it to
+# false to leave it out.
+builtin_agents:
+  my_kortix: true
+
+# The agent a session or trigger runs when it names none. My Kortix hands
+# work to `worker` by name; a helper it starts without naming an agent works
+# with My Kortix's own access.
+default_agent: mykortix
+
+# Workspace skills: folders under skills/, registered by name. Each agent then
+# enables them with its own `skills:` grant.
+skills: {}
+
+agents:
+  worker:
+    description: "General-purpose worker: coding, research, writing, ops and data work, done end to end in its own sandbox."
+    primary: true
+    tool_permissions: allow
+    prompt_file: agents/worker.md
+    # "*" is every name (quoted: a bare * is a YAML alias). `all` means the same.
+    tools: "*"
+    skills: "*"
+    connectors: "*"
+    secrets: "*"
+    kortix_permissions: "*"
+
+# More you can add here, each with an example in the reference:
+#   environments        the machine each agent works on: image, size, network, repos, setup
+#   tools               your own, registered by name, then enabled per agent
+#   triggers            run an agent on a schedule or an event
+
+  "bookkeeper": {"description": "Keeps the books and prepares the monthly figures", "prompt": "You keep the books and prepare the monthly figures from the Finance folder."}
+
+  "content-writer": {"description": "Writes the blog and the newsletter", "prompt": "You write the weekly blog post and the newsletter."}

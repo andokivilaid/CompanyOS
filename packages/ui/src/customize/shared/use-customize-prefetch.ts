@@ -44,8 +44,13 @@ import { useProjectPageCans } from '../../internal/lib/use-project-can';
 
 /** Keep prefetched Customize data for half an hour without an observer. */
 export const CUSTOMIZE_PREFETCH_GC_MS = 30 * 60_000;
-/** Upper bound on waiting for an idle browser before prefetching anyway. */
-const IDLE_TIMEOUT_MS = 1_000;
+/** Wait past initial workspace home/session boot before warming Customize in the background. */
+const BOOT_DEFER_MS = 8_000;
+/** Upper bound on waiting for an idle browser slot after the boot delay elapses. */
+const IDLE_TIMEOUT_MS = 4_000;
+/** Stagger background Customize prefetches in small waves so they never saturate the browser connection pool. */
+const BACKGROUND_PREFETCH_CONCURRENCY = 2;
+const BACKGROUND_WAVE_DELAY_MS = 150;
 
 export interface CustomizePrefetchGates {
   /** project.agent.read — the landing tab; nothing is prefetched without it. */
@@ -99,6 +104,15 @@ const sdkApi: CustomizePrefetchApi = {
     import('../connectors/catalog/use-catalog'),
 };
 
+export interface PrefetchCustomizeOptions {
+  /** Max concurrent requests per wave. Omit for unbounded parallel (tests / explicit eager calls). */
+  concurrency?: number;
+  /** Delay between waves in ms when `concurrency` is set. */
+  waveDelayMs?: number;
+  /** Abort check before starting the next wave. */
+  isCancelled?: () => boolean;
+}
+
 /**
  * Warm every Customize entry the caller may read. The hook below decides
  * when; this decides what.
@@ -108,23 +122,25 @@ export async function prefetchCustomize(
   projectId: string,
   gates: CustomizePrefetchGates,
   api: CustomizePrefetchApi = sdkApi,
+  options?: PrefetchCustomizeOptions,
 ): Promise<void> {
   if (!gates.agentRead) return;
   const gc = { gcTime: CUSTOMIZE_PREFETCH_GC_MS };
   const config = { ...contract('config'), ...gc };
-  const work: Promise<unknown>[] = [
+  const tasks: Array<() => Promise<unknown>> = [
     // `useProjectCan` without an account hint resolves the owning account from
     // this entry before its probe can start (`@kortix/sdk/react` use-can.ts).
     // Warm, every such gate on every tab skips that extra round trip.
-    queryClient.prefetchQuery({
-      queryKey: qk.project.summary(projectId),
-      queryFn: () => api.getProject(projectId),
-      ...config,
-    }),
+    () =>
+      queryClient.prefetchQuery({
+        queryKey: qk.project.summary(projectId),
+        queryFn: () => api.getProject(projectId),
+        ...config,
+      }),
   ];
 
   if (gates.triggerRead) {
-    work.push(
+    tasks.push(() =>
       queryClient.prefetchQuery({
         queryKey: qk.project.triggers(projectId),
         queryFn: () => api.listProjectTriggers(projectId),
@@ -133,18 +149,19 @@ export async function prefetchCustomize(
     );
   }
   if (gates.connectorRead) {
-    work.push(
-      queryClient.prefetchQuery({
-        queryKey: qk.project.connectors(projectId),
-        queryFn: () => api.listConnectors(projectId, { includeSchemas: false }),
-        ...contract(FRESHNESS.connectors),
-        ...gc,
-      }),
-      prefetchCatalogLanding(queryClient, projectId, api),
+    tasks.push(
+      () =>
+        queryClient.prefetchQuery({
+          queryKey: qk.project.connectors(projectId),
+          queryFn: () => api.listConnectors(projectId, { includeSchemas: false }),
+          ...contract(FRESHNESS.connectors),
+          ...gc,
+        }),
+      () => prefetchCatalogLanding(queryClient, projectId, api),
     );
   }
   if (gates.secretRead) {
-    work.push(
+    tasks.push(() =>
       queryClient.prefetchQuery({
         queryKey: qk.project.secrets(projectId),
         queryFn: () => api.listProjectSecrets(projectId),
@@ -155,7 +172,7 @@ export async function prefetchCustomize(
   if (gates.reviewRead) {
     // Same entry and freshness as `useReviewItems`: the first page of the
     // segment the Review tab opens on.
-    work.push(
+    tasks.push(() =>
       queryClient.prefetchInfiniteQuery({
         queryKey: qk.project.reviewItemPages(projectId, { segment: 'needs_you' }),
         queryFn: ({ pageParam }) =>
@@ -168,7 +185,7 @@ export async function prefetchCustomize(
   }
   if (gates.membersManage) {
     // Agents list: the people count on each card.
-    work.push(
+    tasks.push(() =>
       queryClient.prefetchQuery({
         queryKey: qk.project.resourceGrants(projectId),
         queryFn: () => api.listProjectResourceGrants(projectId),
@@ -179,42 +196,64 @@ export async function prefetchCustomize(
   }
   if (gates.modelRead) {
     // Models: the entries `useProjectModels` and `useModelDefaults` read.
-    work.push(
-      queryClient.prefetchQuery({
-        queryKey: qk.project.modelPicker(projectId),
-        queryFn: () => api.getProjectModelPicker(projectId),
-        ...config,
-      }),
-      queryClient.prefetchQuery({
-        queryKey: ['model-defaults', projectId],
-        queryFn: () => api.getModelDefaults(projectId),
-        staleTime: 30_000,
-        ...gc,
-      }),
+    tasks.push(
+      () =>
+        queryClient.prefetchQuery({
+          queryKey: qk.project.modelPicker(projectId),
+          queryFn: () => api.getProjectModelPicker(projectId),
+          ...config,
+        }),
+      () =>
+        queryClient.prefetchQuery({
+          queryKey: ['model-defaults', projectId],
+          queryFn: () => api.getModelDefaults(projectId),
+          staleTime: 30_000,
+          ...gc,
+        }),
     );
   }
   if (gates.sandboxWrite) {
     // Settings → Git and Sandbox, and the agent editor's sandbox picker
     // (same entry as `agentEditorOptionQueries(...).sandboxes`).
-    work.push(
-      queryClient.prefetchQuery({
-        queryKey: qk.project.sandboxTemplates(projectId),
-        queryFn: () => api.listProjectSandboxTemplates(projectId),
-        ...config,
-      }),
-      queryClient.prefetchQuery({
-        queryKey: qk.project.snapshots(projectId),
-        queryFn: () => api.listProjectSnapshots(projectId),
-        ...config,
-      }),
-      queryClient.prefetchQuery({
-        queryKey: qk.project.branches(projectId),
-        queryFn: () => api.listProjectBranches(projectId, { includeSessionBranches: false }),
-        ...config,
-      }),
+    tasks.push(
+      () =>
+        queryClient.prefetchQuery({
+          queryKey: qk.project.sandboxTemplates(projectId),
+          queryFn: () => api.listProjectSandboxTemplates(projectId),
+          ...config,
+        }),
+      () =>
+        queryClient.prefetchQuery({
+          queryKey: qk.project.snapshots(projectId),
+          queryFn: () => api.listProjectSnapshots(projectId),
+          ...config,
+        }),
+      () =>
+        queryClient.prefetchQuery({
+          queryKey: qk.project.branches(projectId),
+          queryFn: () => api.listProjectBranches(projectId, { includeSessionBranches: false }),
+          ...config,
+        }),
     );
   }
-  await Promise.all(work);
+
+  const concurrency = options?.concurrency;
+  if (!concurrency || concurrency >= tasks.length) {
+    await Promise.all(tasks.map((run) => run()));
+    return;
+  }
+
+  const waveDelayMs = options?.waveDelayMs ?? 0;
+  for (let i = 0; i < tasks.length; i += concurrency) {
+    if (options?.isCancelled?.()) return;
+    await Promise.all(tasks.slice(i, i + concurrency).map((run) => run()));
+    if (waveDelayMs > 0 && i + concurrency < tasks.length) {
+      if (options?.isCancelled?.()) return;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, waveDelayMs);
+      });
+    }
+  }
 }
 
 /**
@@ -236,12 +275,20 @@ async function prefetchCatalogLanding(
 
 function whenIdle(run: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  if (typeof window.requestIdleCallback === 'function') {
-    const handle = window.requestIdleCallback(run, { timeout: IDLE_TIMEOUT_MS });
-    return () => window.cancelIdleCallback(handle);
-  }
-  const handle = window.setTimeout(run, IDLE_TIMEOUT_MS);
-  return () => window.clearTimeout(handle);
+  let idleHandle: number | null = null;
+  const deferHandle = window.setTimeout(() => {
+    if (typeof window.requestIdleCallback === 'function') {
+      idleHandle = window.requestIdleCallback(run, { timeout: IDLE_TIMEOUT_MS });
+    } else {
+      run();
+    }
+  }, BOOT_DEFER_MS);
+  return () => {
+    window.clearTimeout(deferHandle);
+    if (idleHandle !== null && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(idleHandle);
+    }
+  };
 }
 
 /**
@@ -295,8 +342,31 @@ export function useCustomizePrefetch(projectId: string): void {
 
   useEffect(() => {
     if (!ready) return;
-    return whenIdle(() => {
-      void prefetchCustomize(queryClient, projectId, gates);
-    });
+    let cancelled = false;
+    let started = false;
+    const start = () => {
+      if (started || cancelled) return;
+      started = true;
+      void prefetchCustomize(queryClient, projectId, gates, sdkApi, {
+        concurrency: BACKGROUND_PREFETCH_CONCURRENCY,
+        waveDelayMs: BACKGROUND_WAVE_DELAY_MS,
+        isCancelled: () => cancelled,
+      });
+    };
+    // Warm immediately if the user hovers/focuses the Customize/Settings entry
+    // before the post-boot idle timer fires.
+    const onIntent = (event: Event) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.('[data-kx-settings-entry]')) start();
+    };
+    document.addEventListener('pointerover', onIntent, { capture: true, passive: true });
+    document.addEventListener('focusin', onIntent, { capture: true, passive: true });
+    const cancelIdle = whenIdle(start);
+    return () => {
+      cancelled = true;
+      cancelIdle();
+      document.removeEventListener('pointerover', onIntent, true);
+      document.removeEventListener('focusin', onIntent, true);
+    };
   }, [ready, gates, projectId, queryClient]);
 }

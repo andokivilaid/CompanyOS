@@ -23,9 +23,13 @@ import {
   accountSsoGroupMappings,
   accountSsoProviders,
   accounts,
+  iamPolicies,
+  iamResourceGrants,
+  iamRoles,
   projectGroupGrants,
   projects,
   projectSessions,
+  roleAssignments,
 } from '@kortix/db';
 import { db } from '../shared/db';
 import { syncSsoMembership } from '../iam/sso-sync';
@@ -287,6 +291,120 @@ describe('Azure AD directory-sync → authorization', () => {
       expect((await db.select().from(projectSessions).where(and(eq(projectSessions.accountId, ACCOUNT), eq(projectSessions.createdBy, ssoUser)))).filter((session) => sessionIds.includes(session.sessionId)).length).toBe(2);
     } finally {
       await db.execute(sql`DELETE FROM auth.users WHERE id IN (${sql.join(oldUsers.map((id) => sql`${id}::uuid`), sql`, `)})`);
+      await db.update(accountSsoProviders).set({ autoCreateMembers: true }).where(eq(accountSsoProviders.accountId, ACCOUNT));
+    }
+  });
+
+  test('a merge moves custom-role and object grants, dedupes collisions, and leaves another account alone', async () => {
+    await db.update(accountSsoProviders).set({ autoCreateMembers: false }).where(eq(accountSsoProviders.accountId, ACCOUNT));
+    const oldUser = crypto.randomUUID();
+    const ssoUser = crypto.randomUUID();
+    const email = `grants-${ssoUser}@acme-inc.com`;
+    const customRoleId = crypto.randomUUID();
+    const foreignAccount = crypto.randomUUID();
+    const foreignRoleId = crypto.randomUUID();
+    const targetCollisionId = crypto.randomUUID();
+    try {
+      await db.execute(sql`INSERT INTO auth.users (id, email) VALUES (${oldUser}::uuid, ${email})`);
+      await db.insert(accountMemberships).values({ accountId: ACCOUNT, userId: oldUser });
+      await db.insert(iamRoles).values({
+        roleId: customRoleId,
+        accountId: ACCOUNT,
+        key: `custom-${ssoUser.slice(0, 8)}`,
+        name: 'Custom',
+        scopeType: 'project',
+      });
+      // Custom-role binding: visible through the compatibility iam_policies view.
+      await db.insert(roleAssignments).values({
+        accountId: ACCOUNT,
+        principalType: 'user',
+        principalId: oldUser,
+        roleId: customRoleId,
+        scopeType: 'project',
+        scopeId: PROJECT,
+      });
+      // Object grant: visible through the compatibility iam_resource_grants view.
+      await db.insert(roleAssignments).values({
+        accountId: ACCOUNT,
+        principalType: 'user',
+        principalId: oldUser,
+        roleId: customRoleId,
+        scopeType: 'project',
+        scopeId: PROJECT,
+        objectType: 'agent',
+        objectId: 'moved-agent',
+      });
+      // Collision: the target already holds the same assignment identity.
+      await db.insert(roleAssignments).values({
+        assignmentId: targetCollisionId,
+        accountId: ACCOUNT,
+        principalType: 'user',
+        principalId: ssoUser,
+        roleId: customRoleId,
+        scopeType: 'project',
+        scopeId: PROJECT,
+        objectType: 'agent',
+        objectId: 'shared-agent',
+      });
+      await db.insert(roleAssignments).values({
+        accountId: ACCOUNT,
+        principalType: 'user',
+        principalId: oldUser,
+        roleId: customRoleId,
+        scopeType: 'project',
+        scopeId: PROJECT,
+        objectType: 'agent',
+        objectId: 'shared-agent',
+      });
+      // An unrelated account's assignment for the source user must not move.
+      await db.insert(accounts).values({ accountId: foreignAccount, name: 'other-account' });
+      await db.insert(iamRoles).values({
+        roleId: foreignRoleId,
+        accountId: foreignAccount,
+        key: `custom-${ssoUser.slice(0, 8)}`,
+        name: 'Custom foreign',
+        scopeType: 'project',
+      });
+      await db.insert(roleAssignments).values({
+        accountId: foreignAccount,
+        principalType: 'user',
+        principalId: oldUser,
+        roleId: foreignRoleId,
+        scopeType: 'account',
+      });
+
+      const out = await syncSsoMembership({ userId: ssoUser, email, jwtPayload: jwt([]) });
+      expect(out.memberCreated).toBe(true);
+
+      const accountRows = await db.select().from(roleAssignments)
+        .where(and(eq(roleAssignments.accountId, ACCOUNT), eq(roleAssignments.roleId, customRoleId)));
+      expect(accountRows.filter((row) => row.principalId === oldUser)).toHaveLength(0);
+      expect(accountRows.filter((row) => row.principalId === ssoUser).map((row) => ({
+        objectType: row.objectType,
+        objectId: row.objectId,
+      })).sort((a, b) => String(a.objectId ?? '').localeCompare(String(b.objectId ?? '')))).toEqual([
+        { objectType: null, objectId: null },
+        { objectType: 'agent', objectId: 'moved-agent' },
+        { objectType: 'agent', objectId: 'shared-agent' },
+      ]);
+      expect(accountRows.find((row) => row.objectId === 'shared-agent')?.assignmentId).toBe(targetCollisionId);
+
+      const policies = await db.select().from(iamPolicies)
+        .where(and(eq(iamPolicies.accountId, ACCOUNT), eq(iamPolicies.roleId, customRoleId)));
+      expect(policies.map((row) => row.principalId)).toEqual([ssoUser]);
+      const resourceGrants = await db.select().from(iamResourceGrants)
+        .where(and(eq(iamResourceGrants.accountId, ACCOUNT), eq(iamResourceGrants.projectId, PROJECT)));
+      expect(resourceGrants.filter((row) => row.principalId === ssoUser).map((row) => row.resourceId).sort())
+        .toEqual(['moved-agent', 'shared-agent']);
+      expect(resourceGrants.filter((row) => row.principalId === oldUser)).toHaveLength(0);
+
+      const [foreignRow] = await db.select().from(roleAssignments)
+        .where(and(eq(roleAssignments.accountId, foreignAccount), eq(roleAssignments.roleId, foreignRoleId)));
+      expect(foreignRow?.principalId).toBe(oldUser);
+    } finally {
+      await db.delete(iamRoles).where(eq(iamRoles.roleId, customRoleId));
+      await db.delete(accounts).where(eq(accounts.accountId, foreignAccount));
+      await db.execute(sql`DELETE FROM auth.users WHERE id=${oldUser}::uuid`);
       await db.update(accountSsoProviders).set({ autoCreateMembers: true }).where(eq(accountSsoProviders.accountId, ACCOUNT));
     }
   });

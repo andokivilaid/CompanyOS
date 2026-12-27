@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import type { KortixAccount, KortixProject } from '@/lib/projects/projects-client';
 import {
   WORKSPACE_PAGE_SEARCH_MIN_ROWS,
+  currentWorkspaceFirst,
   filterWorkspaceRows,
   projectHref,
   isOpenableWorkspaceRow,
@@ -113,5 +114,25 @@ describe('workspaceRowsFromServed — every state from GET /v1/workspaces', () =
   test('only an active row opens; an older API without state reads as active', () => {
     const rows = workspaceRowsFromServed([owner], [project('a'), project('b', { state: 'deleting' })]);
     expect(rows.map(isOpenableWorkspaceRow)).toEqual([true, false]);
+  });
+});
+
+describe('currentWorkspaceFirst — the open workspace leads the switcher', () => {
+  const owner = account('acc-1', 'Synthetic Co');
+  const rows = ['a', 'b', 'c', 'd'].map((id) => ({ project: project(id, `ws ${id}`), account: owner }));
+  const ids = (list: { project: KortixProject }[]) => list.map((row) => row.project.project_id);
+
+  test('moves the current workspace to the top and keeps the others in order', () => {
+    expect(ids(currentWorkspaceFirst(rows, 'c', ''))).toEqual(['c', 'a', 'b', 'd']);
+  });
+
+  test('a search keeps the served order', () => {
+    expect(ids(currentWorkspaceFirst(rows, 'c', ' ws '))).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  test('no current workspace, an unknown one, or one already first: unchanged', () => {
+    expect(currentWorkspaceFirst(rows, null, '')).toBe(rows);
+    expect(currentWorkspaceFirst(rows, 'zz', '')).toBe(rows);
+    expect(currentWorkspaceFirst(rows, 'a', '')).toBe(rows);
   });
 });

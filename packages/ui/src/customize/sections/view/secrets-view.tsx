@@ -16,7 +16,7 @@ import {
 } from '@phosphor-icons/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { UiLink as Link, useUiViewerId } from '../../../providers/ui-provider';
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, type FormEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Badge } from '../../../primitives/badge';
 import { Button } from '../../../primitives/button';
@@ -63,7 +63,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../../../primitives/select';
-import { Skeleton } from '../../../primitives/skeleton';
+import { Skeleton, SkeletonText } from '../../../primitives/skeleton';
+import { SettingsListSkeleton, SkeletonButton, SkeletonSwitch } from '../../shared/settings-list-skeleton';
 import {
   SplitSheet,
   SplitSheetBody,
@@ -88,13 +89,19 @@ import { EmptyState } from '../../../primitives/empty-state';
 import { ErrorState } from '../../../primitives/error-state';
 import { CapabilityPageShell } from '../../shared/capability-page-shell';
 import {
+  CountSkeleton,
+  KeylineListSkeleton,
+  useLoadReveal,
+} from '../../shared/capability-skeleton';
+import { VaultPointer } from '../vault-items';
+import {
   type AgentGrant,
   GrantModeTabs,
   withCatalog,
   grantOrphans,
   type ResourceScope,
 } from '../../shared/agent-resource-scope';
-import { AudienceFields } from '../add-account-fields';
+import { AudienceFields } from '../../../access/access/audience-fields';
 import { NewEntityMenu } from '../../shared/new-entity-menu';
 import {
   newConfigPrompt,
@@ -104,6 +111,9 @@ import { useSettingsNav } from '../../../internal/layout/settings-nav-context';
 import { PROJECT_ACTIONS } from '../../../internal/lib/project-actions';
 import { useProjectCan } from '../../../internal/lib/use-project-can';
 import { cn } from '../../../internal/lib/utils';
+import { useSettingsPageColumn } from '../../../primitives/settings-section-header';
+import { SETTINGS_ROW_GROUP_CLASS, SettingsEmpty } from '../../../primitives/settings-row';
+import { SettingsSubsectionHeader } from '../../../primitives/settings-subsection-header';
 import {
   type ConnectionShare,
   type SecretSharePrincipal,
@@ -128,7 +138,6 @@ import {
   contract,
   qk,
   refreshProjectProviderState,
-  useFeatureFlag,
   useProjectAccountId,
   useProjectConfig,
 } from '@kortix/sdk/react';
@@ -162,7 +171,6 @@ import {
   secretDeliveryPresentation,
   secretDeliverySyncWarning,
   secretDeliveryTarget,
-  secretExposure,
   secretExposureOptions,
   secretUsageIsAssigned,
   shouldWarnMissingAgentGrant,
@@ -175,7 +183,7 @@ import {
   rollbackOptimisticProjectSecretSave,
 } from './secret-optimistic-cache';
 
-import { AudienceBadge } from './audience-badge';
+import { AudienceBadge, AudienceText } from './audience-badge';
 import { UndecryptableValue } from './undecryptable-value';
 import { audienceVisibility } from './connector-connections';
 import {
@@ -186,47 +194,16 @@ import {
 } from './secret-audience';
 import { useSlashFocus } from '../../../internal/hooks';
 
+import {
+  buildRows,
+  normalizeSecretsResponse as normalizeResponse,
+  type Requirement,
+  type SecretRow,
+} from './secret-rows';
+export { buildRows, type SecretRow } from './secret-rows';
+
 const SECRET_NAME_REGEX = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const IDENTIFIER_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
-
-type Requirement = 'required' | 'optional' | null;
-
-/**
- * A project secret is `{ identifier, key, value }`. Which AGENT receives it is
- * the agent grant (by identifier, in kortix.yaml); which PEOPLE may use the
- * value is its audience (`sharedWith`, the same "Who can use it" as a connector
- * account). `identifier` is the unique handle; `key` (the env var name) is NOT
- * unique — two identifiers may share one.
- */
-export interface SecretRow {
-  identifier: string;
-  key: string;
-  requirement: Requirement;
-  configured: boolean;
-  system: boolean;
-  readonly: boolean;
-  purpose: string | null;
-  canRotate: boolean;
-  updatedAt: string | null;
-  strategy: SecretDeliveryStrategy;
-  consumer: SecretConsumer | null;
-  deliveryStatus: SecretDeliveryStatus;
-  egressPolicy: SecretEgressPolicy | null;
-  requiresRotation: boolean;
-  /** 'no_agent_grant' only when the API is certain. Null covers "unknown" too. */
-  deliveryBlockedReason: SecretDeliveryBlockedReason | null;
-  /** Who can use the shared value. Empty = everyone in the project. */
-  sharedWith: ConnectionShare[];
-  /** Enabled manifest agents admitted by identifier; unknown on older servers. */
-  agents?: string[] | 'all' | null;
-  /** False when it is shared with specific people and the viewer is not one of them. */
-  usable: boolean;
-  /** Kortix can no longer decrypt the shared value (`status: 'undecryptable'`). */
-  undecryptable: boolean;
-  /** The viewer's own active override, which their sessions read, cannot be
-   *  decrypted (`mine.status: 'undecryptable'`). */
-  mineUndecryptable: boolean;
-}
 
 type SecretSavePlan = {
   finalKey: string;
@@ -264,11 +241,6 @@ export function SecretsView({
   const queryClient = useQueryClient();
   const { navigate } = useSettingsNav();
   const queryKey = useMemo(() => qk.project.secrets(projectId), [projectId]);
-  // Network-Enforced Secrets (`secrets_egress`) is experimental and off by
-  // default. When off, the picker offers only Environment variable and
-  // Disabled — a new secret loads its real value into the sandbox.
-  const egressEnabled = useFeatureFlag(projectId, 'secrets_egress').enabled;
-
   const secretsQuery = useQuery({
     queryKey,
     queryFn: () => listProjectSecrets(projectId),
@@ -297,11 +269,6 @@ export function SecretsView({
   );
   const viewerId = useUiViewerId() ?? null;
   const tSharing = useI18nTranslations('accessSharing');
-
-  // A legacy/enforced row keeps its "Enforce at the network" badge even with the
-  // flag off, so the legend must still explain that value when one exists.
-  const hasEnforcedRow = allRows.some((r) => secretExposure(r.strategy, r.consumer) === 'enforced');
-  const showEnforced = egressEnabled || hasEnforcedRow;
 
   const missingRequired = allRows.filter((r) => r.requirement === 'required' && !r.configured);
 
@@ -373,21 +340,99 @@ export function SecretsView({
 
   /** The list resolved. Neither header control means anything before it does. */
   const showContent = !secretsQuery.isLoading && !secretsQuery.isError;
+  const reveal = useLoadReveal(secretsQuery.isLoading);
+  // The settings page's one column: the table drops its
+  // Value and Access columns into the identifier's second line, and the
+  // search and New sit in a count row under the tabs, as on API keys.
+  // The agent's settings draw the same card, with the agent's switch on each row.
+  const compact = useSettingsPageColumn() !== null || !!agentGrant;
   // The search only renders over a non-empty list; focus it once it does.
   const searchRef = useRef<HTMLInputElement>(null);
   useSlashFocus(searchRef, showContent && allRows.length > 0);
 
-  return (
-    <SplitSheet
-      open={dialogOpen}
-      onOpenChange={(next) => {
-        if (!next && editorSaving) return;
-        setDialogOpen(next);
-      }}
-      size="lg"
-      className="flex-1"
-    >
-    <SplitSheetMain>
+  const searchField =
+    /* Hidden until there is a list to search, the same rule Triggers
+       uses: a filter over nothing is a control that cannot do anything. */
+    showContent && allRows.length > 0 ? (
+      <InputGroupSearch>
+        <InputGroupSearchIcon>
+          <Search />
+        </InputGroupSearchIcon>
+        <InputGroupSearchInput
+          ref={searchRef}
+          placeholder={tI18nComplete.raw('textb5814f05b923')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          variant="popover"
+        />
+        {query ? <InputGroupSearchClear onClick={() => setQuery('')} /> : null}
+      </InputGroupSearch>
+    ) : undefined;
+  const newAction =
+    showContent && canManage ? (
+      <>
+        <NewEntityMenu
+          label={tI18nComplete.raw('text18fdd549b2ed')}
+          pending={configure.pending}
+          onChat={() => configure.compose(newConfigPrompt('secret'))}
+          manual={{
+            description: tI18nComplete.raw('textefd041115e9e'),
+            onSelect: openCreate,
+          }}
+        />
+        {configure.composer}
+      </>
+    ) : undefined;
+
+  const secretRows = (
+    <>
+      {filtered.map((row) => (
+        <SecretTableRow
+          key={row.identifier}
+          row={row}
+          grantSwitch={grantSwitch}
+          canManage={canManage}
+          viewerId={viewerId}
+          busy={removeShared.isPending && removeShared.variables === row.identifier}
+          deletingMine={deleteMine.isPending && deleteMine.variables === row.key}
+          onEdit={() => openEdit(row)}
+          onDelete={() => setDeleteRow(row)}
+          onDeleteMine={() => deleteMine.mutate(row.key)}
+        />
+      ))}
+      {agentGrant
+        ? orphans.map((identifier) => (
+            <MissingSecretRow key={identifier} identifier={identifier} grantSwitch={grantSwitch} />
+          ))
+        : null}
+    </>
+  );
+
+  const tableHead = (
+    <TableHeader>
+      <TableRow className="hover:bg-transparent">
+        <TableHead>{tI18nComplete.raw('text9b10587f84a2')}</TableHead>
+        {/* The settings page's one column: Value and Access read on the identifier's second line. */}
+        {compact ? null : <TableHead>{tI18nComplete.raw('text8e37953d23da')}</TableHead>}
+        {compact ? null : <TableHead>{tI18nComplete.raw('textec5ba0abb717')}</TableHead>}
+        <TableHead>{tSharing('whoCanUse')}</TableHead>
+        <TableHead className="w-[52px]">
+          <span className="sr-only">{tI18nComplete.raw('textff8059dc6752')}</span>
+        </TableHead>
+      </TableRow>
+    </TableHeader>
+  );
+
+  const editorProps = {
+    open: dialogOpen,
+    onOpenChange: setDialogOpen,
+    projectId,
+    row: dialogRow,
+    connectors: connectorsQuery.data?.connectors ?? [],
+    connectorsLoading: connectorsQuery.isLoading,
+    onSaved: refreshSecretsAndProviders,
+  };
+  const page = (
     <CapabilityPageShell
       title={tI18nComplete.raw('textd8707d411d99')}
       description={
@@ -398,48 +443,43 @@ export function SecretsView({
           <GrantModeTabs grant={withCatalog(agentGrant, allRows.map((r) => r.identifier))} label={tAgentScope('secretsAccess')} />
         ) : undefined
       }
-      search={
-        /* Hidden until there is a list to search, the same rule Triggers
-           uses: a filter over nothing is a control that cannot do anything. */
-        showContent && allRows.length > 0 ? (
-          <InputGroupSearch>
-            <InputGroupSearchIcon>
-              <Search />
-            </InputGroupSearchIcon>
-            <InputGroupSearchInput
-              ref={searchRef}
-              placeholder={tI18nComplete.raw('textb5814f05b923')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              variant="popover"
-              size="sm"
-            />
-            {query ? <InputGroupSearchClear onClick={() => setQuery('')} /> : null}
-          </InputGroupSearch>
-        ) : undefined
-      }
-      titleAddon={<SecretsAccessInfo showEnforced={showEnforced} />}
-      action={
-        showContent && canManage ? (
-          <NewEntityMenu
-            label={tI18nComplete.raw('text18fdd549b2ed')}
-            pending={configure.pending}
-            onChat={() => configure.start(newConfigPrompt('secret'))}
-            manual={{
-              description: tI18nComplete.raw('textefd041115e9e'),
-              onSelect: openCreate,
-            }}
-          />
-        ) : undefined
-      }
+      search={compact ? undefined : secretsQuery.isLoading ? <SkeletonButton className="w-full" /> : searchField}
+      titleAddon={agentGrant ? undefined : <SecretsAccessInfo />}
+      action={compact ? undefined : newAction}
     >
       <div className="space-y-4">
+        {agentGrant ? null : <VaultPointer projectId={projectId} connectors={connectorsQuery.data?.connectors} />}
         {secretsQuery.isLoading ? (
-          <div className="space-y-1">
-            {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-10 rounded-md" />
-            ))}
-          </div>
+          compact ? (
+            // The loaded frame: the count row (search and New on the right), then the card's rows.
+            <div className="space-y-4" aria-busy>
+              <SettingsSubsectionHeader
+                title={<CountSkeleton className="w-20" />}
+                action={
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-[29px] w-56 rounded-lg py-0" />
+                    <Skeleton className="h-[29px] w-23.5 rounded-lg py-0" />
+                  </div>
+                }
+              />
+              {agentGrant ? <SettingsListSkeleton rows={3} line control={<SkeletonSwitch />} /> : <KeylineListSkeleton rows={3} />}
+            </div>
+          ) : (
+            <Table className="overflow-hidden rounded-lg" aria-busy>
+              {tableHead}
+              <TableBody>
+                {[0, 1, 2, 3].map((i) => (
+                  <TableRow key={i} className="hover:bg-transparent">
+                    <TableCell><SkeletonText className="text-sm" barClassName="w-36" /></TableCell>
+                    {compact ? null : <TableCell><SkeletonButton /></TableCell>}
+                    {compact ? null : <TableCell><SkeletonText className="text-xs" barClassName="w-20" /></TableCell>}
+                    <TableCell><SkeletonText className="text-xs" barClassName="w-28" /></TableCell>
+                    <TableCell />
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )
         ) : secretsQuery.isError ? (
           <ErrorState
             size="sm"
@@ -450,13 +490,26 @@ export function SecretsView({
               (secretsQuery.error as Error)?.message ?? tI18nComplete.raw('text398e53499fed')
             }
             action={
-              <Button variant="outline" size="sm" onClick={() => secretsQuery.refetch()}>
+              <Button variant="outline" onClick={() => secretsQuery.refetch()}>
                 {tI18nComplete.raw('text942087cc2d41')}
               </Button>
             }
           />
         ) : (
-          <>
+          <div className={cn('space-y-4', reveal)}>
+            {compact ? (
+              <SettingsSubsectionHeader
+                title={tI18nComplete('texte96d99ad9896', { count: allRows.length })}
+                action={
+                  searchField || newAction ? (
+                    <div className="flex w-full items-center gap-2 sm:w-auto">
+                      {searchField ? <div className="min-w-0 flex-1 sm:w-56 sm:flex-none">{searchField}</div> : null}
+                      {newAction}
+                    </div>
+                  ) : undefined
+                }
+              />
+            ) : null}
             {missingRequired.length > 0 && (
               <BannerAlert variant="warning" ><BannerAlertMedia>{<DangerTriangleSolid weight="fill" />}</BannerAlertMedia><BannerAlertTitle>{tI18nComplete('text10d33709a797', {
                   value0: missingRequired.length,
@@ -472,6 +525,9 @@ export function SecretsView({
                   {tI18nComplete.raw('texta8897de42124')}
                   <span className="text-foreground font-mono">{query}</span>.
                 </p>
+              ) : compact && !agentGrant ? (
+                // The settings page's one column: one line in the card a list draws; New stays in the count row.
+                <SettingsEmpty>{tI18nComplete.raw('text5aa40906d187')}</SettingsEmpty>
               ) : (
                 <EmptyState
                   icon={KeyRound}
@@ -484,7 +540,7 @@ export function SecretsView({
                   }
                   action={
                     canManage ? (
-                      <Button variant="outline" size="sm" className="gap-1.5" onClick={openCreate}>
+                      <Button variant="outline" className="gap-1.5" onClick={openCreate}>
                         <Plus className="size-3.5 shrink-0" />
                         {tI18nComplete.raw('textf57a23c69b34')}
                       </Button>
@@ -493,44 +549,19 @@ export function SecretsView({
                 />
               )
             ) : (
-              <Table className="overflow-hidden rounded-md">
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead>{tI18nComplete.raw('text9b10587f84a2')}</TableHead>
-                    <TableHead>{tI18nComplete.raw('text8e37953d23da')}</TableHead>
-                    <TableHead>{tI18nComplete.raw('textec5ba0abb717')}</TableHead>
-                    <TableHead>{tSharing('whoCanUse')}</TableHead>
-                    {grantSwitch ? <TableHead className="w-24 text-right">{tAgentScope('thisAgent')}</TableHead> : null}
-                    <TableHead className="w-[52px]">
-                      <span className="sr-only">{tI18nComplete.raw('textff8059dc6752')}</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filtered.map((row) => (
-                    <SecretTableRow
-                      key={row.identifier}
-                      row={row}
-                      grantSwitch={grantSwitch}
-                      canManage={canManage}
-                      viewerId={viewerId}
-                      busy={removeShared.isPending && removeShared.variables === row.identifier}
-                      deletingMine={deleteMine.isPending && deleteMine.variables === row.key}
-                      onEdit={() => openEdit(row)}
-                      onDelete={() => setDeleteRow(row)}
-                      onDeleteMine={() => deleteMine.mutate(row.key)}
-                    />
-                  ))}
-                  {agentGrant
-                    ? orphans.map((identifier) => (
-                        <MissingSecretRow key={identifier} identifier={identifier} grantSwitch={grantSwitch} />
-                      ))
-                    : null}
-                </TableBody>
+              compact ? (
+                // The settings page's one column: rows of the keyline card, as on API keys.
+                <ul className={SETTINGS_ROW_GROUP_CLASS} aria-label={tI18nComplete.raw('textd8707d411d99')}>
+                  {secretRows}
+                </ul>
+              ) : (
+              <Table className="overflow-hidden rounded-lg">
+                {tableHead}
+                <TableBody>{secretRows}</TableBody>
               </Table>
+              )
             )}
-
-          </>
+          </div>
         )}
       </div>
       <ConfirmDialog
@@ -558,24 +589,40 @@ export function SecretsView({
         isPending={removeShared.isPending}
       />
     </CapabilityPageShell>
-    </SplitSheetMain>
-    {/* The editor takes a column beside the table (Jay, 2026-10-14: "inside
-        a split sheet"). Keyed by row so switching rows starts a fresh form. */}
-    <SplitSheetContent>
-      <SecretDialog
-        key={dialogRow?.identifier ?? 'new'}
-        presentation="sheet"
-        onSavingChange={setEditorSaving}
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        projectId={projectId}
-        row={dialogRow}
-        connectors={connectorsQuery.data?.connectors ?? []}
-        connectorsLoading={connectorsQuery.isLoading}
-        egressEnabled={egressEnabled}
-        onSaved={refreshSecretsAndProviders}
-      />
-    </SplitSheetContent>
+  );
+
+  // The agent editor is itself a dialog: a split sheet inside it broke its
+  // layout. There the editor opens as a second, stacked modal.
+  if (agentGrant) {
+    return (
+      <AgentSecretsRows.Provider value>
+        {page}
+        <SecretDialog key={dialogRow?.identifier ?? 'new'} presentation="modal" {...editorProps} />
+      </AgentSecretsRows.Provider>
+    );
+  }
+
+  return (
+    <SplitSheet
+      open={dialogOpen}
+      onOpenChange={(next) => {
+        if (!next && editorSaving) return;
+        setDialogOpen(next);
+      }}
+      size="lg"
+      className="flex-1"
+    >
+      <SplitSheetMain>{page}</SplitSheetMain>
+      {/* The editor takes a column beside the table (Jay, 2026-10-14: "inside
+          a split sheet"). Keyed by row so switching rows starts a fresh form. */}
+      <SplitSheetContent>
+        <SecretDialog
+          key={dialogRow?.identifier ?? 'new'}
+          presentation="sheet"
+          onSavingChange={setEditorSaving}
+          {...editorProps}
+        />
+      </SplitSheetContent>
     </SplitSheet>
   );
 }
@@ -592,20 +639,20 @@ export function SecretsView({
  * that render each row's badge and each option in the dialog's picker.
  * Restating them here in JSX is how the legend and the badge start disagreeing.
  */
-function SecretsAccessInfo({ showEnforced }: { showEnforced: boolean }) {
+function SecretsAccessInfo() {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   const heading = tI18nComplete.raw('text0d8c9f89b826');
   return (
-    <HoverCard openDelay={150}>
+    <HoverCard>
       <HoverCardTrigger asChild>
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon"
           className="text-muted-foreground"
           aria-label={heading}
         >
-          <InfoIcon className="size-4" />
+          <InfoIcon />
         </Button>
       </HoverCardTrigger>
       <HoverCardContent
@@ -614,7 +661,7 @@ function SecretsAccessInfo({ showEnforced }: { showEnforced: boolean }) {
       >
         <p className="text-foreground text-sm font-medium">{heading}</p>
         <dl className="space-y-2.5">
-          {secretDeliveryLegend(showEnforced, tI18nComplete).map((mode) => (
+          {secretDeliveryLegend(tI18nComplete).map((mode) => (
             <div key={mode.key} className="space-y-1">
               <dt>
                 <Badge variant={mode.tone} size="sm" className="normal-case">
@@ -642,23 +689,16 @@ function SecretsAccessInfo({ showEnforced }: { showEnforced: boolean }) {
             show a badge with no matching option, and that reads as a bug
             unless the page says who set it. */}
         <p className="text-muted-foreground border-border border-t pt-3 text-xs text-pretty">
-          {showEnforced
-            ? tI18nComplete.raw('text8aa824e472ff')
-            : tI18nComplete.raw('texte5a718af362a')}{' '}
-          {tI18nComplete.raw('texte1673f438808')}
-          {showEnforced ? (
-            <>
-              {' '}
-              <span className="text-foreground">
-                {tI18nComplete.raw('text82ff5452a98d')}
-              </span>{' '}
-              {tI18nComplete.raw('text49e63b9b35ec')} <code className="font-mono">secrets</code>{' '}
-              {tI18nComplete.raw('text582967534d0f')}{' '}
-              <code className="font-mono">kortix.yaml</code>;{' '}
-              <code className="font-mono">secrets: "*"</code>{' '}
-              {tI18nComplete.raw('text17313fb7bf82')}
-            </>
-          ) : null}{' '}
+          {tI18nComplete.raw('text8aa824e472ff')}{' '}
+          {tI18nComplete.raw('texte1673f438808')}{' '}
+          <span className="text-foreground">
+            {tI18nComplete.raw('text82ff5452a98d')}
+          </span>{' '}
+          {tI18nComplete.raw('text49e63b9b35ec')} <code className="font-mono">secrets</code>{' '}
+          {tI18nComplete.raw('text582967534d0f')}{' '}
+          <code className="font-mono">kortix.yaml</code>;{' '}
+          <code className="font-mono">secrets: "*"</code>{' '}
+          {tI18nComplete.raw('text17313fb7bf82')}{' '}
           {tI18nComplete.raw('text52c3509531f1')}{' '}
           <span className="text-foreground">{tI18nComplete.raw('textad26af1426b3')}</span>{' '}
           {tI18nComplete.raw('textbbdce4215935')}{' '}
@@ -683,101 +723,11 @@ function SecretsAccessInfo({ showEnforced }: { showEnforced: boolean }) {
 }
 
 /**
- * Normalize whatever the API gave us into the shape we expect. We're defensive
- * about: (a) older API builds that returned a bare array, (b) malformed
- * manifests that left required/optional missing.
+ * The agent editor's Secrets pane: rows of the settings card, as on its General
+ * page. The name with who can use it under it, then the agent's switch on the
+ * row's right edge. No delivery: every row there reaches the sandbox.
  */
-function normalizeResponse(
-  data: ProjectSecretsResponse | ProjectSecret[] | null | undefined,
-): ProjectSecretsResponse {
-  if (Array.isArray(data)) {
-    return { items: data, required: [], optional: [] };
-  }
-  return {
-    items: Array.isArray(data?.items) ? data!.items : [],
-    required: Array.isArray(data?.required) ? data!.required : [],
-    optional: Array.isArray(data?.optional) ? data!.optional : [],
-    manifest_status: data?.manifest_status,
-    manifest_path: data?.manifest_path,
-    manifest_error: data?.manifest_error,
-  };
-}
-
-export function buildRows(
-  raw: ProjectSecretsResponse | ProjectSecret[] | null | undefined,
-): SecretRow[] {
-  const data = normalizeResponse(raw);
-  const requirementByKey = new Map<string, Requirement>();
-  for (const key of data.required) requirementByKey.set(key, 'required');
-  for (const key of data.optional) {
-    if (!requirementByKey.has(key)) requirementByKey.set(key, 'optional');
-  }
-
-  const toRow = (item: ProjectSecret, requirement: Requirement): SecretRow => ({
-    identifier: item.identifier,
-    key: item.name,
-    requirement,
-    configured: Boolean(item.configured),
-    system: Boolean(item.system),
-    readonly: Boolean(item.readonly),
-    purpose: item.purpose ?? null,
-    canRotate: Boolean(item.can_rotate),
-    updatedAt: item.updated_at ?? null,
-    strategy: item.strategy ?? 'runtime',
-    consumer: item.consumer ?? (item.strategy === 'denied' ? null : 'sandbox'),
-    deliveryStatus: item.delivery_status ?? (item.strategy === 'denied' ? 'disabled' : 'available'),
-    egressPolicy: item.egress_policy ?? null,
-    requiresRotation: Boolean(item.requires_rotation),
-    deliveryBlockedReason: secretDeliveryBlockedReason(item),
-    sharedWith: item.shared_with ?? [],
-    agents: item.agents,
-    usable: item.usable ?? true,
-    undecryptable: item.status === 'undecryptable',
-    mineUndecryptable: Boolean(item.mine?.active && item.mine.status === 'undecryptable'),
-  });
-
-  const rows: SecretRow[] = [];
-  const keysWithRows = new Set<string>();
-  for (const item of data.items) {
-    rows.push(toRow(item, requirementByKey.get(item.name) ?? null));
-    keysWithRows.add(item.name);
-  }
-  // Manifest-declared keys with NO stored secret under them yet → one
-  // "not set" placeholder row, keyed by the key itself (identifier === key,
-  // matching what creating it would default to).
-  for (const [key, requirement] of requirementByKey) {
-    if (keysWithRows.has(key)) continue;
-    rows.push({
-      identifier: key,
-      key,
-      requirement,
-      configured: false,
-      system: false,
-      readonly: false,
-      purpose: null,
-      canRotate: false,
-      updatedAt: null,
-      strategy: 'runtime',
-      consumer: 'sandbox',
-      deliveryStatus: 'available',
-      egressPolicy: null,
-      requiresRotation: false,
-      deliveryBlockedReason: null,
-      sharedWith: [],
-      usable: true,
-      undecryptable: false,
-      mineUndecryptable: false,
-    });
-  }
-
-  const rank = (r: SecretRow) =>
-    r.requirement === 'required' ? 0 : r.requirement === 'optional' ? 1 : 2;
-  rows.sort(
-    (a, b) =>
-      rank(a) - rank(b) || a.key.localeCompare(b.key) || a.identifier.localeCompare(b.identifier),
-  );
-  return rows;
-}
+export const AgentSecretsRows = createContext(false);
 
 function statusLabel(row: SecretRow): string {
   if (row.system) return row.configured ? 'Managed by Kortix' : 'Not set';
@@ -835,6 +785,64 @@ function SecretMarks({ row }: { row: SecretRow }) {
 }
 
 /**
+ * The identifier cell in the settings page's one column:
+ * it takes the room the other cells leave, and truncates.
+ */
+const IDENTIFIER_CELL_COMPACT = 'min-w-0 flex-1';
+
+/**
+ * In the settings page's one column the secrets are rows
+ * of the keyline card (`SETTINGS_ROW_GROUP_CLASS`), as API keys are: a row is
+ * an `li`, its cells are blocks. Elsewhere they stay table rows and cells.
+ */
+function SecretRowEl({ compact, children }: { compact: boolean; children: ReactNode }) {
+  const agentRows = useContext(AgentSecretsRows);
+  if (!compact) return <TableRow>{children}</TableRow>;
+  return (
+    // An agent's rows stand as tall as a two-line `SettingsRow` (its General page), with or without the second line.
+    <li data-slot="secret-row" className={cn('flex items-center gap-4 px-4 py-3', agentRows ? 'min-h-16.75' : 'min-h-16')}>
+      {children}
+    </li>
+  );
+}
+
+function SecretCellEl({
+  compact,
+  className,
+  colSpan,
+  children,
+}: {
+  compact: boolean;
+  className?: string;
+  colSpan?: number;
+  children?: ReactNode;
+}) {
+  if (!compact) {
+    return (
+      <TableCell className={className} colSpan={colSpan}>
+        {children}
+      </TableCell>
+    );
+  }
+  // An empty cell keeps a table's column; a row of the card has none to keep.
+  if (children == null || children === false) return null;
+  return (
+    <div data-slot="secret-cell" className={cn('shrink-0', className)}>
+      {children}
+    </div>
+  );
+}
+
+/** A secret's name: a row title in the agent's settings, code in the tables. */
+function SecretName({ agentRows, children }: { agentRows: boolean; children: string }) {
+  return agentRows ? (
+    <span className="text-foreground truncate text-sm font-medium">{children}</span>
+  ) : (
+    <code className="text-foreground truncate font-mono text-xs">{children}</code>
+  );
+}
+
+/**
  * A granted identifier the project no longer declares: its name, the Missing
  * mark, and the grant checkbox to revoke it. It has no value, delivery or
  * audience, so those cells stay empty.
@@ -848,12 +856,14 @@ function MissingSecretRow({
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   const control = grantSwitch?.(identifier);
+  const agentRows = useContext(AgentSecretsRows);
+  const compact = useSettingsPageColumn() !== null || agentRows;
   return (
-    <TableRow>
-      <TableCell className="max-w-[260px] align-middle">
+    <SecretRowEl compact={compact}>
+      <SecretCellEl compact={compact} className={cn(compact ? IDENTIFIER_CELL_COMPACT : 'max-w-[260px]', 'align-middle')}>
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-1.5">
-            <code className="text-foreground truncate font-mono text-xs">{identifier}</code>
+            <SecretName agentRows={agentRows}>{identifier}</SecretName>
             <Badge variant="destructive" size="xs">
               {tI18nComplete.raw('text6be36ca49ee8')}
             </Badge>
@@ -862,9 +872,9 @@ function MissingSecretRow({
             {tI18nComplete.raw('textfecc36d012be')}
           </span>
         </div>
-      </TableCell>
-      <TableCell colSpan={3} />
-      <TableCell className="text-right align-middle">
+      </SecretCellEl>
+      <SecretCellEl compact={compact} colSpan={compact ? 1 : 3} />
+      <SecretCellEl compact={compact} className="text-right align-middle">
         {control ? (
           <Switch
             checked={control.checked}
@@ -872,9 +882,9 @@ function MissingSecretRow({
             aria-label={tI18nComplete('textd4170e74c3b0', { value0: identifier })}
           />
         ) : null}
-      </TableCell>
-      <TableCell />
-    </TableRow>
+      </SecretCellEl>
+      <SecretCellEl compact={compact} />
+    </SecretRowEl>
   );
 }
 
@@ -907,85 +917,136 @@ export function SecretTableRow({
   const canManageShared = canManage && !row.system;
   const distinctKey = row.identifier !== row.key;
   const delivery = secretDeliveryPresentation(row.strategy, row.consumer);
+  // The settings page's one column: the identifier takes
+  // what the other columns leave, its second line carries the value and the
+  // access, and the audience wraps, so the row menu stays inside the column.
+  const agentRows = useContext(AgentSecretsRows);
+  const compact = useSettingsPageColumn() !== null || agentRows;
+  const agentNames =
+    row.agents == null
+      ? null
+      : tSecrets('agentAccess', {
+          agents: row.agents === 'all' ? tSecrets('allAgents') : row.agents.join(', ') || tSecrets('noAgents'),
+        });
+  // An unset secret's one next step: Set value, on the row's end. No "Not set" word beside it.
+  const setValueButton =
+    !row.configured && canManageShared && !row.undecryptable && !row.mineUndecryptable ? (
+      <Button variant="secondary" onClick={onEdit}>
+        {tI18nComplete.raw('text58bf3410b028')}
+      </Button>
+    ) : null;
+
+  // The viewer's own override first: it is what their sessions read, and
+  // only they can delete it. A broken shared value shows once it is gone.
+  const valueContent = row.mineUndecryptable ? (
+    <UndecryptableValue
+      hint={tSecrets('undecryptable.mineHint')}
+      actionLabel={tSecrets('undecryptable.deleteMine')}
+      onAction={onDeleteMine}
+      pending={deletingMine}
+    />
+  ) : row.undecryptable ? (
+    <UndecryptableValue onAction={canManageShared ? onEdit : undefined} />
+  ) : setValueButton ? (
+    compact ? null : setValueButton
+  ) : (
+    statusLabel(row)
+  );
+  const deliveryWarnings = (
+    <>
+      {row.requiresRotation && (
+        <span className="text-kortix-orange text-xs font-medium">{tI18nComplete.raw('texte450e0da6cf9')}</span>
+      )}
+      {shouldWarnMissingAgentGrant(row.deliveryBlockedReason, row.strategy, row.consumer) && (
+        <span className="text-kortix-orange text-xs font-medium">{tI18nComplete.raw('text6404e0b5d78d')}</span>
+      )}
+    </>
+  );
 
   // No row tint for an unset required secret: the orange asterisk carries that
   // state, and a status hue belongs on the mark (color.md, Accents and status).
   return (
-    <TableRow>
+    <SecretRowEl compact={compact}>
       {/* The identifier and its marks share one line — the cell used to stack
           three blocks (identifier, → key, a badge row), so a five-row table
           read as fifteen. `→ key` still gets its own muted line, but only on
           the rows where the key actually differs from the identifier. */}
-      <TableCell className="max-w-[260px] align-middle">
-        <div className="flex min-w-0 flex-col gap-0.5">
+      <SecretCellEl compact={compact} className={cn(compact ? IDENTIFIER_CELL_COMPACT : 'max-w-[260px]', 'align-middle')}>
+        <div className={cn('flex min-w-0 flex-col', agentRows ? 'gap-0' : 'gap-0.5')}>
           <div className="flex min-w-0 items-center gap-1.5">
-            <code className="text-foreground truncate font-mono text-xs">{row.identifier}</code>
+            <SecretName agentRows={agentRows}>{row.identifier}</SecretName>
             <SecretMarks row={row} />
           </div>
           {distinctKey && (
             <code className="text-muted-foreground truncate font-mono text-xs">→ {row.key}</code>
           )}
+          {agentRows ? (
+            <>
+              {row.mineUndecryptable || row.undecryptable ? (
+                <span className="text-muted-foreground flex items-center gap-2 text-xs">{valueContent}</span>
+              ) : row.configured ? (
+                <span className="text-muted-foreground truncate text-xs leading-normal">
+                  {row.system ? (
+                    statusLabel(row)
+                  ) : (
+                    <AudienceText visibility={audienceVisibility(row.sharedWith, viewerId)} labels={row.sharedWith.map((share) => share.label)} />
+                  )}
+                  {agentNames ? ` · ${agentNames}` : null}
+                  {row.usable ? null : ` · ${tSharing('notSharedWithYou')}`}
+                </span>
+              ) : null}
+              {deliveryWarnings}
+            </>
+          ) : compact ? (
+            <>
+              <div className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs">
+                {/* The Value cell's own content (an unreadable value keeps its action), then the delivery. */}
+                {valueContent ? (
+                  <>
+                    <span className="flex shrink-0 items-center gap-2">{valueContent}</span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                ) : null}
+                <span className="truncate">{delivery.label}</span>
+              </div>
+              {deliveryWarnings}
+            </>
+          ) : null}
         </div>
-      </TableCell>
-      <TableCell className="text-muted-foreground max-w-[160px] align-middle text-xs whitespace-nowrap">
-        {/* The viewer's own override first: it is what their sessions read, and
-            only they can delete it. A broken shared value shows once it is gone. */}
-        {row.mineUndecryptable ? (
-          <UndecryptableValue
-            hint={tSecrets('undecryptable.mineHint')}
-            actionLabel={tSecrets('undecryptable.deleteMine')}
-            onAction={onDeleteMine}
-            pending={deletingMine}
-          />
-        ) : row.undecryptable ? (
-          <UndecryptableValue onAction={canManageShared ? onEdit : undefined} />
-        ) : !row.configured && canManageShared ? (
-          // An unset secret's one next step, on the row rather than only in the menu.
-          <span className="flex items-center gap-2">
-            {statusLabel(row)}
-            <Button variant="ghost" size="xs" onClick={onEdit}>
-              {tI18nComplete.raw('text58bf3410b028')}
-            </Button>
-          </span>
-        ) : (
-          statusLabel(row)
-        )}
-      </TableCell>
-      <TableCell className="max-w-[220px] align-middle whitespace-normal">
-        <div className="flex flex-col items-start gap-1">
-          <Badge variant={delivery.tone} size="sm" className="normal-case">
-            {delivery.label}
-          </Badge>
-          {row.requiresRotation && (
-            <span className="text-kortix-orange text-xs font-medium">
-              {tI18nComplete.raw('texte450e0da6cf9')}
-            </span>
-          )}
-          {shouldWarnMissingAgentGrant(row.deliveryBlockedReason, row.strategy, row.consumer) && (
-            <span className="text-kortix-orange text-xs font-medium">
-              {tI18nComplete.raw('text6404e0b5d78d')}
-            </span>
-          )}
-        </div>
-      </TableCell>
-      <TableCell className="align-middle">
-        {row.configured ? (
+      </SecretCellEl>
+      {compact ? null : (
+        <>
+          <TableCell className="text-muted-foreground max-w-[160px] align-middle text-xs whitespace-nowrap">
+            {valueContent}
+          </TableCell>
+          <TableCell className="max-w-[220px] align-middle whitespace-normal">
+            <div className="flex flex-col items-start gap-1">
+              <Badge variant={delivery.tone} size="sm" className="normal-case">
+                {delivery.label}
+              </Badge>
+              {deliveryWarnings}
+            </div>
+          </TableCell>
+        </>
+      )}
+      {compact && setValueButton ? <SecretCellEl compact={compact}>{setValueButton}</SecretCellEl> : null}
+      <SecretCellEl compact={compact} className={cn('align-middle', compact && 'max-w-[45%] whitespace-normal')}>
+        {agentRows ? null : row.configured ? (
           <div className="flex flex-col items-start gap-1">
             <AudienceBadge
               visibility={audienceVisibility(row.sharedWith, viewerId)}
               labels={row.sharedWith.map((share) => share.label)}
             />
-            {row.agents != null && (
+            {agentNames && (
               <span className="text-muted-foreground text-xs">
-                {tSecrets('agentAccess', { agents: row.agents === 'all'
-                  ? tSecrets('allAgents') : row.agents.join(', ') || tSecrets('noAgents') })}
+                {agentNames}
               </span>
             )}
             {row.usable ? null : (
               <span className="text-muted-foreground text-xs">{tSharing('notSharedWithYou')}</span>
             )}
           </div>
-        ) : (
+        ) : compact && setValueButton ? null : (
           // No value, so nobody receives it yet: say so instead of a blank cell.
           <Hint label={tSecrets('deliveredOnceSet')} side="top">
             <span className="text-muted-foreground text-xs">
@@ -994,17 +1055,10 @@ export function SecretTableRow({
             </span>
           </Hint>
         )}
-      </TableCell>
-      {grantSwitch ? (
-        <TableCell className="text-right align-middle">
-          <Switch
-            {...grantSwitch(row.identifier)}
-            aria-label={tI18nComplete('textd4170e74c3b0', { value0: row.identifier })}
-          />
-        </TableCell>
-      ) : null}
-      <TableCell>
-        {!canManageShared ? null : (
+      </SecretCellEl>
+      <SecretCellEl compact={compact}>
+        {/* In the card a row without the menu keeps its width, so every row's audience ends on one edge. */}
+        {!canManageShared ? (compact ? <span aria-hidden className="block w-[29px]" /> : null) : (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -1039,8 +1093,17 @@ export function SecretTableRow({
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-      </TableCell>
-    </TableRow>
+      </SecretCellEl>
+      {/* On the row's right edge, in one column with every other switch of the settings. */}
+      {grantSwitch ? (
+        <SecretCellEl compact={compact} className="flex items-center">
+          <Switch
+            {...grantSwitch(row.identifier)}
+            aria-label={tI18nComplete('textd4170e74c3b0', { value0: row.identifier })}
+          />
+        </SecretCellEl>
+      ) : null}
+    </SecretRowEl>
   );
 }
 
@@ -1073,7 +1136,6 @@ export function ProjectSecretDialog({
     ...contract('config'),
     enabled: open,
   });
-  const egressEnabled = useFeatureFlag(projectId, 'secrets_egress').enabled;
   return (
     <SecretDialog
       key={row?.identifier ?? 'new'}
@@ -1083,7 +1145,6 @@ export function ProjectSecretDialog({
       row={row}
       connectors={connectorsQuery.data?.connectors ?? []}
       connectorsLoading={connectorsQuery.isLoading}
-      egressEnabled={egressEnabled}
       onSaved={() => {
         queryClient.invalidateQueries({ queryKey: qk.project.secrets(projectId) });
         refreshProjectProviderState(queryClient, projectId);
@@ -1100,7 +1161,6 @@ function SecretDialog({
   row,
   connectors,
   connectorsLoading,
-  egressEnabled,
   onSaved,
   presentation = 'modal',
   onSavingChange,
@@ -1116,7 +1176,6 @@ function SecretDialog({
   onSavingChange?: (saving: boolean) => void;
   connectors: Awaited<ReturnType<typeof listConnectors>>['connectors'];
   connectorsLoading: boolean;
-  egressEnabled: boolean;
   onSaved: () => void;
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
@@ -1462,11 +1521,7 @@ function SecretDialog({
   const connectorOnlyDelivery = secretDeliveryPresentation('broker', 'connector', { tI18nComplete });
   const bindingIdentifier = (row?.identifier ?? identifier).trim() || key.trim().toUpperCase();
   const connectorOptions = connectorBindingOptions(connectors, bindingIdentifier, tI18nComplete);
-  // Offer "Enforce at the network" only when the experimental flag is on, or
-  // when this row is already enforced (so a legacy secret stays readable and
-  // can be moved off enforcement even after the flag is switched back off).
-  const rowIsEnforced = row ? secretExposure(row.strategy, row.consumer) === 'enforced' : false;
-  const exposureOptions = secretExposureOptions(egressEnabled || rowIsEnforced, tI18nComplete);
+  const exposureOptions = secretExposureOptions(tI18nComplete);
   const echoNotice = enforcedEchoNotice(hosts, tI18nComplete);
   const legacyDetail = legacyInjectionDetail(legacyInject ? currentPolicy : null, tI18nComplete);
   // The dialog keeps the row it opened with, so a completed grant clears its own
@@ -1502,6 +1557,7 @@ function SecretDialog({
     nextStrategy: strategy,
     nextConsumer,
     enforcedPolicyValid: enforcedPolicy !== null,
+    policyChanged: hosts !== storedHosts || legacyInject !== (currentPolicy?.inject ?? null),
     selectedConnectorCount: effectiveSelectedConnectorSlugs.length,
     audienceChanged:
       row !== null && nextSharedWith !== null && !sameSharedWith(row.sharedWith, nextSharedWith),
@@ -1515,7 +1571,7 @@ function SecretDialog({
               {isEdit && row ? (
                 <Field>
                   <FieldLabel>{tI18nComplete.raw('text9b10587f84a2')}</FieldLabel>
-                  <div className="bg-muted flex min-h-9 min-w-0 flex-col justify-center gap-0.5 rounded-md px-3 py-2">
+                  <div className="bg-muted flex min-h-9 min-w-0 flex-col justify-center gap-0.5 rounded-lg px-3 py-2">
                     <code className="text-foreground truncate font-mono text-sm">{row.identifier}</code>
                     {row.key !== row.identifier ? (
                       <code className="text-muted-foreground truncate font-mono text-xs">
@@ -1623,8 +1679,7 @@ function SecretDialog({
                 projectId={projectId}
                 value={audience}
                 onChange={setAudience}
-                canShare
-                accountId={accountId}
+                disabledAudiences={accountId ? undefined : ['members']}
                 everyoneLabel={tSharing('everyone', { project: projectName })}
                 disabled={save.isPending}
               />
@@ -1664,7 +1719,7 @@ function SecretDialog({
                      gateway and connector rows it was always true of. */
                   <div
                     id="secret-dialog-delivery"
-                    className="border-border bg-sidebar rounded-md border p-3"
+                    className="border-border bg-sidebar rounded-lg border p-3"
                   >
                     <Badge variant={selectedDelivery.tone} size="sm" className="normal-case">
                       {selectedDelivery.label}
@@ -1681,7 +1736,7 @@ function SecretDialog({
                     }
                     disabled={save.isPending}
                   >
-                    <SelectTrigger id="secret-dialog-delivery" className="min-h-10 w-full">
+                    <SelectTrigger id="secret-dialog-delivery" className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     {/* One list, three values, no second screen and no
@@ -1729,7 +1784,7 @@ function SecretDialog({
                         >
                           <SelectTrigger
                             aria-label={tI18nComplete.raw('text33e745179bcb')}
-                            className="h-8 w-48"
+                            className="w-48"
                           >
                             <SelectValue placeholder={tI18nComplete.raw('textb6890bc23a9c')} />
                           </SelectTrigger>
@@ -1748,7 +1803,6 @@ function SecretDialog({
                       )}
                       <Button
                         type="button"
-                        size="sm"
                         onClick={startGrant}
                         disabled={!selectedGrantAgent || grant.isPending}
                       >
@@ -1772,14 +1826,14 @@ function SecretDialog({
                       {agentGrantErrorMessage(grant.error)}
                     </span>
                   )}
-                  <pre className="border-border bg-muted mt-2 overflow-x-auto rounded-sm border p-2 font-mono text-xs leading-relaxed">
+                  <pre className="border-border bg-muted mt-2 overflow-x-auto rounded-md border p-2 font-mono text-xs leading-relaxed">
                     {grantManifest}
                   </pre>
                 </BannerAlertDescription></BannerAlert>
               )}
 
               {needsHosts && (
-                <div className="border-border bg-sidebar space-y-4 rounded-md border p-3">
+                <div className="border-border bg-sidebar space-y-4 rounded-lg border p-3">
                   <div className="space-y-1">
                     <p className="text-sm font-medium">{tI18nComplete.raw('textd3297c00f7a2')}</p>
                     <p className="text-muted-foreground text-xs text-pretty">
@@ -1793,7 +1847,7 @@ function SecretDialog({
                       box instead of forcing the whole dialog to scroll. */}
                   <BannerAlert variant="default" className="[&_[data-slot=alert-content]]:min-w-0"><BannerAlertTitle>{echoNotice.title}</BannerAlertTitle><BannerAlertDescription>
                     <span className="block text-pretty">{echoNotice.body}</span>
-                    <pre className="border-border bg-muted mt-2 overflow-x-auto rounded-sm border p-2 font-mono text-xs leading-relaxed">
+                    <pre className="border-border bg-muted mt-2 overflow-x-auto rounded-md border p-2 font-mono text-xs leading-relaxed">
                       {echoNotice.probe}
                     </pre>
                     <Link
@@ -1829,7 +1883,7 @@ function SecretDialog({
                       it would leave an author unable to see why their request
                       carries a header they never configured here. */}
                   {legacyDetail && (
-                    <div className="border-border bg-popover space-y-2 rounded-md border p-3">
+                    <div className="border-border bg-popover space-y-2 rounded-lg border p-3">
                       <p className="text-sm font-medium">{legacyDetail.title}</p>
                       <p className="text-muted-foreground text-xs text-pretty">
                         {legacyDetail.body}
@@ -1842,7 +1896,6 @@ function SecretDialog({
                       <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={() => setLegacyInject(null)}
                         disabled={save.isPending}
                       >
@@ -1857,20 +1910,20 @@ function SecretDialog({
                   is read-only, but WHICH connectors resolve this secret is a
                   real choice and this is where it is made. */}
               {row?.consumer === 'connector' && nextConsumer === 'connector' && (
-                <div className="border-border bg-sidebar space-y-4 rounded-md border p-3">
+                <div className="border-border bg-sidebar space-y-4 rounded-lg border p-3">
                   <Field>
                     <FieldLabel>{tI18nComplete.raw('textc3d2e79ebdd0')}</FieldLabel>
                     {connectorsLoading ? (
                       <div className="space-y-2">
-                        <Skeleton className="h-12 rounded-md" />
-                        <Skeleton className="h-12 rounded-md" />
+                        <Skeleton className="h-12 rounded-lg" />
+                        <Skeleton className="h-12 rounded-lg" />
                       </div>
                     ) : connectorOptions.length === 0 ? (
                       <BannerAlert variant="default" ><BannerAlertTitle>{tI18nComplete.raw('text10798ef769fd')}</BannerAlertTitle><BannerAlertDescription>
                         {tI18nComplete.raw('text0b834e60371f')}
                       </BannerAlertDescription></BannerAlert>
                     ) : (
-                      <div className="bg-popover overflow-hidden rounded-md border">
+                      <div className="bg-popover overflow-hidden rounded-lg border">
                         {connectorOptions.map((option, index) => (
                           <label
                             key={option.slug}
@@ -1925,8 +1978,7 @@ function SecretDialog({
   const cancelButton = (
     <Button
       type="button"
-      variant="outline-ghost"
-      size="sm"
+      variant="outline"
       className="w-full sm:w-auto"
       onClick={() => onOpenChange(false)}
       disabled={save.isPending}
@@ -1937,7 +1989,6 @@ function SecretDialog({
   const saveButton = (
     <Button
       type="submit"
-      size="sm"
       className="w-full sm:w-auto"
       disabled={save.isPending || !canSave}
     >
@@ -1985,7 +2036,7 @@ function SecretDialog({
             </ModalHeader>
             <form onSubmit={handleSubmit} autoComplete="off">
               <ModalBody className="max-h-[60vh] space-y-4 overflow-y-auto">{fields}</ModalBody>
-              <ModalFooter className="sm:justify-between">
+              <ModalFooter>
                 {cancelButton}
                 {saveButton}
               </ModalFooter>

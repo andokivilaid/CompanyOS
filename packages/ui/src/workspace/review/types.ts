@@ -36,6 +36,15 @@ export type ReviewStatus = ReviewItemStatus;
 export type ReviewSegment = SdkReviewSegment;
 export type ReviewSource = ReviewItemSource;
 
+/**
+ * A change's Merge from a control that sends it later (the swipe deck's Undo
+ * window): the revision of the diff on screen when the person decided.
+ * Undefined when none was read: the merge body is then `{}`.
+ */
+export interface ReviewedAccept {
+  expectedRevision: number | undefined;
+}
+
 export interface ReviewActor {
   name: string;
   initials: string;

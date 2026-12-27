@@ -8,6 +8,7 @@ import {
 } from '@kortix/sdk';
 import { isOptimisticSessionPrompt } from '@kortix/sdk/react';
 import { neutralizePastedTags, splitPastedContent } from '@kortix/shared';
+import { stripKortixSystemTags } from '../../internal/lib/utils/kortix-system-tags';
 import {
   parseAgentMentionReferences,
   parseFileMentionReferences,
@@ -38,6 +39,15 @@ import {
 export function isFirstPromptRow(prompt: Pick<SessionPrompt, 'client_message_id'>): boolean {
   const id = prompt.client_message_id ?? '';
   return id.startsWith('start_') || id.startsWith('pending:');
+}
+
+/**
+ * Is a prompt sent from idle still getting ready? Not once it waits behind
+ * another turn or a hold (`waiting`), or failed. `delivering` counts, also as
+ * `forwarded`: a cold start hands its first prompt over that way before the turn opens.
+ */
+export function promptCanStart(prompt: SessionPrompt | undefined): boolean {
+  return !prompt || (!prompt.no_reply && !prompt.synthetic && prompt.state !== 'failed' && prompt.state !== 'waiting');
 }
 
 /**
@@ -95,7 +105,7 @@ interface QueueProjection {
 }
 
 /** A prompt's visible words: the transport blocks the send path appends
- *  (pastes, reply context, upload refs, mention refs) stripped back out. */
+ *  (pastes, reply context, upload refs, mention refs, platform context) stripped back out. */
 export function cleanPromptText(text: string): {
   text: string;
   fileCount: number;
@@ -109,7 +119,8 @@ export function cleanPromptText(text: string): {
   const withoutFiles = parseFileMentionReferences(withoutSessions).cleanText;
   const withoutAgents = parseAgentMentionReferences(withoutFiles).cleanText;
   return {
-    text: withoutAgents.trim(),
+    // Platform context (`<kortix_system>`, e.g. an Agent thread's session-context note) is never the person's words.
+    text: stripKortixSystemTags(withoutAgents).trim(),
     fileCount: uploads.files.length,
     ...(pastes.length > 0 ? { pasteCount: pastes.length } : {}),
   };
@@ -154,6 +165,10 @@ export function projectQueueRows(input: {
     if (prompt.reason === 'held' && prompt.state !== 'failed') heldCount += 1;
     if (isFirstPromptRow(prompt) || prompt.placement === 'transcript') continue;
     if (onScreen(prompt, input.transcriptMessageIds)) continue;
+    // Another agent's report waiting for the next step is not the person's message: it lands
+    // in the run's fold when the agent reads it. Listed here, it docked a row over the composer
+    // and took it away a moment later, and the transcript moved twice (KRTX-5238).
+    if (prompt.synthetic) continue;
 
     const draft = prompt.client_message_id ? draftsById.get(prompt.client_message_id) : undefined;
     const rawText = prompt.full_text ?? prompt.text;
@@ -222,6 +237,41 @@ export function projectQueueRows(input: {
   }
 
   return { rows, heldCount };
+}
+
+/**
+ * Can this row wait in the transcript? Only a row the transcript paints before
+ * delivery can: a `transcript` send and the session's first prompt. A composer
+ * row (a follow-up steered into a running turn) is in the transcript only once
+ * the runtime read it, so there it is consumed, even while its inbox row is
+ * still open: the read relay and the next inbox frame land after the runtime's
+ * echo, and a box that never relays the read closes the row at turn end.
+ */
+export function waitsInTranscript(prompt: Pick<SessionPrompt, 'placement' | 'client_message_id'>): boolean {
+  return prompt.placement === 'transcript' || isFirstPromptRow(prompt);
+}
+
+/**
+ * The ids a transcript bubble reads as waiting under: every id of a prompt the
+ * agent has not answered (`prompts`: the rows that await an agent) that can
+ * wait in the transcript (`waitsInTranscript`).
+ */
+export function pendingTranscriptIds(
+  prompts: readonly SessionPrompt[],
+  messages: readonly { role: string; reply_to?: string | null }[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const prompt of prompts) {
+    if (!waitsInTranscript(prompt)) continue;
+    if (prompt.message_id) ids.add(prompt.message_id);
+    if (prompt.wire_message_id) ids.add(prompt.wire_message_id);
+    ids.add(`queued-${prompt.prompt_id}`);
+  }
+  // A response is stronger evidence than a queue poll that has not caught up.
+  for (const message of messages) {
+    if (message.role === 'assistant' && message.reply_to) ids.delete(message.reply_to);
+  }
+  return ids;
 }
 
 /**

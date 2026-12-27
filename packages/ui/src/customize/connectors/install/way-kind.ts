@@ -1,13 +1,12 @@
 import type { DiscoverConnectorVariant } from '@kortix/sdk';
 
-/** How one way to connect an app works: its catalogue kind, or the managed partner. */
-export type WayKind = DiscoverConnectorVariant['kind'] | 'pipedream';
+/** How one way to connect an app works: its catalogue kind. */
+export type WayKind = DiscoverConnectorVariant['kind'];
 
 const LABELS: Record<WayKind, string> = {
   mcp: 'MCP',
   composio: 'Composio',
   kortix: 'Kortix',
-  pipedream: 'Pipedream',
   openapi: 'REST API',
   graphql: 'GraphQL',
   postman: 'Postman',

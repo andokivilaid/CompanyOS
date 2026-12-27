@@ -1,0 +1,52 @@
+name: Artifact round trip
+
+# Once a day, on the CI_RUNNER_S pool: upload 1 MiB of random bytes as an
+# artifact, download it again and compare sha256. Red means the runners'
+# Actions results path is broken. On 2026-11-28/29 Platinum runners sent every
+# upload to a host cache (the job header says `Using custom Actions results
+# URL`) that answered CreateArtifact with `not found`, and deploy-dev
+# scan/sign, the dev CLI build and all seven Tests lanes failed on the upload
+# alone (KRTX-5292). This job runs before the nightly Tests run, so that cause
+# shows up as one named failure instead of hiding among real test failures.
+
+on:
+  schedule:
+    - cron: '17 5 * * *' # 05:17 UTC, before the 05:41 nightly Tests run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  roundtrip:
+    name: Upload, download, compare
+    runs-on: ${{ vars.CI_RUNNER_S || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    env:
+      ARTIFACT: artifact-roundtrip-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Write 1 MiB of random bytes
+        id: payload
+        run: |
+          mkdir up
+          head -c 1048576 /dev/urandom > up/payload.bin
+          echo "sha256=$(sha256sum up/payload.bin | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: up/payload.bin
+          retention-days: 1
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: down
+      - name: Compare sha256
+        env:
+          WANT: ${{ steps.payload.outputs.sha256 }}
+        run: |
+          got="$(sha256sum down/payload.bin | cut -d' ' -f1)"
+          echo "uploaded   $WANT"
+          echo "downloaded $got"
+          [[ "$got" == "$WANT" ]] || { echo "::error::downloaded artifact differs from the upload"; exit 1; }

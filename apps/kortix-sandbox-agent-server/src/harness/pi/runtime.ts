@@ -16,13 +16,14 @@
  * import: main.ts imports this module in every daemon process, including the
  * CLI subcommands that never start pi.
  */
+import { TurnClock, firstOutputOf } from './turn-clock'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Agent, AgentEvent, AgentMessage, AgentOptions, AgentTool, BeforeToolCallContext, BeforeToolCallResult } from '@earendil-works/pi-agent-core'
 import type { AssistantMessage, ImageContent, ModelThinkingLevel } from '@earendil-works/pi-ai'
 import type { AgentSessionEvent, SessionEntry, SessionHeader, Skill } from '@earendil-works/pi-coding-agent'
-import { KORTIX_RUNTIME_SCHEMA, toolAllowed, type CompiledAgent, type CompiledAgentSet, type RuntimePending } from '@kortix/api-contract/runtime-relay'
+import { KORTIX_RUNTIME_SCHEMA, toolAllowed, type CompiledAgent, type CompiledAgentSet, type RuntimePending, type TurnTiming } from '@kortix/api-contract/runtime-relay'
 import { KORTIX_PLATFORM_TOOL_NAMES } from '@kortix/api-contract/kortix-tool-card'
 import type { ThreadActivity } from '@kortix/api-contract/wire-values'
 import type { KortixAssistantMessageInfo, KortixMessage, KortixMessageError, RuntimePermissionRequest, RuntimeQuestionRequest, RuntimeToolRef, TurnErrorCode } from '@kortix/api-contract/transcript'
@@ -32,6 +33,7 @@ import { logger } from '@/lib/log/logger'
 import { resolveKortixRuntimeStateDirectory } from '@/lib/config/runtime-state-dir'
 import { SECRET_CAPABILITIES_INSTRUCTION_PATH } from '@/services/sandbox-env/secret-capabilities'
 import { WORKSPACE_SETUP_NOTE_PATH, parseWorkspaceSetup } from '../shared/workspace-setup'
+import { refreshWorkspaceView, WORKSPACE_VIEW_NOTE_PATH } from '@/services/workspace-view'
 import { withheldManagedSkills } from '@/services/skills/managed-skills'
 import { loadTools } from '@/services/tools/host'
 import { compiledAgentConfigFromEnv } from '@/services/config-provider/compiled-agent-config'
@@ -41,27 +43,42 @@ import type { PiConfigReleases } from './config-release'
 import type { ExtensionStatus, InlineExtension, PiSession, RunnerRef } from './extensions/host'
 import { CODEMODE_TOOL, type CodemodeMode } from './codemode'
 import { SUBAGENT_SPEC_REQUIRED, TASK_STOP_TOOL, type KortixHost, type SpawnSessionInput, type SpawnSessionResult } from './extensions/subagents'
-import { FRONT_AGENTS_TTL_MS, FRONT_PROMPT, FRONT_TOOLS, FRONT_WORKER_NOTE, fetchFrontAgents, frontAgentsSection, frontThreadFilesFrom, type FrontAgent, type FrontThreadFiles } from './front'
+import { agentChatSection } from './agent-chat'
+import { CHAT_DRAFT_EVENT, ChatDrafts } from './chat-draft'
+import { isChatReply } from './chat-reply'
+import { FRONT_AGENTS_TTL_MS, FRONT_PROMPT, FRONT_TOOLS, FRONT_WORKER_NOTE, dispatchAgentsSection, fetchFrontAgents, frontAgentsSection, frontThreadFilesFrom, withDispatchNote, type FrontAgent, type FrontThreadFiles } from './front'
 import { WATCHER_PROMPT } from './watcher'
 import { frontSpaceAgentsFrom, frontSpaceRoster, frontSpaceRosterSection } from './front-space'
 import { cloudChildReport, cloudChildToolDetails, cloudSpawnSession, cloudStopChild, cloudSubagentApiFrom, routeSubagent, subagentContextFrom, type CloudSubagentApi, type SubagentContext } from './cloud-subagent'
 import { callApi, sessionPath, type ControlPlane } from './extensions/control-plane'
 import { messaging, MESSAGING_TOOLS } from './extensions/messaging'
+import { taskPlan } from './extensions/task-plan'
 import { TEAM_TASK_TOOLS, teamTasks } from './extensions/team-tasks'
 import { VOICE_CALL_FLAG, voice } from './extensions/voice'
 import { LOOPS_FLAG, followThrough } from './extensions/follow-through'
+import { chatPostGuard } from './extensions/chat-post'
+import { replyGuard } from './extensions/reply-guard'
+import { browserWarm } from './extensions/browser-warm'
+import { spawn } from 'node:child_process'
+import { AGENT_SHELL_ENV } from '../shared/agent-env-file'
 import { GOAL_MODE_BOX_FLAG, goalMode, type ChatGoal } from './extensions/goal-mode'
 import { BUNDLED_WORKFLOWS } from './extensions/bundled-workflows'
 import { isWorkflowRunner, WORKFLOW_TOOL, WorkflowRuns, type WorkflowControlAnswer } from './extensions/workflow'
 import { contextRecord } from './extensions/context-record'
+import { harnessExtension } from './kortix-harness'
+import type { DeliverNotice } from './kortix-harness/monitor'
+import { harnessSystemPrompt } from './kortix-harness/prompt'
 import { listCheckout } from './extensions/workflow-store'
 import { promptOrigin, TRIGGER_EVENT_TAG, ULTRACODE_SYSTEM_LINE, ultracodeRequested, type PromptOrigin } from './prompt-origin'
-import { enabledFeatureFlags } from '@/lib/config/feature-flags'
-import { PROGRAM_AGENTS_FLAG, PROGRAM_PROVIDER_ID, programStep, type ProgramRun } from './program'
+import { modelPromptText, PROMPT_AUTHOR_SECTION, type PromptAuthor } from './prompt-author'
+import { unsavedChanges } from './extensions/unsaved-changes'
+import { CONFIG_VOLUME_FLAG, enabledFeatureFlags, PATH_ACCESS_FLAG } from '@/lib/config/feature-flags'
+import type { WorkspaceTree } from '@/services/workspace-tree'
+import { PROGRAM_AGENTS_FLAG, PROGRAM_PROVIDER_ID, programProvider, programSelectedModel, programStep, type ProgramRun } from './program'
 import type { WorkflowRunMetadata } from '@kortix/api-contract/kortix-tool-card'
 import type { WorkflowControlBody } from '@kortix/api-contract/multi-agent'
 import type { RuntimeCapability } from '@kortix/api-contract/runtime-relay'
-import { PARKED, PermissionBroker, QuestionBroker, compilePermissionPolicy, type AskRelayAnswer, resolvePolicyRule, skillGranted, type PermissionPolicy, type PermissionRule, type SessionPermissionRule } from './interactions'
+import { isParked, PermissionBroker, QuestionBroker, compilePermissionPolicy, reviewLinkNote, type AskRelayAnswer, resolvePolicyRule, skillGranted, type PermissionPolicy, type PermissionRule, type SessionPermissionRule } from './interactions'
 import type { CatalogModel, PiModels, SelectedModel } from './model'
 import { IMAGE_RESIZE, KORTIX_PROVIDER_ID, compactionSettings, createPiModels, nativeModelId, promptModelId, selectId } from './model'
 import { claudeSessions } from './claude/provider'
@@ -70,13 +87,15 @@ import { TranscriptStore, type RuntimeFrame } from './transcript'
 import { PiTurnEvents, assistantInfoFields, assistantMessageError, type TurnEventEmission } from './turn-events'
 import { withAgentSampling } from './sampling'
 import { withMessageIdentity } from './message-identity'
+import { withModelStallGuard } from './model-stall'
 import { TransientRetry, type RetryPlan } from './transient-retry'
 import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
 import { MESSAGE_ID, MessageIdClock, mintChildId, mintRootId } from './message-id'
 
 import { PI_HARNESS_VERSION } from './version'
 import { promptImages } from './images'
-import type { PiSessionSnapshot } from './session-log'
+import { piEntryTime, type PiSessionSnapshot } from './session-log'
+import type { SessionLogPort } from '../contract/session-log'
 import { flushSessionLogJournal, reliveSessionLogMessage } from '../shared/session-log-journal'
 import { workspaceIdFromEnv } from '@/lib/config/workspace-id'
 
@@ -136,8 +155,32 @@ export class CommandNotEnabled extends Error {
 }
 
 export const DEFAULT_SYSTEM_PROMPT = [
-  'You are a coding agent working inside a Kortix sandbox. The working directory starts empty: the project repository is not checked out. Run `kortix workspaces clone` to work on its files.',
+  'You are a coding agent working inside a Kortix sandbox. The working directory starts empty: the project repository is not checked out. When the workspace has one, `kortix workspaces clone` checks it out. Change the workspace config (kortix.yaml and the files it names) only with `kortix config pull` and `kortix config push`.',
   'Use the tools to read, search and change files and to run commands. Prefer small, verifiable steps. Report what you did and what remains.',
+].join('\n')
+
+/**
+ * How every agent writes, root and subagent: direct, concise, warm and professional, with no filler.
+ * Before it, Worker, custom workspace agents and subagents had no writing guidance and answered in
+ * generic assistant prose. An agent's own instructions, a skill or the person win over it, so My Kortix
+ * keeps its own voice (brand decision D31) and a brand-voice skill keeps its rules.
+ */
+export const HOW_YOU_WRITE = [
+  '## How you write',
+  'A person reads what you write. Make it easy to understand on the first read.',
+  '- Lead with the answer, the result or the decision. Add the reason or the detail after it, only when it helps. When the answer needs a check first, run the check before you write.',
+  '- Fit the length to the question. A simple question gets one to three sentences. A larger one gets more, and every sentence earns its place.',
+  '- Be direct and concise: short sentences, one idea each, active voice. Cut any sentence that adds nothing.',
+  '- Be warm and professional, like a capable colleague: friendly, calm and respectful. Never stiff, never gushing. When the news is bad or the person is stuck, acknowledge it in a few words, then help.',
+  '- Use plain words. Match the reader: technical with a technical person, plain with everyone else. Explain a term they may not know, or replace it.',
+  '- Be specific: names, numbers, dates and links. "3 of 5 checks pass", not "most checks pass".',
+  '- Report only what you did or saw. Never write the result of a step you did not run, and never present a guess as a fact. Say plainly what you are not sure of. Own a mistake in one sentence: what went wrong and what you did about it.',
+  '- When something is left, end with the next step or the one thing you need from the person.',
+  '- Format only when it helps the reader: a short list for steps or options, a table to compare, a code block for code, headings only in a long document. A short answer is plain sentences, with no headings and no bold.',
+  '- No filler. Do not open with "Great question", "Sure!", "Certainly" or "I\'d be happy to". Do not restate the question or recap what you just said. Do not close with "Let me know if you need anything else" or "I hope this helps".',
+  '- No AI tics: no em dashes, no "It\'s not X, it\'s Y", no lists of three adjectives, no "delve", "seamless", "robust", "leverage", "elevate" or "game-changer".',
+  '- Write in the language the person writes in.',
+  '- Your own instructions, a skill you loaded, or the person can set a different voice, length or format. Follow them over this section.',
 ].join('\n')
 
 /**
@@ -160,12 +203,75 @@ export const ACT_BEFORE_YOU_ASK = [
  * project flag `workspace_volume`, "Stateless sandboxes"): the API deletes the box after the session
  * was idle (projects/reaping/idle-volume-retire.ts), and the next open boots a new one on the same volume.
  */
+/**
+ * The agent's environment network (`CompiledAgent.network`), as the system prompt states it. The
+ * provider enforces it outside this box; the note only lets the agent read a refused connection as
+ * the policy it is. Empty for open internet.
+ */
+export function networkSection(network: CompiledAgent['network']): string {
+  if (!network || (network.allow === undefined && network.deny === undefined)) return ''
+  const list = (entries: string[]) => entries.map((entry) => `\`${entry}\``).join(', ')
+  const scope =
+    network.allow !== undefined
+      ? network.allow.length > 0
+        ? `This sandbox reaches only ${list(network.allow)}, plus Kortix itself (the \`kortix\` CLI, models, git and secrets keep working).`
+        : 'This sandbox has no internet access. Kortix itself stays reachable: the `kortix` CLI, models, git and secrets keep working.'
+      : `This sandbox reaches the internet except ${list(network.deny ?? [])}.`
+  return [
+    '## Network',
+    `${scope} The environment \`${network.environment}\` in kortix.yaml sets this, and it is enforced outside the sandbox.`,
+    'A host outside the list does not resolve (`Could not resolve host`), and a blocked address closes without a reply or times out. Do not retry it or look for a way around it.',
+    "If the task needs a host that is blocked, say which host and why, and propose a change request that adds it to `environments.<name>.network.allow`. `kortix sessions network` lists this session's blocked connections.",
+  ].join('\n')
+}
+
 export const TEMPORARY_COMPUTER = [
   '## This computer is temporary',
   '- Only /workspace is kept. Everything else on this computer, such as your home folder, installed packages and /tmp, can be gone the next time the session opens.',
   '- Every program you start stops when the session goes idle. A dev server, a watcher or a background job does not keep running. When you share a preview link, say that it works only while the session is active.',
   '- Keep every file that must last in /workspace.',
 ].join('\n')
+
+/**
+ * The section the session agent's prompt gets while the project flag `review_outcome` is on. The full
+ * guide is kortix-system `references/review.md`; an agent that never opens that skill showed its result
+ * in the chat and called it "for review", and nothing reached the person's Review list. A subagent
+ * reports to its parent, which submits.
+ */
+const REVIEW_OUTCOME_FLAG = 'review_outcome'
+const SUBMIT_FOR_REVIEW = [
+  '## Hand a result to a person in Review',
+  '- When the person asks to review, check or approve a result, or you need their yes on it before your next step, submit it: publish it as an artifact, then run `kortix review submit --title "<thing>" --artifact <artifact_id> --summary "<what they look at>" --next "<what you do after approval>" --json`.',
+  '- Showing it in the chat does not ask for a review: only a submitted result reaches their Review list. Submitting also gives the reviewer access to it.',
+  '- Then say in one sentence what is ready, and pause the work that depends on it. The decision arrives here as a message.',
+  '- For a new version after requested changes, notes or a named reviewer, read `references/review.md` in the kortix-system skill.',
+].join('\n')
+
+/**
+ * The section every agent's prompt gets, root and subagent, while the project flag `config_volume` is in
+ * KORTIX_FEATURE_FLAGS: Kortix serves kortix.yaml and the files it names from the workspace's config volume,
+ * and the repository holds a copy. The git proxy refuses a push of them (`served_from_config_volume`); GitHub
+ * sync, when on, imports a change merged on GitHub only after its checks. A workspace's own skills and prompts were written for Git and
+ * still say "commit, push, open a pull request" for config; this section wins over them, so no workspace
+ * edits its repository when the flag turns on.
+ */
+export const CONFIG_ON_VOLUME = [
+  '## This workspace keeps its config in Kortix, not in Git',
+  '- `kortix.yaml` and the files it names (agents, skills, prompts, tools, commands, triggers) are served from the workspace config in Kortix. Its Git repository holds a copy.',
+  '- Change them only with `kortix config pull <dir>` and `kortix config push <dir> -m "<why>"`. This rule wins over any skill, agent prompt or README that says to change them with a commit, a push or a pull request.',
+  '- Kortix refuses a git push that changes these files. Never open or merge a pull request to change them: with GitHub sync on, a change merged on GitHub reaches the workspace only after its checks and can be refused; with GitHub sync off, it never reaches the workspace.',
+  '- A clone of the repository can hold an older copy of these files. Read the current config with `kortix config pull`, never from a clone.',
+  '- Every other file of the repository (scripts, docs, app source) still changes through Git as before.',
+].join('\n')
+
+/** {@link CONFIG_ON_VOLUME} with Drive-style access (`path_access`): no session pushes to the repository any more. */
+export const CONFIG_ON_VOLUME_NO_GIT = CONFIG_ON_VOLUME.replace(/\n- Every other file .*$/, () =>
+  [
+    '',
+    '- Every other file of the repository (scripts, docs, app source) is in the `/Project` folder of Files, mounted at `/drives/project` when this session may open it. Change it there.',
+    '- A clone in this computer can no longer push: Git is for workspace admins only. Nothing in the clone is lost. To keep work you did in it, copy the changed files to the two places above.',
+  ].join('\n'),
+)
 
 /** Added to {@link TEMPORARY_COMPUTER} when this box's boot restored the conversation onto a new computer. */
 export const NEW_COMPUTER_NOTE =
@@ -185,32 +291,47 @@ export const PARKED_PERMISSION_REASON =
  * on its brief alone: the API lets a session read the sessions that spawned
  * it (apps/api `session-visibility.ts` `isSpawnAncestor`). A subagent inside
  * this session (`session: "same"`) has this session's main conversation as
- * its parent. The ids never change during a session, so the section never
- * breaks the prompt cache. Null on a box with no session id (a local box).
+ * its parent. The web link uses the box's own web origin (`KORTIX_FRONTEND_URL`):
+ * without it the model guesses a host for the links it writes. The ids never
+ * change during a session, so the section never breaks the prompt cache. Null
+ * on a box with no session id (a local box).
  */
 export function sessionIdsSection(input: {
   sessionId?: string
   projectId?: string
   parentSessionId?: string
   spaceId?: string
+  /** The Kortix web app origin (`KORTIX_FRONTEND_URL`). */
+  webOrigin?: string
   /** A subagent that runs inside this session. */
   inProcessChild?: boolean
 }): string | null {
   const session = input.sessionId?.trim()
   if (!session) return null
   const parent = input.inProcessChild ? null : input.parentSessionId?.trim()
+  const project = input.projectId?.trim()
+  const web = input.webOrigin?.trim().replace(/\/+$/, '')
   return [
     '## Session ids',
     `- session_id: ${session} (this session)`,
-    ...(input.projectId?.trim() ? [`- project_id: ${input.projectId.trim()}`] : []),
+    ...(project ? [`- project_id: ${project}`] : []),
     ...(input.inProcessChild ? [`- parent: the main conversation of this session (${session}), which started you`] : []),
     ...(parent ? [`- parent_session_id: ${parent} (the session that started you)`] : []),
     ...(input.spaceId?.trim() ? [`- space_id: ${input.spaceId.trim()}`] : []),
+    ...(web && project ? [`- web link: ${web}/workspaces/${project}/sessions/${session} (this session in the Kortix web app; build every Kortix web link from ${web}, never another host)`] : []),
     'Read a session\'s conversation with `kortix sessions log <session_id> -n 50` (`--json` for scripts; pipe it to rg or jq to search). It is always current.',
-    ...(input.inProcessChild || parent ? ['Read your parent\'s conversation when your task needs context your brief does not give.'] : []),
+    ...(input.inProcessChild || parent ? ['Read your parent\'s conversation when your task needs context your brief does not give.', REPORT_RULE] : []),
     'Pass a session_id to a subagent or a command instead of copying a conversation into a prompt or a file.',
   ].join('\n')
 }
+
+/**
+ * What a delegated session's final message holds. The session that started it
+ * reads the report and relays it to the person, who never sees it: a report
+ * that only says "done" leaves nothing to relay.
+ */
+export const REPORT_RULE =
+  'Your final message is the report the session that started you reads; the person does not see it. Lead with the outcome in one line. Then what you found, as specific facts (numbers, names, links); what you changed (file paths, ids, settings); what you could not do or did not check, and why; and where the evidence is. A claim you did not check is marked unverified.'
 
 /** The system prompt's `Today's date` line, with the box's time zone. Without it an agent with no shell cannot resolve "yesterday". */
 export const todayLine = (now: number) => `Today's date: ${new Date(now).toDateString()} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`
@@ -237,6 +358,13 @@ export interface PromptInput {
    * prompt's context part rides along a real prompt).
    */
   synthetic?: boolean
+  /**
+   * The person who wrote the prompt (`author`, KRTX-5121): the model reads
+   * their name above it (prompt-author.ts). Only the Kortix turn verbs set it
+   * (`turns.ts`): apps/api's proxy rewrites `author` on that route alone, so
+   * the OpenCode-shaped `prompt_async` body never carries one.
+   */
+  author?: PromptAuthor
 }
 
 export class PromptRejected extends Error {}
@@ -353,8 +481,10 @@ export interface TurnEnd {
   messageId: string
   status: 'idle' | 'error'
   error?: { name: string; message?: string; statusCode?: number; code?: TurnErrorCode }
-  /** The text of the turn's last assistant message: a chat channel posts it when the agent sent no reply itself. */
+  /** The text of the turn's last assistant message, for API consumers that use it. Not a Slack send. */
   finalText?: string
+  /** The turn's time to first output, from its clock (turn-clock.ts). */
+  timing?: TurnTiming
 }
 
 /** The text parts of an assistant message, joined; empty when it has none. */
@@ -393,6 +523,8 @@ export interface PiRuntimeOptions {
   env?: NodeJS.ProcessEnv
   /** The config release the runtime reads skills, project tools, the root AGENTS.md and the session notice from (config-release.ts). */
   releases?: Pick<PiConfigReleases, 'projectRoot' | 'notice'>
+  /** The workspace's files in `/workspace` (services/workspace-tree); without `config_one_tree` it says nothing. */
+  tree?: Pick<WorkspaceTree, 'note' | 'refresh' | 'unsaved'> | null
 }
 
 /** A child session a system extension spawned (a subagent). Lives beside the root, never in its transcript. */
@@ -451,6 +583,8 @@ interface Turn {
   retracted?: boolean
   /** A tool said the turn failed its task (`KortixHost.failTurn`): a turn that would complete ends `error` with this. */
   failure?: { name: string; message: string }
+  /** The turn's time to first output (turn-clock.ts), sent with its end. */
+  clock?: TurnClock
 }
 
 /** A steered message no turn has read yet. `message` is the object handed to `agent.steer()`. */
@@ -539,6 +673,7 @@ export class PiRuntime {
   private readonly now: () => number
   private readonly hooks: PiRuntimeHooks
   private readonly releases: Pick<PiConfigReleases, 'projectRoot' | 'notice'> | null
+  private readonly tree: NonNullable<PiRuntimeOptions['tree']> | null
   private readonly clock = new MessageIdClock()
   private state: HarnessState = 'down'
   private startError: string | null = null
@@ -559,7 +694,7 @@ export class PiRuntime {
   private readonly runner: RunnerRef = {}
   /** The running turn's `system` addition, applied through `before_agent_start`. */
   private turnSystem: string | null = null
-  /** A router's roster (front.ts): the project agents it may route to. Null until a read succeeds. */
+  /** The roster (front.ts) of a router or of My Kortix (`dispatches`): the project agents it may hand work to. Null until a read succeeds. */
   private frontAgents: FrontAgent[] | null = null
   /** The thread's files, from the newest prompt that carried them: a notice turn keeps the last. */
   private threadFiles: FrontThreadFiles | null = null
@@ -589,6 +724,10 @@ export class PiRuntime {
   private codemodeMode: CodemodeMode = 'on'
   private policy: PermissionPolicy = {}
   private adapter: PiTurnEvents | null = null
+  /** The chat message being written, live on the event stream (`chat-draft.ts`). Only a chat session's own agent posts to it. */
+  private readonly chatDrafts = new ChatDrafts((draft) => {
+    kortixEventBus().publishDaemon(CHAT_DRAFT_EVENT, { runtime_session_id: this.rootId, ...draft }, this.rootId)
+  })
   private queue: Promise<unknown> = Promise.resolve()
   private reconfigurePending = false
   private active: Turn | null = null
@@ -601,6 +740,8 @@ export class PiRuntime {
   private readonly loadingSteers = new Map<string, { retracted?: boolean }>()
   /** Steered ids the running turn read. */
   private readonly steerReads = new Set<string>()
+  /** The texts of this turn's `synthetic` prompts, the one that opened it and the steered ones: apps/api wrote them, not the person. */
+  private readonly platformTexts = new Set<string>()
   /** The user message the next assistant message answers: the turn's, then the newest steered one read. */
   private turnParent: string | null = null
   /**
@@ -634,6 +775,7 @@ export class PiRuntime {
   /** Each forced abandon ({@link abandonWork}) counts here; a turn that waited on pi across one does not run. */
   private abandons = 0
   private resetProgressWatchdog: (() => void) | null = null
+  private modelCallsInFlight = 0
   /**
    * The Kortix message id of each pi message object (root and children): pi
    * stores its own ids, the session log uses the transcript's. Read into
@@ -646,6 +788,11 @@ export class PiRuntime {
   private readonly entryIds = new Map<string, string>()
   /** pi entry id → seq of each entry a session-log restore wrote (`PiDump.seqs`). */
   private entrySeqs: Record<string, number> = {}
+  /** Append-only native positions; branch changes never renumber historical entries. */
+  private readonly liveEntries = new Map<string, { entry: SessionEntry; position: number }>()
+  private readonly liveMessageEntries = new Map<string, string>()
+  private readonly nativeEntries = new WeakMap<object, SessionEntry>()
+  private liveSeqBase = 0
   /** `PiDump.contextId` until pi appends its system prompt. */
   private contextId: string | undefined
   /** The running turn's prompt reached pi: a later user message of the turn is steered or injected. */
@@ -674,6 +821,7 @@ export class PiRuntime {
     this.now = () => Date.now()
     this.hooks = opts.hooks ?? {}
     this.releases = opts.releases ?? null
+    this.tree = opts.tree ?? null
     this.rootId = mintRootId(opts.sessionId)
     this.createdAt = this.now()
     this.updatedAt = this.createdAt
@@ -819,7 +967,7 @@ export class PiRuntime {
       const catalog = this.models?.live ? this.models.catalog : await this.prefetchCatalog()
       this.catalogFetch = null
       this.models = await this.buildModels(catalog)
-      this.selected = this.models.select(nativeModelId(this.env.KORTIX_MODEL) ?? nativeModelId(this.compiledAgent()?.model ?? this.compiled?.model))
+      this.selected = this.selectFor(this.agentName, this.defaultModelId())
       // `KORTIX_PI_CODEMODE` (the API sends the session agent's), else the session agent's compiled
       // `codemode`, else `on`. Extensions load once, so a later agent switch or config push keeps it.
       this.codemodeMode = this.cfg.piCodemode ?? this.compiled?.agent?.[this.sessionAgentName]?.codemode ?? 'on'
@@ -853,19 +1001,48 @@ export class PiRuntime {
       // pi's session store is the model context: the agent's messages are its projection.
       const sessionManager = coding.SessionManager.inMemory(this.workspace, undefined, restored?.entries && restored.header ? [restored.header, ...restored.entries] : restored?.entries)
       if (restored && !restored.entries) for (const message of restored.agentMessages ?? []) sessionManager.appendMessage(message as never)
+      this.liveEntries.clear()
+      this.liveMessageEntries.clear()
+      this.liveSeqBase = 0
+      const entries = sessionManager.getEntries()
+      for (const [i, entry] of entries.entries()) {
+        this.liveSeqBase = Math.max(this.liveSeqBase, (this.entrySeqs[entry.id] ?? i + 1) - (i + 1))
+        this.indexLiveEntry(entry, i + 1)
+      }
+      // SessionManager calls its public persistence hook after EVERY append (including
+      // extension/custom entries), with the native entry already indexed and counted.
+      const persist = sessionManager._persist.bind(sessionManager)
+      sessionManager._persist = (entry) => {
+        persist(entry)
+        this.indexLiveEntry(entry, sessionManager.getEntryCount())
+      }
       if (this.compiledAgent()?.options) logger.warn('[pi] the agent sets `options`; pi does not apply provider options', { agent: this.agentName })
       const agent = new core.Agent({
         // `sessionId` names the thread, so a Claude subscription model keeps one Claude session per thread.
-        streamFn: withMessageIdentity(
-          withAgentSampling(
-            (model, context, options) => {
-              // A program agent (`run`): its command takes the model's place (program.ts).
-              const program = this.programRun(this.agentName)
-              return program ? programStep(program, context, options) : this.models!.models.streamSimple(model, context, { ...options, sessionId: this.rootId })
-            },
-            () => this.sampling(this.compiledAgent(), this.selected!, this.turnParent ?? undefined),
+        // A silent model call fails as transient and is retried (model-stall.ts); the turn watchdog stands down meanwhile.
+        streamFn: withModelStallGuard(
+          withMessageIdentity(
+            withAgentSampling(
+              (model, context, options) => {
+                // A program agent (`run`): its command takes the model's place (program.ts).
+                const program = this.programRun(this.agentName)
+                return program ? programStep(program, context, options) : this.models!.models.streamSimple(model, context, { ...options, sessionId: this.rootId })
+              },
+              () => this.sampling(this.compiledAgent(), this.selected!, this.turnParent ?? undefined),
+            ),
+            { reserveMessageId: () => this.adapter!.reserveMessageId(), turnId: () => this.turnParent },
           ),
-          { reserveMessageId: () => this.adapter!.reserveMessageId(), turnId: () => this.turnParent },
+          () => this.cfg.piModelSilenceMs,
+          {
+            callStarted: () => {
+              this.modelCallsInFlight += 1
+              this.resetProgressWatchdog?.()
+            },
+            callEnded: () => {
+              this.modelCallsInFlight = Math.max(0, this.modelCallsInFlight - 1)
+              this.resetProgressWatchdog?.()
+            },
+          },
         ),
         convertToLlm,
         toolExecution: 'parallel',
@@ -906,11 +1083,11 @@ export class PiRuntime {
         prebuilt: project.prebuilt,
         baseTools: this.baseTools,
         // The nested-call gate is first: pi runs `tool_call` handlers in load order and stops at the first block.
-        extensions: [this.nestedCallGate(), this.presentationExtension(), this.turnExtension(), ...this.contextExtensions(), subagents(this.kortixHost()), workflow(this.kortixHost()), ...this.voiceExtensions(), ...this.multiAgentExtensions(), ...this.goalModeExtensions(), ...this.followThroughExtensions(), ...codemodeExtensions(this.codemodeMode, coding.createCodemodeExtension), ...local, ...project.extensions],
+        extensions: [this.nestedCallGate(), this.presentationExtension(), this.turnExtension(), ...this.builtinExtensions(), ...this.contextExtensions(), subagents(this.kortixHost()), workflow(this.kortixHost()), ...this.voiceExtensions(), ...this.multiAgentExtensions(), ...this.goalModeExtensions(), ...this.followThroughExtensions(), ...this.unsavedChangesExtensions(), ...this.settleGuardExtensions(), ...this.browserWarmExtensions(), ...codemodeExtensions(this.codemodeMode, coding.createCodemodeExtension), ...local, ...project.extensions],
         systemPrompt: () => this.systemPrompt(),
-        skillAllowed: (name) => skillGranted(this.policy, name),
-        // Every provider a turn may switch to: the gateway, and Claude subscription models.
-        providers: [this.models.models.getProvider(KORTIX_PROVIDER_ID), this.models.models.getProvider(CLAUDE_AGENT_PROVIDER_ID)],
+        skillAllowed: (name) => this.skillVisible(this.policy, name),
+        // Every provider a turn may switch to: the gateway, Claude subscription models, and a program agent's stand-in.
+        providers: [this.models.models.getProvider(KORTIX_PROVIDER_ID), this.models.models.getProvider(CLAUDE_AGENT_PROVIDER_ID), programProvider(this.programAgents())],
         compaction: (floor) => this.compactionFor(floor),
       })
       const extensionsMs = performance.now() - extensionsStartedAt
@@ -946,18 +1123,24 @@ export class PiRuntime {
     }
   }
 
-  async stop(): Promise<void> {
-    if (this.state === 'down') return
-    await this.abort()
-    // A run an extension started is no turn `abort` stops; a turn queued behind it waits for it.
-    if (this.pi && !this.pi.session.isIdle) this.stopPi()
-    if (!(await settlesWithin(this.queue.catch(() => {}), this.cfg.piStopSettleMs))) this.abandonWork()
-    const runner = this.runner.current
-    if (runner?.hasHandlers('session_shutdown')) await runner.emit({ type: 'session_shutdown', reason: 'quit' }).catch(() => {})
-    this.persist()
-    this.pi?.session.dispose()
-    this.pi = null
-    this.state = 'down'
+  async stop(beforeDispose?: () => Promise<void>): Promise<void> {
+    if (this.state === 'down') { await beforeDispose?.(); return }
+    try {
+      await this.abort()
+      // A run an extension started is no turn `abort` stops; a turn queued behind it waits for it.
+      if (this.pi && !this.pi.session.isIdle) this.stopPi()
+      if (!(await settlesWithin(this.queue.catch(() => {}), this.cfg.piStopSettleMs))) this.abandonWork()
+      const runner = this.runner.current
+      if (runner?.hasHandlers('session_shutdown')) await runner.emit({ type: 'session_shutdown', reason: 'quit' }).catch(() => {})
+      this.persist()
+    } finally {
+      try { await beforeDispose?.() }
+      finally {
+        this.pi?.session.dispose()
+        this.pi = null
+        this.state = 'down'
+      }
+    }
   }
 
   async restart(): Promise<void> {
@@ -992,7 +1175,7 @@ export class PiRuntime {
     // The list it has: an env push never waits for the gateway. The refresh below picks up a newly connected provider.
     this.models = await this.buildModels(this.models.live ? this.models.catalog : null)
     this.refreshModelsSoon()
-    this.selected = this.models.select(nativeModelId(this.env.KORTIX_MODEL) ?? nativeModelId(this.compiledAgent()?.model ?? this.compiled?.model))
+    this.selected = this.selectFor(this.agentName, this.defaultModelId())
     this.policy = compilePermissionPolicy(this.compiledAgent()?.permission)
     this.permissions.setPolicy(this.policy)
     this.skills = await this.loadSkills()
@@ -1022,10 +1205,16 @@ export class PiRuntime {
   private async reloadModels(): Promise<void> {
     if (!this.agent || !this.models) return
     this.models = await this.buildModels()
-    this.selected = this.models.select(this.selected ? selectId(this.selected.providerID, this.selected.modelID) : null)
+    const kept = this.selected && this.selected.providerID !== PROGRAM_PROVIDER_ID ? selectId(this.selected.providerID, this.selected.modelID) : null
+    this.selected = this.selectFor(this.agentName, kept ?? this.defaultModelId())
     this.agent.state.model = this.selected.model
     // A model whose limits the catalog now reports differently compacts at a different threshold.
     await this.pi?.applyCompaction((floor) => this.compactionFor(floor))
+  }
+
+  /** Re-read the system prompt's notes (the workspace view changed): the next model request carries them. */
+  refreshSystemPrompt(): void {
+    this.rebuildSystemPrompt()
   }
 
   /** Reload skills and the root AGENTS.md from disk (after a repo refresh). */
@@ -1072,15 +1261,20 @@ export class PiRuntime {
     const messageId = input.messageID ?? this.clock.mint(this.now())
     if (this.knows(messageId)) throw new PromptRejected(`message ${messageId} was already admitted`)
     this.clock.observe(messageId)
+    // The turn's tools read /opt/kortix/workspace: it shows /Project as it is now.
+    refreshWorkspaceView()
+    // What others saved reaches the session's files.
+    this.tree?.refresh()
     const agentName = this.resolveTurnAgent(input.agent)
     // The prompt's model, else the model the picked agent pins, else the current one.
     const modelId = input.model
       ? promptModelId(input.model)
       : input.agent ? nativeModelId(this.compiled?.agent?.[agentName]?.model) : null
-    const selected = modelId ? this.models!.select(modelId) : this.selected!
+    const selected = this.programRun(agentName) ? programSelectedModel(agentName) : modelId ? this.models!.select(modelId) : this.selected!
     this.publishUserMessage(this.rootId, messageId, input, { agent: agentName, selected })
     this.parkOpenAsks()
-    if (input.noReply) {
+    // A command, a skill or a template: a `noReply` append would hand the model its text, so it runs as a turn.
+    if (input.noReply && !this.promptPathOnly(input.text)) {
       // `noReply`: the next turn's model sees this message, and none
       // runs now. On the serial queue so it lands between turns, and persisted
       // so a box that sleeps before anyone answers still has it.
@@ -1094,7 +1288,8 @@ export class PiRuntime {
         const images = await this.images(input)
         if (slot.retracted) return
         const session = this.pi!.session
-        const message = { role: 'user' as const, content: images.length ? [{ type: 'text' as const, text: input.text }, ...images] : input.text, timestamp: this.now() }
+        const text = modelPromptText(input.text, input)
+        const message = { role: 'user' as const, content: images.length ? [{ type: 'text' as const, text }, ...images] : text, timestamp: this.now() }
         this.nativeIds.set(message, messageId)
         const entryId = session.sessionManager.appendMessage(message)
         this.unreadNoReply.set(messageId, entryId)
@@ -1106,7 +1301,7 @@ export class PiRuntime {
     }
     let resolve!: (outcome: TurnOutcome) => void
     const outcome = new Promise<TurnOutcome>((r) => (resolve = r))
-    const turn: Turn = { messageId, input, agent: agentName, resolve, outcome }
+    const turn: Turn = { messageId, input, agent: agentName, resolve, outcome, clock: new TurnClock(this.now(), this.now) }
     this.waiting.set(messageId, turn)
     // Queued now: the v2 stream gets it at its queued seq (session-log.ts).
     reliveSessionLogMessage(messageId)
@@ -1118,6 +1313,25 @@ export class PiRuntime {
         this.work.delete(turn)
       })
     return { messageId, done: outcome }
+  }
+
+  /**
+   * A prompt pi acts on before any model call (`AgentSession.prompt`): an
+   * extension command (`pi.registerCommand`) runs its handler, and `/skill:<name>`
+   * and a prompt template expand. pi's steering queue and a `noReply` append hand
+   * the text to the model as it is, so such a prompt always runs as its own turn.
+   * The name rules are pi 1.4.0's (`_tryExecuteExtensionCommand`,
+   * `_expandSkillCommand`, `expandPromptTemplate`).
+   */
+  private promptPathOnly(text: string): boolean {
+    const session = this.pi?.session
+    if (!session || !text.startsWith('/')) return false
+    const space = text.indexOf(' ')
+    const word = space === -1 ? text.slice(1) : text.slice(1, space)
+    if (session.extensionRunner.getCommand(word)) return true
+    if (word.startsWith('skill:')) return session.resourceLoader.getSkills().skills.some((skill) => skill.name === word.slice('skill:'.length))
+    const template = /^\/(\S+)/.exec(text)?.[1]
+    return !!template && session.promptTemplates.some((t) => t.name === template)
   }
 
   /** The id is on record: a message, a finished turn, the running turn or an unread steered message. */
@@ -1134,13 +1348,16 @@ export class PiRuntime {
    * Hand a message to the running turn. pi reads it at the next step boundary
    * (after the running tool batch), and the runtime publishes it on the wire
    * then (`onAgentEvent`). `no_turn` when no turn would read it: none runs, or
-   * the running one is being stopped. The turn's model, agent and variant apply.
+   * the running one is being stopped, or the message is a prompt only pi's
+   * prompt path can run (`promptPathOnly`): apps/api then sends it as the next
+   * turn. The turn's model, agent and variant apply.
    */
   async steer(input: PromptInput & { messageID: string }): Promise<'steered' | 'duplicate' | 'no_turn'> {
     if (!this.agent || this.state !== 'ok') throw new PromptRejected('pi runtime is not ready')
     const messageId = input.messageID
     if (this.knows(messageId) || this.loadingSteers.has(messageId)) return 'duplicate'
     if (!this.active || this.active.stopRequested) return 'no_turn'
+    if (this.promptPathOnly(input.text)) return 'no_turn'
     const slot: { retracted?: boolean } = {}
     this.loadingSteers.set(messageId, slot)
     const steered = this.steerChain.then(async () => {
@@ -1153,9 +1370,10 @@ export class PiRuntime {
       this.clock.observe(messageId)
       const message: AgentMessage = {
         role: 'user',
-        content: [{ type: 'text', text: input.text || '(attachment)' }, ...images],
+        content: [{ type: 'text', text: modelPromptText(input.text || '(attachment)', input) }, ...images],
         timestamp: this.now(),
       }
+      if (input.synthetic) this.platformTexts.add(input.text)
       this.steered.push({ messageId, input, message })
       this.agent.steer(message)
       // The steer is read only after the running tool batch, and a call that
@@ -1169,7 +1387,7 @@ export class PiRuntime {
 
   /**
    * Stop holding every call that waits on a person: each question and
-   * permission ask resolves `PARKED`, the turn goes on, and the asks stay open
+   * permission ask resolves `Parked`, the turn goes on, and the asks stay open
    * in apps/api until a person answers them. A new message (a person's, a peer
    * session's, a subagent's report, a trigger fire) and `POST
    * /kortix/runtime/asks/park` call it, so nothing ever queues behind an ask
@@ -1275,7 +1493,7 @@ export class PiRuntime {
    * A command shadows a skill of the same name. Then the workflows this
    * session can run by name (`source: 'workflow'`, listed as a template): the
    * project checkout's saved `workflows/<name>.js` and the bundled
-   * ones, as Claude Code lists saved and bundled workflows as `/name`.
+   * ones, each as `/name`.
    */
   commandList(): Array<{ name: string; description: string; source: 'command' | 'skill' | 'workflow'; template: string; hints: string[]; agents?: string[] }> {
     const commands = this.commandEntries()
@@ -1291,7 +1509,7 @@ export class PiRuntime {
   /** The workflows a `/name` command runs: none where the agent may not run a workflow. */
   private workflowCommands(): Array<{ name: string; description: string; source: 'workflow'; template: string; hints: string[] }> {
     if (!this.rootToolAllowed('workflow') || !this.cloudTarget()) return []
-    const checkout = this.env.KORTIX_META_AGENT !== '1' && existsSync(join(this.workspace, '.git')) ? this.workspace : null
+    const checkout = existsSync(join(this.workspace, '.git')) ? this.workspace : null
     const saved = checkout ? listCheckout(checkout) : []
     const entry = (name: string, description: string) => ({ name, description, source: 'workflow' as const, template: '', hints: ['$ARGUMENTS'] })
     return [
@@ -1494,7 +1712,9 @@ export class PiRuntime {
     const modelId = turn.input.model
       ? promptModelId(turn.input.model)
       : turn.input.agent ? nativeModelId(this.compiled?.agent?.[turn.agent]?.model) : null
-    if (modelId) this.selected = this.models!.select(modelId)
+    // A program agent's turn runs on its stand-in; a model turn after one goes back to a model.
+    if (this.programRun(turn.agent)) this.selected = programSelectedModel(turn.agent)
+    else if (modelId || this.selected?.providerID === PROGRAM_PROVIDER_ID) this.selected = this.models!.select(modelId ?? this.defaultModelId())
     // The turn's first model call reads every `noReply` message before it.
     this.unreadNoReply.clear()
     this.applyAgent(turn.agent)
@@ -1504,6 +1724,9 @@ export class PiRuntime {
     this.turnPromptMapped = false
     this.turnPromptRelived = false
     this.steerReads.clear()
+    this.platformTexts.clear()
+    if (turn.input.synthetic) this.platformTexts.add(turn.input.text)
+    turn.clock?.started()
     this.hooks.onTurnBegin?.({ rootId: this.rootId, messageId: turn.messageId })
     // A runner's turn starts failed until its workflow ends done (a spent runner's: with its run's outcome). On a
     // caller, a notice header only asks for an API read of that runner now; no prompt text decides a run's end.
@@ -1525,7 +1748,8 @@ export class PiRuntime {
     let watchdog: ReturnType<typeof setTimeout> | undefined
     const armWatchdog = () => {
       clearTimeout(watchdog)
-      if (this.runningTools || !this.active || timedOut) return
+      // A model call has its own stall guard (model-stall.ts): this watchdog covers the gaps between calls.
+      if (this.runningTools || this.modelCallsInFlight || !this.active || timedOut) return
       watchdog = setTimeout(() => {
         timedOut = true
         turn.stopRequested = true
@@ -1542,11 +1766,13 @@ export class PiRuntime {
       // A worker's notice carries none: the space's list stays the one of the person's last message.
       if (turn.input.spaceAgents) this.spaceAgents = turn.input.spaceAgents
       if (this.subagentContext.front) await this.refreshFrontAgents()
+      // An agent made a moment ago, in this chat or in the app, may be the one this turn's work is for.
+      else if (this.dispatches()) await this.refreshFrontAgents(0)
       // pi's prompt path: `input` and `before_agent_start` handlers, extension commands, `/skill:` and templates.
       const images = await this.images(turn.input)
       // A transient model error continues the turn at the settle boundary (`turnExtension`).
       armWatchdog()
-      await this.promptWhenIdle(turn, turn.input.text || '(attachment)', { source: 'rpc', ...(images.length ? { images } : {}) })
+      await this.promptWhenIdle(turn, modelPromptText(turn.input.text || '(attachment)', turn.input), { source: 'rpc', ...(images.length ? { images } : {}) })
       for (const frame of this.adapter!.settleRetry()) this.publish(frame)
       if (timedOut) {
         outcome = 'error'
@@ -1557,11 +1783,11 @@ export class PiRuntime {
         this.publish({ type: 'session.idle', properties: { sessionID: this.rootId } })
       }
       // Only this turn's messages: an extension command answers without a model call.
-      const last = this.turnAssistant as { stopReason?: string; errorMessage?: string; provider?: string; model?: string } | null
+      const last = this.turnAssistant as { stopReason?: string; errorMessage?: string; rawStopReason?: string; provider?: string; model?: string } | null
       if (!timedOut && (last?.stopReason === 'aborted' || retry.wasAborted)) outcome = 'aborted'
       else if (!timedOut && last && (last.stopReason === 'error' || last.stopReason === 'length')) {
         outcome = 'error'
-        const wire = assistantMessageError({ stopReason: last.stopReason as never, errorMessage: last.errorMessage, provider: last.provider, model: last.model })
+        const wire = assistantMessageError({ stopReason: last.stopReason as never, errorMessage: last.errorMessage, rawStopReason: last.rawStopReason, provider: last.provider, model: last.model })
         const data = wire?.data as { message?: string; statusCode?: number; providerID?: string } | undefined
         error = wire
           ? { name: wire.name, message: data?.message, statusCode: data?.statusCode, code: wire.code, ...(data?.providerID ? { providerID: data.providerID } : {}) }
@@ -1584,17 +1810,19 @@ export class PiRuntime {
       clearTimeout(watchdog)
       // A turn a forced stop abandoned ends late: the runtime's fields belong to what runs now.
       abandoned = this.active !== turn
+      // Before the dump: a restored prompt with no verdict reads as a turn the process died in.
+      this.completedTurns.set(turn.messageId, outcome === 'error' ? 'error' : 'idle')
       if (!abandoned) {
         this.clearActiveTurn()
         this.persist()
       }
-      this.completedTurns.set(turn.messageId, outcome === 'error' ? 'error' : 'idle')
       turn.resolve(outcome)
       // A Claude turn still waiting for tool results gets none from this turn: its idle timer starts.
       if (!abandoned) claudeSessions()?.settle(this.rootId)
       // `abandonWork` already reported the abandoned turn's end.
       const finalText = outcome === 'completed' ? assistantFinalText(this.turnAssistant) : ''
       if (!abandoned && turn.stopRequested) this.dropUnreadSteers()
+      const timing = turn.clock?.ended()
       if (!abandoned)
         this.hooks.onTurnEnd?.({
           rootId: this.rootId,
@@ -1602,6 +1830,7 @@ export class PiRuntime {
           status: outcome === 'error' ? 'error' : 'idle',
           ...(error ? { error } : {}),
           ...(finalText ? { finalText } : {}),
+          ...(timing ? { timing } : {}),
         })
     }
     if (abandoned) return
@@ -1621,7 +1850,14 @@ export class PiRuntime {
     this.hooks.onSteerRead?.({ rootId: this.rootId, messageId: next.messageId })
     let resolveNext!: (outcome: TurnOutcome) => void
     const nextOutcome = new Promise<TurnOutcome>((r) => (resolveNext = r))
-    await this.runTurn({ messageId: next.messageId, input: next.input, agent: this.agentName, resolve: resolveNext, outcome: nextOutcome })
+    await this.runTurn({
+      messageId: next.messageId,
+      input: next.input,
+      agent: this.agentName,
+      resolve: resolveNext,
+      outcome: nextOutcome,
+      clock: new TurnClock(this.now(), this.now),
+    })
   }
 
   /**
@@ -1694,7 +1930,10 @@ export class PiRuntime {
     this.compaction = null
     // pi appended the compaction entry before it emitted the end: it is the leaf.
     const leaf = event.result ? this.pi?.session.sessionManager.getLeafEntry() : undefined
-    if (leaf?.type === 'compaction' && info.parentID) this.entryIds.set(leaf.id, info.parentID)
+    if (leaf?.type === 'compaction' && info.parentID) {
+      this.entryIds.set(leaf.id, info.parentID)
+      this.liveMessageEntries.set(info.parentID, leaf.id)
+    }
     const completed = this.now()
     const error: KortixMessageError | undefined = event.result
       ? undefined
@@ -1781,21 +2020,39 @@ export class PiRuntime {
       reliveSessionLogMessage(this.active.messageId)
     }
     if (event.type === 'message_end' && event.message.role === 'assistant' && this.adapter) this.nativeIds.set(event.message, this.adapter.messageId)
+    if (event.type === 'message_end') {
+      const entry = this.nativeEntries.get(event.message)
+      const id = this.nativeIds.get(event.message)
+      if (entry && id) {
+        this.entryIds.set(entry.id, id)
+        this.liveMessageEntries.set(id, entry.id)
+      }
+    }
     if (event.type === 'message_end' && event.message.role === 'assistant') {
       // pi-ai reports a request that the stop cancelled before it went out as an error ("The operation was aborted.").
       if (event.message.stopReason === 'error' && this.active?.stopRequested) event.message.stopReason = 'aborted'
       this.turnAssistant = event.message
       if (event.message.stopReason !== 'error' && event.message.stopReason !== 'length') this.recoveryTried = false
+      if (event.message.stopReason !== 'error') this.turnRetry?.succeeded()
     }
     if (event.type === 'tool_execution_start') this.runningTools += 1
     if (event.type === 'tool_execution_end') this.runningTools = Math.max(0, this.runningTools - 1)
     if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end' || event.type === 'message_update') this.resetProgressWatchdog?.()
     this.translateAndPublish(event)
+    if (this.subagentContext.chatNote && this.subagentContext.depth === 0) this.chatDrafts.handle(event)
   }
 
-  /** The root agent's rule for a call: its tool access, then the permission policy. */
+  /** The root agent's rule for a call: its tool access, then the permission policy. Its own chat reply never asks. */
   private rootRule(tool: string, args: unknown): PermissionRule {
-    return this.rootToolAllowed(tool) ? this.permissions.rule(tool, args) : 'deny'
+    if (!this.rootToolAllowed(tool)) return 'deny'
+    const rule = this.permissions.rule(tool, args)
+    return rule === 'ask' && this.repliesInChat(tool, args) ? 'allow' : rule
+  }
+
+  /** A bash call of a chat session that only posts to, or reads, that chat (`chat-reply.ts`). */
+  private repliesInChat(tool: string, args: unknown): boolean {
+    const line = (args as { command?: unknown } | null | undefined)?.command
+    return tool === 'bash' && !!this.subagentContext.chatNote && this.subagentContext.depth === 0 && typeof line === 'string' && isChatReply(line)
   }
 
   /** Permission policy first, then extension `tool_call` handlers (`next`). Root and child agents share it. */
@@ -1812,7 +2069,7 @@ export class PiRuntime {
     if (decided === 'deny') return { block: true, reason: `The project policy denies this ${tool} call.` }
     if (decided !== 'ask') return undefined
     const reply = await this.permissions.ask({ tool, args, ...(ref ? { ref: ref() } : {}) })
-    if (reply === PARKED) return { block: true, reason: PARKED_PERMISSION_REASON }
+    if (isParked(reply)) return { block: true, reason: PARKED_PERMISSION_REASON + reviewLinkNote(reply.reviewUrl) }
     return reply === 'reject' ? { block: true, reason: 'The user rejected this tool call.' } : undefined
   }
 
@@ -1937,6 +2194,45 @@ export class PiRuntime {
     return this.recordContext() ? [contextRecord({ session: () => this.loggedSession() })] : []
   }
 
+  /**
+   * The Kortix harness (`kortix-harness/`) runs every session's agent. Only a space's watcher and a
+   * router keep prompts of their own (WATCHER_PROMPT, FRONT_PROMPT).
+   */
+  private kortixHarness(): boolean {
+    return !this.subagentContext.watcher && !this.subagentContext.front
+  }
+
+  /** The harness's own extensions (`kortix-harness/`). */
+  private builtinExtensions(): InlineExtension[] {
+    if (!this.kortixHarness()) return []
+    return [
+      harnessExtension({
+        workspace: this.workspace,
+        // The base tool: it carries the sequential execution mode (two bash calls in one step run in turn).
+        piBash: this.baseTools.find((tool) => tool.name === 'bash')!,
+        deliver: (notice, key) => this.postTaskNotice(notice, key),
+      }),
+    ]
+  }
+
+  /** Post a Monitor event into this session: the API writes the notice and delivers it like a finished subagent's report. */
+  private async postTaskNotice(notice: Parameters<DeliverNotice>[0], key: string): Promise<void> {
+    const plane = this.controlPlane()
+    if (!plane) return
+    const { event } = notice
+    const answer = await callApi(plane, 'POST', sessionPath(plane.projectId, plane.sessionId, '/task-notices'), {
+      monitor_id: notice.monitorId,
+      description: notice.description,
+      event: event.kind,
+      ...(event.kind === 'lines' ? { lines: event.lines } : {}),
+      ...(event.kind === 'ended' ? { exit_code: event.exitCode } : {}),
+      ...(event.kind === 'expired' ? { after_s: event.afterSeconds } : {}),
+      ...(event.kind === 'failed' ? { error: event.error } : {}),
+      key,
+    })
+    if (answer.status >= 300) logger.warn('[pi] task notice refused', { status: answer.status, key })
+  }
+
   private turnExtension(): InlineExtension {
     return {
       name: 'kortix-turn',
@@ -1947,11 +2243,15 @@ export class PiRuntime {
             event.systemPrompt,
             todayLine(this.now()),
             // A router reads its roster each turn: agents change without a reboot.
-            this.subagentContext.front ? this.frontRosterSection() : null,
+            this.subagentContext.front ? this.frontRosterSection() : this.dispatches() ? dispatchAgentsSection(this.frontAgents) : null,
             this.turnSystem,
             this.ultracodeLine(),
           ].filter(Boolean).join('\n\n'),
         }))
+        pi.on('context', (event) => {
+          const messages = this.frontAgents?.length && this.dispatches() ? withDispatchNote(event.messages, this.platformTexts) : null
+          return messages ? { messages } : undefined
+        })
         // A transient model error retries inside pi's loop, so every step after the retry runs
         // pi's own post-run checks: a context threshold, an overflow or a cut answer then still
         // compacts (Kortix's retry no longer steps outside the loop).
@@ -1993,12 +2293,14 @@ export class PiRuntime {
    * The multi-agent extensions this box serves: `send_message` and
    * `list_agents` wherever the box has a control plane (`session.messaging`),
    * and the team task tools while the project's `agent_teams` flag is on and
-   * this session leads a team (depth 0) or is a teammate (`session.team_tasks`).
+   * this session leads a team (depth 0) or is a teammate (`session.team_tasks`),
+   * and `update_plan` on a task a Kortix Bot started (`kortix.bot.task`).
    */
   private multiAgentExtensions(): InlineExtension[] {
     const plane = () => this.controlPlane()
     if (!plane()) return []
     const extensions = [messaging({ controlPlane: plane })]
+    if (this.subagentContext.botTask) extensions.push(taskPlan({ controlPlane: plane, reminders: enabledFeatureFlags(this.env).has(LOOPS_FLAG) }))
     const lead = this.teamListLead()
     if (lead) extensions.push(teamTasks({ controlPlane: plane, teamLead: () => lead, isTeammate: () => this.subagentContext.teamLead !== undefined }))
     return extensions
@@ -2046,22 +2348,26 @@ export class PiRuntime {
   }
 
   /**
-   * Follow-through (`extensions/follow-through.ts`): a top-level session with
-   * Loops on never ends a turn with a wait it set no wake-up for. Not for a
-   * peer message or a trigger-started session: nobody waits on those turns.
+   * Follow-through (`extensions/follow-through.ts`): a top-level session, or
+   * a Kortix Bot's task (`kortix.bot.task`), with Loops on never ends a turn
+   * with a wait it set no wake-up for. Not for a peer message or a
+   * trigger-started session: nobody waits on those turns.
    */
   private followThroughExtensions(): InlineExtension[] {
     const plane = this.controlPlane()
-    if (!plane || this.subagentContext.depth !== 0 || !enabledFeatureFlags(this.env).has(LOOPS_FLAG)) return []
+    if (!plane || (this.subagentContext.depth !== 0 && !this.subagentContext.botTask) || !enabledFeatureFlags(this.env).has(LOOPS_FLAG)) return []
     return [
       followThrough({
+        chat: Boolean(this.subagentContext.chatNote),
         applies: () => {
           const text = this.active?.input.text ?? ''
           return promptOrigin(text) !== 'peer' && !text.includes(TRIGGER_EVENT_TAG)
         },
         hasWakeUp: async () => {
           try {
-            const answer = await callApi(plane, 'GET', sessionPath(plane.projectId, plane.sessionId, '/reminders'))
+            // A Bot's chat and its tasks read their own reminders through the Bot route, which needs no `workspace.session.start`.
+            const own = this.subagentContext.botTask || this.subagentContext.chatNote ? '/chat-reminders' : '/reminders'
+            const answer = await callApi(plane, 'GET', sessionPath(plane.projectId, plane.sessionId, own))
             const rows = (answer.body as { reminders?: { state?: string }[] } | null)?.reminders
             // An unreadable list counts as a wake-up: the guard never nudges on a guess.
             return answer.status !== 200 || !Array.isArray(rows) || rows.some((row) => row.state === 'active')
@@ -2070,6 +2376,58 @@ export class PiRuntime {
           }
         },
         onNudge: (wait) => logger.info('[pi] follow-through nudge', { rootId: this.rootId, kind: wait.kind, actions: wait.kind === 'acted' ? wait.actions : undefined }),
+      }),
+    ]
+  }
+
+  /**
+   * Browser warm (`extensions/browser-warm.ts`): with the Platinum browser on, agent-browser connects
+   * to the session's cloud browser while the model thinks, in the agent's own shell environment.
+   */
+  private browserWarmExtensions(): InlineExtension[] {
+    if (this.env.AGENT_BROWSER_PROVIDER !== 'kortix') return []
+    const env = { ...this.env, ...AGENT_SHELL_ENV }
+    return [
+      browserWarm({
+        warm: () =>
+          new Promise<void>((resolve) => {
+            const child = spawn('bash', ['-lc', 'agent-browser tab list'], { env, stdio: 'ignore', detached: true })
+            child.once('error', () => resolve())
+            child.once('exit', () => resolve())
+            child.unref()
+          }),
+      }),
+    ]
+  }
+
+  /** Unsaved changes (`extensions/unsaved-changes.ts`): the agent hears of them once when its turn ends. */
+  private unsavedChangesExtensions(): InlineExtension[] {
+    const tree = this.tree
+    if (!tree) return []
+    return [unsavedChanges({ unsaved: () => tree.unsaved(), onNudge: (count) => logger.info('[pi] unsaved-changes nudge', { rootId: this.rootId, count }) })]
+  }
+
+  /**
+   * The last guard before a run settles. Where the person reads the session, the reply guard
+   * (`extensions/reply-guard.ts`): a run with no text for them goes back to the model once. In a
+   * person's chat, the chat post guard (`extensions/chat-post.ts`) instead: they read only what the
+   * agent posts, so a run that posted nothing goes back. Not for a peer message: an agent answers a
+   * peer with a tool, not text.
+   */
+  private settleGuardExtensions(): InlineExtension[] {
+    const applies = () => promptOrigin(this.active?.input.text ?? '') !== 'peer'
+    if (this.subagentContext.chatNote && this.subagentContext.depth === 0) {
+      return [
+        chatPostGuard({
+          applies,
+          onNudge: (missing) => logger.info('[pi] chat-post nudge', { rootId: this.rootId, missing }),
+        }),
+      ]
+    }
+    return [
+      replyGuard({
+        applies,
+        onNudge: () => logger.info('[pi] reply-guard nudge', { rootId: this.rootId }),
       }),
     ]
   }
@@ -2156,10 +2514,15 @@ export class PiRuntime {
       workflowRuns: () => this.workflows,
       compiledAgents: () => this.compiled?.agent ?? {},
       builtInSubagents: () => !this.v3(),
-      subagentAllowed: (name) => this.permissions.rule('task', { subagent_type: name }) !== 'deny',
+      // Never the calling agent itself: with `mode` gone, a primary session agent is a named type too.
+      // A `permission.task` deny still holds for a release compiled before 2026-12-07 (kortix.yaml `subagents`).
+      subagentAllowed: (name) => name !== this.agentName && this.permissions.rule('task', { subagent_type: name }) !== 'deny',
       codemodeOnly: () => this.codemodeMode === 'only',
       // My Kortix's box (the coordinator): its config declares only itself, and every hand-off names a project agent.
       anyProjectAgent: () => this.env.KORTIX_META_AGENT === '1',
+      // A box holds only its own agent's config: a hand-off names another project agent as a separate
+      // session, and the API decides whether this agent may call it (the agent boundary's `@call`).
+      namesProjectAgents: () => this.cloudTarget() !== null,
       // The router (front.ts): every `agent` call reaches one named worker, as an agent of its roster.
       frontRouter: () => {
         if (!this.subagentContext.front) return null
@@ -2168,6 +2531,7 @@ export class PiRuntime {
         if (space) return { agents: space.agents.map((agent) => agent.name), files: this.threadFiles, spaceDefault: space.defaultAgent }
         return { agents: this.frontAgents?.map((agent) => agent.name) ?? null, files: this.threadFiles }
       },
+      dispatches: () => this.dispatches(),
       currentAgentName: () => this.agentName,
       toolNames: () => this.ownToolNames(),
       spawnSession: (input) => this.resolveSpawn(input),
@@ -2175,17 +2539,10 @@ export class PiRuntime {
         const cloud = this.cloudTarget()
         const depth = cloud?.depth ?? this.subagentContext.depth
         const maxDepth = cloud?.maxDepth ?? this.cfg.piCloudSubagentsMaxDepth
-        const limits = {
-          maxParallel: Math.min(this.cfg.workflowMaxConcurrent, cloud?.maxLive ?? this.cfg.piCloudSubagentsMax),
-          maxAgents: this.cfg.workflowMaxAgents,
-          depth,
-          maxDepth,
-          controlPlane: cloud !== null,
-        }
+        const limits = { depth, maxDepth, controlPlane: cloud !== null }
         if (cloud && cloud.depth >= cloud.maxDepth) {
           return {
             ...limits,
-            maxParallel: 0,
             refusal: `Separate subagent sessions nest at most ${cloud.maxDepth} levels and this session is level ${cloud.depth}, so it cannot run a workflow. Do the work here, or use the agent tool with session: "same".`,
           }
         }
@@ -2195,7 +2552,7 @@ export class PiRuntime {
       // Not parkable: an approval that arrives later as a message would start a second plan.
       ask: async (questions, toolCallId) => {
         const answers = await this.questions.ask(questions, this.adapter?.toolRef(toolCallId), { parkable: false })
-        return answers === PARKED ? null : answers
+        return isParked(answers) ? null : answers
       },
       sessionContext: () => {
         try {
@@ -2206,8 +2563,7 @@ export class PiRuntime {
         }
       },
       workflowStateDir: () => join(resolveKortixRuntimeStateDirectory(this.env), 'workflows'),
-      // My Kortix's box has no project files on purpose, whatever its workspace holds.
-      projectCheckout: () => (this.env.KORTIX_META_AGENT !== '1' && existsSync(join(this.workspace, '.git')) ? this.workspace : null),
+      projectCheckout: () => (existsSync(join(this.workspace, '.git')) ? this.workspace : null),
       projectApi: () => {
         const cloud = this.cloudTarget()
         return cloud ? { apiUrl: cloud.apiUrl, projectId: cloud.projectId, token: cloud.token } : null
@@ -2215,7 +2571,7 @@ export class PiRuntime {
     }
   }
 
-  /** The separate-session target, built once per box: its live-child counter is the per-parent cap. Null without a control plane. */
+  /** The separate-session target, built once per box. Null without a control plane. */
   private cloudTarget(): CloudSubagentApi | null {
     this.cloudSubagents ??= cloudSubagentApiFrom({
       apiUrl: this.cfg.apiUrl,
@@ -2223,7 +2579,6 @@ export class PiRuntime {
       sandboxToken: this.cfg.sandboxToken,
       sessionId: this.env.KORTIX_SESSION_ID,
       context: this.subagentContext,
-      maxLive: this.cfg.piCloudSubagentsMax,
       maxDepth: this.cfg.piCloudSubagentsMaxDepth,
     })
     return this.cloudSubagents
@@ -2318,7 +2673,7 @@ export class PiRuntime {
     // A workflow runs `agent` calls, and the multi-agent tools talk to the sessions it starts: they follow the
     // agent tool's grant, unless the agent's `tools` names them.
     if (DELEGATION_TOOLS.includes(name) && !Object.hasOwn(this.compiledAgent()?.tools ?? {}, name)) {
-      // A teammate keeps messaging and the task list, as Claude Code adds them to every teammate.
+      // A teammate keeps messaging and the task list.
       if (name !== 'workflow' && this.subagentContext.teamLead) return true
       if (name !== 'workflow' && this.subagentContext.tools?.includes(name)) return true
       return this.rootToolAllowed('agent') || this.rootToolAllowed('task')
@@ -2411,7 +2766,7 @@ export class PiRuntime {
       const callable = codemode === 'only' ? tools.filter((tool) => tool.name !== 'show') : [...tools]
       // A script's call runs the direct-call path (validation, both hooks), one at a time as the child's own calls do.
       let queue: Promise<unknown> = Promise.resolve()
-      const codemodeTool = await (await import('./codemode')).childCodemodeTool(callable, (call, signal) => {
+      const codemodeTool = await (await import('./codemode')).childCodemodeTool(callable, codemode, (call, signal) => {
         const run = queue.then(() => core.runToolCall(call, {
           tools: callable,
           assistantMessage: agent.state.messages.findLast((m) => m.role === 'assistant') as AssistantMessage,
@@ -2448,15 +2803,18 @@ export class PiRuntime {
       retryPlan: (message) => retryStatus(retry.plan(message)),
     })
     const agent = new core.Agent({
-      streamFn: withMessageIdentity(
-        withAgentSampling(
-          (m, context, options) => {
-            const program = this.programRun(input.agent, child.id)
-            return program ? programStep(program, context, options) : this.models!.models.streamSimple(m, context, { ...options, sessionId: child.id })
-          },
-          () => this.sampling(this.compiled?.agent?.[input.agent], selected, messageId),
+      streamFn: withModelStallGuard(
+        withMessageIdentity(
+          withAgentSampling(
+            (m, context, options) => {
+              const program = this.programRun(input.agent, child.id)
+              return program ? programStep(program, context, options) : this.models!.models.streamSimple(m, context, { ...options, sessionId: child.id })
+            },
+            () => this.sampling(this.compiled?.agent?.[input.agent], selected, messageId),
+          ),
+          { reserveMessageId: () => adapter.reserveMessageId(), turnId: () => messageId, threadId: child.id },
         ),
-        { reserveMessageId: () => adapter.reserveMessageId(), turnId: () => messageId, threadId: child.id },
+        () => this.cfg.piModelSilenceMs,
       ),
       toolExecution: 'sequential',
       initialState: {
@@ -2558,6 +2916,13 @@ export class PiRuntime {
       return
     }
     for (const frame of frames) this.publish(frame, frame.transcriptOnly ? { transcriptOnly: true } : undefined)
+    // The running turn's time to first output (turn-clock.ts). After the translation: `message_start` mints the id.
+    const clock = this.active?.clock
+    if (clock && event.type === 'message_start' && event.message.role === 'assistant') clock.replyStarted(event.message, this.adapter.messageId)
+    if (clock && event.type === 'message_update') {
+      const kind = firstOutputOf(event.assistantMessageEvent)
+      if (kind) clock.outputArrived(kind)
+    }
   }
 
   /** Sequence one wire frame onto the bus AND fold it into the transcript. */
@@ -2666,6 +3031,11 @@ export class PiRuntime {
     return this.compiled?.agent?.[this.agentName]
   }
 
+  /** The compiled agents that run a program. */
+  private programAgents(): string[] {
+    return Object.entries(this.compiled?.agent ?? {}).flatMap(([name, agent]) => (agent?.run?.trim() ? [name] : []))
+  }
+
   /** The run of `agent` when it is a program agent (`run`); null for a model agent. */
   private programRun(agent: string, sessionId: string = this.sessionId): ProgramRun | null {
     const command = this.compiled?.agent?.[agent]?.run?.trim()
@@ -2693,7 +3063,7 @@ export class PiRuntime {
 
   /**
    * The agent a prompt runs on: the one it picks when the compiled config has
-   * it as a primary agent, else the session's agent (also for a prompt with
+   * it as an enabled agent (any mode), else the session's agent (also for a prompt with
    * no agent). A pick pi cannot run is logged and not applied.
    */
   private resolveTurnAgent(requested: string | undefined): string {
@@ -2703,10 +3073,10 @@ export class PiRuntime {
     // prototype chain to an agent with no permission rules, which allows every tool.
     const agents = this.compiled?.agent ?? {}
     const agent = Object.hasOwn(agents, name) ? agents[name] : undefined
-    if (agent && !agent.disable && agent.mode !== 'subagent') return name
+    if (agent && !agent.disable) return name
     logger.warn('[pi] the prompt picks an agent the session cannot run; it runs on the session agent', {
       requested: name,
-      reason: !agent ? 'unknown' : agent.disable ? 'disabled' : 'subagent',
+      reason: !agent ? 'unknown' : 'disabled',
       agent: this.sessionAgentName,
     })
     return this.sessionAgentName
@@ -2736,6 +3106,8 @@ export class PiRuntime {
   }
 
   private thinkingLevel(variant: string | undefined, selected: SelectedModel | null = this.selected): ModelThinkingLevel {
+    // The harness runs every call at high reasoning effort unless the agent or the prompt picks another.
+    if (!variant && this.kortixHarness() && selected?.variants.includes('high')) return 'high'
     if (!selected || !variant) return 'off'
     return selected.variants.includes(variant) ? (variant as ModelThinkingLevel) : 'off'
   }
@@ -2757,7 +3129,9 @@ export class PiRuntime {
       for (const diagnostic of diagnostics) if (diagnostic.type !== 'collision') logger.warn('[pi] skill diagnostic', diagnostic)
       // A flagged managed skill exists only while the project's flag is on.
       const withheld = await withheldManagedSkills(this.env)
-      return skills.filter((skill) => !withheld.includes(skill.name))
+      // By name: pi lists a folder in readdir order, which differs from one machine to the next,
+      // so the same agent's system prompt listed its skills in another order in every session.
+      return skills.filter((skill) => !withheld.includes(skill.name)).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     } catch (err) {
       logger.warn('[pi] skill load failed', { err: (err as Error).message })
       return []
@@ -2783,39 +3157,59 @@ export class PiRuntime {
     child?: { base: string; tools: AgentTool<any, any>[]; policy: PermissionPolicy; interactive: false; codemode?: CodemodeMode },
   ): string {
     if (!child && this.subagentContext.watcher) return WATCHER_PROMPT
+    // The Kortix harness: its prompt and the agent's own instructions lead; the session's context
+    // sections follow as before; the old behavior sections do not.
+    const harness = !child && this.kortixHarness()
     // A router's own prompt leads; its agent's instructions, skills and capabilities follow, since it now works too.
     const front = !child && this.subagentContext.front
     // An inline agent's instructions (`kortix.agent.instructions`) replace its agent's own prompt.
-    const parts = [front ? FRONT_PROMPT : child?.base || this.subagentContext.instructions || this.compiledAgent()?.prompt?.trim() || DEFAULT_SYSTEM_PROMPT]
+    const instructions = this.subagentContext.instructions || this.compiledAgent()?.prompt?.trim()
+    const parts = [
+      harness
+        ? harnessSystemPrompt({
+            instructions,
+            skills: this.skills.filter((skill) => this.skillVisible(this.policy, skill.name)).map((skill) => ({ name: skill.name, dir: skill.baseDir, description: skill.description })),
+            devEnv: this.cfg.workspaceVolume ? { setupNotePath: WORKSPACE_SETUP_NOTE_PATH, branch: this.env.KORTIX_BRANCH_NAME?.trim() || undefined } : undefined,
+            personalMemory: existsSync('/drives/me'),
+          })
+        : front ? FRONT_PROMPT : child?.base || instructions || DEFAULT_SYSTEM_PROMPT,
+    ]
     // pi's own context-file format. pi's own loader stays off (`noContextFiles`): it reads `/workspace` and its ancestors, for the root only.
     if (this.instructions) parts.push(`<project_instructions path="${this.instructions.name}">\n${this.instructions.text}\n</project_instructions>`)
     // pi appends the working directory (and package skills) to the root's prompt.
     // A subagent skips the root's `before_agent_start` (turnExtension): it is told today's date when it starts.
     if (child) parts.push(`Working directory: ${this.workspace}`, todayLine(this.now()))
-    const skills = this.skills.filter((skill) => skillGranted(child?.policy ?? this.policy, skill.name))
-    if (skills.length > 0) parts.push(this.coding!.formatSkillsForPrompt(skills))
+    const skills = this.skills.filter((skill) => this.skillVisible(child?.policy ?? this.policy, skill.name))
+    if (skills.length > 0 && !harness) parts.push(this.coding!.formatSkillsForPrompt(skills))
     const capabilities = this.readInstruction(SECRET_CAPABILITIES_INSTRUCTION_PATH)
     if (capabilities) parts.push(capabilities)
     const releaseNotice = this.releases?.notice()
     if (releaseNotice) parts.push(releaseNotice)
     const workspaceSetup = this.readInstruction(WORKSPACE_SETUP_NOTE_PATH)
     if (workspaceSetup) parts.push(workspaceSetup)
+    // The workspace's files in one tree laid out like the repository, while it is mounted (services/workspace-view).
+    // With `config_one_tree` they are in the session's own folder instead, to edit there (services/workspace-tree).
+    const workspaceFiles = this.tree?.note() ?? this.readInstruction(WORKSPACE_VIEW_NOTE_PATH)
+    if (workspaceFiles) parts.push(workspaceFiles)
+    // The session agent's network; a child shares this sandbox, so it is told the same.
+    const network = networkSection(this.compiledAgent()?.network)
+    if (network) parts.push(network)
     if (this.cfg.workspaceVolume) parts.push(this.newComputer ? `${TEMPORARY_COMPUTER}\n${NEW_COMPUTER_NOTE}` : TEMPORARY_COMPUTER)
+    // The session tree's note says how every file is saved, config included.
+    const flags = enabledFeatureFlags(this.env)
+    if (flags.has(CONFIG_VOLUME_FLAG) && !this.tree?.note()) parts.push(flags.has(PATH_ACCESS_FLAG) ? CONFIG_ON_VOLUME_NO_GIT : CONFIG_ON_VOLUME)
+    if (!child && flags.has(REVIEW_OUTCOME_FLAG)) parts.push(SUBMIT_FOR_REVIEW)
     const ids = sessionIdsSection({
       sessionId: this.env.KORTIX_SESSION_ID,
       projectId: this.env.KORTIX_PROJECT_ID,
       parentSessionId: this.env.KORTIX_PARENT_SESSION_ID,
       spaceId: this.env.KORTIX_SPACE_ID,
+      webOrigin: this.env.KORTIX_FRONTEND_URL,
       inProcessChild: Boolean(child),
     })
     if (ids) parts.push(ids)
-    parts.push(
-      [
-        '## Runtime capabilities',
-        `Registered tools: ${(child?.tools ?? this.agent?.state.tools ?? this.baseTools).map((t) => t.name).join(', ')}.`,
-        'Call tools normally; the runtime asks the user for permission when the project policy requires it.',
-        // pi's own codemode guideline; Kortix builds the prompt itself, so pi's prompt builder never adds it.
-        ...(() => {
+    // pi's own codemode guideline; Kortix builds the prompt itself, so pi's prompt builder never adds it.
+    const codemodeLines = (() => {
           const toolList = child ? child.tools : this.agent?.state.tools
           if (!toolList?.some((t) => t.name === CODEMODE_TOOL)) return []
           if ((child ? child.codemode : this.codemodeMode) !== 'only')
@@ -2829,35 +3223,56 @@ export class PiRuntime {
           return [show
             ? 'Call show directly to present outputs. Every other tool runs from a codemode script: `await tools.<name>(args)`.'
             : 'Every tool call runs from a codemode script: `await tools.<name>(args)`.']
-        })(),
+        })()
+    // The harness prompt already says how tools work; codemode still gets its guideline.
+    if (harness && codemodeLines.length > 0) parts.push(codemodeLines.join('\n'))
+    if (!harness) parts.push(
+      [
+        '## Runtime capabilities',
+        `Registered tools: ${(child?.tools ?? this.agent?.state.tools ?? this.baseTools).map((t) => t.name).join(', ')}.`,
+        'Call tools normally; the runtime asks the user for permission when the project policy requires it.',
+        ...codemodeLines,
         ...(child ? [] : ['Use question to collect answers through the interactive question UI.']),
       ].join('\n'),
     )
-    parts.push(ACT_BEFORE_YOU_ASK)
+    if (!harness) parts.push(HOW_YOU_WRITE, ACT_BEFORE_YOU_ASK)
+    // People write to the root; a subagent's task comes from its parent agent.
+    if (!child) parts.push(PROMPT_AUTHOR_SECTION)
     if (!child && this.subagentContext.frontThread) parts.push(FRONT_WORKER_NOTE)
+    // A Bot chat's note (`kortix.agent.chat_note`) replaces AGENT_CHAT_NOTE; the agent's own prompt above stays.
+    const chat = child ? null : agentChatSection(this.subagentContext)
+    if (chat) parts.push(chat)
     return parts.join('\n\n')
   }
 
   /**
-   * Read a router's roster when it is older than FRONT_AGENTS_TTL_MS. The
-   * read is bounded (FRONT_AGENTS_TIMEOUT_MS); a failed read keeps the last
-   * roster and tries again next turn.
+   * My Kortix talking with its person (depth 0): it hands work to the workspace agent made for it, so
+   * its turns carry the roster. A session it started, and a router, do not route this way.
    */
+  private dispatches(): boolean {
+    return this.env.KORTIX_META_AGENT === '1' && this.kortixHarness() && this.cloudTarget()?.depth === 0
+  }
+
   /** The router's roster section: the space's agents inside a space, else the project's. */
   private frontRosterSection(): string {
     const space = frontSpaceRoster(this.frontAgents, this.spaceAgents)
     return space ? frontSpaceRosterSection(space) : frontAgentsSection(this.frontAgents)
   }
 
-  private refreshFrontAgents(): Promise<void> {
-    if (this.frontAgentsReadAt && this.now() - this.frontAgentsReadAt < FRONT_AGENTS_TTL_MS) return Promise.resolve()
+  /**
+   * Read the roster when it is older than `maxAgeMs`. The
+   * read is bounded (FRONT_AGENTS_TIMEOUT_MS); a failed read keeps the last
+   * roster and tries again next turn.
+   */
+  private refreshFrontAgents(maxAgeMs = FRONT_AGENTS_TTL_MS): Promise<void> {
+    if (this.frontAgentsReadAt && this.now() - this.frontAgentsReadAt < maxAgeMs) return Promise.resolve()
     const cloud = this.cloudTarget()
     if (!cloud) return Promise.resolve()
     // One read at a time: the boot warm-up and the first turn share it.
     this.frontAgentsRead ??= fetchFrontAgents({ apiUrl: cloud.apiUrl, projectId: cloud.projectId, token: cloud.token })
       .then((agents) => {
         if (agents === null) {
-          logger.warn('[pi] router roster read failed; keeping the last roster')
+          logger.warn('[pi] roster read failed; keeping the last roster')
           return
         }
         this.frontAgents = agents
@@ -2900,7 +3315,19 @@ export class PiRuntime {
       defaultModelRef: this.env.KORTIX_MODEL ?? this.compiledAgent()?.model ?? this.compiled?.model ?? null,
       catalog,
       claude: { stateDir: this.cfg.piStateDir, cwd: this.workspace, env: this.env },
+      // A program agent's session needs no model: one with none boots, and only a model turn fails.
+      modelOptional: this.programRun(this.agentName) !== null,
     })
+  }
+
+  /** The model id a session starts on: `KORTIX_MODEL`, else the agent's or the config's pin; null: the catalog's first. */
+  private defaultModelId(): string | null {
+    return nativeModelId(this.env.KORTIX_MODEL) ?? nativeModelId(this.compiledAgent()?.model ?? this.compiled?.model)
+  }
+
+  /** The model a turn of `agent` runs on: a program agent's stand-in, else the served model `modelId`. */
+  private selectFor(agent: string, modelId: string | null): SelectedModel {
+    return this.programRun(agent) ? programSelectedModel(agent) : this.models!.select(modelId)
   }
 
   selectedModel(): SelectedModel | null {
@@ -2911,9 +3338,18 @@ export class PiRuntime {
     return this.agentName
   }
 
+  /**
+   * Whether the session lists skill `name` under `policy`. A Kortix Bot session
+   * (`kortix.bot.skills` = `all`) lists every workspace skill; any other session
+   * lists what its agent's `skills:` grant allows.
+   */
+  private skillVisible(policy: PermissionPolicy, name: string): boolean {
+    return this.subagentContext.allSkills === true || skillGranted(policy, name)
+  }
+
   /** The agent's granted skills: Kortix skills first, then skills pi loaded from packages; a name appears once. */
   skillList(): Array<Pick<Skill, 'name' | 'description' | 'filePath' | 'baseDir'>> {
-    const own = this.skills.filter((skill) => skillGranted(this.policy, skill.name))
+    const own = this.skills.filter((skill) => this.skillVisible(this.policy, skill.name))
     const seen = new Set(own.map((skill) => skill.name))
     return [...own, ...(this.pi?.skills() ?? []).filter((skill) => !seen.has(skill.name) && (seen.add(skill.name), true))]
   }
@@ -3072,9 +3508,14 @@ export class PiRuntime {
     ) return { inFlight: true, end: null, orphanedPrompt: false }
     const completed = this.completedTurns.get(messageId)
     if (completed) return { inFlight: false, end: completed === 'error' ? 'failed' : 'completed', orphanedPrompt: false }
+    if (!this.transcript.messageById(messageId)) return { inFlight: false, end: 'abandoned', orphanedPrompt: true }
     // Queued behind the running turn: on record, not yet answered, still ours.
-    if (this.transcript.messageById(messageId)) return { inFlight: true, end: null, orphanedPrompt: false }
-    return { inFlight: false, end: 'abandoned', orphanedPrompt: true }
+    if (this.busy()) return { inFlight: true, end: null, orphanedPrompt: false }
+    // On record with no verdict and nothing running: a turn the process died in, restored from the
+    // dump or the session log. Its run is gone, so it is over: `failed` when the model answered part
+    // of it, a stranded prompt for apps/api to redeliver when nothing did.
+    const answered = this.transcript.all().some((message) => message.info.role === 'assistant' && message.info.parentID === messageId)
+    return answered ? { inFlight: false, end: 'failed', orphanedPrompt: false } : { inFlight: false, end: 'abandoned', orphanedPrompt: true }
   }
 
   private latestEnd(): 'completed' | 'failed' | null {
@@ -3117,15 +3558,58 @@ export class PiRuntime {
   }
 
   /** Admitted root prompts pi has not appended yet, in run order: the turn starting now, then the waiting ones. */
-  private queuedIds(entryMessageIds: Record<string, string>): string[] {
-    const appended = new Set(Object.values(entryMessageIds))
+  private queuedIds(appended: { has(id: string): boolean }): string[] {
     const waiting = [...this.waiting].filter(([, slot]) => !slot.retracted).map(([id]) => id)
     const ids = new Set([...(this.active ? [this.active.messageId] : []), ...waiting])
     return [...ids].filter((id) => !appended.has(id) && !!this.transcript.messageById(id))
   }
 
-  /** What the session-log adapter (session-log.ts) reads; null while the runtime is down. */
-  sessionLogSnapshot(): PiSessionSnapshot | null {
+  /** Track an append's position once, independently of the current branch or model context. */
+  private indexLiveEntry(entry: SessionEntry, position: number): void {
+    this.liveEntries.set(entry.id, { entry, position })
+    let id = this.entryIds.get(entry.id)
+    if (entry.type === 'message') {
+      this.nativeEntries.set(entry.message, entry)
+      id = this.nativeIds.get(entry.message) ?? id
+      if (!id && this.contextId && entry.message.role === 'system') {
+        id = this.contextId
+        this.contextId = undefined
+      }
+    }
+    if (id) {
+      this.entryIds.set(entry.id, id)
+      this.liveMessageEntries.set(id, entry.id)
+    }
+  }
+
+  /** The requested live message only. Full snapshots remain the export/restore path. */
+  sessionLogLive(threadId: string, messageId: string): ReturnType<SessionLogPort['live']> {
+    const manager = this.pi?.session.sessionManager
+    if (!manager || this.state !== 'ok') return null
+    if (threadId === this.rootId) {
+      const entryId = this.liveMessageEntries.get(messageId)
+      const stored = entryId ? this.liveEntries.get(entryId) : undefined
+      if (stored) return { seq: this.entrySeqs[stored.entry.id] ?? stored.position + this.liveSeqBase, created_at: piEntryTime(stored.entry) }
+      const reply = replying(this.agent, this.adapter)
+      if (messageId === reply?.id) return { seq: manager.getEntryCount() + 1 + this.liveSeqBase, created_at: piEntryTime({ type: 'message', message: reply }) }
+      const queued = this.queuedIds(this.liveMessageEntries)
+      const at = queued.indexOf(messageId)
+      return at < 0 ? null : { seq: Number.MAX_SAFE_INTEGER - (queued.length - 1 - at), created_at: piEntryTime({ timestamp: this.transcript.messageById(messageId)?.info.time.created }), queued: true }
+    }
+    const child = this.children.get(threadId)
+    if (!child) return null
+    const messages = child.agent ? child.agent.state.messages : child.agentMessages
+    const ids = this.childIds(child, messages)
+    const seqs = this.childSeqs(child, messages)
+    const at = ids.indexOf(messageId)
+    if (at >= 0) return { seq: seqs[at]!, created_at: piEntryTime({ type: 'message', message: messages[at] }) }
+    const reply = replying(child.agent, child.turnEvents)
+    return messageId === reply?.id ? { seq: child.nextSeq, created_at: piEntryTime({ type: 'message', message: reply }) } : null
+  }
+
+  /** What the session-log adapter reads; null while down. A page keeps all child headers,
+   * but materializes only its selected child's messages. Omit the scope for a full export. */
+  sessionLogSnapshot(threadId?: string): PiSessionSnapshot | null {
     const manager = this.pi?.session.sessionManager
     if (!manager || this.state !== 'ok') return null
     const entryMessageIds = this.entryMessageIds()
@@ -3140,25 +3624,26 @@ export class PiRuntime {
       entrySeqs: this.entrySeqs,
       transcript: this.transcript.all(),
       children: [...this.children.values()].map((child) => {
-        const agentMessages = child.agent ? child.agent.state.messages : child.agentMessages
+        const selected = threadId === undefined || threadId === child.id
+        const agentMessages = selected ? (child.agent ? child.agent.state.messages : child.agentMessages) : []
         return {
           id: child.id,
           title: child.title,
           agentName: child.agentName,
           createdAt: child.createdAt,
           agentMessages,
-          messageIds: this.childIds(child, agentMessages),
-          seqs: this.childSeqs(child),
+          messageIds: selected ? this.childIds(child, agentMessages) : [],
+          seqs: selected ? this.childSeqs(child, agentMessages) : [],
           nextSeq: child.nextSeq,
           reply: replying(child.agent, child.turnEvents),
-          transcript: child.transcript.all(),
+          transcript: selected ? child.transcript.all() : [],
           busy: child.agent !== null,
         }
       }),
       busy: this.rootStatus() === 'busy',
       reply: replying(this.agent, this.adapter),
       pending: { questions: this.questions.records(), permissions: this.permissions.records() },
-      queued: this.queuedIds(entryMessageIds),
+      queued: this.queuedIds(new Set(Object.values(entryMessageIds))),
       agent: this.sessionAgentName,
       model: this.selected ? { provider: this.selected.providerID, model: this.selected.modelID } : null,
     }

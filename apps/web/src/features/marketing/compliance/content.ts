@@ -11,7 +11,7 @@ import { localizeUiCatalog } from '@kortix/ui/i18n';
  * (kortix-brand `claims.md`):
  *  - Enterprise is a feature layer on Free or Credits, not a plan that
  *    replaces them (billing skill, references/plans-and-access.md).
- *  - SAML 2.0 only, never OIDC. SOC 2 Type I verified, never Type II.
+ *  - SAML 2.0 only, never OIDC. SOC 2 Type II verified.
  *  - Approval rules are off until you set them (`default_mode` defaults to
  *    `allow_all`). Never write "risky calls pause by default".
  *  - Kortix does not filter a cloud computer's outbound traffic. No egress
@@ -277,8 +277,6 @@ export const trust = {
     { k: 'Your VPC or on-prem', v: 'A single-tenant deployment, scoped with us.' },
     { k: 'Open source', v: 'Read it, fork it, audit it.' },
   ],
-  seal: 'SOC 2 Type I verified',
-  sealNote: 'GDPR operated. The security page has the full model.',
 } as const;
 
 /* FAQ. Sources per answer:
@@ -327,7 +325,7 @@ export const faqItems = [
     id: 'compliance-oversight',
     question: 'Can admins open every session?',
     answer:
-      'Only if an account owner turns on session oversight. It is off by default. Each change to it is recorded, and so is each session read that only oversight allowed.',
+      'Only if an account owner turns on session oversight. It is off by default. Oversight reads a private session\'s chat only: an admin cannot send to it, open its computer or files, or share it. Each change to it is recorded, and so is each session read that only oversight allowed.',
   },
   {
     id: 'compliance-ends',
@@ -336,8 +334,8 @@ export const faqItems = [
   },
   {
     id: 'compliance-soc2',
-    question: 'Which certifications does Kortix hold?',
-    answer: 'SOC 2 Type I verified. GDPR is a posture we run, not a certificate.',
+    question: 'What is Kortix’s SOC 2 and GDPR status?',
+    answer: 'SOC 2 Type II verified. GDPR is a posture we operate, not a certification. We hold no other certification.',
   },
   {
     id: 'compliance-selfhost',

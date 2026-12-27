@@ -64,6 +64,9 @@ export const CLI_CONNECTOR_RUNTIME_FILES = [
   // (`commands/connector-gateway.ts`).
   'src/api/no-workspace.ts',
   'src/command-argv.ts',
+  // A held config change's answer (`api/client.ts`, `command-helpers.ts`) and safe terminal text (`project-bind.ts`).
+  'src/held-change.ts',
+  'src/terminal-text.ts',
 ] as const;
 
 /**

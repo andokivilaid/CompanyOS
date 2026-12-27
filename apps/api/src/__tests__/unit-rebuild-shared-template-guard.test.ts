@@ -61,6 +61,8 @@ const PROJECT_ROW = {
 let platformAdmin = false;
 let callerUserId = USER_ID;
 let sessionPrincipal = false;
+// A platform admin's power needs a browser session that passed TOTP (#13938).
+let mfaAal: 'aal1' | 'aal2' = 'aal2';
 const deleteCalls: Array<{ slug?: string; provider?: string; template?: { slug: string } }> = [];
 
 // The guard consults the caller's platform role. Overridden per test.
@@ -149,8 +151,11 @@ function createApp() {
   const app = new Hono();
   app.use('/v1/projects/*', async (c: any, next) => {
     c.set('userId', callerUserId);
+    c.set('mfaAal', mfaAal);
     // The session-principal shape the auth middleware would set for an
-    // in-sandbox agent session: a session binding on the context.
+    // in-sandbox agent session: a session token (`pat`) with a session binding
+    // on the context. A person signs in through the browser (`supabase`).
+    c.set('authType', sessionPrincipal ? 'pat' : 'supabase');
     if (sessionPrincipal) c.set('sessionId', 'sess-test-principal');
     await next();
   });
@@ -171,6 +176,7 @@ describe('POST /v1/projects/:id/snapshots/rebuild refuses the shared platform im
     platformAdmin = false;
     callerUserId = USER_ID;
     sessionPrincipal = false;
+    mfaAal = 'aal2';
     deleteCalls.length = 0;
     kickCalls.length = 0;
   });
@@ -213,6 +219,16 @@ describe('POST /v1/projects/:id/snapshots/rebuild refuses the shared platform im
     expect(deleteCalls[0].template?.slug).toBe('default');
   });
 
+  test('a platform admin whose session did not pass TOTP gets 403 admin_mfa_required and the shared image is not deleted', async () => {
+    platformAdmin = true;
+    mfaAal = 'aal1';
+    const res = await rebuild({ slug: 'default' });
+    expect(res.status).toBe(403);
+    const body = await res.json();
+    expect(body.code).toBe('admin_mfa_required');
+    expect(deleteCalls).toHaveLength(0);
+  });
+
   test('an explicit project slug still rebuilds for a project-scoped caller', async () => {
     const res = await rebuild({ slug: 'custom' });
     expect(res.status).toBe(202);
@@ -252,6 +268,7 @@ describe('POST /v1/projects/:id/sandbox-templates/:templateId/build refuses the 
     platformAdmin = false;
     callerUserId = USER_ID;
     sessionPrincipal = false;
+    mfaAal = 'aal2';
     deleteCalls.length = 0;
     kickCalls.length = 0;
   });

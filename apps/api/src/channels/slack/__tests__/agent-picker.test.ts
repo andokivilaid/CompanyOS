@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 // Keep config validation happy when commands.ts's import graph loads.
 process.env.SLACK_REQUIRE_USER_IDENTITY = 'false';
 
-import { buildAgentUnavailablePickerBlocks } from '../agent-picker';
+import { buildAgentPickerBlocks, buildAgentUnavailablePickerBlocks } from '../agent-picker';
 
 // The deleted-agent recovery picker: names the dead agent and renders one
 // clickable row per current agent, each wired to the existing `set_agent_*`
@@ -51,4 +51,19 @@ describe('buildAgentUnavailablePickerBlocks', () => {
     // 'ghost' isn't in the list, so no row should carry the ✓ current marker.
     expect(JSON.stringify(blocks)).not.toContain('✓ Current');
   });
+});
+
+
+describe('agent picker message limit', () => {
+  for (const count of [48, 49, 101]) {
+    const catalog = Array.from({ length: count }, (_, i) => ({ name: `agent-${i}`, description: null }));
+    test(`normal picker with ${count} non-default agents fits a message`, () => {
+      const blocks = buildAgentPickerBlocks('C-SYNTHETIC', 'agent-0', catalog);
+      expect(blocks.length).toBeLessThanOrEqual(50);
+    });
+    test(`recovery picker with ${count} non-default agents fits a message`, () => {
+      const blocks = buildAgentUnavailablePickerBlocks({ channelId: 'C-SYNTHETIC', badAgent: 'deleted', agents: catalog });
+      expect(blocks.length).toBeLessThanOrEqual(50);
+    });
+  }
 });

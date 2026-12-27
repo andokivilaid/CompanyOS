@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState } from 'react';
 
 import type { SessionLogThread } from '../core/session-log/types';
+import type { UseSessionPromptsResult } from './use-session-prompts';
 import { useSessionLogOlder, useSessionLogSync, useSessionLogThread } from './use-session-log';
 
 /**
@@ -19,6 +20,11 @@ export interface UseSessionViewOptions {
   enabled?: boolean;
   /** Pace the thread while a turn streams, as `useSessionLogThread`'s `throttleMs`. */
   throttleMs?: number;
+  /**
+   * The session's prompt inbox (`useSessionPrompts`): a prompt its log does not hold yet
+   * shows as a provisional message. For a view with a composer under it.
+   */
+  prompts?: Pick<UseSessionPromptsResult, 'prompts' | 'sent'>;
 }
 
 export interface UseSessionViewResult {
@@ -51,7 +57,10 @@ export function useSessionView(projectId: string, sessionId: string, options: Us
   const onRead = useCallback((outcome: 'page' | 'missing' | 'failed') => setRead({ key, outcome }), [key]);
   useSessionLogSync(projectId, sessionId, { enabled, onRead, revision });
   const source = useMemo(() => ({ projectId, sessionId, runtimeSessionId: null }), [projectId, sessionId]);
-  const logThread = useSessionLogThread(source, undefined, options.throttleMs ? { throttleMs: options.throttleMs } : undefined);
+  const logThread = useSessionLogThread(source, undefined, {
+    ...(options.throttleMs ? { throttleMs: options.throttleMs } : {}),
+    ...(options.prompts ? { prompts: options.prompts } : {}),
+  });
   // A view reads only the API's log; the v1 fallback rows of another reader are not this session's view.
   const thread = enabled ? logThread : null;
   const older = useSessionLogOlder(source, undefined, { enabled });

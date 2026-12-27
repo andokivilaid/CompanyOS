@@ -35,7 +35,7 @@
  * `routes/preview.ts` re-exports the public names, so every existing import
  * path keeps working.
  */
-import { claudeSubscriptionRequiredBody } from '../llm-gateway/resolution/claude-agent';
+import { claudeSubscriptionRequiredBody, type ClaudeSubscriptionMissing } from '../llm-gateway/resolution/claude-agent';
 import type { ProviderName } from '../platform/providers';
 import type { bindSessionTurnIdentity } from '../projects/lib/on-behalf-of';
 import type { syncSandboxEnvForPrompt } from '../projects/lib/sandbox-env-sync';
@@ -197,8 +197,8 @@ export interface PrePromptEnvSyncDeps {
   bindTurnIdentity: typeof bindSessionTurnIdentity;
   generateTitle: typeof generateSessionTitleFromFirstPrompt;
   /**
-   * The Claude subscription model ref this turn needs a login for that the
-   * person lacks, or null. `promptModel` null: the session's own model.
+   * The Claude subscription model ref this turn needs an account for that it
+   * cannot use, and why, or null. `promptModel` null: the session's own model.
    */
   claudeSubscriptionMissing?: (input: {
     accountId: string;
@@ -206,7 +206,26 @@ export interface PrePromptEnvSyncDeps {
     sessionId: string;
     userId: string;
     promptModel: string | null;
-  }) => Promise<string | null>;
+  }) => Promise<ClaudeSubscriptionMissing | null>;
+  /**
+   * The session's box runs its pending mount pass before the turn
+   * (drives/service.ts `followPendingMountPass`): a revocation recorded for it
+   * (a default-branch move) lands before the agent works. Never throws.
+   */
+  followPendingMounts?: (input: { sessionId: string }) => Promise<void>;
+  /**
+   * Runs the turn bind, the env push, the re-mint and the pending mount pass
+   * under one follow budget (drives/service.ts `withinPromptFollowBudget`):
+   * the box follows they wait for share one deadline, not one each.
+   */
+  withinFollowBudget?: <T>(run: () => Promise<T>) => Promise<T>;
+  /**
+   * The reach mark and the personal-folder drop of a turn that no bind marks
+   * (projects/lib/on-behalf-of.ts `markSessionReachedByTurn`): throws
+   * `PersonalFoldersStayed` when a folder of the session's creator stays in
+   * the box. Absent while `reachTurn` is set: the turn is refused.
+   */
+  markTurnReach?: (input: { sessionId: string; author: string | null; viaSessionIds: readonly string[] }) => Promise<unknown>;
 }
 
 /**
@@ -244,6 +263,12 @@ export async function runPrePromptEnvSync(
      *  (not the queue, which binds in `continueSession`, and not the sandbox's
      *  own token): the session token acts as them from this turn on. */
     bindTurnIdentity: boolean;
+    /** A session token (or the sandbox's own key) starts this turn: no bind
+     *  runs, so the reach mark and the drop run here, as for a queued delivery
+     *  (`continueSession`). `viaSessionId`: the session the token is bound to,
+     *  whose agent wrote the turn. Absent for a person's turn (the bind marks)
+     *  and for a server delivery (`continueSession` marked it). */
+    reachTurn?: { viaSessionId: string | null };
     body: ArrayBuffer | undefined;
     incomingHeaders: Headers;
   },
@@ -307,46 +332,89 @@ export async function runPrePromptEnvSync(
     // ride its trusted fast path with the previous person's personal secrets
     // (sandbox-env-push.ts). A failed bind refuses the turn like a failed grant
     // re-mint: no turn runs as the previous prompter.
-    if (input.bindTurnIdentity && userId) {
-      const bindFailed = await deps
-        .bindTurnIdentity({ accountId: record.accountId, sessionId: record.sessionId, prompterUserId: userId })
-        .then(
-          () => false,
-          (err) => {
-            // The cause stays in the log; the client gets no SQL text.
-            console.warn(`[PREVIEW] Turn identity bind failed for ${sandboxId}: ${errorMessage(err, 'bind failed')}`);
-            return true;
-          },
-        );
-      if (bindFailed) {
-        return jsonProxyError({ error: 'could not bind the session to the person starting this turn' }, 502, origin);
+    // A turn that may not run beside a personal folder of the session's
+    // creator names that cause; any other failure is a failed bind or check.
+    // 502 for both: the SDK's prompt path retries every 5xx
+    // (`isTransientSendStatus`, 3 retries over ~3.4 s), and the drive worker's
+    // pass removes the folder in the meantime. The cause stays in the log; the
+    // client gets no SQL text.
+    const turnRefusal = (err: unknown, what: string, error: string): Response => {
+      console.warn(`[PREVIEW] ${what} failed for ${sandboxId}: ${errorMessage(err, `${what} failed`)}`);
+      // By name: a value import of projects/lib would load it into the proxy.
+      if (err instanceof Error && err.name === 'PersonalFoldersStayed') {
+        return jsonProxyError({
+          error: "the personal folders of the session's creator are leaving its box; retry the turn",
+          code: 'personal_folders_leaving',
+        }, 502, origin);
       }
-    }
-    await deps.syncEnv({
-      projectId: record.projectId,
-      sessionId: record.sessionId,
-      externalId: record.externalId,
-      serviceKey: input.serviceKey,
-      previewUrl: input.previewUrl,
-      providerHeaders: input.providerHeaders,
-      providerName: record.provider as ProviderName,
-      // The secret grant is resolved from the agent this prompt actually runs,
-      // not the session's create-time column — see projects/lib/secret-grant.ts.
-      requestedAgent,
+      // The box still holds `/Project` above this turn's level (drives/service.ts `followPendingMountPass`).
+      if (err instanceof Error && err.name === 'ProjectFolderStayed') {
+        return jsonProxyError({
+          error: "the session's project folder is changing to this turn's access level; retry the turn",
+          code: 'project_folder_leveling',
+        }, 502, origin);
+      }
+      return jsonProxyError({ error }, 502, origin);
+    };
+    const within = deps.withinFollowBudget ?? (<T,>(run: () => Promise<T>) => run());
+    const refused = await within(async (): Promise<Response | null> => {
+      if (input.bindTurnIdentity && userId) {
+        const failed = await deps
+          .bindTurnIdentity({ accountId: record.accountId, sessionId: record.sessionId, prompterUserId: userId })
+          .then(() => null, (err: unknown) => turnRefusal(err, 'Turn identity bind', 'could not bind the session to the person starting this turn'));
+        if (failed) return failed;
+      }
+      if (input.reachTurn) {
+        const reach = deps.markTurnReach;
+        const failed = reach
+          ? await reach({
+              sessionId: record.sessionId,
+              author: userId || null,
+              viaSessionIds: input.reachTurn.viaSessionId ? [input.reachTurn.viaSessionId] : [],
+            }).then(() => null, (err: unknown) => turnRefusal(err, 'Turn reach check', 'could not check who this turn reaches'))
+          : turnRefusal(new Error('no reach check is wired'), 'Turn reach check', 'could not check who this turn reaches');
+        if (failed) return failed;
+      }
+      // A Managed PI session (provider `managed_pi`) has no daemon to take the
+      // project env: its runtime gets none in stage 1, so nothing is pushed.
+      if (record.provider !== 'managed_pi') await deps.syncEnv({
+        projectId: record.projectId,
+        sessionId: record.sessionId,
+        externalId: record.externalId,
+        serviceKey: input.serviceKey,
+        previewUrl: input.previewUrl,
+        providerHeaders: input.providerHeaders,
+        providerName: record.provider as ProviderName,
+        // The secret grant is resolved from the agent this prompt actually runs,
+        // not the session's create-time column — see projects/lib/secret-grant.ts.
+        requestedAgent,
+      });
+      // The env sync above applied the running agent's secret grant, or refused it
+      // when the optional strict lock is enabled. Re-point the token's
+      // connector/CLI grant at the agent that will actually run — it was frozen at
+      // mint from the BOOT agent, and the CLI/API gates read it straight from
+      // the token row at call time. Synchronous, same-agent case included: a
+      // manifest that narrowed the grant in the previous turn must be enforced
+      // from the first call of this one (see `remintGrantForAgentSwitch`).
+      await deps.remintGrant({
+        projectId: record.projectId,
+        sessionId: record.sessionId,
+        sessionAgent,
+        requestedAgent,
+      });
+      // After the re-mint, whose own follow may already have brought the box in
+      // line: a box with no pending revocation costs one read here. A box that
+      // still holds `/Project` above this turn's level after the budget refuses the turn.
+      const leveled = deps.followPendingMounts
+        ? await deps.followPendingMounts({ sessionId: record.sessionId }).then(
+            () => null,
+            (err: unknown) => turnRefusal(err, 'Project folder level check', "could not bring the session's project folder to this turn's level"),
+          )
+        : null;
+      if (leveled) return leveled;
+      return null;
     });
-    // The env sync above applied the running agent's secret grant, or refused it
-    // when the optional strict lock is enabled. Re-point the token's
-    // connector/CLI grant at the agent that will actually run — it was frozen at
-    // mint from the BOOT agent, and the CLI/API gates read it straight from
-    // the token row at call time. Synchronous, same-agent case included: a
-    // manifest that narrowed the grant in the previous turn must be enforced
-    // from the first call of this one (see `remintGrantForAgentSwitch`).
-    await deps.remintGrant({
-      projectId: record.projectId,
-      sessionId: record.sessionId,
-      sessionAgent,
-      requestedAgent,
-    });
+    if (refused) return refused;
   } catch (err) {
     // Fail closed on anything to do with the secret grant: refuse the prompt
     // rather than forwarding it against an env we can't vouch for.

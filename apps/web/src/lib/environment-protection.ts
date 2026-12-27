@@ -55,13 +55,25 @@ function decodeBasicAuthorization(authorization: string | null): string | null {
   }
 }
 
-export async function deriveEnvironmentAccessCookie(password: string): Promise<string> {
-  const input = new TextEncoder().encode(`kortix-test-access:${password}`);
-  const digest = await crypto.subtle.digest('SHA-256', input);
-  return btoa(String.fromCharCode(...new Uint8Array(digest)))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replaceAll('=', '');
+const derivedCookieCache = new Map<string, Promise<string>>();
+
+export function deriveEnvironmentAccessCookie(password: string): Promise<string> {
+  const cached = derivedCookieCache.get(password);
+  if (cached) return cached;
+  const promise = (async () => {
+    const input = new TextEncoder().encode(`kortix-test-access:${password}`);
+    const digest = await crypto.subtle.digest('SHA-256', input);
+    return btoa(String.fromCharCode(...new Uint8Array(digest)))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replaceAll('=', '');
+  })();
+  if (derivedCookieCache.size >= 4) {
+    const oldest = derivedCookieCache.keys().next().value;
+    if (oldest !== undefined) derivedCookieCache.delete(oldest);
+  }
+  derivedCookieCache.set(password, promise);
+  return promise;
 }
 
 /**

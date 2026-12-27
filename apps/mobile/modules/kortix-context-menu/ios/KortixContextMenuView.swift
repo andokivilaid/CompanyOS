@@ -4,7 +4,9 @@ import UIKit
 /// A plain container for React Native children with the system context menu
 /// (`UIContextMenuInteraction`). React Native lays the children out as usual;
 /// a long press lifts this view as the preview, blurs the rest, and opens a
-/// `UIMenu` (Liquid Glass on iOS 26).
+/// `UIMenu` (Liquid Glass on iOS 26). An action can be red (`destructive`),
+/// dimmed (`disabled`) or checked, and `section` groups the actions into
+/// inline menus with a divider between them.
 final class KortixContextMenuView: ExpoView, UIContextMenuInteractionDelegate {
   let onPressAction = EventDispatcher()
 
@@ -37,19 +39,51 @@ final class KortixContextMenuView: ExpoView, UIContextMenuInteractionDelegate {
     guard !actions.isEmpty else { return nil }
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       guard let self else { return nil }
-      let items = self.actions.map { action in
-        UIAction(
-          title: action.title,
-          image: action.systemImage.flatMap { UIImage(systemName: $0) }
-        ) { [weak self] _ in
-          self?.onPressAction(["id": action.id])
-        }
-      }
-      return UIMenu(title: self.menuTitle, children: items)
+      return UIMenu(title: self.menuTitle, children: self.menuChildren())
     }
   }
 
-  // The lifted preview is this view, clipped to the bubble's corners.
+  /// One run of actions per `section`, in order. A single run is the menu's
+  /// own children; several become inline menus, which UIKit separates with
+  /// a divider (Delete alone at the bottom).
+  private func menuChildren() -> [UIMenuElement] {
+    var groups: [[UIAction]] = []
+    var lastSection: Int?
+    for action in actions {
+      let item = makeAction(action)
+      if lastSection == action.section, !groups.isEmpty {
+        groups[groups.count - 1].append(item)
+      } else {
+        groups.append([item])
+      }
+      lastSection = action.section
+    }
+    if groups.count <= 1 { return groups.first ?? [] }
+    return groups.map { UIMenu(title: "", options: .displayInline, children: $0) }
+  }
+
+  private func makeAction(_ action: ContextMenuAction) -> UIAction {
+    var attributes: UIMenuElement.Attributes = []
+    if action.destructive { attributes.insert(.destructive) }
+    if action.disabled { attributes.insert(.disabled) }
+    let id = action.id
+    let item = UIAction(
+      title: action.title,
+      image: action.systemImage.flatMap { UIImage(systemName: $0) },
+      attributes: attributes,
+      state: action.checked ? .on : .off
+    ) { [weak self] _ in
+      self?.onPressAction(["id": id])
+    }
+    // iOS 15+; the pod's floor is 16.4.
+    if let subtitle = action.subtitle, !subtitle.isEmpty {
+      item.subtitle = subtitle
+    }
+    return item
+  }
+
+  // The lifted preview is this view, clipped to the content's corners
+  // (`previewCornerRadius`: a message bubble, a session row).
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction,
     configuration: UIContextMenuConfiguration,

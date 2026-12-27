@@ -93,7 +93,6 @@ async function claimDueRows(userId: string): Promise<DigestRow[]> {
       projectId: notifications.projectId,
       sessionId: notifications.sessionId,
       triggerSlug: notifications.triggerSlug,
-      calendarItemId: notifications.calendarItemId,
       kind: notifications.kind,
       title: notifications.title,
       body: notifications.body,

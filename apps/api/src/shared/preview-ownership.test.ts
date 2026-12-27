@@ -272,12 +272,20 @@ describe('project access on the sandbox proxy', () => {
     expect(await canAccessPreviewSandbox({ previewSandboxId: 'sbx-1', userId: 'leaver' })).toBe(false);
   });
 
-  test('a platform admin skips the project check', async () => {
+  // CASA ASVS 3.3.1: the override needs a browser session at aal2.
+  test('a platform admin at aal2 skips the project check', async () => {
     platformAdmins = new Set(['staff']);
     projectReadAllowed = false;
 
-    expect(await canAccessPreviewSandbox({ previewSandboxId: 'sbx-1', userId: 'staff' })).toBe(true);
+    expect(await canAccessPreviewSandbox({ previewSandboxId: 'sbx-1', userId: 'staff', adminMfaVerified: true })).toBe(true);
     expect(projectReadAsks).toEqual([]);
+  });
+
+  test('a platform admin without aal2 gets no override: judged like anyone else', async () => {
+    platformAdmins = new Set(['staff-aal1']);
+    projectReadAllowed = false;
+
+    expect(await canAccessPreviewSandbox({ previewSandboxId: 'sbx-1', userId: 'staff-aal1' })).toBe(false);
   });
 });
 
@@ -319,7 +327,7 @@ describe('cold ownership check — one check per (sandbox, user), reads in paral
     const { held, release } = gate();
     sandboxRefGate = held;
 
-    const admin = resolvePreviewUserContext('sbx-1', 'user-admin-1');
+    const admin = resolvePreviewUserContext('sbx-1', 'user-admin-1', true);
     const stranger = resolvePreviewUserContext('sbx-1', 'stranger');
     await settle();
     release();
@@ -405,7 +413,8 @@ describe('cold ownership check — one check per (sandbox, user), reads in paral
     platformAdmins = new Set(['user-admin-1']);
 
     expect(await canAccessPreviewSandbox({ previewSandboxId: 'sbx-1', userId: 'stranger' })).toBe(false);
-    expect(await canAccessPreviewSandbox({ previewSandboxId: 'sbx-1', userId: 'user-admin-1' })).toBe(true);
+    expect(await canAccessPreviewSandbox({ previewSandboxId: 'sbx-1', userId: 'user-admin-1' })).toBe(false);
+    expect(await canAccessPreviewSandbox({ previewSandboxId: 'sbx-1', userId: 'user-admin-1', adminMfaVerified: true })).toBe(true);
     expect(accountMemberReads).toBe(0);
   });
 });

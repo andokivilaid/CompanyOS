@@ -118,10 +118,12 @@ describe('selectDivergedBoxes', () => {
     }
   });
 
+  // A historical row on a removed provider (Daytona, since removed) that
+  // happens to share a live Platinum box's external id is not that box.
   test('the same external id under a different provider is a different box', () => {
     const diverged = selectDivergedBoxes(
-      [box('sbx-a', 'daytona')],
-      [{ provider: 'platinum', externalId: 'sbx-a', status: 'stopped', sandboxId: 'sb-a' }],
+      [box('sbx-a', 'platinum')],
+      [{ provider: 'daytona', externalId: 'sbx-a', status: 'stopped', sandboxId: 'sb-a' }],
     );
     expect(diverged).toEqual([]);
   });

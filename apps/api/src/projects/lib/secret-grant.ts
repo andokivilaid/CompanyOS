@@ -134,8 +134,9 @@ function grantListKey(list: string[] | 'all' | undefined): string {
 
 /**
  * The same collapse for `apps`, whose ABSENT value means none (not all — see
- * `agentMayOpenApp`). A null grant carries no App restriction at all, which is
- * its own key. Lowercased, because the gate compares App slugs lowercase.
+ * `agentMayOpenApp`). A null grant
+ * carries no App restriction at all, which is its own key. Lowercased, because
+ * the gate compares App slugs lowercase.
  */
 function grantAppsKey(apps: string[] | 'all' | undefined): string {
   if (apps === 'all' || apps?.includes('*')) return '*all*';
@@ -181,7 +182,11 @@ export function agentGrantDiffers(
     grantListKey(sessionGrant?.connectors) !== grantListKey(requestedGrant?.connectors) ||
     grantListKey(sessionGrant?.permissions) !== grantListKey(requestedGrant?.permissions) ||
     grantAppsKey(sessionGrant?.apps) !== grantAppsKey(requestedGrant?.apps) ||
-    policySetsKey(sessionGrant?.policySets) !== policySetsKey(requestedGrant?.policySets)
+    policySetsKey(sessionGrant?.policySets) !== policySetsKey(requestedGrant?.policySets) ||
+    // The agent's name is authority too: My Kortix's `secrets: all` delivers
+    // egress and broker handles (secrets/strategy.ts `myKortixDeliversHandles`),
+    // so a switch between agents with equal lists must re-mint the token.
+    (sessionGrant != null && requestedGrant != null && sessionGrant.agent !== requestedGrant.agent)
   );
 }
 
@@ -215,6 +220,10 @@ export interface SessionSecretGrantInput {
    *  grant is unrestricted — the documented back-compat path, NOT a failure. */
   defaultBranch: string | null | undefined;
   manifestPath: string | null | undefined;
+  /** The project row's `metadata`, when the caller read it: the config store
+   *  then decides the `config_volume` flag with no query. Omitted: one query
+   *  per manifest read while the flag is available. */
+  metadata?: unknown;
   /** The agent this session is bound to (`project_sessions.agent_name`). */
   sessionAgent: string;
   /** The session itself: a My Kortix colleague's allowed list is read by it (colleague-access.ts). */
@@ -274,6 +283,8 @@ export async function isAgentLaunchableForProject(input: {
   repoUrl: string;
   defaultBranch: string | null | undefined;
   manifestPath: string | null | undefined;
+  /** As `SessionSecretGrantInput.metadata`. */
+  metadata?: unknown;
   agentName: string;
 }): Promise<boolean> {
   // No git context means no manifest and no per-agent governance: unchanged.
@@ -286,6 +297,7 @@ export async function isAgentLaunchableForProject(input: {
         defaultBranch: input.defaultBranch as string,
         manifestPath: input.manifestPath ?? 'kortix.yaml',
         gitAuthToken: null,
+        ...withProjectMetadata(input),
       },
       { rethrowReadErrors: true, forceRefresh },
     );
@@ -296,6 +308,16 @@ export async function isAgentLaunchableForProject(input: {
   } catch {
     return false;
   }
+}
+
+/**
+ * The row's `metadata` for the config store, only when the caller read it. A
+ * `metadata` key decides the `config_volume` flag (`configSourceFor`), so an
+ * absent value must not become the key: it would read every project as the
+ * platform default.
+ */
+function withProjectMetadata(input: { metadata?: unknown }): { metadata?: unknown } {
+  return input.metadata === undefined ? {} : { metadata: input.metadata };
 }
 
 async function loadGrantForRunningAgent(
@@ -320,6 +342,7 @@ async function loadGrantForRunningAgent(
         defaultBranch: input.defaultBranch,
         manifestPath: input.manifestPath ?? 'kortix.yaml',
         gitAuthToken: null,
+        ...withProjectMetadata(input),
       },
       { rethrowReadErrors: true, forceRefresh: input.forceRefresh },
     );

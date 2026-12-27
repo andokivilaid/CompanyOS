@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { openWebgl } from '@/features/marketing/kit/webgl';
 import { HOOP_PALETTE } from './hoop-palette';
 import { CopyButton } from './parts';
 
@@ -118,26 +119,9 @@ export function StretchFooter({ prompt }: { prompt: string }) {
   useEffect(() => {
     const zone = zoneRef.current;
     const canvas = canvasRef.current;
-    const gl = canvas?.getContext('webgl', { premultipliedAlpha: true, antialias: false });
-    // Automation browsers can hand back a stub without WebGL methods (KRTX-4536).
-    if (!zone || !canvas || !gl || typeof gl.createProgram !== 'function') return;
-
-    const compile = (type: number, source: string) => {
-      const shader = gl.createShader(type)!;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      return shader;
-    };
-    const program = gl.createProgram()!;
-    const shaders = [compile(gl.VERTEX_SHADER, VERTEX), compile(gl.FRAGMENT_SHADER, FRAGMENT)];
-    for (const shader of shaders) gl.attachShader(program, shader);
-    gl.linkProgram(program);
-    // The program keeps what it linked: the shaders can go either way.
-    for (const shader of shaders) gl.deleteShader(shader);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      gl.deleteProgram(program);
-      return;
-    }
+    const webgl = canvas && openWebgl(canvas, { premultipliedAlpha: true, antialias: false }, VERTEX, FRAGMENT);
+    if (!zone || !webgl) return;
+    const { gl, program } = webgl;
     gl.useProgram(program);
     const buffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -278,7 +262,7 @@ function FooterContent({ prompt }: { prompt: string }) {
   return (
     <div className="flex flex-col items-center gap-7 px-4 pt-48 pb-24 text-center sm:px-6">
       <h2 className="text-foreground text-4xl tracking-tight sm:text-5xl lg:text-6xl">
-        One prompt.<br /><span className="text-muted-foreground">Your whole company, looped.</span>
+        One prompt.<br /><span className="text-muted-foreground">Your whole company, automated.</span>
       </h2>
       <CopyButton text={prompt} icon="shortcut" bindKey={false} />
       {/* The page is also served on loopmaxxing.sh: the legal pages live on kortix.com. */}

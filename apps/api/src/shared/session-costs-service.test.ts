@@ -34,11 +34,18 @@ function renderOrderBy(record: QueryRecord | undefined): string[] {
   return terms.map((term) => dialect.sqlToQuery(term as SQL).sql);
 }
 
-// The paginated session page, which is the only query here that joins subqueries.
-function requireBaseSessionQuery(): QueryRecord {
+// The query that picks the page's sessions.
+function requirePageQuery(): QueryRecord {
   const record = queryRecords.find(
-    (query) => query.table === projectSessions && 'projectName' in query.fields,
+    (query) => query.table === projectSessions && query.calls.some((call) => call.method === 'as' && call.args[0] === 'page'),
   );
+  if (!record) throw new Error('the page query was not recorded');
+  return record;
+}
+
+// The page's full rows, which join both aggregates.
+function requireBaseSessionQuery(): QueryRecord {
+  const record = queryRecords.find((query) => 'projectName' in query.fields);
   if (!record) throw new Error('the joined session query was not recorded');
   return record;
 }
@@ -208,6 +215,8 @@ function createQueryBuilder(record: QueryRecord, rows: unknown[]) {
     // It lets the outer query resolve a qualified reference like
     // `"llm_agg"."session_id"` back to the FROM item it points at.
     Object.defineProperty(subquery, SUBQUERY_ALIAS, { value: alias });
+    // Used as a whole (`from ${page}`), it renders as its name.
+    Object.defineProperty(subquery, 'getSQL', { value: () => sql.raw(`"${alias}"`) });
     return subquery;
   };
   // biome-ignore lint/suspicious/noThenProperty: The Drizzle query mock must be awaitable.
@@ -216,15 +225,19 @@ function createQueryBuilder(record: QueryRecord, rows: unknown[]) {
   return builder;
 }
 
+const select = (fields: Record<string, unknown>) => ({
+  from: (table: unknown) => {
+    const record: QueryRecord = { fields, table, calls: [] };
+    queryRecords.push(record);
+    return createQueryBuilder(record, resultForQuery(fields, table));
+  },
+});
 mock.module('./db', () => ({
   db: {
-    select: (fields: Record<string, unknown>) => ({
-      from: (table: unknown) => {
-        const record: QueryRecord = { fields, table, calls: [] };
-        queryRecords.push(record);
-        return createQueryBuilder(record, resultForQuery(fields, table));
-      },
-    }),
+    select,
+    // A CTE reads like a subquery of the same name to the query that uses it.
+    $with: (alias: string) => ({ as: (query: { as: (alias: string) => unknown }) => query.as(alias) }),
+    with: () => ({ select }),
   },
 }));
 
@@ -299,7 +312,7 @@ beforeEach(() => {
 describe('listSessionCosts service', () => {
   test('paginates base sessions and attaches account-wide reconciliation', async () => {
     resultForQuery = (fields, table) => {
-      if (table === projectSessions && 'projectName' in fields) return [joinedSessionRow];
+      if ('projectName' in fields) return [joinedSessionRow];
       if (table === projectSessions && 'total' in fields) return [{ total: 2 }];
       if (table === gatewayRequestLogs && 'requests' in fields && !('tokens' in fields)) {
         return [{ cost: '0.1', requests: 1 }];
@@ -347,23 +360,16 @@ describe('listSessionCosts service', () => {
       }),
     ]);
 
-    const baseQuery = queryRecords.find(
-      (query) => query.table === projectSessions && 'projectName' in query.fields,
-    );
-    expect(baseQuery?.calls.map((call) => call.method)).toEqual([
-      'innerJoin',
-      'leftJoin',
-      'leftJoin',
-      'where',
-      'orderBy',
-      'limit',
-      'offset',
-    ]);
-    expect(baseQuery?.calls.find((call) => call.method === 'limit')?.args).toEqual([1]);
-    expect(baseQuery?.calls.find((call) => call.method === 'offset')?.args).toEqual([0]);
+    // The page is cut once; the query for its rows only sorts them again.
+    const pageQuery = requirePageQuery();
+    expect(pageQuery.calls.map((call) => call.method)).toEqual(['leftJoin', 'leftJoin', 'where', 'orderBy', 'limit', 'offset', 'as']);
+    expect(pageQuery.calls.find((call) => call.method === 'limit')?.args).toEqual([1]);
+    expect(pageQuery.calls.find((call) => call.method === 'offset')?.args).toEqual([0]);
+    const baseQuery = requireBaseSessionQuery();
+    expect(baseQuery.calls.map((call) => call.method)).toEqual(['innerJoin', 'innerJoin', 'leftJoin', 'leftJoin', 'orderBy']);
     // Two ORDER BY terms: the sort column and the session_id tiebreak that keeps
     // LIMIT/OFFSET paging totally ordered.
-    expect(baseQuery?.calls.find((call) => call.method === 'orderBy')?.args).toHaveLength(2);
+    expect(pageQuery.calls.find((call) => call.method === 'orderBy')?.args).toHaveLength(2);
   });
 
   test('windows the LLM aggregate on created_at and the compute aggregate on started_at', async () => {
@@ -376,13 +382,14 @@ describe('listSessionCosts service', () => {
       offset: 0,
     });
 
-    const llmAggregate = queryRecords.find(
+    const [llmRank, llmAggregate, ...others] = queryRecords.filter(
       (query) => query.table === gatewayRequestLogs && 'llmCost' in query.fields,
     );
+    expect(others).toEqual([]);
     const computeAggregate = queryRecords.find(
       (query) => query.table === sandboxComputeSessions && 'computeCost' in query.fields,
     );
-    for (const aggregate of [llmAggregate, computeAggregate]) {
+    for (const aggregate of [llmRank, llmAggregate, computeAggregate]) {
       expect(aggregate?.calls.map((call) => call.method)).toEqual(['where', 'groupBy', 'as']);
     }
     expect(llmAggregate?.calls.at(-1)?.args).toEqual(['llm_agg']);
@@ -390,14 +397,19 @@ describe('listSessionCosts service', () => {
 
     // Half-open [from, to) on the columns idx_gateway_logs_account_time and
     // idx_sandbox_compute_sessions_account_time cover.
-    const llmWhere = renderWhere(llmAggregate);
-    expect(llmWhere.sql).toContain('"created_at" >= $');
-    expect(llmWhere.sql).toContain('"created_at" < $');
-    expect(llmWhere.params).toEqual([
-      accountId,
-      '2026-07-01T00:00:00.000Z',
-      '2026-07-08T00:00:00.000Z',
-    ]);
+    for (const query of [llmRank, llmAggregate]) {
+      const llmWhere = renderWhere(query);
+      expect(llmWhere.sql).toContain('"created_at" >= $');
+      expect(llmWhere.sql).toContain('"created_at" < $');
+      expect(llmWhere.params).toEqual([
+        accountId,
+        '2026-07-01T00:00:00.000Z',
+        '2026-07-08T00:00:00.000Z',
+      ]);
+    }
+    // Ranking reads one sum for every session; the full figures, the page's sessions only.
+    expect(Object.keys(llmRank?.fields ?? {})).toEqual(['sessionId', 'llmCost']);
+    expect(renderWhere(llmAggregate).sql).toContain('"session_id" in (select "page"."session_id" from ("page"))');
 
     const computeWhere = renderWhere(computeAggregate);
     expect(computeWhere.sql).toContain('"started_at" >= $');
@@ -497,8 +509,11 @@ describe('listSessionCosts service', () => {
     // sql`` and aliasing it makes the ON clause render unqualified, so the reference
     // disappears from this list rather than becoming a detectable collision.
     expect(joinReferences).toEqual([
+      ['page', 'session_id'],
       ['llm_agg', 'session_id'],
+      ['page', 'session_id'],
       ['compute_agg', 'session_id'],
+      ['page', 'session_id'],
     ]);
 
     const perSubquery = subqueryExposureCounts(baseQuery);
@@ -554,7 +569,10 @@ describe('listSessionCosts service', () => {
     queryRecords = [];
     resultForQuery = () => [];
     await listSessionCosts({ accountId, window: costWindow, sort, limit: 25, offset: 0 });
-    return renderOrderBy(requireBaseSessionQuery());
+    const terms = renderOrderBy(requireBaseSessionQuery());
+    // The page is cut by the very rule its rows are then sorted by.
+    expect(renderOrderBy(requirePageQuery())).toEqual(terms.map((term) => term.replace('"llm_cost"', '"llm_rank_cost"')));
+    return terms;
   }
 
   // The spend terms render as bare aliases, not as `"llm_agg"."llm_cost"`, because
@@ -684,7 +702,7 @@ describe('getSessionCostRecord service', () => {
             endedAt: null,
             billedThroughAt: '2026-07-01T11:02:00.000Z',
             cost: '0.25',
-            provider: 'daytona',
+            provider: 'platinum',
             state: 'active',
             cpuCores: 2,
             memoryGb: 4,

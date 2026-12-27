@@ -38,7 +38,7 @@ function MobileStage() {
   return (
     <ul className="flex w-full max-w-6xl snap-x snap-mandatory gap-4 overflow-x-auto lg:grid lg:grid-cols-6 lg:overflow-visible">
       {STORE_SHOTS.map(({ n, alt }) => (
-        <li key={n} className="w-44 shrink-0 snap-center overflow-hidden rounded-md border lg:w-auto">
+        <li key={n} className="w-44 shrink-0 snap-center overflow-hidden rounded-lg border lg:w-auto">
           <Image
             src={`/images/mobile-app/store-0${n}.webp`}
             alt={alt}

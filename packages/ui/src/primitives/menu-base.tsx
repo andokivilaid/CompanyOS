@@ -265,8 +265,8 @@ export type MenuCheckboxItemProps = Omit<RowBaseProps, 'onChange'> & {
   reverse?: boolean;
   size?: MenuRowSize;
   /**
-   * `check` (default): a check on picked rows only. `checkbox`: a box on every
-   * row, ticked when picked, for a list where several can be on at once.
+   * `checkbox` (default): a box on every row, ticked when picked (Jay: menus
+   * use the checkbox, never a bare check). `check`: a check on picked rows only.
    */
   indicator?: 'check' | 'checkbox';
 };
@@ -282,7 +282,7 @@ export function makeMenuCheckboxItem(slotName?: string) {
         onCheckedChange,
         reverse,
         size = 'sm',
-        indicator = 'check',
+        indicator = 'checkbox',
         disabled,
         textValue,
         onSelect,
@@ -322,7 +322,7 @@ export function makeMenuCheckboxItem(slotName?: string) {
                 tabIndex={-1}
                 aria-hidden
                 // Fills the 15px indicator slot: the form checkbox is 18px.
-                className="pointer-events-none size-4 rounded-[calc(var(--radius)-6px)] [&_svg]:size-3"
+                className="pointer-events-none size-4 rounded-sm [&_svg]:size-3"
               />
             ) : (
               <MenuPrimitive.CheckboxItemIndicator>
@@ -370,11 +370,24 @@ export function makeMenuRadioItem(slotName?: string) {
       ref,
     ) => {
       const handleClick = useSelectHandler(onSelect, onClick, disabled);
-      // A check, not a dot, and the same check the checkbox row uses.
+      // The same box the checkbox row draws: empty on every row, ticked on the
+      // picked one (Jay: menus use the checkbox, never a bare check). Drawn,
+      // not a second control: the row is the radio (role, keyboard, click).
       const indicator = (
-        <span className={MENU_INDICATOR}>
-          <MenuPrimitive.RadioItemIndicator>
-            <Check className={MENU_INDICATOR_ICON} />
+        <span className={cn(MENU_INDICATOR, 'relative')}>
+          <Checkbox
+            checked={false}
+            tabIndex={-1}
+            aria-hidden
+            className="pointer-events-none size-4 rounded-[calc(var(--radius)-6px)] [&_svg]:size-3"
+          />
+          <MenuPrimitive.RadioItemIndicator className="absolute inset-0 flex items-center justify-center">
+            <Checkbox
+              checked
+              tabIndex={-1}
+              aria-hidden
+              className="pointer-events-none size-4 rounded-[calc(var(--radius)-6px)] [&_svg]:size-3"
+            />
           </MenuPrimitive.RadioItemIndicator>
         </span>
       );

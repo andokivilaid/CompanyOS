@@ -32,14 +32,20 @@ import { ConnectorHandoffContext } from '../shared/connector-handoff-context';
 import { RESULT_ROW_TILE } from '../shared/result-row';
 import { TURN_TYPE, useTurnPalette } from '../shared/styles';
 
-/** The row's shape: a 40pt tile, a title over a status line, one action. */
+/**
+ * The row's shape: a 40pt tile, a title over a status line, one action. A
+ * row with more than one action (`SchedulingPauseRow`) puts them in `footer`,
+ * under the text column.
+ */
 export function ConnectRowShell({
   media,
   title,
   status,
   statusTone = 'muted',
   titleLines = 1,
+  statusLines = 1,
   action,
+  footer,
 }: {
   media: React.ReactNode;
   title: string;
@@ -47,33 +53,32 @@ export function ConnectRowShell({
   titleLines?: number;
   status: string;
   statusTone?: 'muted' | 'success';
+  /** A status that is a sentence, not a state word, may wrap. */
+  statusLines?: number;
   action?: React.ReactNode;
+  /** Drawn under the text column, aligned with it. */
+  footer?: React.ReactNode;
 }) {
   const palette = useTurnPalette();
   const { colorScheme } = useColorScheme();
   const theme = colorScheme === 'dark' ? THEME.dark : THEME.light;
   return (
-    <View
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-        padding: 10,
-        borderRadius: 12,
-        backgroundColor: theme.card,
-      }}>
-      {media}
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text numberOfLines={titleLines} style={[TURN_TYPE.sm, { color: palette.foreground }]}>
-          {title}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={[TURN_TYPE.xs, { color: statusTone === 'success' ? palette.success : palette.mutedForeground }]}>
-          {status}
-        </Text>
+    <View style={{ gap: 10, padding: 10, borderRadius: 12, backgroundColor: theme.card }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        {media}
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text numberOfLines={titleLines} style={[TURN_TYPE.sm, { color: palette.foreground }]}>
+            {title}
+          </Text>
+          <Text
+            numberOfLines={statusLines}
+            style={[TURN_TYPE.xs, { color: statusTone === 'success' ? palette.success : palette.mutedForeground }]}>
+            {status}
+          </Text>
+        </View>
+        {action}
       </View>
-      {action}
+      {footer ? <View style={{ paddingLeft: RESULT_ROW_TILE + 12 }}>{footer}</View> : null}
     </View>
   );
 }

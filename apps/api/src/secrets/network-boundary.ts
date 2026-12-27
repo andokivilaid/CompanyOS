@@ -185,6 +185,8 @@ export function resolveNetworkBoundaryBindings(
     sessionId: string;
     agentGrantEnv: string[] | 'all' | null | undefined;
     sessionAllowlist: string[] | null | undefined;
+    /** My Kortix: its `'all'` grant receives egress and broker rows. */
+    unscopedGrantDeliversHandles?: boolean;
   },
 ): NetworkBoundarySecretBinding[] {
   const bindings: NetworkBoundarySecretBinding[] = [];
@@ -197,6 +199,7 @@ export function resolveNetworkBoundaryBindings(
       agentGrantEnv: input.agentGrantEnv,
       sessionAllowlist: input.sessionAllowlist,
       sessionId: input.sessionId,
+      unscopedGrantDeliversHandles: input.unscopedGrantDeliversHandles,
     });
     if (delivery.emit !== 'handle' || delivery.strategy !== 'egress') continue;
     if (row.consumer !== 'network') {

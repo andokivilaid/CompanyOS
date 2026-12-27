@@ -11,6 +11,7 @@ import {
 import { selectFromList } from './tui-select.ts';
 import { C, status } from './style.ts';
 import type { AccountMembership, MeResponse, ProjectSummary } from './api/types.ts';
+import { terminalText } from './terminal-text.ts';
 
 export interface BindOutcome {
   project: DefaultProjectRef | null;
@@ -258,7 +259,7 @@ export async function ensureDefaultProjectBinding(
   } catch (err) {
     if (!opts.quiet) {
       process.stderr.write(
-        `${C.dim}Could not list workspaces to bind a default: ${(err as Error).message}${C.reset}\n`,
+        `${C.dim}Could not list workspaces to bind a default: ${terminalText((err as Error).message)}${C.reset}\n`,
       );
     }
     return { project: null, bound: false };
@@ -277,8 +278,9 @@ export async function ensureDefaultProjectBinding(
       title: opts.promptTitle ?? 'Pick your default workspace',
       items: rows.map((r) => ({
         value: r,
-        label: r.project.name,
-        sublabel: r.account.role ? `${r.account.role} · ${r.project.project_id}` : r.project.project_id,
+        // A workspace name and a role are anyone's words: terminal-safe before they are drawn.
+        label: terminalText(r.project.name),
+        sublabel: terminalText(r.account.role ? `${r.account.role} · ${r.project.project_id}` : r.project.project_id),
       })),
     });
     if (!picked) {
@@ -311,7 +313,7 @@ export async function ensureDefaultProjectBinding(
   };
   setDefaultProject(ref);
   process.stderr.write(
-    `${status.ok(`Default workspace: ${C.bold}${project.name}${C.reset}`)} ${C.dim}(change with \`kortix workspaces use\`)${C.reset}\n`,
+    `${status.ok(`Default workspace: ${C.bold}${terminalText(project.name)}${C.reset}`)} ${C.dim}(change with \`kortix workspaces use\`)${C.reset}\n`,
   );
   return { project: ref, bound: true };
 }

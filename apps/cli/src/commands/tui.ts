@@ -41,7 +41,8 @@ Files, Review, Apps, Customize and Account screens — all in your terminal.
 A cloud engineering desk in one command:
   kortixt --workspace <id> --new --terminal
 creates a session in that workspace (\`--agent <name>\` picks the agent; the
-workspace default otherwise) and opens it with the sandbox shell focused.
+workspace default otherwise) and opens its sandbox shell full screen in this
+terminal. Alt+J returns to the TUI; Alt+K opens the shell again.
 
 The TUI is a SEPARATE binary (\`kortix-tui\`, ~80 MB). \`kortix\` does not carry
 it. The first \`kortix tui\` asks to install the copy that matches this CLI's
@@ -59,9 +60,13 @@ Options:
   --workspace <id>  List this workspace's sessions (default: the host's default
                     workspace, else its first workspace).
   --session <id>    Open this session at boot.
-  --new             Create a session in the workspace at boot and open it.
+  --new             Open on a new session: the first prompt creates it.
+                    With --terminal it is created at boot, for the shell.
   --agent <name>    Agent for the new session. Default: the workspace's default.
-  --terminal        Open the sandbox terminal panel at boot (focused).
+  --terminal        Open the session's shell full screen at boot: this
+                    terminal attached to it, as \`kortix sessions shell\`
+                    does. Alt+J returns to the TUI. Needs a session
+                    (\`--session\` or \`--new\`).
   --sidebar         Start with the sidebar shown, for this run.
   --no-sidebar      Start with the sidebar hidden, for this run. Without
                     either flag the TUI uses the last /sidebar choice
@@ -95,7 +100,9 @@ Commands:
 Keys:
   ?                 Every command and binding (also /help).
   Alt+b             Show or hide the sidebar (also /sidebar).
-  Alt+t             Toggle the sandbox terminal (also /terminal).
+  Alt+t             Toggle the sandbox terminal panel (also /terminal).
+  Alt+k             The sandbox terminal full screen (also /terminal full);
+                    Alt+j returns.
   Esc ×3            Stop the running turn (also /stop).
   Ctrl+c twice      Quit.
 
@@ -124,7 +131,7 @@ interface TuiFlags {
   newSession: boolean;
   /** Agent for that new session (`--agent`); the project default otherwise. */
   agent?: string;
-  /** Open the sandbox terminal panel at boot (`--terminal`). */
+  /** Open the session's shell full screen at boot (`--terminal`). */
   terminal: boolean;
   /** Start with the sidebar shown (`--sidebar`) for this run. */
   sidebar: boolean;

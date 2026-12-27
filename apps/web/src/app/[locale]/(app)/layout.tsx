@@ -1,12 +1,15 @@
 import { Suspense } from 'react';
 
-import { DesktopQuickEntry } from '@/components/desktop/desktop-quick-entry';
+import { DesktopQuickEntryHost } from '@/components/desktop/desktop-quick-entry-host';
 import { AccountHubRouter } from '@/features/accounts/hub/account-hub-router';
 import { BillingReturnWatcher } from '@/features/billing/billing-return';
+import { SignupTrialReturnWatcher } from '@/features/billing/signup-trial-return';
 import { ExtensionPanelIdentity } from '@/features/chrome/extension-panel-identity';
 import { MfaGate } from '@/features/auth/mfa-step-up';
 import { NotificationHost } from '@/features/notifications/notification-host';
+import { SignupChatHost, UnderSignupChat } from '@/features/workspace/signup-chat/signup-chat-host';
 import { ProjectSwitchWatcher } from '@/features/workspace/project-switch-watcher';
+import { InteractionProvider } from '@kortix/ui/interaction-provider';
 
 /**
  * Shell for every authenticated app route.
@@ -29,11 +32,15 @@ import { ProjectSwitchWatcher } from '@/features/workspace/project-switch-watche
  */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
-    <>
+    <InteractionProvider>
       {/* useSearchParams needs a Suspense boundary to avoid opting every route
           under (app) into client-side rendering at build time. */}
       <Suspense fallback={null}>
         <BillingReturnWatcher />
+        <SignupTrialReturnWatcher />
+        {/* The onboarding chat (experiment `signup-chat`) stays up while the
+            address goes from the chooser to the new workspace. */}
+        <SignupChatHost />
       </Suspense>
       <ProjectSwitchWatcher />
       {/* Web Push for this browser, new-notification toasts, and
@@ -46,7 +53,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <ExtensionPanelIdentity />
       {/* Desktop app only: starts a session from the Quick Entry bar the global
           shortcut opens over any app. */}
-      <DesktopQuickEntry />
+      <DesktopQuickEntryHost />
       {/* Draws nothing: it routes an account hub place (`?accountId=`, or a
           pane's `openAccountPanel`) to the matching Workspace settings
           section. */}
@@ -56,7 +63,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       {/* The app is gated on the TOTP step-up: an aal1 session with a verified
           second factor gets the code prompt instead of these routes until the
           session is aal2 (KRTX-1386). */}
-      <MfaGate>{children}</MfaGate>
-    </>
+      <UnderSignupChat>
+        <MfaGate>{children}</MfaGate>
+      </UnderSignupChat>
+    </InteractionProvider>
   );
 }

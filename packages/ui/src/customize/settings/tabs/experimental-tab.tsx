@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiHostConfig } from '../../../providers/ui-provider';
 import { useTranslations as useI18nTranslations } from '../../../i18n';
 /**
  * The Experimental tab — one row per `experimental_features` catalog entry
@@ -54,7 +55,7 @@ import { useTranslations as useI18nTranslations } from '../../../i18n';
  * in `settings-panel.tsx` guarantees happens only while this tab is active.
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../../primitives/button';
 import { InlineCodeText } from '../../../markdown/inline-code-text';
@@ -65,8 +66,11 @@ import {
   InputGroupSearchInput,
 } from '../../../primitives/input-group';
 import Loading from '../../../primitives/loading';
-import { Skeleton } from '../../../primitives/skeleton';
 import { Badge } from '../../../primitives/badge';
+import { SettingsRowGroup } from '../../../primitives/settings-row';
+import { SettingsSubsectionHeader } from '../../../primitives/settings-subsection-header';
+import { cn } from '../../../internal/lib/utils';
+import { SettingsRowsSkeleton, useLoadReveal } from '../../shared/capability-skeleton';
 import { Switch } from '../../../primitives/switch';
 import { errorToast } from '../../../primitives/toast';
 import { EmptyState } from '../../../primitives/empty-state';
@@ -110,9 +114,18 @@ export interface ExperimentalCopy {
   emptyTitle: string;
   emptyDescription: string;
   permission: string;
-  /** The badge on a work-in-progress flag, and what it means. */
-  wip: string;
-  wipNote: string;
+  /** The badge on an experimental row (`wip` in the catalog). */
+  experimental: string;
+  /** The switch above the list that lists every experimental flag. */
+  showExperimental: string;
+  /** The line under that switch while every experimental flag shows. */
+  experimentalNote: string;
+  /** The line under that switch while it hides `count` experimental flags. */
+  experimentalHidden: (count: number) => string;
+  /** How many of the flags are on. */
+  onCount: (on: number, total: number) => string;
+  /** Heading and one-line description of each group, in {@link FEATURE_FLAG_GROUP_ORDER}. */
+  groups: Record<FeatureFlagGroup, { title: string; description?: string }>;
 }
 
 export const DEFAULT_EXPERIMENTAL_COPY: ExperimentalCopy = {
@@ -128,8 +141,32 @@ export const DEFAULT_EXPERIMENTAL_COPY: ExperimentalCopy = {
   emptyTitle: 'No experimental features',
   emptyDescription: 'This deployment exposes no per-workspace feature flags.',
   permission: "You need the workspace's settings permission to change a feature flag.",
-  wip: 'Work in progress',
-  wipNote: 'Not recommended yet: it can change or break.',
+  experimental: 'Experimental',
+  showExperimental: 'Show experimental',
+  experimentalNote: 'Experimental flags can change or break.',
+  experimentalHidden: (count) =>
+    `${count} experimental ${count === 1 ? 'flag is' : 'flags are'} hidden. They can change or break.`,
+  onCount: (on, total) => `${on} of ${total} on`,
+  groups: {
+    experience: {
+      title: 'Experience',
+      description: 'How the app looks and how you move through it.',
+    },
+    identity: {
+      title: 'Agent identity',
+      description:
+        'What an agent holds in its own name: an inbox, a phone number, logins and cards.',
+    },
+    automation: {
+      title: 'Automation',
+      description: 'Agents that keep working on their own: triggers, goals and teams.',
+    },
+    platform: {
+      title: 'Platform',
+      description: 'Storage, regions, session setup and developer tools.',
+    },
+    other: { title: 'Other' },
+  },
 };
 
 /**
@@ -143,19 +180,97 @@ export function overridesDefault(feature: FeatureFlagView): boolean {
   return feature.default_enabled === undefined || feature.enabled !== feature.default_enabled;
 }
 
-function originLabel(feature: FeatureFlagView, copy: ExperimentalCopy): string {
+/**
+ * The origin line under a flag's name, or null: a flag that follows the
+ * platform default says nothing (its switch already shows the state). One
+ * this workspace changed names the default Reset returns it to.
+ */
+function originLabel(feature: FeatureFlagView, copy: ExperimentalCopy): string | null {
   // An internal-only flag (`apps`) is listed only while on, and
   // `PATCH /features` refuses it to anyone but a Kortix operator.
   if (feature.operator_only) return copy.managedByKortix;
-  if (!overridesDefault(feature)) return feature.enabled ? copy.defaultOn : copy.defaultOff;
+  if (!overridesDefault(feature)) return null;
   if (feature.default_enabled === undefined) return copy.overridden;
   return `${copy.overridden} · ${feature.default_enabled ? copy.defaultOn : copy.defaultOff}`;
+}
+
+/**
+ * The list in name order. Every flag is experimental, so none is set apart,
+ * and the order never goes by on/off: a row stays where it is when its
+ * switch flips.
+ */
+export function sortFeatures<T extends FeatureFlagView>(features: T[]): T[] {
+  return [...features].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The headings the page splits flags into, top to bottom. */
+export const FEATURE_FLAG_GROUP_ORDER = [
+  'experience',
+  'identity',
+  'automation',
+  'platform',
+  'other',
+] as const;
+export type FeatureFlagGroup = (typeof FEATURE_FLAG_GROUP_ORDER)[number];
+
+/**
+ * Where each listable flag sits on the page (Marko, 2026-12-04). Experience:
+ * what people see and how they move through the app. Agent identity: an
+ * account the agent holds in its own name. Automation: agents that work on
+ * their own over time. Platform: storage, region, session setup and builder
+ * tools. A flag missing here lands in Other, so a new flag never hides: add
+ * its key when you add it to the registry.
+ */
+export const FEATURE_FLAG_GROUPS: Partial<Record<FeatureFlagKey, FeatureFlagGroup>> = {
+  agent_rail: 'experience',
+  channels: 'experience',
+  kortix_v2_ux: 'experience',
+  review_swipe: 'experience',
+  session_groups: 'experience',
+  sidebar_rail: 'experience',
+  voice_call: 'experience',
+  agent_payments: 'identity',
+  agent_vault: 'identity',
+  platinum_browser: 'identity',
+  email_channel: 'identity',
+  phone_channel: 'identity',
+  agent_teams: 'automation',
+  event_triggers: 'automation',
+  goals: 'automation',
+  reminders: 'automation',
+  change_request_automerge: 'platform',
+  change_request_lifecycle: 'platform',
+  config_volume: 'platform',
+  evals: 'platform',
+  path_access: 'platform',
+  platinum_cache: 'platform',
+  managed_pi: 'platform',
+  program_agents: 'platform',
+  shared_drives: 'platform',
+  us_region: 'platform',
+};
+
+/**
+ * The page's sections: each group in {@link FEATURE_FLAG_GROUP_ORDER} that
+ * has a flag, its flags in name order. A search leaves out a group with no
+ * match.
+ */
+export function groupFeatures<T extends FeatureFlagView>(
+  features: T[],
+): { group: FeatureFlagGroup; features: T[] }[] {
+  const sorted = sortFeatures(features);
+  return FEATURE_FLAG_GROUP_ORDER.map((group) => ({
+    group,
+    features: sorted.filter((f) => (FEATURE_FLAG_GROUPS[f.key] ?? 'other') === group),
+  })).filter((section) => section.features.length > 0);
 }
 
 /** The translator surface {@link localizeFeatureFlag} reads. */
 export interface FeatureFlagTranslator {
   (key: string): string;
   has(key: string): boolean;
+  /** The message as written, not parsed as ICU: a flag's copy is plain text and may show `<command>`. */
+  raw(key: string): string;
 }
 
 /**
@@ -175,8 +290,8 @@ export function localizeFeatureFlag<T extends FeatureFlagView>(
   const descriptionKey = `flags.${feature.key}.description`;
   return {
     ...feature,
-    name: t.has(nameKey) ? t(nameKey) : feature.name,
-    description: t.has(descriptionKey) ? t(descriptionKey) : feature.description,
+    name: t.has(nameKey) ? t.raw(nameKey) : feature.name,
+    description: t.has(descriptionKey) ? t.raw(descriptionKey) : feature.description,
   };
 }
 
@@ -209,6 +324,21 @@ export function filterFeatures<T extends FeatureFlagView>(features: T[], query: 
   );
 }
 
+/**
+ * The rows the page lists (Marko, 2026-12-04: nearly every flag is
+ * experimental). With Show experimental off, an experimental flag (`wip`)
+ * shows only while it is on, so a workspace can always turn it off again. A
+ * search lists every match: the reader is looking for one flag by name.
+ */
+export function visibleFeatures<T extends FeatureFlagView>(
+  features: T[],
+  showExperimental: boolean,
+  searching: boolean,
+): T[] {
+  if (showExperimental || searching) return features;
+  return features.filter((f) => f.wip !== true || f.enabled);
+}
+
 function ExperimentalFeatureRow({
   feature,
   pending,
@@ -235,37 +365,41 @@ function ExperimentalFeatureRow({
   // needed and the row stays hook-free, which is what lets the view render
   // under `renderToStaticMarkup`.
   const nameId = `feature-flag-${feature.key}`;
+  const origin = originLabel(feature, copy);
   return (
     <div className="flex items-center justify-between gap-4 px-4 py-3">
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex min-w-0 items-center gap-2">
           <p id={nameId} className="text-foreground text-sm font-medium">
             {feature.name}
           </p>
           {feature.wip ? (
-            <Badge variant="warning" size="xs">
-              {copy.wip}
+            <Badge variant="outline">
+              {copy.experimental}
             </Badge>
           ) : null}
-          <span className="text-muted-foreground text-xs">{originLabel(feature, copy)}</span>
         </div>
-        <p className="text-muted-foreground mt-0.5 text-xs text-pretty">
-          {feature.wip ? `${copy.wipNote} ` : null}
+        <p className="text-muted-foreground line-clamp-1 text-xs" title={feature.description.replaceAll('`', '')}>
           <InlineCodeText text={feature.description} />
         </p>
+        {origin ? (
+          <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 text-xs">
+            <span>{origin}</span>
+            {overridesDefault(feature) && !feature.operator_only ? (
+              <Button
+                variant="link"
+                className="h-auto p-0 text-xs"
+                disabled={!canManage || pending}
+                onClick={() => onToggle(feature.key, null)}
+              >
+                {copy.reset}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {pending ? <Loading className="text-muted-foreground size-3.5" /> : null}
-        {overridesDefault(feature) && !feature.operator_only ? (
-          <Button
-            variant="ghost"
-            size="xs"
-            disabled={!canManage || pending}
-            onClick={() => onToggle(feature.key, null)}
-          >
-            {copy.reset}
-          </Button>
-        ) : null}
         <Switch
           aria-labelledby={nameId}
           checked={feature.enabled}
@@ -309,6 +443,11 @@ export interface ExperimentalTabViewProps {
    */
   query?: string;
   onQueryChange?: (next: string) => void;
+  /** Show experimental: off lists an experimental flag only while it is on
+   *  ({@link visibleFeatures}). CONTROLLED, like `query`; the container keeps
+   *  the reader's choice in this browser. */
+  showExperimental?: boolean;
+  onShowExperimentalChange?: (next: boolean) => void;
   /** Renders the "you need the settings permission" line. Separate from `canManage`
    *  because the two differ while the IAM probe is still in flight: the
    *  switches are already disabled (fail-closed) but the reason is not yet
@@ -336,16 +475,21 @@ export function ExperimentalTabView({
   onToggle = () => {},
   showPermissionNotice = false,
   query = '',
+  showExperimental = false,
+  onShowExperimentalChange = () => {},
   onQueryChange = () => {},
   copy = DEFAULT_EXPERIMENTAL_COPY,
 }: ExperimentalTabViewProps) {
   const searching = query.trim().length > 0;
+  const shown = visibleFeatures(features, showExperimental, searching);
+  const hiddenCount = features.length - shown.length;
   // Shown once there is something to search, or while a query is active so the
   // field does not vanish under the cursor the moment it matches nothing.
   const showSearch = features.length > 0 || searching;
   const pendingKeySet = new Set(pendingKeys);
   const searchRef = useRef<HTMLInputElement>(null);
   useSlashFocus(searchRef, !isLoading && !isError && showSearch);
+  const reveal = useLoadReveal(isLoading);
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-8">
@@ -369,14 +513,19 @@ export function ExperimentalTabView({
         ) : null}
 
         {isLoading ? (
-          <Skeleton className="h-40 rounded-md" />
+          <div className="space-y-4" aria-busy>
+            <SettingsRowsSkeleton rows={1} />
+            <div className="pt-3">
+              <SettingsRowsSkeleton rows={5} />
+            </div>
+          </div>
         ) : isError ? (
           <ErrorState
             size="sm"
             title={copy.loadFailed}
             description={errorMessage}
             action={
-              <Button variant="outline" size="sm" onClick={onRetry}>
+              <Button variant="outline" onClick={onRetry}>
                 {copy.retry}
               </Button>
             }
@@ -404,35 +553,100 @@ export function ExperimentalTabView({
             />
           )
         ) : (
-          <>
-            <div className="bg-popover divide-border divide-y rounded-md border">
-              {features.map((feature) => (
-                <ExperimentalFeatureRow
-                  key={feature.key}
-                  feature={feature}
-                  pending={pendingKeySet.has(feature.key)}
-                  canManage={canManage && (feature.operator_only !== true || canManageOperatorOnly)}
-                  onToggle={onToggle}
-                  copy={copy}
-                />
+          <div className={cn('space-y-4', reveal)}>
+            <SettingsRowGroup>
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <div className="min-w-0 space-y-0.5">
+                  <p
+                    id="feature-flags-show-experimental"
+                    className="text-foreground text-sm font-medium"
+                  >
+                    {copy.showExperimental}
+                  </p>
+                  <p className="text-muted-foreground text-xs">
+                    {hiddenCount > 0 ? copy.experimentalHidden(hiddenCount) : copy.experimentalNote}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <span className="text-muted-foreground text-xs tabular-nums">
+                    {copy.onCount(features.filter((f) => f.enabled).length, features.length)}
+                  </span>
+                  <Switch
+                    aria-labelledby="feature-flags-show-experimental"
+                    checked={showExperimental}
+                    onCheckedChange={onShowExperimentalChange}
+                  />
+                </div>
+              </div>
+            </SettingsRowGroup>
+            <div className="space-y-8 pt-3">
+              {groupFeatures(shown).map((section) => (
+                <section
+                  key={section.group}
+                  aria-labelledby={`feature-flags-group-${section.group}`}
+                  className="space-y-3"
+                >
+                  <SettingsSubsectionHeader
+                    title={
+                      <span id={`feature-flags-group-${section.group}`}>
+                        {copy.groups[section.group].title}
+                      </span>
+                    }
+                    description={copy.groups[section.group].description}
+                  />
+                  <SettingsRowGroup>
+                    {section.features.map((feature) => (
+                      <ExperimentalFeatureRow
+                        key={feature.key}
+                        feature={feature}
+                        pending={pendingKeySet.has(feature.key)}
+                        canManage={
+                          canManage && (feature.operator_only !== true || canManageOperatorOnly)
+                        }
+                        onToggle={onToggle}
+                        copy={copy}
+                      />
+                    ))}
+                  </SettingsRowGroup>
+                </section>
               ))}
             </div>
             {showPermissionNotice ? (
               <p className="text-muted-foreground text-xs">{copy.permission}</p>
             ) : null}
-          </>
+          </div>
         )}
       </div>
     </div>
   );
 }
 
+const SHOW_EXPERIMENTAL_KEY = 'kortix:feature-flags:show-experimental';
+
+function readShowExperimental(): boolean {
+  try {
+    return window.localStorage.getItem(SHOW_EXPERIMENTAL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeShowExperimental(next: boolean) {
+  try {
+    if (next) window.localStorage.setItem(SHOW_EXPERIMENTAL_KEY, '1');
+    else window.localStorage.removeItem(SHOW_EXPERIMENTAL_KEY);
+  } catch {
+    // Storage blocked: the choice lasts until the page closes.
+  }
+}
+
 /** Container: owns every hook (React Query, IAM probe, the optimistic
  *  pending map) and renders `ExperimentalTabView` with real data + handlers.
  *  Only ever mounted while this tab is active (`SettingsTabPane` in
- *  `settings-panel.tsx` returns `null` otherwise), so nothing here fetches on
+ *  `settings-tab-pane.tsx` returns `null` otherwise), so nothing here fetches on
  *  panel open. */
 export function ExperimentalTab({ projectId }: { projectId: string }) {
+  const { standaloneGoalsEnabled } = useUiHostConfig();
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   const t = useI18nTranslations('settings.featureFlags');
   const queryClient = useQueryClient();
@@ -493,6 +707,10 @@ export function ExperimentalTab({ projectId }: { projectId: string }) {
         (current) => (current ? { ...current, project: updated } : current),
       );
       void invalidateProject(queryClient, projectId);
+      // A flag changes what any of the project's surfaces return (the
+      // connector catalog hides a flagged app), and some of those caches are
+      // keyed `[<name>, projectId, …]` outside `qk.project.scope`.
+      void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === projectId });
       // Only projectId is known here, not the owning account_id, so this
       // can't target one qk.projects.list(accountId) entry —
       // qk.projects.scope() is the shared prefix every list form (every
@@ -505,9 +723,20 @@ export function ExperimentalTab({ projectId }: { projectId: string }) {
   });
 
   const [query, setQuery] = useState('');
+  // Show experimental is the reader's view, not the workspace's: it lives in
+  // this browser. Read after mount so the server render and the first client
+  // render agree.
+  const [showExperimental, setShowExperimental] = useState(false);
+  useEffect(() => {
+    setShowExperimental(readShowExperimental());
+  }, []);
+  const changeShowExperimental = (next: boolean) => {
+    setShowExperimental(next);
+    writeShowExperimental(next);
+  };
 
   const rawFeatures = (project?.experimental_features ?? [])
-    .filter((f) => f.available)
+    .filter((f) => f.available && (f.key !== 'goals' || standaloneGoalsEnabled || canEdit))
     .map((feature) => localizeFeatureFlag(feature, t as unknown as FeatureFlagTranslator));
   const withPending = rawFeatures.map((f) => ({
     ...f,
@@ -516,7 +745,7 @@ export function ExperimentalTab({ projectId }: { projectId: string }) {
 
   // the Channels switch changes the sidebar for everyone, so only a
   // viewer who may flip it sees it (hidden while that answer loads).
-  const visible = canEdit ? withPending : withPending.filter((f) => f.key !== 'chat');
+  const visible = canEdit ? withPending : withPending.filter((f) => f.key !== 'channels');
   const features = filterFeatures(visible, query);
 
   // The position a change lands on: a reset (`next: null`) lands on the
@@ -535,7 +764,7 @@ export function ExperimentalTab({ projectId }: { projectId: string }) {
   const [channelsTarget, setChannelsTarget] = useState<{ next: boolean | null } | null>(null);
   const handleToggle = (key: string, next: boolean | null) => {
     const enabled = rawFeatures.find((f) => f.key === key)?.enabled;
-    if (key === 'chat' && landsOn(key, next) !== enabled) setChannelsTarget({ next });
+    if (key === 'channels' && landsOn(key, next) !== enabled) setChannelsTarget({ next });
     else apply(key, next);
   };
 
@@ -544,10 +773,10 @@ export function ExperimentalTab({ projectId }: { projectId: string }) {
       <ChannelsSwitchDialog
         open={channelsTarget !== null}
         onOpenChange={(open) => !open && setChannelsTarget(null)}
-        turningOn={channelsTarget !== null && landsOn('chat', channelsTarget.next)}
+        turningOn={channelsTarget !== null && landsOn('channels', channelsTarget.next)}
         projectName={project?.name ?? ''}
         onConfirm={() => {
-          if (channelsTarget) apply('chat', channelsTarget.next);
+          if (channelsTarget) apply('channels', channelsTarget.next);
           setChannelsTarget(null);
         }}
       />
@@ -564,6 +793,8 @@ export function ExperimentalTab({ projectId }: { projectId: string }) {
         showPermissionNotice={!canEdit && !writeCap.isLoading}
         query={query}
         onQueryChange={setQuery}
+        showExperimental={showExperimental}
+        onShowExperimentalChange={changeShowExperimental}
         copy={{
           overridden: t('origin.overridden'),
           reset: t('reset'),
@@ -577,8 +808,30 @@ export function ExperimentalTab({ projectId }: { projectId: string }) {
           emptyTitle: t('emptyTitle'),
           emptyDescription: t('emptyDescription'),
           permission: t('permission'),
-          wip: t('wip'),
-          wipNote: t('wipNote'),
+          experimental: t('stability.experimental'),
+          showExperimental: t('showExperimental'),
+          experimentalNote: t('experimentalNote'),
+          experimentalHidden: (count) => t('experimentalHidden', { count }),
+          onCount: (on, total) => t('onCount', { on, total }),
+          groups: {
+            experience: {
+              title: t('groups.experience.title'),
+              description: t('groups.experience.description'),
+            },
+            identity: {
+              title: t('groups.identity.title'),
+              description: t('groups.identity.description'),
+            },
+            automation: {
+              title: t('groups.automation.title'),
+              description: t('groups.automation.description'),
+            },
+            platform: {
+              title: t('groups.platform.title'),
+              description: t('groups.platform.description'),
+            },
+            other: { title: t('groups.other.title') },
+          },
         }}
       />
     </>

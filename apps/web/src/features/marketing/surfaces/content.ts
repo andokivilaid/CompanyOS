@@ -46,13 +46,13 @@ import {
   LightningIcon,
   PaperPlaneTiltIcon,
   PlayCircleIcon,
-  RobotIcon,
   TerminalWindowIcon,
   UsersThreeIcon,
 } from '@phosphor-icons/react/dist/ssr';
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from '@kortix/ui/internal/lib/mobile-store-urls';
 
 import type { MarkId } from './surface-mark';
+import { AgentIcon } from '@kortix/ui/icons';
 
 export type SurfaceId = 'desktop' | 'mobile' | 'cli' | 'slack' | 'teams';
 
@@ -349,7 +349,7 @@ const CLI: SurfaceContent = {
         body: 'Read commands take `--json`. A failed run or a blocked merge exits non-zero.',
       },
       {
-        icon: RobotIcon,
+        icon: AgentIcon,
         name: 'For agents',
         line: 'No login inside a session.',
         body: 'In a session’s sandbox, `kortix` reads its token and project from the environment.',

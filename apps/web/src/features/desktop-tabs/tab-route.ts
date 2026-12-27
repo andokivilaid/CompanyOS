@@ -34,7 +34,7 @@ export type TabRoute =
       kind: 'page';
       page:
         | 'apps'
-        | 'calendar'
+        | 'bots'
         | 'chat'
         | 'drive'
         | 'files'
@@ -48,7 +48,7 @@ export type TabRoute =
 
 const PAGES = new Set([
   'apps',
-  'calendar',
+  'bots',
   'chat',
   'drive',
   'files',
@@ -126,6 +126,12 @@ export function tabRoute(path: string, projectId: string): TabRoute | null {
     // A shared change-request link redirects into Review.
     case 'change-requests':
       return { kind: 'page', page: 'review' };
+    // A Bot, the template library and the old Tasks page open in the one Bots tab, as an App opens in Apps.
+    case 'agent':
+    case 'bot':
+    case 'bot-templates':
+    case 'tasks':
+      return { kind: 'page', page: 'bots' };
     case 'apps': {
       const appId = new URLSearchParams(path.split('?')[1]?.split('#')[0] ?? '').get('app');
       return appId ? { kind: 'app', appId } : { kind: 'page', page: 'apps' };
@@ -146,7 +152,7 @@ export function tabRoute(path: string, projectId: string): TabRoute | null {
  * connector, one eval job) belongs to that section's tab. Every other page
  * belongs to its area (Goals and one goal, Apps and one App), one tab each.
  */
-export function tabGroup(route: TabRoute): string {
+function tabGroup(route: TabRoute): string {
   switch (route.kind) {
     case 'home':
       return HOME_GROUP;

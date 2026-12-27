@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { promptAttachments, promptAttachmentReferences } from '@kortix/db';
+import { isModelNativeAttachmentMime } from '@kortix/shared';
 import { eq, notExists } from 'drizzle-orm';
 import { HTTPException } from 'hono/http-exception';
 import { db } from '../shared/db';
 import { config } from '../config';
 import { logger } from '../lib/logger';
+import { type BucketStorage, bucketStorage } from '../object-store/bucket-storage';
 
 const BUCKET = 'staged-files';
 export const STORAGE_TIMEOUT_MS = 20_000;
@@ -47,7 +49,12 @@ export class PromptAttachmentError extends HTTPException {
 export function digest(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
-export function storage(): ReturnType<SupabaseClient['storage']['from']> {
+/** The `staged-files` bucket: Supabase Storage, or the S3-compatible object
+ * store when `KORTIX_STORAGE_BACKEND=s3` (object-store/bucket-storage.ts). */
+export function storage(): BucketStorage {
+  return bucketStorage(BUCKET, supabaseBucket, { timeoutMs: STORAGE_TIMEOUT_MS });
+}
+function supabaseBucket(): BucketStorage {
   storageClient ??= createClient(config.SUPABASE_URL, config.SUPABASE_SERVICE_ROLE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
     global: {
@@ -139,6 +146,14 @@ export function noReferences() {
       .where(eq(promptAttachmentReferences.attachmentId, promptAttachments.attachmentId)),
   );
 }
+/**
+ * The type an attachment is kept as: one a model reads natively, or
+ * `text/plain` (inert, never sniffed as active content; a pasted-text file is
+ * one). Anything else is bytes.
+ */
+export const storedAttachmentMime = (mime: string): string =>
+  isModelNativeAttachmentMime(mime) || mime === 'text/plain' ? mime : 'application/octet-stream';
+
 /** Storage answers a missing object with 404 or with 400 + `statusCode: '404'`. */
 export function isMissingObject(error: unknown): boolean {
   const { status, statusCode } = (error ?? {}) as { status?: number; statusCode?: string };

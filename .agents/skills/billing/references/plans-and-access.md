@@ -41,20 +41,76 @@ return HTTP 429 with `Retry-After` before calling Stripe. Billing reads and
 signed webhooks are not charged to this budget. This bounds runaway callers;
 it is not a fleet-wide quota and does not retry failed money operations.
 
+For cancelling or reactivating a subscription, a workspace agent can request
+approval. It cannot change billing directly. The held call runs once in its
+own workspace after a person approves it; the person must still hold
+`billing.write` when it runs. The same account request budget applies. Other
+billing writes retain their existing caller requirements, and Stripe Checkout
+and customer portal links stay on person-facing routes.
+
 ## Billing plan
 
 | | Free | Credits |
 |---|---|---|
-| Price | $0 | $50–$50,000 a month (25 ladder tiers; sales above it) |
-| Usage | 500 credits a month | Monthly credits, 1-month rollover, top-ups |
+| Price | $0 | $50–$10,000 a month (16 ladder tiers; sales above it) |
+| Usage | 500 credits a month | Monthly credits with the volume bonus, 1-month rollover, top-ups |
 | Features | Every self-serve feature except managed models; credit purchases | Same as Free, plus Kortix-managed models |
 | Limits | free model rate budget | paid model rate budget |
 
 No plan caps workspaces. A workspace holds one project; a person may create
 any number of workspaces on Free, and only the first gets the free credits.
 
+Dictation (composer speech-to-text, `POST /v1/workspaces/:id/dictation`) is
+on every plan, Free included, although it runs a Kortix-managed Whisper: it
+is an input method, not a model choice (decision 2026-11-24). It costs
+`DICTATION_CREDITS_PER_MINUTE` (1 credit a minute, billed per second) from
+the wallet, a silent clip included, and it passes the same wallet gate
+and project budgets as model usage. Its ledger rows read "Dictation".
+
 `credit_accounts.tier` is the billing plan: `free` or `credits` (legacy keys
 resolve to `credits`). Stripe owns it. `tier='enterprise'` no longer exists.
+
+### Plan volume bonus (2026-11-27)
+
+A bigger monthly amount buys more credits per dollar: the plan is the volume
+discount and the upgrade path. Self-serve Credits sells no one-off top-ups or
+auto top-up (`plan-catalog.ts`, `canPurchaseCredits: false` since 2026-11-09);
+Enterprise and an `entitlement_overrides.canPurchaseCredits` account buy them
+at the flat 100 credits per dollar, with no bonus.
+
+| Monthly amount | Bonus | Example |
+|---|---|---|
+| $50–$99 | 0% | $50 → 5,000 credits |
+| $100–$199 | +5% | $100 → 10,500 |
+| $200–$499 | +10% | $200 → 22,000 |
+| $500–$999 | +15% | $500 → 57,500 |
+| $1,000–$2,999 | +20% | $1,000 → 120,000 |
+| $3,000–$7,499 | +25% | $3,000 → 375,000 |
+| $7,500–$10,000 | +30% | $10,000 → 1,300,000 |
+
+- One rule: `planCreditsUsd(monthlyUsd)` in `billing/services/tiers.ts`
+  (`PLAN_BONUS_STEPS`), mirrored by `monthlyCreditsForUsd` in
+  `packages/ui/src/internal/billing/compute-pricing.ts`.
+- `credit_accounts.plan_monthly_usd` and the Stripe quantity stay the amount
+  BILLED. The bonus is applied only where credits are granted or shown:
+  activation, renewal, subscription recovery, the yearly rotation, a split-off
+  comp, `tier.monthly_credits`, `scheduled_change.*.monthly_credits` and
+  `GET /billing/tier-configurations`.
+- A raise is granted per proration line at that line's own rate, so the grant
+  is exactly the remaining share of (new credits − old credits)
+  (`proration-grants.ts`).
+- A paid annual-to-monthly switch grants the full billed monthly allowance once
+  per invoice, using the normal paid-period grant and rollover rule. The unused
+  annual-time credit does not reduce that monthly entitlement.
+- The rollover cap is last month's credits, bonus included.
+- Store (RevenueCat) products grant their listed amount, no bonus: the store
+  keeps its own cut.
+- An amount above $10,000 bought before the cut keeps its subscription and
+  its bill; its bonus is the top step (+30%). `POST /billing/plan` refuses a new one.
+- Top-ups carried a +1–5% bonus until 2026-11-27 (ledger kind `topup_bonus`,
+  key `<payment>:bonus`). A refund or dispute of such a payment still takes
+  back its share of the bonus row the payment actually got
+  (`refund-clawback.ts`, `ledgerEventAmount`).
 
 ### Free credits: once per person
 
@@ -95,6 +151,158 @@ the first workspace a person creates (Workspaces, 2026-11-05).
 - Code: `billing/services/free-credit-claims.ts`, called by
   `createOwnedAccount` (`accounts/core/create-account.ts`);
   `billing/services/free-grant.ts` (the claimed workspace).
+
+### Signup trial (KRTX-5516)
+
+A person's first workspace starts a card-backed trial of the smallest
+plan. Off until `KORTIX_SIGNUP_TRIAL_ENABLED` is true; off, nothing below
+runs and new workspaces stay on Free.
+
+- Card required: with the flag on, `createOwnedAccount` still claims the
+  person's `free_credit_claims` row but initializes the workspace with
+  `freeCredits: false`. It gets no Free credits, no monthly grant and no
+  repair: the trial is the only way to credits without paying. A workspace
+  already on Free before the flag keeps its 500 a month.
+- `GET /v1/billing/account-state` reports the offer as `signup_trial:
+  {days, credits, monthly_usd}` (null when not eligible, or for a caller
+  without billing.write), and `credits.free_grant.here: true` on the
+  claim's own workspace. The web billing modal (`SignupTrialModal`) leads
+  with the trial while `signup_trial` is set; `FreeGrantNotice` stays hidden.
+- `subscription.current_period_end` of a trialing subscription is the trial
+  end (its billing-cycle anchor), the day of the first charge.
+
+- Who: the workspace that holds the caller's `free_credit_claims` row (so
+  once per person), on Free, with no Stripe subscription ever. A cancelled
+  trial keeps its subscription id, so a workspace never trials twice. Any
+  other workspace gets `POST /v1/billing/trial` → 200 `{status: "unavailable"}`.
+- What: hosted Checkout (`startSignupTrial`, billing.write) for the $50 plan
+  with `trial_period_days: 7` (`SIGNUP_TRIAL` in `tiers.ts`), the card
+  required, subscription metadata `signup_trial: "true"`, and the terms on
+  the pay button ("No charge today. The trial includes 500 credits. After 7
+  days, $50 a month for 5,000 credits a month until you cancel."). The line
+  item is the plan the trial renews into (quantity 5,000), so the terms name
+  the trial's own 500 credits apart from it. A retry from any page or locale reuses the account's open trial
+  Checkout (Stripe expires an open one after 24 h), so a second tab or a
+  retry after a cancel never opens a second subscription.
+- The card must pass its CVC check. Stripe Radar screens the Checkout's
+  card save (SetupIntent): Stripe Dashboard → Settings → Radar → "Use Radar
+  on payment methods saved for future use", on in live and test since
+  2026-12-18. Radar's enabled rule "CVC verification fails" then refuses such
+  a card in Checkout ("Your card's security code is incorrect."), and the
+  person enters another card in the same Checkout. Before, the card started
+  the trial and Radar blocked its first charge (`incorrect_cvc`,
+  `requested_block_on_incorrect_cvc`): 5 of 47 running trials held such a
+  card on 2026-12-18. Stripe bills Radar per SetupIntent attempt. A card
+  saved before the switch is not checked again.
+- Left without a card (2026-12-17): each time the trial Checkout opens,
+  `startSignupTrial` writes `last_checkout_at` on the account's row in
+  `kortix.signup_trial_reminders`. The leader job `signup-trial-reminders`
+  (every 5 min, only where billing and the trial are on) emails reminder 1
+  an hour after the last Checkout and reminder 2 a day after reminder 1,
+  then never again; a Checkout older than 3 days gets nothing. Each send
+  re-checks eligibility: a person who can no longer start the trial is
+  closed (`closed_reason = 'ineligible'`), not emailed. The card's
+  activation webhook closes the row (`'card'`) and puts `reminders_sent` on
+  `subscription_activated`. The email's button opens
+  `/workspaces/<id>?signup_trial_resume=<account>&trial_reminder=<step>`,
+  which goes straight back to the Checkout (`SignupTrialReturnWatcher`).
+  The email comes from the usual sender, and replies go to hey@kortix.ai
+  (`REMINDER_REPLY_TO`, decision 2026-12-18). The default workspace name
+  "My workspace" reads "Your workspace" in it.
+  There is no reminder before the first charge (decision 2026-12-17).
+- While it trials (`status: trialing`, the marker set): the plan is
+  `credits` (managed models), and the activation grant is the trial's own
+  500 credits, not the plan's (`allowanceForSubscription`). The grant is a
+  `wallet.reset` keyed `subscription_activation:<sub>`: the Free welcome
+  credits do not stack on it, and checkout, `customer.subscription.created`
+  and the $0 first invoice grant it once between them
+  (`grantSignupTrial`). The account default model becomes `ergo-1.0` when
+  Platinum serves it and the account set none.
+- Nothing is charged during the trial: self-serve Credits never buys a
+  top-up (`canPurchaseCredits: false`), so auto top-up cannot charge.
+- The trial's end is Stripe's first `subscription_cycle` invoice: the
+  renewal grants the plan's 5,000 credits (plus at most the trial's
+  leftover, the usual one-month rollover). A cancel during the trial ends
+  the subscription at its end and the account reverts to Free; a failed
+  first charge follows the usual past-due path.
+- Converting early (KRTX-5730): during the trial, every amount
+  `POST /v1/billing/plan` takes, the trial's own $50 included, ends the
+  trial now (`trial_end: 'now'`, `pending_if_incomplete`, idempotency key
+  `trial-convert:<sub>:<amount>:<the latest invoice it replaces>`, so a
+  superseded or expired attempt never replays its voided payment; a pick
+  of the amount already pending returns that pending payment instead of a
+  new update). Stripe charges that amount in full and
+  starts the monthly cycle today; a declined card leaves the trial as it
+  was (`payment_pending`). The paid invoice (`subscription_update`, a
+  full-period line that starts at or after the trial's end; a $0 update
+  inside a running trial starts before it and grants nothing) grants like
+  a renewal (`grantPaidPeriod`), from the plan lines that invoice billed,
+  not the live subscription (the plan amount stays with `setPlan` and the
+  subscription sync), keyed on the invoice (a later period already
+  granted also skips it; the period start alone does not, since activation
+  records the trial's unpaid start), so `setPlan` and `invoice.paid` grant
+  once between them. No plan pick stays inside the trial, so a trial never gets
+  a larger tier for $0. `POST /v1/billing/plan/preview` answers `change:
+  "converted"` with the full amount due now. The Plan card reads "500 trial
+  credits, then 5,000 credits / month" and offers "Upgrade now · pay $50"
+  with the terms before the click, also in the out-of-credits modal.
+- The customer sees it: `subscription.status: "trialing"` and
+  `current_period_end` (the first charge); the Plan card reads "Free trial ·
+  first charge <date>".
+- The web: the card is the last step of the setup, not the first. The
+  chooser of a person with no workspace and no invite asks two questions
+  (`SignupQuestions`) and creates the workspace behind the first answer. The
+  workspace then opens on its setup wizard (`workspace-onboarding-wizard.tsx`)
+  with `onboardingCheckout`: every step can be skipped, no step asks for a
+  model (the trial's credits run Kortix models, and the first chat offers the
+  ChatGPT and Claude plans), and the last button is "Start free trial", which
+  opens this Checkout instead of stamping the workspace onboarded.
+- Experiment `signup-chat`, arm `chat`: the same setup as one chat
+  (`apps/web/src/features/workspace/signup-chat/`). It asks its questions,
+  suggests jobs (`POST /v1/workspaces/:id/onboarding/suggest`) and streams
+  part one of a document (`.../onboarding/draft`). Kortix pays for both, so
+  a workspace has a fixed number of them in its life (`429
+  onboarding_chat_limit`), and only while it may still start the trial. All
+  workspaces together have a daily total in `kortix.platform_settings`
+  (`onboarding_chat_spend`, `DAILY_LIMIT_USD` in
+  `apps/api/src/projects/lib/onboarding-chat/spend.ts`): past it the calls
+  answer `429 onboarding_chat_daily_limit` until midnight UTC, the usual setup
+  takes over, and a Better Stack incident opens. The
+  card form is the same Checkout with `embedded`, inside the chat; when
+  Stripe's script cannot load, the button opens the hosted page. The return
+  is the one below, with the job and part one as the kickoff.
+- Before the card no session runs and nothing leaves the workspace: an unpaid
+  workspace has 0 credits, so no session starts, and teammates named on the
+  invite step wait in the browser (`onboarding-draft.ts`) until the trial
+  runs. Leaving Checkout comes back to the step the person left, unstamped.
+- The return (`?signup_trial=<account>`) fires confetti, waits for the trial
+  on the server, stamps the workspace, sends the waiting invites, then opens
+  one onboarding chat (a session id derived from the workspace, so a replay
+  opens the same chat) with the kickoff sent.
+- With no trial for this person (flag off, or used before) the wizard ends on
+  "Open workspace", as for every other new workspace.
+- No model to run (KRTX-6076): the Models dialog, the composer, the model
+  picker and the CLI (`kortix sessions new|chat`) name the trial instead of a
+  paid plan while the person can start it. On a further workspace they name the
+  first one (`credits.free_grant.claimed_workspace_id`, whose own account state
+  carries `signup_trial`) and link to
+  `/workspaces/<first>?signup_trial_resume=<account>`, which opens its
+  Checkout. `trial_reminder=<step>` in that link marks a reminder email's
+  click; only that is counted as one. Free still gets no managed model.
+- A create by a person whose claim account is still unused provisions into
+  that account (`unusedTrialAccount`, `new-workspace.ts`), so a person who
+  left at the card keeps the trial. `POST /v1/workspaces/trial` (an account,
+  a Checkout and no repository) stays for open tabs and SDK callers; the web
+  no longer calls it.
+
+### Leaving a billing-gate offer
+
+An unsubscribed person who dismisses a billing-gate subscribe, top-up or signup-trial
+modal gets one exit confirmation. Continue preserves the chosen amount and view;
+Leave closes without buying or changing billing admission. The optional Contact the
+team link opens the existing `/contact` page in a separate tab. Voluntary billing
+visits, including the sidebar, command palette and Free onboarding pitch, dismiss
+unchanged. A live subscription or successful programmatic close never prompts.
 
 ### Paying (the rule every surface reads)
 
@@ -139,11 +347,11 @@ sourceAccountId, newAccountId})` after each move
   marker clears.
 - `applyStripeSync` never writes a non-paid tier over an active comp, and
   `comp_plan_until` is admin-owned (operator path only).
-- Store purchases name the workspace: the mobile app sets the RevenueCat
-  subscriber attribute `kortix_workspace_id` before `purchasePackage` and the
-  paywall (empty = deleted); `resolveRevenueCatAccountId` credits that
-  workspace when the buyer is a member, else the buyer's default account. A
-  renewal follows the account that holds the store subscription.
+- Store purchases: the mobile app has no in-app purchase and no RevenueCat
+  SDK (removed in 1.6.58). Existing RevenueCat subscriptions still reach the
+  webhook; `resolveRevenueCatAccountId` credits the `kortix_workspace_id`
+  attribute's workspace when the buyer is a member, else the buyer's default
+  account. A renewal follows the account that holds the store subscription.
 - Cost views across a move: a project-scope read takes a row billed to another
   account only through one of the project's own sessions (marked billed
   elsewhere); account money views stay by `account_id`.
@@ -187,6 +395,16 @@ debits each charge in Platinum's billing feed at 1×, once per event, from the
 account wallet: ledger kind `proxy_debit`, key `platinum-resi:<event id>`
 (`billing/services/residential-proxy-charges.ts`, every 5 minutes on the
 leader). The usage breakdown counts it under `other`.
+
+Browser CAPTCHA solves are metered usage the same way. Platinum bills each
+successful solve on a browser Kortix opened as one `browser.captcha_solve`
+event; a failed solve has no event. The same tick debits each at 1×, once
+per event, from the wallet of the workspace that opened the browser: ledger
+kind `captcha_debit`, described `Captcha solve · <session> · <type>`, key
+`platinum-captcha:<event id>` (`billing/services/residential-proxy-charges.ts`).
+A workspace with no credit account and a deployment with charging off are not
+charged. A drained wallet gets no new browser (the `402` of every browser
+open), so it starts no solving. The usage breakdown counts it under `other`.
 
 Volume storage is metered usage on every plan, like compute. Platinum
 meters each volume Kortix creates (a project's Files drive `kd-…`, a
@@ -264,7 +482,9 @@ allowance; there is no paid-seat denominator.
 The sidebar warns while an account can run when its USD wallet falls below
 the smaller of $5 and 10% of its positive recurring monthly grant. The
 account-state API exposes that grant in USD as `tier.monthly_credits`.
-Responses without a positive recurring grant use the existing lifetime-funded
+The grant counts at most the account's lifetime funding (grants plus
+purchases), so a signup trial's $5 sets the line, not the $50 plan it renews
+into. Responses without a positive recurring grant use the existing lifetime-funded
 threshold (20% of grants plus purchases, capped at $5); absent funding uses $5. Blocked wallets
 continue to use `billing_state`, independently of this soft warning.
 
@@ -369,7 +589,7 @@ managed id and alias. Learnings 2026-10-19.
 
 ## Removed
 
-- Trials: the trial columns are no longer read; `POST`/`DELETE
+- Operator trials (the signup trial above is a Stripe subscription, not one of these): the trial columns are no longer read; `POST`/`DELETE
   /v1/admin/api/accounts/{id}/trial` answer `410 ENDPOINT_RETIRED`; no trial
   banner, sidebar row or warning emails. Active Enterprise trials became Demo.
 - `tier='enterprise'`: licensed accounts moved to `credits` (live Stripe

@@ -7,6 +7,7 @@ import { MESSAGE_READ_CODE, STEER_NO_ACTIVE_TURN_CODE, type RuntimeCommandInfo }
 import type { SessionLogMessage } from '@kortix/api-contract/session-log'
 import type { HarnessTurnResponse, HarnessTurnService, RuntimePromptInput } from '../contract/turns'
 import { CommandNotEnabled, PromptRejected, parsePromptBody, type PiRuntime, type PromptInput } from './runtime'
+import { promptAuthorFrom } from './prompt-author'
 import { sessionLogView } from '../shared/session-log-journal'
 import { piQueued, piSessionLog } from './session-log'
 
@@ -19,9 +20,9 @@ const NOT_ROOT = answer(404, { error: 'not the session root' })
 /** The box's own session log, built from the runtime's store, and its queued prompts; null while the runtime is down.
  * No per-message hashing: a log read never consumes the hash map, and on a long session
  * digesting every entry's JSON costs more than the derivation it wraps (KRTX-4488). */
-function sessionLogOf(rt: PiRuntime, tail?: number) {
+function sessionLogOf(rt: PiRuntime) {
   const snapshot = rt.sessionLogSnapshot()
-  return snapshot ? { ...piSessionLog(snapshot, { hashes: false, tail }), queued: piQueued(snapshot) } : null
+  return snapshot ? { ...piSessionLog(snapshot, { hashes: false }), queued: piQueued(snapshot) } : null
 }
 
 /** Branch entries read per message of a newest page: a tool call, its result and a reply per turn, with room. */
@@ -61,10 +62,10 @@ function mimeOf(log: { threads?: Array<{ messages?: Array<{ blocks?: unknown[] }
   return null
 }
 
-/** The runtime's prompt input, or the 400 that refuses the body. */
-function toPrompt(input: RuntimePromptInput): PromptInput | HarnessTurnResponse {
+/** The runtime's prompt input, or the 400 that refuses the body. The boot claim admits through it too (boot.ts). */
+export function toPrompt(input: RuntimePromptInput): PromptInput | HarnessTurnResponse {
   try {
-    return parsePromptBody({
+    const prompt = parsePromptBody({
       ...(input.messageId ? { messageID: input.messageId } : {}),
       parts: input.parts,
       ...(input.agent ? { agent: input.agent } : {}),
@@ -75,6 +76,10 @@ function toPrompt(input: RuntimePromptInput): PromptInput | HarnessTurnResponse 
       ...(input.threadFiles ? { thread_files: input.threadFiles } : {}),
       ...(input.spaceAgents ? { space_agents: input.spaceAgents } : {}),
     })
+    // Read here, never by `parsePromptBody`: the `prompt_async` route parses its body with it, and
+    // apps/api's proxy drops a client's `author` on the Kortix prompt route only.
+    const author = promptAuthorFrom(input.author)
+    return author ? { ...prompt, author } : prompt
   } catch (err) {
     return answer(400, { error: err instanceof Error ? err.message : String(err) })
   }
@@ -190,7 +195,7 @@ export function createPiTurnService(runtime: () => PiRuntime | null): HarnessTur
           ...(body.message_id ? { messageID: body.message_id } : {}),
         })
       } catch (err) {
-        if (err instanceof CommandNotEnabled) return answer(403, { error: 'command_not_enabled', command: err.command, agent: err.agent })
+        if (err instanceof CommandNotEnabled) return answer(403, { error: 'command_not_enabled', code: 'command_not_enabled', command: err.command, agent: err.agent })
         return answer(400, { error: err instanceof Error ? err.message : String(err) })
       }
       try {
@@ -234,9 +239,12 @@ export function createPiTurnService(runtime: () => PiRuntime | null): HarnessTur
       const rt = runtime()
       if (!rt) return NOT_STARTED
       const id = threadId ?? rt.rootId
+      // Both derivations are synchronous: reuse this request's snapshot, never a previous read's.
+      const snapshot = rt.sessionLogSnapshot(id)
+      if (!snapshot) return NOT_STARTED
+      const queuedPrompts = piQueued(snapshot)
       const page = (tail?: number): HarnessTurnResponse => {
-        const exported = sessionLogOf(rt, tail)
-        if (!exported) return NOT_STARTED
+        const exported = { ...piSessionLog(snapshot, { hashes: false, tail, threadId: id }), queued: queuedPrompts }
         const { threads, ...session } = exported.log
         const thread = threads.find((t) => t.thread_id === id)
         if (!thread) return answer(404, { error: 'unknown thread' })

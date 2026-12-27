@@ -27,7 +27,7 @@ export function SourcePill({
   cardClassName?: string;
 }) {
   return (
-    <HoverCard openDelay={300} closeDelay={100}>
+    <HoverCard>
       <HoverCardTrigger asChild>
         <button
           type="button"

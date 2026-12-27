@@ -119,6 +119,40 @@ export function isTransientDatabaseError(error: unknown): boolean {
   );
 }
 
+/**
+ * Codes of a connection the database refused before any client SQL ran: bad
+ * credentials (a rotated password), a database starting, a refused socket, a
+ * connect timeout. Its own table: a code added to a retry set must never
+ * silently change what the API answers.
+ */
+const CONNECTION_REFUSED_CODES = new Set([
+  '28P01',
+  '28000',
+  '57P03',
+  '08001',
+  '08004',
+  'ECONNREFUSED',
+  'CONNECT_TIMEOUT',
+]);
+
+/** Supavisor refuses a client at startup with XX000 and one of these prefixes. */
+const POOLER_STARTUP_REFUSAL = /^\((ECIRCUITBREAKER|EAUTHQUERY)\) /;
+
+/**
+ * True when the database refused the connection, so the statement never ran
+ * and a retry is safe. A dropped connection mid-statement is not: the
+ * statement may have run.
+ */
+export function isDatabaseUnavailableError(error: unknown): boolean {
+  return Array.from(errorChain(error, 8)).some((node) => {
+    const code = stringField(node.code);
+    return code !== null && (
+      CONNECTION_REFUSED_CODES.has(code)
+      || (code === 'XX000' && POOLER_STARTUP_REFUSAL.test(stringField(node.message) ?? ''))
+    );
+  });
+}
+
 export async function retryTransientDatabaseRead<T>(
   operation: () => Promise<T>,
 ): Promise<T> {

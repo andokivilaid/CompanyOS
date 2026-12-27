@@ -2,16 +2,9 @@
 
 /**
  * Panel-agnostic navigation surface for the section/tab views mounted under
- * the Settings overlay (`settings/settings-panel.tsx`, backed by
- * `packages/ui/src/internal/stores/settings-panel-store.ts`). Until the settings-panel cutover, this
- * same surface also served the legacy Customize overlay
- * (the legacy Customize panel, backed by the legacy Customize store) —
- * both panels provided their own adapter over their own store, so the shared
- * `customize/sections/**` views never had to import either store directly.
- * The legacy overlay and its adapter (`buildCustomizeSettingsNav`) are gone;
- * `settings-panel-body.tsx`'s `buildSettingsPanelSettingsNav` is the only
- * provider left, but this context stays panel-agnostic on purpose — a future
- * second host is exactly as easy to add as the first one was.
+ * the settings page. Each host (`project-admin-nav.ts`,
+ * `standalone-settings-nav.ts`, `project-settings-page.tsx`) provides its own
+ * adapter, so the shared `customize/sections/**` views import no store.
  *
  * Five views under `features/workspace/customize/sections/**` used to import
  * `useCustomizeStore` directly, but for exactly ONE thing: panel navigation
@@ -20,8 +13,7 @@
  * under the new panel — they would read the legacy store, which the new
  * panel never touched, and silently do nothing.
  *
- * This context breaks that coupling. The panel provides an adapter over its
- * own store (`settings-panel.tsx`'s `buildSettingsPanelSettingsNav`); the
+ * This context breaks that coupling. The host provides an adapter; the
  * five views read only `useSettingsNav()`, never a store directly.
  *
  * `activeTab` (and `navigate`'s `tab` argument) is typed `string`, NOT
@@ -86,7 +78,7 @@ export function useSettingsNav(): SettingsNav {
   if (!ctx) {
     throw new Error(
       'useSettingsNav() was called outside a SettingsNavProvider. Render this view under ' +
-        'SettingsPanelBody (settings/settings-panel-body.tsx), which provides it — or wrap it in a ' +
+        'the settings page (workspace/admin/project-admin-dashboard.tsx), which provides it — or wrap it in a ' +
         '<SettingsNavProvider value={...}> in a test.',
     );
   }

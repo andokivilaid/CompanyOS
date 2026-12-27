@@ -236,6 +236,12 @@ export function connectRuntimeStream(deps: ConnectRuntimeStreamDeps): (() => voi
     options.projectId && options.sessionId
       ? sessionStreamEventClient(options.projectId, options.sessionId)
       : null;
+  // The shared session connection owns liveness, so it reports the stream's
+  // state: its first frame (the 15 s heartbeat on an idle session) is the
+  // open, its drop the loss. The machine below reaches it through an adapter
+  // that connects at once and opens only on a runtime event, so its own
+  // states left an idle session reading "connecting" for good.
+  if (sessionStream) emitRuntimeStreamSignal({ type: 'connecting' });
   // The box could not replay a gap: re-read what this view holds.
   const resyncs =
     options.projectId && options.sessionId
@@ -243,6 +249,8 @@ export function connectRuntimeStream(deps: ConnectRuntimeStreamDeps): (() => voi
           projectId: options.projectId,
           sessionId: options.sessionId,
           onRuntimeResync: () => hydrate(),
+          onConnectionChange: (connected) =>
+            emitRuntimeStreamSignal({ type: connected ? 'open' : 'lost' }),
         })
       : null;
   const handle = openEventStream({
@@ -269,7 +277,9 @@ export function connectRuntimeStream(deps: ConnectRuntimeStreamDeps): (() => voi
       handleEvent(event);
       emitRuntimeStreamSignal({ type: 'event', event });
     },
-    onConnectionChange: (state) => emitRuntimeStreamSignal({ type: state }),
+    onConnectionChange: sessionStream
+      ? undefined
+      : (state) => emitRuntimeStreamSignal({ type: state }),
     onGapRehydrate: () => {
       if (!sessionStream) hydrate();
     },

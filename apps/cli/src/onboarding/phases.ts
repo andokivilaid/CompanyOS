@@ -10,7 +10,8 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { ApiClient } from '../api/client.ts';
+import { createApiClient, type ApiClient } from '../api/client.ts';
+import type { Auth } from '../api/auth.ts';
 import { resolveProjectContext } from '../command-helpers.ts';
 import { inviteLine, joinSlackChannels } from '../commands/channels-join.ts';
 import { parseDotenv } from '../commands/env.ts';
@@ -56,7 +57,7 @@ export interface OnboardState {
   needs: ManifestNeeds;
   /** `owner/repo` the GitHub webhooks go on. */
   repo: string | null;
-  ctx: { client: ApiClient; projectId: string; apiBase: string } | null;
+  ctx: { client: ApiClient; projectId: string; apiBase: string; auth: Auth } | null;
   /** Webhook secret values generated in this run: name → value. Never printed. */
   generated: Map<string, string>;
   actions: UserAction[];
@@ -77,7 +78,7 @@ export async function timed(name: PhaseName, fn: () => Promise<PhaseOutcome>): P
 
 export async function resolveWorkspace(state: OnboardState): Promise<void> {
   const ctx = await resolveProjectContext({ quietWhenUnresolved: true } as Parameters<typeof resolveProjectContext>[0]).catch(() => null);
-  state.ctx = ctx ? { client: ctx.client, projectId: ctx.projectId, apiBase: ctx.auth.api_base } : null;
+  state.ctx = ctx ? { client: ctx.client, projectId: ctx.projectId, apiBase: ctx.auth.api_base, auth: ctx.auth } : null;
 }
 
 function base(state: OnboardState): string {
@@ -352,9 +353,11 @@ export interface PendingSetupItem { kind: 'connector' | 'secret' | 'slack'; name
  * The same rules as the secrets, slack and connectors phases, without their
  * writes: no intake link, no generated secret, no connect call.
  */
-export async function pendingSetup(state: OnboardState): Promise<PendingSetupItem[]> {
+export async function pendingSetup(state: OnboardState, signal?: AbortSignal): Promise<PendingSetupItem[]> {
   if (!state.ctx) return [];
-  const { client } = state.ctx;
+  const client = signal
+    ? createApiClient({ apiBase: state.ctx.apiBase, token: state.ctx.auth.token, signal })
+    : state.ctx.client;
   const pending: PendingSetupItem[] = [];
   const required = state.needs.secrets.filter((s) => s.required && !s.webhook);
   if (required.length) {

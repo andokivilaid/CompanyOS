@@ -12,6 +12,7 @@
  * this way has no `MAX_CONFIG_ARCHIVE_BYTES` cap; the snapshot's own cap is
  * `KORTIX_PROJECT_SNAPSHOT_MAX_ARCHIVE_BYTES`.
  */
+import { failureText } from '../shared/error-cause';
 import { enqueueProjectSnapshot, readReadyProjectSnapshot } from '../git-proxy/project-snapshot-ledger';
 import {
   presignProjectSnapshotDownload,
@@ -66,7 +67,7 @@ export async function configReleaseSnapshot(
     logger.warn('[config-releases] snapshot lookup failed', {
       projectId: project.projectId,
       commit,
-      error: (error as Error).message,
+      error: failureText(error),
     });
     return null;
   }

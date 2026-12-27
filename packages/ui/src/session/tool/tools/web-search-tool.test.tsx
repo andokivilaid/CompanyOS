@@ -10,10 +10,9 @@ import { WebSearchTool } from './web-search-tool';
 // Task 8: web search card rebuilt as a flat "Web sources" list — no
 // per-domain Disclosure accordions, no per-query expand/collapse.
 //
-// The trigger row no longer calls `useTranslations` — it dropped the literal
-// "Web Search" label entirely (the query itself is the row; the magnifying
-// glass icon already says "search"). `IntlTestProvider` stays only
-// because `render()` is a shared helper other tests in this file may extend.
+// The trigger row is a muted "Searched the web" verb, then the query.
+// `IntlTestProvider` stays only because `render()` is a shared helper other
+// tests in this file may extend.
 const HARDCODED_UI_MESSAGES = {};
 
 function withProviders(node: ReactNode) {
@@ -66,11 +65,48 @@ describe('WebSearchTool', () => {
     expect(html).toContain('LinkedIn — Marko');
     expect(html).toContain('Kortix founder');
     expect(html).toContain('GitHub');
-    // The trigger legitimately shows "3 results" as the row's own count.
-    expect(html).toContain('3 results');
     // The old per-domain accordion labeled each GROUP "N results" — that
     // must never reappear inside the list body itself.
     expect(sourceListBody(html)).not.toContain('results');
+  });
+
+  test('the row reads as a muted verb, then the query in foreground ink', () => {
+    const html = render(
+      <WebSearchTool
+        call={toolCallBlock(completedSearchPart([{ title: 'GitHub', url: 'https://github.com/x' }]))}
+      />,
+    );
+    expect(html).toMatch(/text-muted-foreground[^"]*">Searched the web</);
+    expect(html).toMatch(/text-foreground[^"]*" title="marko kraemer">marko kraemer</);
+  });
+
+  test('the card carries a "Results" caption and each source is a new-tab link', () => {
+    const html = render(
+      <WebSearchTool
+        call={toolCallBlock(completedSearchPart([{ title: 'GitHub', url: 'https://github.com/x' }]))}
+        defaultOpen
+      />,
+    );
+    expect(html).toContain('>Results<');
+    expect(html).toContain('href="https://github.com/x"');
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+  });
+
+  test('a URL returned twice renders once, the first title wins', () => {
+    const html = render(
+      <WebSearchTool
+        call={toolCallBlock(completedSearchPart([
+          { title: 'First copy', url: 'https://example.com/a' },
+          { title: 'Second copy', url: 'https://example.com/a' },
+          { title: 'Other', url: 'https://example.com/b' },
+        ]))}
+        defaultOpen
+      />,
+    );
+    expect(html).toContain('First copy');
+    expect(html).not.toContain('Second copy');
+    expect(html.split('href="https://example.com/a"').length - 1).toBe(1);
   });
 
   test('two sources on the same domain render as two flat rows, never a "N results" domain group', () => {
@@ -85,9 +121,8 @@ describe('WebSearchTool', () => {
     );
     expect(html).toContain('Kortix SDK repo');
     expect(html).toContain('Suna repo');
-    // The trigger's own count is legitimate; only a PER-DOMAIN group label
-    // inside the list body would be the regression this test guards against.
-    expect(html).toContain('2 results');
+    // Only a PER-DOMAIN group label inside the list body would be the
+    // regression this test guards against.
     expect(sourceListBody(html)).not.toContain('results');
   });
 

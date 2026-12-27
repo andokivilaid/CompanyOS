@@ -1,6 +1,7 @@
 'use client';
 
 import { Skeleton } from '../../../primitives/skeleton';
+import { DriveGridSkeleton } from '../../../internal/components/drive-grid-skeleton';
 import type { DroppedEntry } from '../drop-tree';
 import type { GitStatusType } from '../../tree/components/file-tree-item';
 import { useFilesStore, type ViewMode } from '../../../internal/stores/files-store';
@@ -54,43 +55,28 @@ export function useSortedListing(files: FileNode[] | undefined, partial: boolean
   }, [files, sortBy, sortOrder, partial]);
 }
 
-/** The placeholder rows of a listing that is still loading. */
-export function ListingSkeleton({ viewMode }: { viewMode: ViewMode }) {
+/**
+ * The placeholder rows of a listing that is still loading. `instant`: the page
+ * already drew this frame while its code loaded, so fading in again would blink.
+ */
+export function ListingSkeleton({
+  viewMode,
+  sections,
+  instant = false,
+}: {
+  viewMode: ViewMode;
+  sections?: 1 | 2;
+  instant?: boolean;
+}) {
   return (
-    <div className="animate-in fade-in-0 p-4 duration-(--duration-moderate) motion-reduce:animate-none">
+    <div className={instant ? undefined : 'animate-in fade-in-0 duration-(--duration-moderate) motion-reduce:animate-none'}>
       {viewMode === 'grid' ? (
-        <div className="space-y-6">
-          <div>
-            <Skeleton className="mb-3 h-4 w-16" />
-            <div
-              className="grid gap-2"
-              style={{
-                gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))",
-              }}
-            >
-              {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={`f${i}`} className="h-10 rounded-lg" />
-              ))}
-            </div>
-          </div>
-          <div>
-            <Skeleton className="mb-3 h-4 w-12" />
-            <div
-              className="grid gap-2.5"
-              style={{
-                gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
-              }}
-            >
-              {Array.from({ length: 8 }).map((_, i) => (
-                <Skeleton key={`fi${i}`} className="h-[138px] rounded-lg" />
-              ))}
-            </div>
-          </div>
-        </div>
+        // The grid's own shape, as the Drive page's loading state draws it.
+        <DriveGridSkeleton sections={sections} />
       ) : (
-        <div className="space-y-1">
+        <div className="space-y-1 p-4">
           {Array.from({ length: 10 }).map((_, i) => (
-            <Skeleton key={i} className="h-10 w-full rounded-sm" />
+            <Skeleton key={i} className="h-10 w-full rounded-md" />
           ))}
         </div>
       )}
@@ -101,6 +87,7 @@ export function ListingSkeleton({ viewMode }: { viewMode: ViewMode }) {
 /** The props `DriveGridView` and `DriveListView` share. */
 export interface DriveListingProps {
   dirs: FileNode[];
+  pathLabel?: (path: string) => string | undefined;
   files: FileNode[];
   onNavigateToDir: (node: FileNode) => void;
   onOpenFile: (node: FileNode) => void;
@@ -123,8 +110,27 @@ export interface DriveListingProps {
   readOnly?: boolean;
   /** Folders that cannot be renamed, cut or deleted (see `ExplorerCapabilities.fixedAt`). */
   isFixed?: (path: string) => boolean;
+  /** Folders that are drives (see `ExplorerCapabilities.driveAt`): listed first, apart, as drives. */
+  isDrive?: (path: string) => boolean;
   /** Paths still uploading. */
   uploadingPaths?: ReadonlySet<string>;
+  /** Share one item from its menu. Absent, or `canShare` false for the item: no Share. */
+  onShare?: (node: FileNode) => void;
+  /** The items `onShare` serves. */
+  canShare?: (path: string) => boolean;
+  /**
+   * Ask for access to an item at "Can list" (`node.listOnly`, AD82): its menu
+   * offers Request access, and nothing that reads or changes it.
+   */
+  onRequestAccess?: (node: FileNode) => void;
+}
+
+/**
+ * The handlers one item takes: all of them, or none for an item at "Can
+ * list" (AD82), whose content the caller cannot read or change.
+ */
+export function itemHandlers<T extends object>(node: FileNode, handlers: T): Partial<T> {
+  return node.listOnly ? {} : handlers;
 }
 
 /** The write handlers a listing passes to its rows: none when it is `readOnly`. */

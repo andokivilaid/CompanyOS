@@ -2,10 +2,13 @@ import { beforeEach, expect, mock, test } from 'bun:test';
 import { configureKortix } from '../../http/config';
 import { withSizelessURLSearchParams } from '../../test-fixtures';
 import {
+  analyzeCostExport,
   costExportUrl,
+  countCsvDataRows,
   fetchCostExportCsv,
   getCostSummary,
   getSessionCostRecord,
+  isCostExportCapped,
   listCostByWorkspace,
   listSessionCosts,
   type CostSummary,
@@ -119,7 +122,7 @@ const detail = {
       ended_at: '2026-07-01T00:02:00.000Z',
       billed_through_at: '2026-07-01T00:02:00.000Z',
       cost: 0.5,
-      provider: 'daytona',
+      provider: 'platinum',
       state: 'finalized',
       compute_seconds: 120,
       cpu_cores: 2,
@@ -307,6 +310,16 @@ test('getCostSummary forwards account, project, session scope and window', async
   expect(result).toEqual(costSummary);
 });
 
+test('getCostSummary and listCostByWorkspace forward one member as member_id', async () => {
+  nextResponse = costSummary;
+  await getCostSummary({ projectId: 'proj-1', memberId: 'user-1' });
+  expect(last().url).toBe('http://test.local/usage/cost-summary?project_id=proj-1&member_id=user-1');
+
+  nextResponse = { rows: [], total: 0, limit: 25, offset: 0, next_offset: null };
+  await listCostByWorkspace({ memberId: 'user-1' });
+  expect(last().url).toBe('http://test.local/usage/cost-by-project?member_id=user-1');
+});
+
 test('getCostSummary omits the query string when no options are supplied', async () => {
   nextResponse = costSummary;
 
@@ -437,6 +450,92 @@ test('fetchCostExportCsv throws with the response body on a non-OK response', as
   ) as unknown as typeof fetch;
 
   await expect(fetchCostExportCsv('projects')).rejects.toThrow('Forbidden');
+});
+
+// ── analyzeCostExport / countCsvDataRows / isCostExportCapped ─────────────
+// Record analysis of a fetched export: how many data records the CSV holds
+// and whether that count reached the route's row cap. Moved out of the web
+// export button so any host can tell a capped export from a complete one.
+
+/** A CSV in the shape `toCsv` emits: header, CRLF-joined, no trailing newline. */
+function exportCsv(...rows: string[]): string {
+  return ['session_id,total_cost_usd', ...rows].join('\r\n');
+}
+
+function exportRows(count: number): string[] {
+  return Array.from({ length: count }, (_, index) => `s${index},1.00`);
+}
+
+test('countCsvDataRows counts records, not physical lines, and never the header', () => {
+  expect(countCsvDataRows('')).toBe(0);
+  expect(countCsvDataRows(exportCsv())).toBe(0);
+  expect(countCsvDataRows(exportCsv(...exportRows(3)))).toBe(3);
+  expect(countCsvDataRows('session_id,total_cost_usd\ns0,1.00\ns1,2.00')).toBe(2);
+  expect(countCsvDataRows('session_id,total_cost_usd\r\ns0,1.00\ns1,2.00\r\n')).toBe(2);
+});
+
+test('countCsvDataRows keeps quoted CRLF and doubled quotes inside their record', () => {
+  expect(countCsvDataRows(exportCsv('s0,"line one\r\nline two"', 's1,1.00'))).toBe(2);
+  expect(countCsvDataRows(exportCsv('s0,"he said ""hi""\r\nstill the same row"'))).toBe(1);
+});
+
+test('countCsvDataRows skips blank and trailing records', () => {
+  expect(countCsvDataRows(`${exportCsv(...exportRows(2))}\r\n`)).toBe(2);
+  expect(countCsvDataRows('session_id,total_cost_usd\r\n\r\ns0,1.00\n\n\ns1,2.00\r\n\r\n')).toBe(2);
+});
+
+test('countCsvDataRows reads an unterminated quote to the end of the body (undercounts)', () => {
+  expect(countCsvDataRows('session_id,total_cost_usd\r\ns0,"never closed\r\ns1,1.00\r\ns2,2.00')).toBe(1);
+});
+
+test('isCostExportCapped fires at and above the cap, never below it or without a positive cap', () => {
+  expect(isCostExportCapped(9_999, 10_000)).toBe(false);
+  expect(isCostExportCapped(10_000, 10_000)).toBe(true);
+  expect(isCostExportCapped(10_001, 10_000)).toBe(true);
+  expect(isCostExportCapped(10_000, null)).toBe(false);
+  expect(isCostExportCapped(0, 0)).toBe(false);
+  expect(isCostExportCapped(5, -1)).toBe(false);
+});
+
+test('analyzeCostExport returns the same Blob with its record count and cap verdict', async () => {
+  const blob = new Blob([exportCsv(...exportRows(24))], { type: 'text/csv' });
+  const below = await analyzeCostExport({ blob, rowCap: 25 });
+  expect(below).toEqual({ blob, rowCap: 25, rowCount: 24, capped: false });
+  expect(below.blob).toBe(blob);
+
+  const atCap = await analyzeCostExport({ blob: new Blob([exportCsv(...exportRows(25))]), rowCap: 25 });
+  expect(atCap.rowCount).toBe(25);
+  expect(atCap.capped).toBe(true);
+
+  // 24 records, one spanning two physical lines: 25 data lines under a cap of 25.
+  const quoted = await analyzeCostExport({
+    blob: new Blob([exportCsv('s0,"line one\r\nline two"', ...exportRows(23))]),
+    rowCap: 25,
+  });
+  expect(quoted.rowCount).toBe(24);
+  expect(quoted.capped).toBe(false);
+});
+
+test('analyzeCostExport analyzes both projects and sessions exports as fetched', async () => {
+  for (const [kind, rowCapHeader, capped] of [
+    ['projects', '2', true],
+    ['sessions', '3', false],
+    ['sessions', 'not-a-number', false],
+  ] as const) {
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response('id,total_cost\r\na,1.00\r\nb,2.00', {
+          status: 200,
+          headers: { 'x-kortix-row-cap': rowCapHeader },
+        }),
+      { preconnect: globalThis.fetch.preconnect },
+    );
+    const result = kind === 'projects' ? await fetchCostExportCsv(kind) : await fetchCostExportCsv(kind);
+    const analysis = await analyzeCostExport(result);
+    expect(analysis.blob).toBe(result.blob);
+    expect(analysis.rowCount).toBe(2);
+    expect(analysis.capped).toBe(capped);
+  }
 });
 
 // The org-wide cost dashboard reads these three shapes. `llm_cost` alone was

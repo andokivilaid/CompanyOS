@@ -13,13 +13,12 @@ import {
 } from '@kortix/sdk';
 import { FRESHNESS, contract, qk, useProjectConfig } from '@kortix/sdk/react';
 import {
-  useIsFetching,
   useMutation,
   useQuery,
   useQueryClient,
   type QueryClient,
 } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
 import { PROJECT_ACTIONS } from '../../internal/lib/project-actions';
 import { useProjectPageCans } from '../../internal/lib/use-project-can';
@@ -52,6 +51,8 @@ export interface UseSessionScopeInput {
   projectId: string | null | undefined;
   sessionId?: string | null;
   agentName?: string | null;
+  /** Offer the viewer's own secrets outside the agent's grant (AD97; their own private session, `path_access` on). */
+  ownSecrets?: boolean;
 }
 
 /**
@@ -201,7 +202,7 @@ const unavailableCatalog = (): SessionScopeSelectionCatalog => ({
   connector_connections: { status: 'unavailable' },
 });
 
-export function useSessionScope({ projectId, sessionId, agentName }: UseSessionScopeInput) {
+export function useSessionScope({ projectId, sessionId, agentName, ownSecrets = false }: UseSessionScopeInput) {
   const queryClient = useQueryClient();
   const catalogSources = useMemo(
     () => createSessionScopeCatalogSources(queryClient),
@@ -209,14 +210,17 @@ export function useSessionScope({ projectId, sessionId, agentName }: UseSessionS
   );
   const projectConfig = useProjectConfig(projectId);
   // useProjectConfig now rides the shared qk.project.detail(id) entry (a
-  // `select` projection, not its own key) — track fetch/error state on THAT
-  // key, not the retired standalone ['project-config', id] slot.
-  const projectConfigKey = qk.project.detail(projectId ?? '');
-  const projectConfigFetches = useIsFetching({
-    queryKey: projectConfigKey,
-    exact: true,
-  });
-  const projectConfigState = queryClient.getQueryState(projectConfigKey);
+  // `select` projection, not its own key) — track its state on THAT key, not
+  // the retired standalone ['project-config', id] slot. One entry's state is an
+  // O(1) read per cache event. `useIsFetching` scanned and re-hashed every
+  // cached query on every cache event: a session switch adds and removes
+  // hundreds of observers, tens of ms before the switch painted (KRTX-5779).
+  const subscribeToCache = useCallback(
+    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+    [queryClient],
+  );
+  const readProjectConfigState = () => queryClient.getQueryState(qk.project.detail(projectId ?? ''));
+  const projectConfigState = useSyncExternalStore(subscribeToCache, readProjectConfigState, readProjectConfigState);
   const needsProjectConfig = Boolean(projectId && agentName);
   const projectConfigStateError =
     projectConfigState?.status === 'error' ? projectConfigState.error : null;
@@ -230,9 +234,7 @@ export function useSessionScope({ projectId, sessionId, agentName }: UseSessionS
     needsProjectConfig &&
     !projectConfig &&
     !projectConfigError &&
-    (projectConfigFetches > 0 ||
-      projectConfigState === undefined ||
-      projectConfigState.status === 'pending');
+    (projectConfigState === undefined || projectConfigState.status === 'pending');
 
   const scopeQuery = useQuery({
     queryKey: sessionScopeQueryKey(projectId, sessionId),
@@ -283,8 +285,9 @@ export function useSessionScope({ projectId, sessionId, agentName }: UseSessionS
         secrets: agentScope?.env,
         connectors: agentScope?.connectors,
       },
+      ownSecrets,
     });
-  }, [agentName, catalogQuery.data, projectConfig, projectConfigError, projectConfigLoading]);
+  }, [agentName, catalogQuery.data, ownSecrets, projectConfig, projectConfigError, projectConfigLoading]);
 
   const saveScope = useMutation({
     mutationFn: (replacement: SessionScopeInput) => {

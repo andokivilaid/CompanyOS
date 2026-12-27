@@ -40,8 +40,8 @@ export function dismiss(router: Navigate, historyLength: number): void {
  * Fixed to the viewport, not to the page's `max-w-5xl` column: the column is
  * centred, so an absolutely positioned button would sit ~470px inside the right
  * edge on a 1920px monitor — beside the content, not in the corner a dismiss
- * control is looked for. `size="icon-lg"` is 40x40, the minimum hit area,
- * around a 16px glyph.
+ * control is looked for. The 24px `icon` button keeps a 40px+ hit area
+ * (`hit-area-3`) around its 16px glyph.
  */
 export function CloseButton({ onClose }: { onClose: () => void }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
@@ -49,10 +49,10 @@ export function CloseButton({ onClose }: { onClose: () => void }) {
     <Button
       type="button"
       variant="ghost"
-      size="icon-lg"
+      size="icon"
       aria-label={tI18nComplete.raw('text7d9eb7acb13e')}
       onClick={onClose}
-      className="fixed top-4 right-4 z-10 rounded-full active:scale-[0.96]"
+      className="hit-area-3 fixed top-4 right-4 z-10 rounded-full active:scale-[0.96]"
     >
       <Close className="size-4" />
     </Button>

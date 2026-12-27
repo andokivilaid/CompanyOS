@@ -28,9 +28,9 @@ type CheckboxProps = Omit<
   variant?: CheckboxVariant;
 };
 
-// One size everywhere: an 18px box, 6px corners, a round-capped check.
+// One size everywhere: a size-4 box, 4px corners, a round-capped check.
 const checkboxControlClassName = cn(
-  'peer flex size-[18px] shrink-0 items-center justify-center rounded-sm border-[length:calc(var(--border-width,1px)*1.5)] border-muted-foreground/60 bg-transparent text-background',
+  'peer flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted-foreground/60 bg-transparent text-background',
   'transition-[border-color,background-color]',
   'outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
   'disabled:cursor-default disabled:opacity-50', // cursor-default: disabled keeps the default cursor (AGENTS.md → States)
@@ -45,7 +45,7 @@ const checkboxVariantClassName: Record<CheckboxVariant, string> = {
 
 function CheckMark({ indeterminate }: { indeterminate: boolean }) {
   return (
-    <svg viewBox="0 0 16 16" fill="none" aria-hidden className="size-3">
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden className="size-2.5">
       <path
         d={indeterminate ? 'M4 8h8' : 'M3.5 8.5l3 3 6-7'}
         stroke="currentColor"
@@ -82,6 +82,14 @@ function renderCheckbox(
   );
 }
 
+/**
+ * A labelled checkbox as one row of a list (secrets, provider keys): compact,
+ * the label spanning the row, and no fill on a ticked row, so a list of ticked
+ * items reads as a list and not as a stack of grey pills. Hover still tints.
+ */
+export const CHECKBOX_LIST_ROW =
+  'px-2 py-1 [&>span]:min-w-0 [&>span]:flex-1 has-data-[state=checked]:bg-transparent has-data-[state=checked]:hover:bg-foreground/3';
+
 function Checkbox({
   className,
   label,
@@ -98,7 +106,7 @@ function Checkbox({
   const onClick = useLabelReentryGuard(props.onClick);
 
   const labelClassName = cn(
-    'flex w-full cursor-pointer items-center gap-3 rounded-md px-3 py-1.5 transition-colors',
+    'flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-1.5 transition-colors',
     'hover:bg-foreground/3',
     'has-data-[state=checked]:bg-foreground/6 has-data-[state=checked]:hover:bg-foreground/6',
     'has-focus-visible:ring-ring has-focus-visible:ring-offset-background has-focus-visible:ring-2 has-focus-visible:ring-offset-2',

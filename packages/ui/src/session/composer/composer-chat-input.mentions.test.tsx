@@ -18,6 +18,10 @@ mock.module('./session-chat-input', () => ({
 }));
 const sdkReact = await import('@kortix/sdk/react');
 const noop = () => undefined;
+let pendingSwitch: Promise<boolean> | null = null;
+let currentKey: { providerID: string; modelID: string } | undefined;
+let fromSession = false;
+let selectionOptions: Parameters<typeof sdkReact.useSessionModelSelection>[0] | undefined;
 mock.module('@kortix/sdk/react', () => ({
   ...sdkReact,
   useRuntimeAgents: () => ({ data: [] }),
@@ -30,11 +34,12 @@ mock.module('@kortix/sdk/react', () => ({
     ],
     commands: [{ name: 'review', path: 'commands/review.md', description: 'Review changes' }],
   }),
-  useSessionModelSelection: () => ({
-    agent: { set: noop, current: undefined, list: [] },
+  useSessionModelSelection: (options: typeof selectionOptions) => (selectionOptions = options, {
+    agent: { set: noop, current: undefined, list: [], pendingSwitch: () => pendingSwitch },
     model: {
       set: noop,
-      currentKey: undefined,
+      currentKey,
+      fromSession,
       list: [],
       variant: { set: noop, current: undefined },
     },
@@ -71,6 +76,58 @@ describe('ComposerChatInput, a first message', () => {
   });
 });
 
+// A pick switches an existing session (KRTX-5912): a send right after it waits for the switch.
+describe('ComposerChatInput, a send right after an agent pick', () => {
+  test('carries the model of the picked agent, and a refused pick sends nothing', async () => {
+    const sent: unknown[] = [];
+    const props: ComponentProps<typeof ComposerChatInput> = {
+      projectId: 'synthetic-project',
+      sessionId: 'synthetic-session',
+      onSend: async (_text, _files, options) => { sent.push(options?.model); },
+      onCommand: (_command, _args, options) => { sent.push(options.model); },
+    };
+    const review = { name: 'review', template: '', hints: [] };
+    currentKey = { providerID: 'kortix', modelID: 'model-a' };
+    const pick = Promise.withResolvers<boolean>();
+    pendingSwitch = pick.promise;
+    let tree: ReturnType<typeof create> | undefined;
+    await act(async () => { tree = create(createElement(ComposerChatInput, props)); });
+    // The pick switches this session on the server; it is not a local one.
+    expect(selectionOptions?.projectSessionId).toBe('synthetic-session');
+    const sending = inner.onSend('hello');
+    // A `/` command stays in the box until the pick settled.
+    expect(inner.onCommand?.(review)).toBe(false);
+    expect(sent).toEqual([]);
+    currentKey = { providerID: 'kortix', modelID: 'model-b' };
+    await act(async () => { tree?.update(createElement(ComposerChatInput, { ...props })); });
+    pick.resolve(true);
+    await sending;
+    expect(sent).toEqual([{ providerID: 'kortix', modelID: 'model-b' }]);
+
+    pendingSwitch = Promise.resolve(false);
+    await expect(Promise.resolve(inner.onSend('again'))).rejects.toThrow('refused');
+    expect(sent).toHaveLength(1);
+    pendingSwitch = null;
+    inner.onCommand?.(review);
+    expect(sent).toHaveLength(2);
+
+    // The composer leaves the screen during the wait: a default of the old agent is not named, the session's own model is.
+    for (fromSession of [false, true]) {
+      await act(async () => { tree = create(createElement(ComposerChatInput, props)); });
+      const left = Promise.withResolvers<boolean>();
+      pendingSwitch = left.promise;
+      const leaving = inner.onSend('sent before leaving');
+      await act(async () => { tree?.unmount(); });
+      left.resolve(true);
+      await leaving;
+    }
+    expect(sent.slice(2)).toEqual([undefined, { providerID: 'kortix', modelID: 'model-b' }]);
+    pendingSwitch = null;
+    currentKey = undefined;
+    fromSession = false;
+  });
+});
+
 // Project home has no runtime: its catalog must come from project detail.
 describe('ComposerChatInput project-home slash catalog', () => {
   test('offers project skills and commands before a session exists', async () => {
@@ -87,7 +144,7 @@ describe('ComposerChatInput project-home slash catalog', () => {
       { name: 'review', source: 'command' },
     ]);
   });
-  test('keeps the runtime catalog for an existing session', async () => {
+  test('a session whose runtime lists no skill offers the workspace skills, runnable only from the runtime list', async () => {
     await act(async () => {
       create(
         createElement(ComposerChatInput, {
@@ -97,7 +154,8 @@ describe('ComposerChatInput project-home slash catalog', () => {
         }),
       );
     });
-    expect(inner.commands).toEqual([]);
+    expect(inner.commands?.map(({ name, source }) => ({ name, source }))).toEqual([{ name: 'research', source: 'skill' }]);
+    expect(inner.runnableCommands).toEqual([]);
   });
 
   test('hands a selected home command and arguments to the first-message host', async () => {

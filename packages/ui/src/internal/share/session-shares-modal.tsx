@@ -81,13 +81,13 @@ function ShareRow({
   return (
     <li
       className={cn(
-        'group bg-popover flex items-center gap-3 rounded-md border px-4 py-2.5 transition-colors',
+        'group bg-popover flex items-center gap-3 rounded-lg border px-4 py-2.5 transition-colors',
         !live && 'opacity-60',
       )}
     >
       <span
         className={cn(
-          'flex size-9 shrink-0 items-center justify-center rounded-sm',
+          'flex size-9 shrink-0 items-center justify-center rounded-md',
           live ? 'bg-kortix-green/15' : 'bg-muted',
         )}
       >
@@ -117,7 +117,7 @@ function ShareRow({
               aria-label={tI18nComplete.raw('textdbf362d4f210')}
               disabled={!url}
               onClick={() => void copy()}
-              className="size-8 active:scale-[0.96]"
+              className="active:scale-[0.96]"
             >
               {copied ? (
                 <Check className="text-kortix-green size-4" />
@@ -126,7 +126,7 @@ function ShareRow({
               )}
             </Button>
           </Hint>
-          <Button variant="ghost" size="sm" onClick={onRevoke} disabled={isRevoking}>
+          <Button variant="ghost" onClick={onRevoke} disabled={isRevoking}>
             {isRevoking ? <Loading className="size-4 shrink-0" /> : null}
             {tI18nComplete.raw('text87e6d00bbf53')}
           </Button>

@@ -77,17 +77,17 @@ export function AuthFrame({
   backHref,
   // Off for now: the pane comes back by passing `art`.
   art = false,
-  aside,
   centered = false,
   mark,
+  backdrop,
 }: {
   children: React.ReactNode;
   /**
-   * A pane left of the form on wide screens (`lg` and up), half the width.
-   * The host supplies it: the Kortix sign-in page passes its story pane, a
-   * branded or self-hosted frame passes nothing. Hidden below `lg`.
+   * Art behind the top of the page, under the form. The host supplies it:
+   * the Kortix sign-in page passes its dither band, a branded or self-hosted
+   * frame passes nothing.
    */
-  aside?: React.ReactNode;
+  backdrop?: React.ReactNode;
   /** Centers the column: every step header, quiet-link row and the legal footer. */
   centered?: boolean;
   /** The mark every step header shows by default (the Kortix symbol on /auth). */
@@ -112,9 +112,12 @@ export function AuthFrame({
 }) {
   useDesktopBackTarget(backHref);
   return (
-    <div className="bg-background flex min-h-svh">
-      {/* The pane stays put while a long form scrolls beside it. */}
-      {aside ? <div className="sticky top-0 hidden h-svh w-1/2 shrink-0 lg:block">{aside}</div> : null}
+    <div className="bg-background relative isolate flex min-h-svh">
+      {backdrop ? (
+        <div className="pointer-events-none absolute inset-x-0 top-0 -z-10" aria-hidden>
+          {backdrop}
+        </div>
+      ) : null}
       <div className="relative flex min-h-svh flex-1 flex-col px-6">
         <AuthMobileLogo />
         <main className="flex flex-1 flex-col items-center justify-center py-24">
@@ -124,8 +127,8 @@ export function AuthFrame({
           </div>
         </main>
         {footerVariant === 'none' ? null : centered ? (
-          // Out of flow, so the form centres on the full height, level with
-          // the story pane's headline. main's bottom padding clears it.
+          // Out of flow, so the form centres on the full height. main's
+          // bottom padding clears it.
           <div className="absolute inset-x-0 bottom-0 px-6">
             <AuthLegalFooter centered />
           </div>
@@ -152,11 +155,11 @@ export function AuthCardShell({
   /** Optional footer below the content (e.g. a "Back to sign in" link). */
   footer?: React.ReactNode;
   /**
-   * The host's sign-in frame (story pane, centered column, app tile), so a
-   * sub-flow matches the page it came from. A centered frame holds still.
+   * The host's sign-in frame (centered column, app tile), so a sub-flow
+   * matches the page it came from. A centered frame holds still.
    */
   frame?: {
-    aside?: React.ReactNode;
+    backdrop?: React.ReactNode;
     centered?: boolean;
     mark?: React.ReactNode;
   };
@@ -168,11 +171,7 @@ export function AuthCardShell({
     </>
   );
   return (
-    <AuthFrame
-      aside={frame?.aside}
-      centered={frame?.centered}
-      mark={frame?.mark}
-    >
+    <AuthFrame backdrop={frame?.backdrop} centered={frame?.centered} mark={frame?.mark}>
       {frame?.centered ? (
         <>
           <StepHeader title={title} description={description} />
@@ -196,7 +195,7 @@ export function BackToSignIn() {
   return (
     <Link
       href="/auth"
-      className="text-muted-foreground hover:text-foreground -m-2 inline-flex items-center gap-1 rounded-sm p-2 text-sm transition-colors"
+      className="text-muted-foreground hover:text-foreground -m-2 inline-flex items-center gap-1 rounded-md p-2 text-sm transition-colors"
     >
       <ChevronLeft className="size-4" />
       {t('backToSignIn')}

@@ -10,13 +10,17 @@
 import { afterAll, afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { logger } from '../lib/logger';
 
+// Spread the real module: a hand-listed stub loses every export added later.
+const realPlatinum = await import('../shared/platinum');
 mock.module('../shared/platinum', () => ({
+  ...realPlatinum,
   isPlatinumConfigured: () => true,
   platinumRegionControlPlane: () => null,
   // The outage shape: every call hangs until its caller-provided budget and
-  // then rejects — no response at all.
+  // then rejects — no response at all. platinumFetch names that error
+  // `TimeoutError`; an error of any other kind is a bug, not an outage.
   platinumFetch: async (): Promise<Response> => {
-    throw new Error('platinum GET /v1/volumes/limits timed out after caller-provided budget');
+    throw Object.assign(new Error('platinum GET /v1/volumes/limits timed out after caller-provided budget'), { name: 'TimeoutError' });
   },
 }));
 

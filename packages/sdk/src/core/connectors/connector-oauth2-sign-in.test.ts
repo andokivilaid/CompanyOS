@@ -32,6 +32,17 @@ const FULL: OAuth2ResourceDiscovery = {
 };
 
 describe('oauth2AutoConnectPlan', () => {
+  test('a server that registers only approved clients says why, in place of the create-an-app advice', () => {
+    const reason = 'Figma lets only MCP clients it approved sign in to its MCP server, and Kortix is not approved yet. Connect Figma through its API connector instead.';
+    const { registration_endpoint: _closed, ...figma } = FULL;
+    expect(oauth2AutoConnectPlan({ ...figma, registration_refused: reason, warnings: [reason] })).toEqual({
+      kind: 'client_id_required',
+      label: 'Connect Read AI MCP Server',
+      scopes: FULL.scopes,
+      reason,
+    });
+  });
+
   test('a fully compliant server is one click, no fields', () => {
     expect(oauth2AutoConnectPlan(FULL)).toEqual({
       kind: 'register',
@@ -137,6 +148,45 @@ describe('a catalogue app on a Kortix OAuth client (kortix_client)', () => {
   });
 });
 
+// tldraw's MCP server (read 2026-12-05): its authorization server has no RFC
+// 7591 endpoint and reads Client ID Metadata Documents.
+const TLDRAW: OAuth2ResourceDiscovery = {
+  resource_url: 'https://mcp.tldraw.com/mcp',
+  requires_authorization: true,
+  resource: 'https://mcp.tldraw.com/mcp',
+  protected_resource_metadata_url: 'https://mcp.tldraw.com/.well-known/oauth-protected-resource/mcp',
+  authorization_server: 'https://clerk.tldraw.com',
+  metadata: {
+    discovery_url: 'https://clerk.tldraw.com/.well-known/oauth-authorization-server',
+    authorization_url: 'https://clerk.tldraw.com/oauth/authorize',
+    token_url: 'https://clerk.tldraw.com/oauth/token',
+    revocation_url: 'https://clerk.tldraw.com/oauth/token/revoke',
+  },
+  client_id_metadata_document: true,
+  token_endpoint_auth_methods_supported: ['client_secret_basic', 'none', 'client_secret_post'],
+  code_challenge_methods_supported: ['S256'],
+  scopes: ['openid', 'profile', 'email', 'offline_access'],
+  warnings: [],
+};
+
+describe('a server that reads Client ID Metadata Documents and has no registration endpoint (tldraw)', () => {
+  test('is one click with no registration endpoint', () => {
+    expect(oauth2AutoConnectPlan(TLDRAW)).toEqual({
+      kind: 'register',
+      label: 'Connect mcp.tldraw.com',
+      scopes: ['openid', 'profile', 'email', 'offline_access'],
+    });
+  });
+
+  test('registers without a registration endpoint, with the issuer and discovery URL the API checks', () => {
+    const input = buildOAuth2ClientRegistrationInput(TLDRAW);
+    expect(input).not.toHaveProperty('registration_endpoint');
+    expect(input.issuer).toBe('https://clerk.tldraw.com');
+    expect(input.discovery_url).toBe('https://clerk.tldraw.com/.well-known/oauth-authorization-server');
+    expect(input.resource).toBe('https://mcp.tldraw.com/mcp');
+  });
+});
+
 // ─── One sign-in start for a host without a page to return to (the TUI) ─────
 
 function recording(discovery: OAuth2ResourceDiscovery, options: { deviceFails?: boolean } = {}) {
@@ -221,6 +271,30 @@ describe('startConnectionOAuth2SignIn', () => {
     const start = await startConnectionOAuth2SignIn('p-1', 'c-1', { deps });
     expect(start.kind).toBe('unavailable');
     expect(calls).toEqual(['discover:c-1']);
+  });
+
+  test('a server that reads Client ID Metadata Documents (tldraw): registers with no endpoint, then the browser', async () => {
+    const { calls, deps } = recording(TLDRAW);
+    const start = await startConnectionOAuth2SignIn('p-1', 'c-1', { returnUrl: 'https://app.example/x', deps });
+    expect(start).toEqual({ kind: 'browser', url: 'https://auth.example/authorize?x=1', expiresAt: '2026-11-04T00:10:00Z' });
+    expect(calls).toEqual(['discover:c-1', 'register:c-1:kortix', 'authorize:c-1:https://app.example/x']);
+  });
+
+  test("tldraw lists a device endpoint, but Kortix's document has no device grant: the browser, never a device start", async () => {
+    const discovery = {
+      ...TLDRAW,
+      metadata: { ...TLDRAW.metadata, device_authorization_url: 'https://clerk.tldraw.com/oauth/device_authorization' },
+    };
+    const { calls, deps } = recording(discovery);
+    const start = await startConnectionOAuth2SignIn('p-1', 'c-1', { returnUrl: 'https://app.example/x', deps });
+    expect(start.kind).toBe('browser');
+    expect(calls).toEqual(['discover:c-1', 'register:c-1:kortix', 'authorize:c-1:https://app.example/x']);
+  });
+
+  test('a server that registers only approved clients (Figma): unavailable with its reason', async () => {
+    const reason = 'Figma lets only MCP clients it approved sign in to its MCP server, and Kortix is not approved yet. Connect Figma through its API connector instead.';
+    const { deps } = recording({ ...FULL, registration_endpoint: undefined, registration_refused: reason });
+    expect(await startConnectionOAuth2SignIn('p-1', 'c-1', { deps })).toEqual({ kind: 'unavailable', reason });
   });
 });
 

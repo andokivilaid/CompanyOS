@@ -16,7 +16,6 @@ import {
   ShareNetworkIcon,
   LockSimpleIcon,
   MagnifyingGlassIcon,
-  PencilSimpleIcon,
   StackIcon,
   TrashIcon,
   UsersThreeIcon,
@@ -25,9 +24,10 @@ import { formatDistanceToNowStrict } from 'date-fns';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 
 import { FeatureGateScreen } from '../../customize/shared/feature-gate-screen';
-import { useTranslations } from '../../i18n';
+import { useLocale, useTranslations } from '../../i18n';
 import { useDebounce } from '../../internal/hooks/use-debounced-value';
 import { SidebarToggle } from '../../internal/layout/sidebar-toggle';
+import { agoLocale } from '../../internal/lib/relative-time';
 import { ProjectScope } from '../../internal/project-scope';
 import { uiRoutes } from '../../lib/routes';
 import { cn } from '../../lib/utils';
@@ -44,6 +44,7 @@ import { EmptyArt } from '../../primitives/empty-art';
 import { EmptyState } from '../../primitives/empty-state';
 import { ErrorState } from '../../primitives/error-state';
 import Hint from '../../primitives/hint';
+import { useOptionalSidebar } from '../../primitives/sidebar';
 import { Skeleton } from '../../primitives/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../primitives/tabs';
 import { errorToast, successToast } from '../../primitives/toast';
@@ -74,10 +75,10 @@ import type { AttachedFile } from '../../session/composer/session-chat-input';
 import { useProjectHomeSend } from '../layout/use-project-home-send';
 import { AddTabMenu, StoredTabBody, StoredTabTrigger, type SpaceTabsState } from '../spaces/space-tabs';
 import { SpaceIconButton } from './space-icon';
-import { SpaceFormModal } from './space-form-modal';
 import { spaceParticipants, useSpaceAudienceLabel } from './space-people';
 import { SessionParticipantStack } from '../../session/participants/session-participants';
-import { SpaceShareModal } from './space-share-modal';
+import { SPACE_SETTINGS_PARAM as SETTINGS_PARAM, SpaceSettingsModal, isSpaceSettingsPane, type SpaceSettingsPane } from './space-settings-modal';
+import { MEMORY_HISTORY_PARAM, MEMORY_PAGE_PARAM } from '../memory/memory-view';
 
 /** Rows per page of the space's session history. */
 const PAGE_SIZE = 30;
@@ -120,7 +121,7 @@ export function SpaceDetailPage({ projectId, groupId, ...renderers }: { projectI
           size="sm"
           title={t('loadFailed')}
           action={
-            <Button variant="outline" size="sm" onClick={() => void groups.refetch()}>
+            <Button variant="outline" onClick={() => void groups.refetch()}>
               {t('tryAgain')}
             </Button>
           }
@@ -139,7 +140,7 @@ export function SpaceDetailPage({ projectId, groupId, ...renderers }: { projectI
           description={t('notFoundDescription')}
           action={
             all ? (
-              <Button variant="outline" size="sm" asChild>
+              <Button variant="outline" asChild>
                 <Link href={all}>{t('allSpaces')}</Link>
               </Button>
             ) : undefined
@@ -160,7 +161,7 @@ function CenteredState({ children }: { children: ReactNode }) {
   return (
     <div className="bg-background flex min-h-0 flex-1 flex-col">
       <div className="flex h-12 shrink-0 items-center px-3">
-        <SidebarToggle />
+        <SidebarToggle className="ml-0.5" />
       </div>
       <div className="flex min-h-0 flex-1 items-center justify-center px-4">{children}</div>
     </div>
@@ -169,8 +170,7 @@ function CenteredState({ children }: { children: ReactNode }) {
 
 function SpaceView({ projectId, space, renderFolder, renderFile }: { projectId: string; space: ProjectSessionGroup } & SpaceDriveRenderers) {
   const t = useTranslations('sessionSpaces');
-  const [editing, setEditing] = useState(false);
-  const [sharing, setSharing] = useState(false);
+  const sidebar = useOptionalSidebar();
   const canManage = space.can_manage === true;
   const state = useSessionSpaceTabs(projectId, space);
   const ownFolder = sessionGroupDriveFolder(space.group_id);
@@ -186,6 +186,26 @@ function SpaceView({ projectId, space, renderFolder, renderFile }: { projectId: 
     (next: string) => navigate(next === HOME_TAB ? pathname : `${pathname}?tab=${encodeURIComponent(next)}`, { replace: true }),
     [navigate, pathname],
   );
+  // Space settings live in the URL too (`?settings=<pane>`), so a link opens a pane.
+  const askedSettings = searchParams?.get(SETTINGS_PARAM);
+  const settingsPane = isSpaceSettingsPane(askedSettings) ? askedSettings : null;
+  const setSettingsPane = useCallback(
+    (next: SpaceSettingsPane | null) => {
+      const params = new URLSearchParams(searchParams?.toString() ?? '');
+      if (next) params.set(SETTINGS_PARAM, next);
+      else {
+        params.delete(SETTINGS_PARAM);
+        // The Memory pane's open page and history belong to the dialog.
+        params.delete(MEMORY_PAGE_PARAM);
+        params.delete(MEMORY_HISTORY_PARAM);
+      }
+      const query = params.toString();
+      navigate(query ? `${pathname}?${query}` : pathname, { replace: true });
+    },
+    [navigate, pathname, searchParams],
+  );
+  const onEdit = useCallback(() => setSettingsPane('general'), [setSettingsPane]);
+  const onShare = canManage ? () => setSettingsPane('members') : undefined;
 
   return (
     // Capped at the screen height: the app shell above sizes to its content (`min-h-svh`), so
@@ -193,10 +213,15 @@ function SpaceView({ projectId, space, renderFolder, renderFile }: { projectId: 
     // not `hidden`, so no focus() can scroll it either. Only the tab content scrolls.
     <div className="bg-background flex h-svh max-h-svh min-h-0 flex-1 flex-col overflow-clip">
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-0 overflow-clip">
-        {/* One row: the tabs, and Share on their line. The space's icon and name head the Home tab, over the composer. */}
-        <header className="border-border bg-background sticky top-0 z-20 flex h-12 shrink-0 items-stretch gap-2 border-b px-3">
+        {/* One row: the tabs, and Share on their line. The space's icon and name head the Home tab, over the
+            composer. It is the top of the window: `kx-titlebar-row` makes it the desktop title-bar band (drag,
+            clickable tabs, clear of the window controls while the sidebar is closed). */}
+        <header
+          className="kx-titlebar-row border-border bg-background sticky top-0 z-20 flex h-12 shrink-0 items-stretch gap-2 border-b px-3"
+          data-sidebar-collapsed={sidebar?.state === 'collapsed' || undefined}
+        >
           <div className="flex shrink-0 items-center">
-            <SidebarToggle />
+            <SidebarToggle className="ml-0.5" />
           </div>
           {/* Full height, so the active tab's underline lands on the header's bottom border. */}
           <TabsList type="underline" size="sm" className={cn(
@@ -224,16 +249,26 @@ function SpaceView({ projectId, space, renderFolder, renderFile }: { projectId: 
             />
           </TabsList>
           <div className="flex shrink-0 items-center gap-1">
-            <AudienceShare space={space} onShare={canManage ? () => setSharing(true) : undefined} />
-            <SpaceSettingsMenu projectId={projectId} space={space} onEdit={() => setEditing(true)} />
+            <AudienceShare space={space} onShare={onShare} />
+            <Hint label={t('settings.open')}>
+              <Button
+                variant="secondary"
+                size="icon"
+                className="shrink-0"
+                aria-label={t('settings.open')}
+                onClick={() => setSettingsPane('general')}
+              >
+                <GearSixIcon className="size-4" />
+              </Button>
+            </Hint>
           </div>
         </header>
         <TabsContent value={HOME_TAB} className="min-h-0 flex-1 overflow-y-auto">
           <SpaceHome
             projectId={projectId}
             space={space}
-            onEdit={() => setEditing(true)}
-            onShare={canManage ? () => setSharing(true) : undefined}
+            onEdit={onEdit}
+            onShare={onShare}
             onOpenFiles={() => setTab(FILES_TAB)}
           />
         </TabsContent>
@@ -254,8 +289,14 @@ function SpaceView({ projectId, space, renderFolder, renderFile }: { projectId: 
           </TabsContent>
         ))}
       </Tabs>
-      <SpaceFormModal projectId={projectId} space={space} open={editing} onOpenChange={setEditing} />
-      {canManage ? <SpaceShareModal projectId={projectId} space={space} open={sharing} onOpenChange={setSharing} /> : null}
+      <SpaceSettingsModal
+        projectId={projectId}
+        space={space}
+        pane={settingsPane}
+        onPaneChange={setSettingsPane}
+        onOpenChange={(open) => setSettingsPane(open ? (settingsPane ?? 'general') : null)}
+        renderFolder={renderFolder}
+      />
     </div>
   );
 }
@@ -297,7 +338,7 @@ export function SpaceSettingsMenu({
         <Hint label={t('options')}>
           <DropdownMenuTrigger asChild>
             {trigger ?? (
-              <Button variant="secondary" size="icon-base" className="shrink-0" aria-label={t('options')}>
+              <Button variant="secondary" size="icon" className="shrink-0" aria-label={t('options')}>
                 <GearSixIcon className="size-4" />
               </Button>
             )}
@@ -305,8 +346,8 @@ export function SpaceSettingsMenu({
         </Hint>
         <DropdownMenuContent align="end" className="w-48">
           <DropdownMenuItem className="cursor-pointer" onSelect={onEdit}>
-            <PencilSimpleIcon />
-            {t('editDetails')}
+            <GearSixIcon />
+            {t('settings.open')}
           </DropdownMenuItem>
           {space.can_manage === true ? (
             <>
@@ -333,7 +374,7 @@ export function SpaceSettingsMenu({
               successToast(t('deleted'));
               setConfirmOpen(false);
               const all = uiRoutes().sessionSpaces?.(projectId);
-              router.push(all ?? uiRoutes().project(projectId));
+              router.replace(all ?? uiRoutes().project(projectId));
             },
             onError: () => errorToast(t('deleteFailed')),
           });
@@ -357,7 +398,7 @@ function AudienceShare({ space, onShare }: { space: ProjectSessionGroup; onShare
     <div className="flex items-center gap-2">
       <SessionParticipantStack participants={participants} label={label} />
       {onShare ? (
-        <Button size="sm" variant="secondary" className="gap-1.5" onClick={onShare}>
+        <Button variant="secondary" className="gap-1.5" onClick={onShare}>
           <ShareNetworkIcon className="size-4 shrink-0" />
           {t('share')}
         </Button>
@@ -460,7 +501,7 @@ function AboutBlock({ title, action, children }: { title: string; action?: React
 
 function AboutAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <Button variant="transparent" size="sm" className="text-muted-foreground hover:text-foreground h-6 px-0 text-xs" onClick={onClick}>
+    <Button variant="ghost" className="text-muted-foreground hover:text-foreground h-6 px-0 text-xs" onClick={onClick}>
       {children}
     </Button>
   );
@@ -501,7 +542,7 @@ function SpacePeopleList({ space }: { space: ProjectSessionGroup }) {
               {/* Focusable, so the keyboard opens the card too. */}
               <div
                 tabIndex={0}
-                className="hover:bg-hover focus-visible:ring-ring duration-fast -mx-1.5 flex min-w-0 cursor-default items-center gap-2 rounded-md px-1.5 py-1 transition-colors outline-none focus-visible:ring-2"
+                className="hover:bg-hover focus-visible:ring-ring duration-fast -mx-1.5 flex min-w-0 cursor-default items-center gap-2 rounded-lg px-1.5 py-1 transition-colors outline-none focus-visible:ring-2"
               >
                 <UserAvatar email={person.email ?? person.user_id} name={person.name ?? person.email} avatarUrl={person.avatar_url} colorKey={person.user_id} size="xs" />
                 <span className="text-foreground min-w-0 truncate text-sm">{profileLabel(profile)}</span>
@@ -541,7 +582,7 @@ function SpaceRecentFiles({ projectId, space, onOpenFiles }: { projectId: string
             <button
               type="button"
               onClick={onOpenFiles}
-              className="hover:bg-hover duration-fast -mx-1.5 flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors"
+              className="hover:bg-hover duration-fast -mx-1.5 flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors"
             >
               <FileTextIcon className="text-muted-foreground size-4 shrink-0" />
               <span className="text-foreground min-w-0 flex-1 truncate text-sm">{file.name}</span>
@@ -561,7 +602,7 @@ function SpaceRecentFiles({ projectId, space, onOpenFiles }: { projectId: string
  */
 function SpaceComposer({ projectId, space }: { projectId: string; space: ProjectSessionGroup }) {
   const t = useTranslations('sessionSpaces');
-  const { send, sending, draftHandoffScope } = useProjectHomeSend(projectId, { groupId: space.group_id });
+  const { send, sending, cancelSend, draftHandoffScope } = useProjectHomeSend(projectId, { groupId: space.group_id });
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const metaSelected = isMyKortixAgentName(selectedAgent);
   const draftScope = useMemo<DraftScope>(() => ({ kind: 'space', spaceId: space.group_id }), [space.group_id]);
@@ -577,6 +618,7 @@ function SpaceComposer({ projectId, space }: { projectId: string; space: Project
       draftScope={draftScope}
       draftHandoffScope={draftHandoffScope}
       isSending={sending}
+      onCancelSend={cancelSend}
       disabled={sending}
       clearOnSend={false}
       autoFocus
@@ -636,7 +678,7 @@ function SpaceHistory({ projectId, space }: { projectId: string; space: ProjectS
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="ghost"
-                  size="icon-base"
+                  size="icon"
                   aria-label={tFilter('filters')}
                   className="text-muted-foreground hover:text-foreground relative shrink-0"
                 >
@@ -664,7 +706,7 @@ function SpaceHistory({ projectId, space }: { projectId: string; space: ProjectS
           size="sm"
           title={t('sessionsLoadFailed')}
           action={
-            <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+            <Button variant="outline" onClick={() => void query.refetch()}>
               {t('tryAgain')}
             </Button>
           }
@@ -695,7 +737,6 @@ function SpaceHistory({ projectId, space }: { projectId: string; space: ProjectS
           {query.hasNextPage ? (
             <Button
               variant="outline"
-              size="sm"
               aria-busy={query.isFetchingNextPage || undefined}
               disabled={query.isFetchingNextPage}
               onClick={() => void query.fetchNextPage()}
@@ -736,19 +777,20 @@ function byDay(sessions: readonly ProjectSession[]): Array<{ key: 'today' | 'yes
 
 /** One session of the history: its status, its title, who started it (an avatar, named on hover), when it last moved. */
 function SessionHistoryRow({ projectId, session }: { projectId: string; session: ProjectSession }) {
+  const locale = useLocale();
   const when = useMemo(() => {
     try {
-      return formatDistanceToNowStrict(new Date(sessionLastActivityAt(session)), { addSuffix: true });
+      return formatDistanceToNowStrict(new Date(sessionLastActivityAt(session)), { addSuffix: true, locale: agoLocale(locale) });
     } catch {
       return '';
     }
-  }, [session]);
+  }, [session, locale]);
   const starter = session.owner_name?.trim() || session.initiator?.label || session.owner_email || null;
   return (
     <Link
       href={uiRoutes().session(projectId, session.session_id)}
       prefetch={false}
-      className="hover:bg-hover duration-fast flex items-center gap-3 rounded-md px-2 py-2 transition-colors"
+      className="hover:bg-hover duration-fast flex items-center gap-3 rounded-lg px-2 py-2 transition-colors"
     >
       <span className="flex size-4 shrink-0 items-center justify-center">
         <SessionStatusMark status={sessionDisplayStatus(session)} />

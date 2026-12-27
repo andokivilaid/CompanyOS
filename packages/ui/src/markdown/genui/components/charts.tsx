@@ -18,15 +18,22 @@
  *   (ΔE ≥ 19.6) and sit on a 2px surface gap.
  * Mobile uses the same order.
  *
- * HEIGHT: the closed figure is `CHART_FIGURE_HEIGHT` (arithmetic in
- * `pending.tsx`), the same box the pending block reserves.
+ * HEIGHT: a bar or line figure is at least `CHART_FIGURE_HEIGHT` and a pie at least `PIE_FIGURE_HEIGHT`
+ * (arithmetic in `pending.tsx`), the same boxes the pending block reserves.
+ *
+ * TITLE: the model's `title` says what the chart shows, and the source moves to a quiet line under the plot.
+ * Without one (older replies) the source is the title.
+ *
+ * ROWS: a bar chart whose names do not fit under its bars draws as rows (name, bar, value) instead of an axis
+ * that drops names (`barRowsFit`).
  *
  * MOTION: none. A chart answers a question; it is not a moment.
  */
 
 // eslint-disable-next-line no-restricted-imports -- screen-reader text for the figure; this module is reached only through lazy()
 import { genuiA11yText } from '@kortix/sdk/genui';
-import { useMemo, useState } from 'react';
+import { barRowsFit } from '@kortix/shared/genui-layout';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, Pie, PieChart, XAxis, YAxis } from 'recharts';
 
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '../../../primitives/chart';
@@ -38,7 +45,7 @@ import { cn } from '../../../lib/utils';
 
 import type { GenuiComponentProps, GenuiNode } from '../sdk';
 import { kids } from './layout';
-import { CHART_FIGURE_HEIGHT, GenuiPending } from './pending';
+import { CHART_FIGURE_HEIGHT, GenuiPending, PIE_FIGURE_HEIGHT } from './pending';
 
 // Recharts 3 draws tick text outside `.recharts-cartesian-axis-tick`, so ChartContainer's tick class
 // misses it and the text keeps Recharts' fixed #666 in both themes.
@@ -77,30 +84,66 @@ function useFocus(): Focus {
 }
 
 /**
- * A legend item: hover or keyboard focus previews its series; a click (or Enter / Space) selects it and
- * keeps it focused. The hover pill is the app's hover fill with rounded ends; a selected item keeps it.
+ * A legend item is a button: hover or keyboard focus previews its series; a click selects it and keeps it
+ * focused. The hover pill is the app's hover fill; a selected item keeps it.
  */
-function legendTarget(focus: Focus, key: string) {
-  const selected = focus.selected === key;
-  return {
-    tabIndex: 0,
-    role: 'button' as const,
-    'aria-pressed': selected,
-    onMouseEnter: () => focus.hover(key),
-    onMouseLeave: () => focus.hover(null),
-    onFocus: () => focus.hover(key),
-    onBlur: () => focus.hover(null),
-    onClick: () => focus.toggle(key),
-    onKeyDown: (event: React.KeyboardEvent) => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      event.preventDefault();
-      focus.toggle(key);
-    },
-    className: cn(
-      'hover:bg-hover focus-visible:bg-hover duration-fast cursor-pointer rounded-sm transition-colors outline-none',
-      selected && 'bg-hover text-foreground',
-    ),
-  };
+function LegendButton({ focus, id, className, style, children }: { focus: Focus; id: string; className?: string; style?: React.CSSProperties; children: React.ReactNode }) {
+  const selected = focus.selected === id;
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onMouseEnter={() => focus.hover(id)}
+      onMouseLeave={() => focus.hover(null)}
+      onFocus={() => focus.hover(id)}
+      onBlur={() => focus.hover(null)}
+      onClick={() => focus.toggle(id)}
+      className={cn(
+        'hover:bg-hover focus-visible:ring-ring duration-fast cursor-pointer rounded-md text-left transition-colors outline-none focus-visible:ring-2',
+        selected && 'bg-hover text-foreground',
+        className,
+      )}
+      style={style}
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * A bar chart as rows: the name in full, its bar, its value. Every value is written, so there is no axis, no
+ * grid, and nothing to hover for.
+ */
+function BarRows({ labels, series, entries, focus, format }: { labels: string[]; series: number[][]; entries: Entry[]; focus: Focus; format: (value: unknown) => string }) {
+  const max = Math.max(1e-9, ...series.flat());
+  const widest = Math.max(...series.flat().map((value) => format(value).length), 1);
+  return (
+    <ul className="flex flex-col gap-2.5">
+      {labels.map((label, i) => (
+        <li key={i} className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-3 @md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+          <span className="text-foreground text-sm text-pretty">{label}</span>
+          <span className="flex flex-col gap-0.5">
+            {entries.map(({ key, color }, k) => {
+              const value = series[k]?.[i];
+              return (
+                <span key={key} className="duration-fast flex items-center gap-2 transition-opacity" style={{ opacity: dimmed(focus, key) }}>
+                  {value === undefined ? null : (
+                    <span
+                      aria-hidden
+                      className={cn('min-w-0.5 rounded-r-sm', entries.length > 1 ? 'h-3' : 'h-4')}
+                      // The bar's lane is the row less the widest value, so every bar shares one scale.
+                      style={{ width: `calc((100% - ${widest}ch - 0.5rem) * ${value / max})`, backgroundColor: color }}
+                    />
+                  )}
+                  <span className="text-muted-foreground text-xs tabular-nums">{format(value)}</span>
+                </span>
+              );
+            })}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function PieFigure({
@@ -153,7 +196,7 @@ function PieFigure({
     const block = (slice: PieSlice, i: number) => {
       const small = i > 0 && slice.value / restTotal < 0.12;
       return (
-        <HoverCard key={slice.key} openDelay={80} closeDelay={40}>
+        <HoverCard key={slice.key}>
           <HoverCardTrigger asChild>
             <button
               type="button"
@@ -162,7 +205,7 @@ function PieFigure({
               onClick={() => focus.toggle(slice.key)}
               aria-label={`${slice.label}: ${format(slice.value)} (${slice.percent}%)`}
               className={cn(
-                'focus-visible:ring-ring duration-fast flex min-h-1.5 min-w-0 flex-col justify-between overflow-hidden rounded-md text-left transition-opacity outline-none focus-visible:ring-2',
+                'focus-visible:ring-ring duration-fast flex min-h-1.5 min-w-0 flex-col justify-between overflow-hidden rounded-lg text-left transition-opacity outline-none focus-visible:ring-2',
                 small ? 'p-0' : 'p-3',
                 i < 2 ? 'text-background' : 'text-foreground',
               )}
@@ -189,7 +232,7 @@ function PieFigure({
       );
     };
     return (
-      <div className="flex min-h-0 flex-1 gap-1">
+      <div className="flex h-[200px] gap-1">
         {block(first!, 0)}
         {rest.length > 0 ? (
           <div className="flex min-w-0 flex-col gap-1" style={{ flexGrow: restTotal, flexBasis: 0 }}>
@@ -203,12 +246,13 @@ function PieFigure({
   if (variant === 'stack') {
     // A receipt: each row is as tall as its share, so the label sits level with its segment.
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-0.5">
+      <div className="flex h-[200px] flex-col gap-0.5">
         {slices.map((slice) => (
-          <div
+          <LegendButton
             key={slice.key}
-            {...legendTarget(focus, slice.key)}
-            className={cn(legendTarget(focus, slice.key).className, 'flex min-h-5 items-center gap-4 pr-1.5')}
+            focus={focus}
+            id={slice.key}
+            className="flex min-h-5 items-center gap-4 pr-1.5"
             style={{ flexGrow: slice.value, flexBasis: 0 }}
           >
             <span
@@ -220,7 +264,7 @@ function PieFigure({
             <span className="text-muted-foreground font-mono text-xs tabular-nums">
               {format(slice.value)} · {slice.percent}%
             </span>
-          </div>
+          </LegendButton>
         ))}
       </div>
     );
@@ -228,7 +272,7 @@ function PieFigure({
 
   if (variant === 'gauge') {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3">
+      <div className="flex flex-col items-center gap-3 py-2">
         <div className="relative h-[120px] w-[240px] overflow-hidden">
           <div className="absolute inset-x-0 top-0 h-[240px]">
             {pie({ startAngle: 180, endAngle: 0, innerRadius: '72%', outerRadius: '100%' }, 'size-full')}
@@ -240,9 +284,11 @@ function PieFigure({
         </div>
         <ul className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs">
           {slices.map((slice) => (
-            <li key={slice.key} {...legendTarget(focus, slice.key)} className={cn(legendTarget(focus, slice.key).className, 'text-foreground flex items-center gap-1.5 px-1.5 py-0.5')}>
-              {dot(slice.fill)}
-              {slice.label} <span className="text-muted-foreground tabular-nums">{slice.percent}%</span>
+            <li key={slice.key}>
+              <LegendButton focus={focus} id={slice.key} className="text-foreground flex items-center gap-1.5 px-1.5 py-1">
+                {dot(slice.fill)}
+                {slice.label} <span className="text-muted-foreground tabular-nums">{slice.percent}%</span>
+              </LegendButton>
             </li>
           ))}
         </ul>
@@ -253,9 +299,9 @@ function PieFigure({
   if (variant === 'focus') {
     const [first, ...rest] = slices;
     return (
-      <div className="flex min-h-0 flex-1 items-center gap-8">
+      <div className="flex flex-col items-center gap-4 py-2 @md:flex-row @md:gap-8">
         {pie({ outerRadius: '100%' }, 'h-[150px]')}
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex w-full min-w-0 flex-col gap-1 @md:w-auto">
           <span className="text-foreground text-xl font-medium tracking-tight text-balance">
             {t('pieFocus', { label: first!.label, percent: first!.percent })}
           </span>
@@ -276,27 +322,21 @@ function PieFigure({
 
   const ring = variant === 'ring';
   return (
-    <div className="flex min-h-0 flex-1 items-center gap-8">
+    // In a narrow column the list goes under the ring, so no name is cut to its first letter.
+    <div className="flex flex-col items-center gap-4 py-2 @md:flex-row @md:gap-8">
       <div className="relative">
         {pie(ring ? { innerRadius: '92%', outerRadius: '100%', paddingAngle: 3, strokeWidth: 0 } : { innerRadius: '68%', outerRadius: '100%' }, 'h-[170px]')}
         {ring ? centered(`${lead.percent}%`, lead.label) : centered(format(total), unit)}
       </div>
-      <ul className="flex min-w-0 flex-1 flex-col text-sm">
+      <ul className="flex w-full min-w-0 flex-col text-sm @md:w-auto @md:flex-1">
         {slices.map((slice, i) => (
-          <li
-            key={slice.key}
-            {...legendTarget(focus, slice.key)}
-            className={cn(
-              legendTarget(focus, slice.key).className,
-              'flex items-center gap-2.5 px-2 py-1.5',
-              ring && 'border-border rounded-none border-b last:border-0',
-              ring && i > 0 && 'text-muted-foreground',
-            )}
-          >
+          <li key={slice.key} className={cn(ring && 'border-border border-b last:border-0')}>
+            <LegendButton focus={focus} id={slice.key} className={cn('flex w-full items-center gap-2.5 px-2 py-1.5', ring && i > 0 && 'text-muted-foreground')}>
             {ring ? null : dot(slice.fill)}
             <span className={cn('min-w-0 flex-1 truncate', !ring && 'text-foreground')}>{slice.label}</span>
             <span className="font-mono text-xs tabular-nums">{format(slice.value)}</span>
             {ring ? null : <span className="text-muted-foreground w-9 text-right font-mono text-xs tabular-nums">{slice.percent}%</span>}
+            </LegendButton>
           </li>
         ))}
       </ul>
@@ -312,6 +352,16 @@ export function ChartView({ node, props }: GenuiComponentProps) {
   const locale = useLocale();
   const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const compact = useMemo(() => new Intl.NumberFormat(locale, { notation: 'compact' }), [locale]);
+  const figureRef = useRef<HTMLElement>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = figureRef.current;
+    if (!element) return;
+    setWidth(element.clientWidth);
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry!.contentRect.width)));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   // A streamed pie arrives before its slices resolve (the parent line comes first). Hold its space until one lands.
   if (node.type === 'PieChart' && kids(props.slices).length === 0) return GenuiPending(node);
   const format = (value: unknown) => (typeof value === 'number' ? number.format(value) : value == null ? '—' : String(value));
@@ -337,6 +387,7 @@ export function ChartView({ node, props }: GenuiComponentProps) {
 
   let entries: Entry[];
   let figure: React.ReactNode;
+  let rows: React.ReactNode = null;
 
   if (node.type === 'PieChart') {
     const slices = kids(props.slices).map((slice, i) => ({
@@ -367,6 +418,10 @@ export function ChartView({ node, props }: GenuiComponentProps) {
     // A missing value stays a gap, never a fabricated zero.
     const valueAt = (s: GenuiNode, i: number): number | null => (s.props.values as number[] | undefined)?.[i] ?? null;
     const data = labels.map((label, i) => Object.fromEntries([['label', label], ...series.map((s, k) => [`s${k}`, valueAt(s, i)])]));
+    const values = series.map((s) => (s.props.values as number[] | undefined) ?? []);
+    if (!line && barRowsFit(labels, values, width)) {
+      rows = <BarRows labels={labels} series={values} entries={entries} focus={focus} format={format} />;
+    }
     const Chart = line ? LineChart : BarChart;
     figure = (
       <Chart data={data} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barGap={2} maxBarSize={48}>
@@ -411,13 +466,17 @@ export function ChartView({ node, props }: GenuiComponentProps) {
   }
 
   const config: ChartConfig = Object.fromEntries(entries.map(({ key, label, color }) => [key, { label, color }]));
-  const title = props.unit ? `${String(props.source)} · ${props.unit}` : String(props.source);
+  const source = props.unit ? `${String(props.source)} · ${props.unit}` : String(props.source);
+  const title = props.title ? String(props.title) : source;
+  const pie = node.type === 'PieChart';
+  // A title that names the one series needs no legend; the source alone does.
+  const legend = !pie && (entries.length > 1 || !props.title);
   return (
-    <figure className={cn(CHART_FIGURE_HEIGHT, 'flex flex-col gap-2')} aria-label={genuiA11yText(node) ?? undefined}>
-      {/* Header row: the source is the chart's title, on the left like a Table caption; Show data sits on the
-          right. One line, full title on hover, so the plot block below starts where the pending block reserves. */}
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-foreground min-w-0 truncate text-sm font-medium" title={title}>
+    <figure ref={figureRef} className={cn(pie ? PIE_FIGURE_HEIGHT : rows ? null : CHART_FIGURE_HEIGHT, '@container flex flex-col gap-2')} aria-label={genuiA11yText(node) ?? undefined}>
+      {/* Header row: the title on the left like a Table caption; Show data on the right. A written title wraps,
+          because it is the finding; a bare source stays on one line. */}
+      <div className="flex items-baseline justify-between gap-3">
+        <span className={cn('text-foreground min-w-0 text-sm font-medium', props.title ? 'text-pretty' : 'truncate')} title={props.title ? undefined : title}>
           {title}
         </span>
         <Dialog>
@@ -438,31 +497,35 @@ export function ChartView({ node, props }: GenuiComponentProps) {
           </DialogContent>
         </Dialog>
       </div>
-      {/* Fixed plot block: the legend on top, under the header row; the chart takes what it leaves. The title
-          names the source, not the series, so a bar or line chart names even one series in the legend. */}
-      <div className="flex h-[244px] flex-col gap-3">
-        {node.type !== 'PieChart' && entries.length > 0 ? (
+      {/* The plot block: the legend on top, under the header row; the plot takes what it leaves. */}
+      <div className={cn('flex flex-col gap-3', !pie && !rows && 'h-[244px]')}>
+        {legend ? (
           // No negative margin: the figure clips, so a pill pulled past its edge was cut off on hover.
           <ul className="text-muted-foreground flex flex-wrap gap-x-1 gap-y-1 text-xs">
             {entries.map(({ key, label, color }) => (
-              <li key={key} {...legendTarget(focus, key)} className={cn(legendTarget(focus, key).className, 'hover:text-foreground flex items-center gap-1.5 px-1.5 py-0.5')}>
-                <span className="size-2.5 shrink-0 rounded-xs" style={{ backgroundColor: color }} aria-hidden />
-                {label}
+              <li key={key}>
+                <LegendButton focus={focus} id={key} className="hover:text-foreground flex items-center gap-1.5 px-1.5 py-1">
+                  <span className="size-2.5 shrink-0 rounded-xs" style={{ backgroundColor: color }} aria-hidden />
+                  {label}
+                </LegendButton>
               </li>
             ))}
           </ul>
         ) : null}
-        {node.type === 'PieChart' ? (
+        {pie ? (
           figure
         ) : (
-          <ChartContainer
-            config={config}
-            className="[&_.recharts-bar-rectangle_path]:duration-fast [&_.recharts-line-curve]:duration-fast aspect-auto min-h-0 w-full flex-1 [&_.recharts-bar-rectangle_path]:transition-[fill-opacity] [&_.recharts-line-curve]:transition-[stroke-opacity]"
-          >
-            {figure}
-          </ChartContainer>
+          (rows ?? (
+            <ChartContainer
+              config={config}
+              className="[&_.recharts-bar-rectangle_path]:duration-fast [&_.recharts-line-curve]:duration-fast aspect-auto min-h-0 w-full flex-1 [&_.recharts-bar-rectangle_path]:transition-[fill-opacity] [&_.recharts-line-curve]:transition-[stroke-opacity]"
+            >
+              {figure}
+            </ChartContainer>
+          ))
         )}
       </div>
+      {props.title ? <figcaption className="text-muted-foreground text-xs text-pretty">{source}</figcaption> : null}
     </figure>
   );
 }

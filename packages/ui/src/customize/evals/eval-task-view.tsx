@@ -139,7 +139,7 @@ export function EvalTaskView({
           size="sm"
           title={t('taskNotFound')}
           action={
-            <Button asChild size="sm" variant="outline">
+            <Button asChild variant="outline">
               <Link href={evalTasksHref(projectId)}>{t('tasksTitle')}</Link>
             </Button>
           }
@@ -151,7 +151,7 @@ export function EvalTaskView({
           description={isNoFileAccess(detail.error) ? t('noFileAccessDescription') : undefined}
           action={
             isNoFileAccess(detail.error) ? undefined : (
-              <Button size="sm" variant="outline" onClick={() => detail.refetch()}>
+              <Button variant="outline" onClick={() => detail.refetch()}>
                 {t('retry')}
               </Button>
             )
@@ -161,7 +161,7 @@ export function EvalTaskView({
         <div className="flex flex-col gap-3" aria-busy>
           <Skeleton className="h-7 w-72" />
           <Skeleton className="h-4 w-96" />
-          <Skeleton className="h-60 w-full rounded-md" />
+          <Skeleton className="h-60 w-full rounded-lg" />
         </div>
       ) : (
         <>
@@ -182,7 +182,6 @@ export function EvalTaskView({
               <ShareButton />
               {from ? (
                 <Button
-                  size="sm"
                   className="gap-1.5"
                   disabled={!!task.unsupported}
                   onClick={() => setRunning(true)}
@@ -300,7 +299,7 @@ function TaskFiles({
           {size !== null ? <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{bytes(size)}</span> : null}
           <Hint label={wrap ? t('noWrap') : t('wrap')}>
             <Button
-              size="icon-sm"
+              size="icon"
               variant={wrap ? 'secondary' : 'ghost'}
               aria-label={wrap ? t('noWrap') : t('wrap')}
               aria-pressed={wrap}
@@ -353,14 +352,14 @@ function TaskResults({
 }) {
   const t = useTranslations('evals');
   const router = useUiRouter();
-  if (query.isLoading) return <Skeleton className="h-40 w-full rounded-md" />;
+  if (query.isLoading) return <Skeleton className="h-40 w-full rounded-lg" />;
   if (query.isError)
     return (
       <ErrorState
         size="sm"
         title={t('loadError')}
         action={
-          <Button size="sm" variant="outline" onClick={() => query.refetch()}>
+          <Button variant="outline" onClick={() => query.refetch()}>
             {t('retry')}
           </Button>
         }

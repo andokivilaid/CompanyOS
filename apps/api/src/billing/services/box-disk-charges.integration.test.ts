@@ -169,8 +169,8 @@ withDb('box disk billing on PostgreSQL', () => {
     };
     expect(await syncBoxDiskCharges(replayDeps)).toMatchObject({ failed: 1 });
     expect(await ledger(paying)).toHaveLength(1);
-    await syncBoxDiskCharges(replayDeps);
-    await syncBoxDiskCharges(replayDeps);
+    expect(await syncBoxDiskCharges(replayDeps)).toMatchObject({ charged: 1, chargedUsd: 0.007056, waived: 0, unattributed: 0 });
+    expect(await syncBoxDiskCharges(replayDeps)).toMatchObject({ charged: 0, chargedUsd: 0, waived: 0, unattributed: 0 });
     expect((await ledger(paying)).map((d) => [d.key, Number(d.amount), d.description])).toEqual([
       [`platinum-storage:home:box_disk:${ids.stopped}:2026-10-31:1`, -0.007056, 'Stopped computer disk · 2026-10-31 · 98.00 GB-hours'],
     ]);
@@ -297,6 +297,25 @@ withDb('box disk billing on PostgreSQL', () => {
     // No credit account: compute's rule, nothing to debit; the day is closed as waived.
     expect((await rows(ids.bare)).find((r) => r.day === '2026-10-31')).toMatchObject({ accountId: bare, waived: true, chargeSeq: 0 });
     expect(await ledger(bare)).toEqual([]);
+  });
+
+  test("a box whose account and workspace were deleted is Kortix's own cost, not a failed charge", async () => {
+    const gone = `sbx_gone_${crypto.randomUUID()}`;
+    // session_sandboxes has no foreign keys: the row keeps the deleted owner's ids.
+    await db.insert(sessionSandboxes).values({
+      sandboxId: crypto.randomUUID(),
+      sessionId: crypto.randomUUID(),
+      accountId: crypto.randomUUID(),
+      projectId: crypto.randomUUID(),
+      provider: 'platinum',
+      externalId: gone,
+      status: 'stopped',
+    });
+    listed.stopped = [box(gone, 'stopped', '2026-10-31T00:00:00.000Z')];
+    now = at('2026-11-01T01:00:00.000Z');
+    const result = await syncBoxDiskCharges(deps);
+    expect(result).toMatchObject({ failed: 0, unattributed: 1, charged: 0 });
+    expect((await rows(gone))[0]).toMatchObject({ day: '2026-10-31', accountId: null, reason: 'owner_gone' });
   });
 
   test('archived boxes are listed every 6 hours and on the first tick of a day', async () => {

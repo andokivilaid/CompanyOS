@@ -1,14 +1,14 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { deployOrder, deployableBlocks } from '../commands/apps-capabilities';
 
 // Black-box tests of `kortix apps` for capabilities and links: the real CLI
 // process against a fake Kortix API holding two Apps (site, db). Synthetic ids
 // and values only.
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT = '11111111-2222-4333-8444-555555555555';
 const DB_ID = '99999999-8888-4777-8666-555555555555';
 const SITE_ID = '77777777-6666-4555-8444-333333333333';
@@ -192,7 +192,7 @@ async function runCli(args: string[], config: string, extraEnv: Record<string, s
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd,
     env,
     stdin: 'ignore',

@@ -14,7 +14,6 @@
 
 import {
   burstSummaryLabel,
-  normalizeActivityToolName,
   sessionLogBurstRunning,
   sessionLogBurstSteps,
   sessionLogBurstSummary,
@@ -62,25 +61,6 @@ export function disclosureBodyMaxHeight(progress: number, contentHeight: number)
   if (progress >= 1) return DISCLOSURE_UNCAPPED_HEIGHT;
   if (progress <= 0) return 0;
   return Math.max(0, contentHeight) * progress;
-}
-
-/** Top/bottom fade visibility for a scroll area (web `FadedScrollArea`). */
-export function scrollFades(
-  offsetY: number,
-  contentHeight: number,
-  viewportHeight: number,
-): { start: boolean; end: boolean } {
-  const max = contentHeight - viewportHeight;
-  if (max <= 1) return { start: false, end: false };
-  return { start: offsetY > 1, end: offsetY < max - 1 };
-}
-
-/** Distance from the end, in px, that still counts as reading the newest text. */
-const PIN_SLOP = 16;
-
-/** The reader is at (or near) the end, so new text keeps the area pinned there. */
-export function isScrollPinnedToEnd(offsetY: number, contentHeight: number, viewportHeight: number): boolean {
-  return offsetY >= contentHeight - viewportHeight - PIN_SLOP;
 }
 
 // ─── Memo comparison ─────────────────────────────────────────────────────────
@@ -137,44 +117,6 @@ export function burstView(
     title: burstSummaryLabel(summary, running),
     hidden: steps.length === 0,
   };
-}
-
-// ─── Step rows ───────────────────────────────────────────────────────────────
-
-export type ActivityIconKey =
-  | 'read'
-  | 'edit'
-  | 'shell'
-  | 'search'
-  | 'list'
-  | 'web'
-  | 'delegate'
-  | 'skill'
-  | 'generic';
-
-const ICON_KEY_BY_TOOL: Record<string, ActivityIconKey> = {
-  read: 'read',
-  write: 'edit',
-  edit: 'edit',
-  apply_patch: 'edit',
-  bash: 'shell',
-  glob: 'search',
-  grep: 'search',
-  list: 'list',
-  web_search: 'web',
-  websearch: 'web',
-  webfetch: 'web',
-  web_fetch: 'web',
-  scrape: 'web',
-  scrape_webpage: 'web',
-  task: 'delegate',
-  skill: 'skill',
-};
-
-/** Web `activity-step.tsx` `ICONS` table, as keys. */
-export function activityIconKey(block: SessionLogBlock): ActivityIconKey {
-  if (block.type !== 'tool_call') return 'generic';
-  return ICON_KEY_BY_TOOL[normalizeActivityToolName(block.name)] ?? 'generic';
 }
 
 // ─── Errors ──────────────────────────────────────────────────────────────────

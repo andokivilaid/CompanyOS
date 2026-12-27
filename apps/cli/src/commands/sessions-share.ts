@@ -17,6 +17,7 @@ import {
   takeFlagValue,
   takeFlagValues,
 } from '../command-helpers.ts';
+import { type TriggerReaders, triggerReadersPhrase } from '@kortix/shared/session-access';
 import type { ApiClient } from '../api/client.ts';
 import type { ProjectSession } from '../api/types.ts';
 import { C, help, pad, status } from '../style.ts';
@@ -30,7 +31,7 @@ export type SessionSharing =
   | { mode: 'private'; ownerId: string }
   | { mode: 'members'; memberIds?: string[]; groupIds?: string[] };
 
-type SharedSession = ProjectSession & { sharing?: SessionSharing | null };
+type SharedSession = ProjectSession & { sharing?: SessionSharing | null; trigger_readers?: TriggerReaders | null };
 
 interface AccessMember {
   user_id: string;
@@ -164,18 +165,19 @@ async function resolveMemberIds(
   return out;
 }
 
-/** Render a sharing intent as one line. */
-export function describeSharing(sharing: SessionSharing | null | undefined): string {
-  if (!sharing) return 'private (owner only)';
-  if (sharing.mode === 'project') return 'workspace (every workspace member)';
-  if (sharing.mode === 'private') return 'private (owner only)';
+/** Render a sharing intent, and who else the run's trigger lets read it, as one line. */
+export function describeSharing(sharing: SessionSharing | null | undefined, readers?: TriggerReaders | null): string {
+  const extra = triggerReadersPhrase(readers);
+  const also = extra ? `, and its trigger lets ${extra} read it` : '';
+  if (sharing?.mode === 'project') return 'workspace (every workspace member)';
+  if (!sharing || sharing.mode === 'private') return extra ? `private (owner)${also}` : 'private (owner only)';
   const members = sharing.memberIds ?? [];
   const groups = sharing.groupIds ?? [];
   const parts = [
     `${members.length} member${members.length === 1 ? '' : 's'}`,
     `${groups.length} group${groups.length === 1 ? '' : 's'}`,
   ];
-  return `members (${parts.join(', ')})`;
+  return `members (${parts.join(', ')})${also}`;
 }
 
 export async function runSessionsShare(argv: string[]): Promise<number> {
@@ -232,13 +234,13 @@ export async function runSessionsShare(argv: string[]): Promise<number> {
   const canonicalSessionId = session.session_id;
 
   if (show || !mode) {
-    const current = (session as SharedSession).sharing ?? null;
+    const { sharing: current = null, trigger_readers: readers = null } = session as SharedSession;
     if (json) {
-      emitJson({ session_id: canonicalSessionId, sharing: current });
+      emitJson({ session_id: canonicalSessionId, sharing: current, trigger_readers: readers });
       return 0;
     }
     process.stdout.write(`\n  ${C.dim}session ${C.reset}${canonicalSessionId}\n`);
-    process.stdout.write(`  ${C.dim}access  ${C.reset}${describeSharing(current)}\n`);
+    process.stdout.write(`  ${C.dim}access  ${C.reset}${describeSharing(current, readers)}\n`);
     if (current && current.mode === 'members') {
       for (const id of current.memberIds ?? []) {
         process.stdout.write(`    ${C.faded}member ${id}${C.reset}\n`);
@@ -279,7 +281,7 @@ export async function runSessionsShare(argv: string[]): Promise<number> {
     return 0;
   }
   process.stdout.write(
-    `${status.ok(`Session access set to ${C.bold}${describeSharing(updated.sharing ?? body)}${C.reset}`)}\n`,
+    `${status.ok(`Session access set to ${C.bold}${describeSharing(updated.sharing ?? body, updated.trigger_readers)}${C.reset}`)}\n`,
   );
   return 0;
 }

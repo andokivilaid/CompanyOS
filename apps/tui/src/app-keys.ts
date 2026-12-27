@@ -14,16 +14,20 @@
  *  1. A single-character binding (`?`) must stand down while a text input has
  *     focus, or it is a character the user cannot type.
  *  2. While the terminal panel has focus the app keeps exactly
- *     `TERMINAL_RESERVED_CHORDS` — Tab, Shift+Tab, Alt+T, Alt+P, Alt+L, Ctrl+Q — and nothing
- *     else. `Ctrl+C` is the shell's; a shell without `Ctrl+C` is not a shell.
+ *     `TERMINAL_RESERVED_CHORDS` — Alt+J, Alt+K, Alt+T, Alt+P, Alt+L, Ctrl+Q — and
+ *     nothing else. `Ctrl+C`, `Tab` and `Shift+Tab` are the shell's; a shell
+ *     without `Ctrl+C` or completion is not a shell. `Alt+J` is the way out.
  *  3. An open overlay owns the keyboard, except for quit: `?` must not be a
  *     room with no door.
  */
 
 import type { KeyEvent } from '@opentui/core';
 
-import { isReservedWhileTerminalFocused } from './features/terminal/keys.ts';
-import { matchesBinding } from './keymap.ts';
+import {
+  isReservedWhileTerminalFocused,
+  matchesTerminalBinding,
+} from './features/terminal/keys.ts';
+import { altPressed, macOptionKey, matchesBinding } from './keymap.ts';
 
 /** The screens the app routes between. Overlays are separate state. */
 export type Route =
@@ -44,7 +48,7 @@ export type Route =
   | 'goals'
   | 'memory'
   | 'spaces'
-  | 'loops'
+  | 'triggers'
   | 'audit';
 
 /** The regions Tab cycles through. */
@@ -64,12 +68,14 @@ export const SCREEN_BINDINGS: readonly (readonly [string, Route])[] = [
 
 export type AppKeyAction =
   | { kind: 'quit' }
+  /** Ctrl+Z: suspend to the shell (`fg` resumes). */
+  | { kind: 'suspend' }
   /** First Ctrl+C: ask before leaving. */
   | { kind: 'arm-quit' }
   | { kind: 'focus'; step: 1 | -1 }
   | { kind: 'toggle-terminal' }
-  | { kind: 'toggle-sidebar' }
-  | { kind: 'toggle-info' }
+  /** Alt+K: the session terminal on the person's own terminal, full screen. */
+  | { kind: 'full-terminal' }
   /** Alt+[ / Alt+]: the previous or next session tab. */
   | { kind: 'tab'; step: 1 | -1 }
   | { kind: 'overlay'; overlay: Exclude<Overlay, null> }
@@ -80,7 +86,7 @@ export type AppKeyAction =
   | { kind: 'route'; route: Route }
   /** Leave the current screen for the session. */
   | { kind: 'back' }
-  /** Esc in the transcript hands the keyboard back to the composer. */
+  /** Esc in the transcript, or Alt+J in the terminal, hands the keyboard back to the composer. */
   | { kind: 'focus-composer' };
 
 export interface AppKeyState {
@@ -112,6 +118,20 @@ export function globalKeyBlocked(focus: Focus): boolean {
 }
 
 /**
+ * True when the composer must get `key` as typing, not as an app chord.
+ *
+ * In a text input Option does what macOS does natively. Option+← / Option+→
+ * arrive as `ESC b` / `ESC f` (Terminal.app, iTerm2's natural text editing,
+ * Ghostty's default keybinds) and move by word. Option+letter arrives as a
+ * character (`∫`, `π`, and `“` `@` `[` on other layouts) and is typed.
+ */
+export function isComposerText(key: KeyEvent): boolean {
+  if (macOptionKey(key) !== null) return true;
+  if (key.ctrl || !altPressed(key)) return false;
+  return key.name === 'b' || key.name === 'f';
+}
+
+/**
  * The action for `key`, or null when the app leaves the key alone.
  *
  * A non-null result also means "call `key.preventDefault()`", with one
@@ -125,8 +145,21 @@ export function globalKeyAction(key: KeyEvent, state: AppKeyState): AppKeyAction
     return key.name === 'q' || state.quitArmed ? { kind: 'quit' } : { kind: 'arm-quit' };
   }
 
+  // Option in the input is native editing and typing (`isComposerText`).
+  if (state.focus === 'composer' && isComposerText(key)) return null;
+
   const terminalFocused = state.focus === 'terminal';
   if (terminalFocused && !isReservedWhileTerminalFocused(key)) return null;
+  // Tab is the shell's inside the panel, so the panel has a chord of its own
+  // to give the keyboard back. The panel stays open and its shell keeps running.
+  if (terminalFocused && matchesTerminalBinding(key, 'terminal.leave')) {
+    return { kind: 'focus-composer' };
+  }
+
+  if (matchesBinding(key, 'suspend')) {
+    // Inside the terminal panel the shell gets it (returned above, unreserved).
+    return process.platform === 'win32' ? null : { kind: 'suspend' };
+  }
 
   if (matchesBinding(key, 'quit')) {
     // Ctrl+Q leaves at once. Ctrl+C asks first — and inside the terminal it is
@@ -150,6 +183,7 @@ export function globalKeyAction(key: KeyEvent, state: AppKeyState): AppKeyAction
   if (matchesBinding(key, 'focus.next')) return { kind: 'focus', step: 1 };
   if (matchesBinding(key, 'focus.prev')) return { kind: 'focus', step: -1 };
   if (matchesBinding(key, 'panel.terminal')) return { kind: 'toggle-terminal' };
+  if (matchesBinding(key, 'panel.terminalFull')) return { kind: 'full-terminal' };
   // Ports (Alt+P) is reserved while the terminal is focused too — see
   // `TERMINAL_RESERVED_CHORDS` — so it is tested here, before the terminal
   // keeps the rest.
@@ -158,8 +192,6 @@ export function globalKeyAction(key: KeyEvent, state: AppKeyState): AppKeyAction
   // Nothing below this line is reserved, so the terminal keeps the rest.
   if (terminalFocused) return null;
 
-  if (matchesBinding(key, 'panel.sidebar')) return { kind: 'toggle-sidebar' };
-  if (matchesBinding(key, 'panel.info')) return { kind: 'toggle-info' };
   if (matchesBinding(key, 'tabs.prev')) return { kind: 'tab', step: -1 };
   if (matchesBinding(key, 'tabs.next')) return { kind: 'tab', step: 1 };
 

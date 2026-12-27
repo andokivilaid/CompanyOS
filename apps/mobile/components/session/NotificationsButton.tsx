@@ -20,7 +20,8 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { BellIcon } from '@/lib/icons';
 
-export function NotificationsButton({ unreadCount, onPress }: { unreadCount: number; onPress: () => void }) {
+/** `besideButton`: another header button sits on its left, so the bell's touch area stops at its own edge. */
+export function NotificationsButton({ unreadCount, onPress, besideButton = false }: { unreadCount: number; onPress: () => void; besideButton?: boolean }) {
   return (
     <Button
       variant="ghost"
@@ -28,7 +29,7 @@ export function NotificationsButton({ unreadCount, onPress }: { unreadCount: num
       className="-mr-2.5 rounded-full bg-background"
       onPress={onPress}
       accessibilityLabel={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
-      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+      hitSlop={{ top: 10, bottom: 10, left: besideButton ? 0 : 10, right: 10 }}>
       <Icon as={BellIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
       {unreadCount > 0 ? (
         <View className="absolute -right-0.5 -top-0.5 rounded-[5px] bg-background" pointerEvents="none">

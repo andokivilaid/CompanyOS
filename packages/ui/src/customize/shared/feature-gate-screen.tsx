@@ -55,7 +55,7 @@ export function FeatureGateScreen({
     },
     onError: (cause: Error) => setError(cause.message),
   });
-  const channels = featureKey === 'chat';
+  const channels = featureKey === 'channels';
   const [confirming, setConfirming] = useState(false);
   const project = useQuery({
     queryKey: qk.project.summary(projectId ?? ''),
@@ -65,7 +65,7 @@ export function FeatureGateScreen({
   });
 
   return (
-    <div className="bg-popover rounded-md border px-4 py-5">
+    <div className="bg-popover rounded-lg border px-4 py-5">
       {channels ? (
         <ChannelsSwitchDialog
           open={confirming}
@@ -80,7 +80,7 @@ export function FeatureGateScreen({
       ) : null}
       <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-start gap-3">
-          <span className="bg-muted/50 flex size-9 shrink-0 items-center justify-center rounded-sm">
+          <span className="bg-muted/50 flex size-9 shrink-0 items-center justify-center rounded-md">
             <FlagIcon className="text-muted-foreground size-5" />
           </span>
           <div className="min-w-0 space-y-1">
@@ -103,7 +103,6 @@ export function FeatureGateScreen({
         {projectId && !internalOnly && !permission.isLoading && permission.allowed === true ? (
           <div className="flex shrink-0 items-center gap-2">
             <Button
-              size="sm"
               disabled={enable.isPending}
               onClick={() => {
                 setError('');
@@ -114,7 +113,7 @@ export function FeatureGateScreen({
             >
               {enable.isPending ? t('enabling') : t('enable', { name: featureName })}
             </Button>
-            <Button asChild size="sm" variant="secondary" className="shrink-0">
+            <Button asChild variant="secondary" className="shrink-0">
               <UiLink href={projectSettingsSectionHref(projectId, 'feature-flags')}>
                 {tI18nComplete.raw('text20a2e59ba129')}
               </UiLink>

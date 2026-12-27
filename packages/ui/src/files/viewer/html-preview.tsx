@@ -2,7 +2,8 @@
 
 import { useTranslations } from '../../i18n';
 /**
- * `HtmlPreview` — an HTML file, shown the only way an HTML file can be shown.
+ * Volume pages inline relative assets from the same volume, even while the computer runs.
+ * Drive pages use their bytes. Only legacy workspace pages use the static server.
  *
  * A page is not its markup. It is that markup plus everything the markup points
  * at — `./styles.css`, `img/hero.png`, `app.js` — and every one of those is a
@@ -30,7 +31,11 @@ import {
   FileXIcon as FileWarning,
   ArrowCounterClockwiseIcon as RotateCcw,
 } from '@phosphor-icons/react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { sessionDriveMountPath } from '../../internal/files/session-drive-files';
+import { useWorkspaceVolumeSource } from '../../internal/files/session-workspace-volume';
+import { useFileContent } from '../runtime/hooks/use-file-content';
+import { type HtmlVolumeAssets, useHtmlWithVolumeAssets } from './html-volume-assets';
 import { useHostPreviewUrl } from '../../providers/use-host-preview-url';
 import { useSessionIds } from '../../providers/session-ids';
 import { useUiPreviewUrlResolver, type UiPreviewUrlResolver } from '../../providers/ui-provider';
@@ -93,6 +98,10 @@ type HtmlPreviewProps = {
 export function HtmlPreview(props: HtmlPreviewProps) {
   // A host-resolved preview retries by mounting again: the resolver runs once per mount.
   const [attempt, setAttempt] = useState(0);
+  const volume = useWorkspaceVolumeSource(false, props.path);
+  if (volume !== 'other' || sessionDriveMountPath(props.path)) {
+    return <HtmlBytesPreview key={attempt} {...props} waiting={volume === 'pending'} onRetry={() => setAttempt((n) => n + 1)} />;
+  }
   return <HtmlPreviewFrame key={attempt} {...props} onHostRetry={() => setAttempt((n) => n + 1)} />;
 }
 
@@ -130,7 +139,7 @@ function HtmlPreviewFrame({
       >
         <FileWarning className="h-5 w-5 opacity-40" />
         <p className="max-w-xs text-xs opacity-60">{tI18nComplete.raw('texte65afdeb4024')}</p>
-        <Button variant="outline" size="sm" onClick={retry}>
+        <Button variant="outline" onClick={retry}>
           <RotateCcw className="h-3.5 w-3.5" />
           {tI18nComplete.raw('text942087cc2d41')}
         </Button>
@@ -162,6 +171,95 @@ function HtmlPreviewFrame({
     // make every interactive page a screenshot.
     <iframe
       key={`${path}:${reloadKey ?? ''}`}
+      src={url}
+      title={fileName}
+      className={cn(HTML_PREVIEW_IFRAME_CLASS, className)}
+      sandbox={framePolicy('document', url).sandbox}
+    />
+  );
+}
+
+/**
+ * A volume or drive page, read through the workspace file client and shown
+ * from a blob URL in the same opaque-origin `document` frame. A volume page's
+ * relative assets are inlined from the open session's volume; a drive page's
+ * do not resolve (there is no server behind it).
+ */
+function HtmlBytesPreview({
+  path,
+  fileName,
+  className,
+  reloadKey,
+  pendingLabel = 'Starting preview server…',
+  waiting = false,
+  onRetry,
+}: HtmlPreviewProps & { onRetry: () => void; waiting?: boolean }) {
+  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const { projectId, sessionId } = useSessionIds();
+  // Wait for classification before selecting the file source.
+  const { data, error, refetch } = useFileContent(waiting ? null : path);
+  const html = data?.content ?? null;
+  useEffect(() => {
+    if (reloadKey !== undefined) void refetch();
+  }, [reloadKey, refetch]);
+
+  if (error) {
+    return (
+      <div className={cn('text-muted-foreground flex h-full flex-col items-center justify-center gap-3 px-6 text-center', className)}>
+        <FileWarning className="h-5 w-5 opacity-40" />
+        <p className="max-w-xs text-xs opacity-60">{tI18nComplete.raw('texte65afdeb4024')}</p>
+        <Button variant="outline" onClick={onRetry}>
+          <RotateCcw className="h-3.5 w-3.5" />
+          {tI18nComplete.raw('text942087cc2d41')}
+        </Button>
+      </div>
+    );
+  }
+  if (html === null) {
+    return (
+      <div className={cn('text-muted-foreground flex h-full flex-col items-center justify-center gap-3', className)}>
+        <Loading className="h-5 w-5 opacity-40" />
+        <p className="text-xs opacity-50">{pendingLabel}</p>
+      </div>
+    );
+  }
+  const assets = projectId && sessionId && !sessionDriveMountPath(path) ? { owner: { projectId, sessionId }, path } : undefined;
+  return <HtmlDocumentFrame key={`${path}:${reloadKey ?? ''}`} html={html} fileName={fileName} className={className} assets={assets} />;
+}
+
+/**
+ * Markup the caller already holds, shown from a blob URL in the `document`
+ * frame, so its origin stays opaque. With `assets` (a Workspace Volume page),
+ * its relative assets are inlined from that volume first; without, they do not
+ * resolve (there is no server behind it) and a self-contained page renders
+ * whole. A Drive page and a bytes-only source's page (the project's Files) both
+ * land here.
+ */
+export function HtmlDocumentFrame({
+  html,
+  fileName,
+  className,
+  assets,
+}: {
+  html: string;
+  fileName: string;
+  className?: string;
+  assets?: HtmlVolumeAssets;
+}) {
+  const page = useHtmlWithVolumeAssets(html, assets);
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (page === null) return;
+    const objectUrl = URL.createObjectURL(new Blob([page], { type: 'text/html' }));
+    setUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+      setUrl((current) => (current === objectUrl ? null : current));
+    };
+  }, [page]);
+  if (!url) return null;
+  return (
+    <iframe
       src={url}
       title={fileName}
       className={cn(HTML_PREVIEW_IFRAME_CLASS, className)}

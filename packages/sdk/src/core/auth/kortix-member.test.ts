@@ -288,3 +288,72 @@ describe('readKortixMember reads the server-side viewer shapes too', () => {
     ).toEqual(MEMBER);
   });
 });
+
+describe('an agent calling an App', () => {
+  const ACT = { sub: 'sa-outreach', agent: 'outreach', session_id: 'sess-1' };
+
+  test('My Kortix (sub = its person, act names the session agent): the person, with the agent beside them', () => {
+    const member = readKortixMember({ ...CLAIMS, kind: 'agent', act: ACT });
+    expect(member).toEqual({
+      ...MEMBER,
+      agent: { serviceAccountId: 'sa-outreach', name: 'outreach', sessionId: 'sess-1', onBehalfOf: null, actsForPerson: true },
+    });
+  });
+
+  test('reads `act` a runtime serialised to JSON text (Convex custom claims)', () => {
+    const member = readKortixMember({ ...CLAIMS, kind: 'agent', act: JSON.stringify(ACT) });
+    expect(member?.agent).toEqual({ serviceAccountId: 'sa-outreach', name: 'outreach', sessionId: 'sess-1', onBehalfOf: null, actsForPerson: true });
+  });
+
+  test('a named agent: sub = its service account, no person', () => {
+    const member = readKortixMember({ sub: 'sa-outreach', kind: 'agent', act: ACT, groups: [], group_ids: [] });
+    expect(member?.userId).toBe('sa-outreach');
+    expect(member?.agent).toEqual({ serviceAccountId: 'sa-outreach', name: 'outreach', sessionId: 'sess-1', onBehalfOf: null, actsForPerson: false });
+  });
+
+  test('a token from an older Kortix (`kind: "agent"`, no `act`) still reads as the agent alone', () => {
+    const member = readKortixMember({ sub: 'sa-old', kind: 'agent' });
+    expect(member?.agent).toEqual({ serviceAccountId: 'sa-old', name: null, sessionId: null, onBehalfOf: null, actsForPerson: false });
+  });
+
+  test('a session agent with no service account (`act.sub` = session:<id>)', () => {
+    const member = readKortixMember({ ...CLAIMS, kind: 'agent', act: { sub: 'session:sess-9', session_id: 'sess-9' } });
+    expect(member?.agent).toEqual({ serviceAccountId: null, name: null, sessionId: 'sess-9', onBehalfOf: null, actsForPerson: true });
+  });
+
+  test('a session agent with no service account and no person: sub = session:<id>, acts for nobody', () => {
+    const member = readKortixMember({ sub: 'session:sess-9', kind: 'agent', act: { sub: 'session:sess-9', session_id: 'sess-9' } });
+    expect(member?.agent).toEqual({ serviceAccountId: null, name: null, sessionId: 'sess-9', onBehalfOf: null, actsForPerson: false });
+  });
+
+  test('reads the agent from the App gate answer and from the server-side viewer', () => {
+    expect(readKortixMember({ user_id: 'user-1', agent: { service_account_id: 'sa-1', name: 'outreach', session_id: 's-1' } })?.agent)
+      .toEqual({ serviceAccountId: 'sa-1', name: 'outreach', sessionId: 's-1', onBehalfOf: null, actsForPerson: true });
+    expect(readKortixMember({ userId: 'sa-1', agent: { serviceAccountId: 'sa-1', name: 'outreach', sessionId: null } })?.agent)
+      .toEqual({ serviceAccountId: 'sa-1', name: 'outreach', sessionId: null, onBehalfOf: null, actsForPerson: false });
+  });
+
+  test('`on_behalf_of` names who asked, from a token, the gate answer and the server-side viewer', () => {
+    expect(readKortixMember({ sub: 'sa-outreach', kind: 'agent', act: { ...ACT, on_behalf_of: 'user-1' } })?.agent?.onBehalfOf).toBe('user-1');
+    expect(readKortixMember({ user_id: 'sa-1', agent: { service_account_id: 'sa-1', on_behalf_of: 'user-1' } })?.agent?.onBehalfOf).toBe('user-1');
+    expect(readKortixMember({ userId: 'sa-1', agent: { serviceAccountId: 'sa-1', onBehalfOfUserId: 'user-1' } })?.agent?.onBehalfOf).toBe('user-1');
+  });
+
+  test('a person\'s own call has no `agent` key at all', () => {
+    expect(readKortixMember(CLAIMS)).not.toHaveProperty('agent');
+  });
+
+  test('humanOnly refuses any agent call, even one for an admin, as forbidden', () => {
+    expect(() => requireKortixMember({ ...CLAIMS, kind: 'agent', act: ACT }, { humanOnly: true })).toThrow(
+      expect.objectContaining({ code: 'forbidden' }),
+    );
+    expect(() => requireKortixMember({ sub: 'sa-old', kind: 'agent' }, { humanOnly: true })).toThrow(
+      expect.objectContaining({ code: 'forbidden' }),
+    );
+    expect(requireKortixMember(CLAIMS, { humanOnly: true, roles: ['admin'] }).userId).toBe('user-1');
+  });
+
+  test('without humanOnly, My Kortix for an admin passes the admin rule: it is that person\'s assistant', () => {
+    expect(requireKortixMember({ ...CLAIMS, kind: 'agent', act: ACT }, { roles: ['admin'] }).agent?.name).toBe('outreach');
+  });
+});

@@ -240,7 +240,7 @@ function ReelArrow({ label, onClick, children }: { label: string; onClick: () =>
       type="button"
       aria-label={label}
       onClick={onClick}
-      className="text-muted-foreground hover:text-foreground hover:bg-accent hit-area-1 inline-flex size-9 items-center justify-center rounded-md transition-colors"
+      className="text-muted-foreground hover:text-foreground hover:bg-accent hit-area-1 inline-flex size-9 items-center justify-center rounded-lg transition-colors"
     >
       {children}
     </button>
@@ -412,7 +412,7 @@ function SessionPanel({
         if (!event.currentTarget.contains(event.relatedTarget)) onHold(false);
       }}
       className={cn(
-        'bg-card border-border flex h-108 shrink-0 flex-col overflow-hidden rounded-xl border',
+        'bg-card border-border flex h-108 shrink-0 flex-col overflow-hidden rounded-2xl border',
       )}
     >
       {/* What started the run, first: most runs are started by an integration, not by a person typing. */}
@@ -422,7 +422,7 @@ function SessionPanel({
         {/* Who picked it up, at the row's end. */}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {run.host.kind === 'claude-code' ? (
-            <span className="border-border inline-flex size-5 shrink-0 items-center justify-center rounded-sm border">
+            <span className="border-border inline-flex size-5 shrink-0 items-center justify-center rounded-md border">
               <Claude className="size-3" />
             </span>
           ) : (
@@ -442,7 +442,7 @@ function SessionPanel({
         )}
       >
         <div className="flex flex-col items-end gap-2">
-          <p className="bg-muted text-foreground ml-8 rounded-lg px-3 py-2.5 text-sm">
+          <p className="bg-muted text-foreground ml-8 rounded-xl px-3 py-2.5 text-sm">
             {/* The clamp sits on the text, not the padded bubble, so no half line shows below it. */}
             <span className="line-clamp-3 whitespace-pre-line">{run.ask}</span>
           </p>
@@ -464,7 +464,7 @@ function SessionPanel({
 
         {run.rows ? (
           <Beat instant={instant} at={4} beat={shownBeat}>
-            <ul className="border-border divide-border divide-y rounded-lg border">
+            <ul className="border-border divide-border divide-y rounded-xl border">
               {run.rows.map((row) => (
                 <li key={row.label + row.text} className="flex items-baseline gap-3 px-3 py-2 text-xs">
                   <span className={cn('shrink-0 font-mono', row.done ? 'text-foreground' : 'text-muted-foreground')}>{row.label}</span>
@@ -477,7 +477,7 @@ function SessionPanel({
 
         {run.result ? (
           <Beat instant={instant} at={4} beat={shownBeat}>
-            <div className="border-border flex flex-col gap-1 rounded-lg border px-3 py-2.5">
+            <div className="border-border flex flex-col gap-1 rounded-xl border px-3 py-2.5">
               <span className="text-muted-foreground font-mono text-xs">{run.result.kind}</span>
               <span className="text-foreground line-clamp-2 text-sm font-medium">{run.result.title}</span>
               <span className="text-muted-foreground inline-flex items-center gap-1.5 text-xs">

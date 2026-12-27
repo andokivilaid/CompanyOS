@@ -69,7 +69,7 @@ export function ExclusionItem({
 
 export function Tile({ icon: TileIcon }: { icon: Icon }) {
   return (
-    <span className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-sm">
+    <span className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-md">
       <TileIcon className="size-4" />
     </span>
   );
@@ -144,7 +144,7 @@ export function CaptureListEditor({
             <SearchIcon />
           </InputGroupSearchIcon>
           <InputGroupSearchInput
-            size="sm"
+            size="md"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -159,7 +159,7 @@ export function CaptureListEditor({
       </div>
 
       {canAdd ? (
-        <Button variant="outline" size="sm" className="gap-1.5" onClick={add}>
+        <Button variant="outline" className="gap-1.5" onClick={add}>
           <PlusIcon className="size-3.5 shrink-0" />
           {apps ? t('addApp', { app: addable }) : t('addDomain', { domain: addable })}
         </Button>
@@ -243,7 +243,6 @@ function QuickAdd({
           <Button
             key={item.key}
             variant="outline"
-            size="sm"
             className="gap-1"
             onClick={() => onAdd(item.ids)}
           >

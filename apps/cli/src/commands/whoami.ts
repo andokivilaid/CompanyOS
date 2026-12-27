@@ -27,9 +27,9 @@ Options:
 /** The most memberships `whoami --json` lists; the rest is a count (`accounts_total`). */
 export const WHOAMI_ACCOUNTS_CAP = 50;
 
-/** The serialized-bytes ceiling of the whole `--json` output, inside the MCP
- *  tool's 45 000-byte stdout capture (`STDOUT_CAP`, apps/api/src/mcp/cli.ts):
- *  a capture cut at the cap is not valid JSON at all. Names are UTF-8
+/** The serialized-bytes ceiling of the whole `--json` output, so a caller
+ *  that caps captured stdout (45 000 bytes is a common agent-tool cap) still
+ *  gets valid JSON: a capture cut at the cap is not valid JSON at all. Names are UTF-8
  *  multi-byte, so the widest valid one (255 astral chars, the DB's
  *  varchar(255)) is ~1.3 kB on its own — a count cap alone does not bound it. */
 export const WHOAMI_JSON_MAX_BYTES = 40_000;

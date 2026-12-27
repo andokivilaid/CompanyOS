@@ -29,6 +29,8 @@ import { auth, errors, json, makeOpenApiApp } from '../../openapi';
 import type { AppEnv } from '../../types';
 import { recordBootTimeline } from '../services/boot-timeline-store';
 import { isSessionSandboxCredential } from '../../middleware/session-sandbox-credential';
+import { recordBootRelayTiming, recoverUnadmittedBootClaim, releaseBootHold } from '../../projects/surface';
+import { logger } from '../../lib/logger';
 
 
 export const bootTimelineRouter = makeOpenApiApp<AppEnv>();
@@ -37,6 +39,9 @@ bootTimelineRouter.openapi(
   createRoute({
     method: 'post',
     path: '/',
+    operationId: 'platform.boot_timeline.relay',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['platform'],
     summary: 'Relay a sandbox in-guest boot timeline for server-side persistence',
     ...auth,
@@ -49,6 +54,7 @@ bootTimelineRouter.openapi(
     },
   }),
   async (c) => {
+    const receivedAtMs = Date.now();
     // Sandbox-only: this is the daemon relaying its OWN boot, never a user
     // action, so unlike turn-stream there is no PAT/dashboard fallback.
     if (!isSessionSandboxCredential(c)) {
@@ -100,6 +106,34 @@ bootTimelineRouter.openapi(
     // poll costs a provider status call and a daemon probe. Wake those waiters
     // on every replica. An optimisation only: a lost NOTIFY leaves the poll.
     publishSessionChanged(sandbox.sessionId);
+    // A composer's first prompt this box did not take at boot (its claim
+    // reached an API task that predates the boot claim, or failed): the drain
+    // sends it now instead of when the hold ends. A no-op once the box took it.
+    void releaseBootHold(sandbox.sessionId).catch((err: unknown) =>
+      logger.warn('[boot-claim] a boot hold was not released; it ends by itself', {
+        session_id: sandbox.sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    // A box that booted without admitting a boot prompt, whose claim still
+    // holds one: the claim's answer never reached this daemon. Its prompt goes
+    // back to the drain now, instead of waiting for the daemon's next start.
+    if (!body.timeline.some((mark) => mark.label === 'initial-prompt-delivered')) {
+      void recoverUnadmittedBootClaim(sandbox.sessionId, sandboxId)
+        .then((outcome) => {
+          if (outcome === 'requeued') {
+            logger.warn('[boot-claim] the box booted without its claimed prompt; the drain sends it', {
+              session_id: sandbox.sessionId,
+            });
+          }
+        })
+        .catch((err: unknown) =>
+          logger.warn('[boot-claim] an unadmitted boot claim was not recovered; the reaper ends it', {
+            session_id: sandbox.sessionId,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+    }
 
     // Fire-and-forget — this is telemetry, not a durability contract the
     // caller should wait on (see recordBootTimeline's doc comment).
@@ -109,6 +143,8 @@ bootTimelineRouter.openapi(
       accountId,
       timeline: body.timeline,
     });
+    // The box's steps of this boot's speed record (projects/speed). Never throws.
+    void recordBootRelayTiming({ sandboxId, timeline: body.timeline, receivedAtMs });
 
     return c.json({ ok: true });
   },

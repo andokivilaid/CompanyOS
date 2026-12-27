@@ -60,3 +60,14 @@ export function classifySessionStarter(
   }
   return { type: initiator.type, id: initiator.id, isViewer: false, label: initiator.label || null };
 }
+
+/** Whether Slack started the session. A linked sender's session is a member's
+ *  own, an unlinked one the channel's: `metadata.source` covers both, the
+ *  initiator a row without it. */
+export function isSlackSession(session: {
+  initiator?: SessionInitiator | null;
+  metadata?: Record<string, unknown> | null;
+}): boolean {
+  return session.metadata?.source === 'slack'
+    || (session.initiator?.type === 'channel' && session.initiator.id === 'slack');
+}

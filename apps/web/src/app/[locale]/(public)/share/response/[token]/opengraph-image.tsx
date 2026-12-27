@@ -25,10 +25,11 @@ const SYMBOL_PATH =
   'M139.737 139.53H163.055C163.055 109.932 147.261 84.0225 123.642 69.7694C147.261 55.5163 163.054 29.6068 163.054 0.0085907H139.736C139.736 28.0165 119.67 51.4471 93.2922 56.9406V0.0085907H69.9773V56.9406C43.4754 51.5428 23.5331 28.1045 23.5331 0.0085907H0.21529C0.21529 29.6068 16.0088 55.5163 39.6282 69.7694C16.0086 84.0225 0.214773 109.932 0.214773 139.53H23.5325C23.5325 111.434 43.4754 87.996 69.9773 82.5981V139.556H93.2922V82.598C119.794 87.9957 139.737 111.434 139.737 139.53Z';
 
 export default async function Image({ params }: { params: Promise<{ token: string }> }) {
-  const { token } = await params;
-  const t = await getTranslations('turnShare');
   // A revoked or unknown token still unfurls: the generic title, never the text.
-  const result = await loadPublicResponse(token).catch(() => null);
+  const [t, result] = await Promise.all([
+    getTranslations('turnShare'),
+    params.then(({ token }) => loadPublicResponse(token).catch(() => null)),
+  ]);
   const title =
     result?.kind === 'shared' && result.response.title ? result.response.title : t('fallbackTitle');
 

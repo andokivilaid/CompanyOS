@@ -401,10 +401,20 @@ fn noise(seed: u64, n: usize) -> Vec<u8> {
     v
 }
 
+/// `noise` behind an ISO media `ftyp` box: Kortix reads the type of every
+/// uploaded object from its first bytes and refuses one without it.
+fn media(brand: &[u8; 4], seed: u64, n: usize) -> Vec<u8> {
+    let mut v = noise(seed, n);
+    v[..8].copy_from_slice(b"\0\0\0\x10ftyp");
+    v[8..12].copy_from_slice(brand);
+    v[12..16].copy_from_slice(&[0, 0, 2, 0]);
+    v
+}
+
 fn chunk(c: &rusqlite::Connection, paths: &MemoryPaths, start: i64, frames: i64, words: &str) {
     std::fs::write(
         paths.icons_dir().join("com.example.editor.png"),
-        b"\x89PNG synthetic icon",
+        b"\x89PNG\r\n\x1a\nsynthetic icon",
     )
     .unwrap();
     let app = store::upsert_application(c, "com.example.editor", "2.1", "Editor")
@@ -413,7 +423,7 @@ fn chunk(c: &rusqlite::Connection, paths: &MemoryPaths, start: i64, frames: i64,
     c.execute("UPDATE application SET icon_path = 'icons/com.example.editor.png', is_user_app = 1 WHERE id = ?1", [app]).unwrap();
     let dom = store::upsert_domain(c, "docs.example.org").unwrap();
     let name = format!("{start}.mp4");
-    std::fs::write(paths.videos_dir().join(&name), noise(start as u64, 2048)).unwrap();
+    std::fs::write(paths.videos_dir().join(&name), media(b"isom", start as u64, 2048)).unwrap();
     c.execute(
         "INSERT INTO video(height, width, path, num_frames, size_bytes, start_timestamp, end_timestamp) VALUES (720, 1280, ?1, ?2, 2048, ?3, ?4)",
         params![name, frames, start, start + (frames - 1) * 2000],
@@ -506,7 +516,7 @@ fn generate(out: &Path) -> Result<()> {
     std::fs::create_dir_all(paths.audio_dir())?;
     std::fs::write(
         paths.audio_dir().join(format!("{}.m4a", T0 + 5_000)),
-        noise(7, 1024),
+        media(b"M4A ", 7, 1024),
     )?;
     conn.execute(
         "INSERT INTO audio(start_ms, end_ms, path, size_bytes, sources, transcript_status) VALUES (?1, ?2, ?3, 1024, 'microphone,system', 2)",
@@ -518,9 +528,9 @@ fn generate(out: &Path) -> Result<()> {
         params![aid, T0 + 7_000, T0 + 10_000],
     )?;
     let (a, b, c): (&[u8], &[u8], &[u8]) = (
-        b"\xff\xd8synthetic screen one",
-        b"\xff\xd8synthetic screen two",
-        b"\xff\xd8synthetic screen three",
+        b"\xff\xd8\xff\xe0synthetic screen one",
+        b"\xff\xd8\xff\xe0synthetic screen two",
+        b"\xff\xd8\xff\xe0synthetic screen three",
     );
     action_segment(&paths, T0 + 1_000, &[a, b, a]);
     action_segment(&paths, T0 + 60_500, &[b, c]);

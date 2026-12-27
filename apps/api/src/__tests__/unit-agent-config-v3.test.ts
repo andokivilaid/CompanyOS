@@ -14,6 +14,7 @@ import {
   applyDefaultAgentV2,
   grantSecretToAgentV2,
   readAgentBlockV2,
+  widenAgentGrantV2,
 } from '../projects/lib/agent-config-v2';
 import { parseManifestString, serializeManifest, synthesizeBlankManifest } from '../projects/triggers';
 
@@ -30,10 +31,10 @@ extensions:
 agents:
   support:
     description: Answers tickets.
-    mode: primary
+    primary: true
     model: kortix/glm-5.3-flash
     prompt_file: agents/support.md
-    permission:
+    tool_permissions:
       bash: ask
     skills: [triage]
     subagents: [researcher]
@@ -45,12 +46,16 @@ agents:
     kortix_permissions: [project.session.start]
     tools: all
   researcher:
-    mode: subagent
     prompt: You research accounts.
     tools: all
 `;
 
 const manifest = () => parseManifestString(V3, 'kortix.yaml');
+/** The manifest of a workspace with Drive-style access (`path_access` on, the config volume). */
+const switched = () => ({ ...manifest(), agentFiles: true as const });
+const ALLOW_ALL = { match: 'workspace.*', action: 'always_run' };
+const FILE_READ = { match: 'workspace.file.read', action: 'always_run' };
+const BLOCK_REST = { match: 'workspace.*', action: 'block' };
 const block = (raw: Record<string, unknown>, name: string) =>
   (raw.agents as Record<string, Record<string, unknown>>)[name]!;
 
@@ -60,7 +65,7 @@ describe('readAgentBlockV2 on v3', () => {
 
     expect(read).toMatchObject({ ok: true, defaultAgent: 'support' });
     if (!read.ok) return;
-    expect(read.block).toMatchObject({ prompt_file: 'agents/support.md', subagents: ['researcher'] });
+    expect(read.block).toMatchObject({ prompt_file: 'agents/support.md', commands: ['report'] });
   });
 });
 
@@ -69,16 +74,18 @@ describe('agentConfigViewV3', () => {
     const view = agentConfigViewV3(block(manifest().raw, 'support'), 'Be kind.\n');
 
     expect(view.behavior).toEqual({
+      primary: true,
       description: 'Answers tickets.',
-      mode: 'primary',
       model: 'kortix/glm-5.3-flash',
+      tool_permissions: { bash: 'ask' },
+      // The old name, for a client built before the rename (AD93).
       permission: { bash: 'ask' },
       prompt: 'Be kind.\n',
     });
     expect(view.governance).toEqual({
       file: 'agents/support.md',
       skills: ['triage'],
-      subagents: ['researcher'],
+      // The deprecated `subagents` is never served.
       commands: ['report'],
       extensions: ['audit'],
       codemode: 'only',
@@ -92,7 +99,7 @@ describe('agentConfigViewV3', () => {
   test('an inline prompt is the behavior prompt and no file is served', () => {
     const view = agentConfigViewV3(block(manifest().raw, 'researcher'), null);
 
-    expect(view.behavior).toEqual({ mode: 'subagent', prompt: 'You research accounts.' });
+    expect(view.behavior).toEqual({ prompt: 'You research accounts.' });
     expect(view.governance.file).toBeUndefined();
   });
 
@@ -102,20 +109,19 @@ describe('applyAgentConfigV3', () => {
   test('writes behavior into the YAML block and the prompt into the existing prompt_file', () => {
     const applied = applyAgentConfigV3(manifest(), 'support', {
       governance: { file: 'agents/support.md', skills: 'all', connectors: ['github'], secrets: ['STRIPE_KEY'] },
-      behavior: { description: 'Answers tickets fast.', mode: 'primary', temperature: 0.2, prompt: 'Be brief.\n' },
+      behavior: { description: 'Answers tickets fast.', primary: true, temperature: 0.2, prompt: 'Be brief.\n' },
     });
 
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
     expect(applied.promptWrite).toEqual({ path: 'agents/support.md', content: 'Be brief.\n' });
     expect(block(applied.raw, 'support')).toEqual({
+      primary: true,
       description: 'Answers tickets fast.',
-      mode: 'primary',
       temperature: 0.2,
       prompt_file: 'agents/support.md',
       skills: '*',
-      // v3-only grants the body did not send are kept.
-      subagents: ['researcher'],
+      // v3-only grants the body did not send are kept; the deprecated `subagents` is dropped.
       commands: ['report'],
       extensions: ['audit'],
       codemode: 'only',
@@ -135,7 +141,7 @@ describe('applyAgentConfigV3', () => {
       description: 'Answers tickets.',
       model: 'kortix/glm-5.3-flash',
       prompt_file: 'agents/support.md',
-      permission: { bash: 'ask' },
+      tool_permissions: { bash: 'ask' },
       // The wire's `all` is written as kortix.yaml's canonical "*".
       connectors: '*',
     });
@@ -143,33 +149,83 @@ describe('applyAgentConfigV3', () => {
   });
 
   test('"every name" is `all` on the wire and "*" in the file; a value that already says it is kept', () => {
-    const text = V3.replace('    connectors: [github]\n', '    connectors: "*"\n').replace('    permission:\n      bash: ask\n', '    permission:\n      bash: all\n');
+    const text = V3.replace('    connectors: [github]\n', '    connectors: "*"\n').replace('    tool_permissions:\n      bash: ask\n', '    tool_permissions:\n      bash: all\n');
     const starred = parseManifestString(text, 'kortix.yaml');
     const read = readAgentBlockV2(starred, 'support');
     if (!read.ok || !read.block) throw new Error('no block');
     const view = agentConfigViewV3(read.block, null);
     expect(view.governance).toMatchObject({ connectors: 'all', tools: 'all' });
-    expect(view.behavior.permission).toEqual({ bash: 'allow' });
+    expect(view.behavior.tool_permissions).toEqual({ bash: 'allow' });
     // A GET → PUT round trip writes back what the file said, byte for byte.
     const applied = applyAgentConfigV3(starred, 'support', { governance: view.governance, behavior: view.behavior });
     if (!applied.ok) throw new Error(applied.error);
-    expect(block(applied.raw, 'support')).toMatchObject({ connectors: '*', tools: 'all', permission: { bash: 'all' } });
+    expect(block(applied.raw, 'support')).toMatchObject({ connectors: '*', tools: 'all', tool_permissions: { bash: 'all' } });
     // A changed rule is written as sent.
-    const changed = applyAgentConfigV3(starred, 'support', { governance: view.governance, behavior: { ...view.behavior, permission: { bash: 'deny' } } });
+    const changed = applyAgentConfigV3(starred, 'support', { governance: view.governance, behavior: { ...view.behavior, tool_permissions: { bash: 'deny' } } });
     if (!changed.ok) throw new Error(changed.error);
-    expect(block(changed.raw, 'support').permission).toEqual({ bash: 'deny' });
+    expect(block(changed.raw, 'support').tool_permissions).toEqual({ bash: 'deny' });
+  });
+
+  // AD93: `permission` is the old name of `tool_permissions`.
+  describe('the old name `permission`', () => {
+    const OLD = V3.replace('    tool_permissions:\n      bash: ask\n', '    permission:\n      bash: ask\n');
+    const view = () => {
+      const read = readAgentBlockV2(parseManifestString(OLD, 'kortix.yaml'), 'support');
+      if (!read.ok || !read.block) throw new Error('no block');
+      return agentConfigViewV3(read.block, null);
+    };
+    const save = (behavior: Record<string, unknown>) => {
+      const applied = applyAgentConfigV3(parseManifestString(OLD, 'kortix.yaml'), 'support', { governance: view().governance, behavior });
+      if (!applied.ok) throw new Error(applied.error);
+      return block(applied.raw, 'support');
+    };
+
+    test('a file with the old key is served under both names', () => {
+      expect(view().behavior.tool_permissions).toEqual({ bash: 'ask' });
+      expect(view().behavior.permission).toEqual({ bash: 'ask' });
+    });
+
+    test('an unchanged save writes `tool_permissions` and drops the old key', () => {
+      const saved = save(view().behavior);
+      expect(saved.tool_permissions).toEqual({ bash: 'ask' });
+      expect(saved).not.toHaveProperty('permission');
+    });
+
+    test('an older client that sends `permission` saves `tool_permissions`', () => {
+      const { tool_permissions: _, ...older } = view().behavior;
+      const saved = save({ ...older, permission: { bash: 'deny' } });
+      expect(saved.tool_permissions).toEqual({ bash: 'deny' });
+      expect(saved).not.toHaveProperty('permission');
+    });
+
+    test('both keys sent: the one that changed the stored rules wins', () => {
+      // An older client spread the view and edited the old key.
+      expect(save({ ...view().behavior, permission: { bash: 'deny' } }).tool_permissions).toEqual({ bash: 'deny' });
+      // A newer client edited the new key and kept a stale old one.
+      expect(save({ ...view().behavior, tool_permissions: { bash: 'allow' }, permission: { bash: 'ask' } }).tool_permissions).toEqual({ bash: 'allow' });
+    });
+
+    test('both keys sent, both changed and different: refused', () => {
+      const applied = applyAgentConfigV3(parseManifestString(OLD, 'kortix.yaml'), 'support', {
+        governance: view().governance,
+        behavior: { ...view().behavior, tool_permissions: { bash: 'allow' }, permission: { bash: 'deny' } },
+      });
+      expect(applied).toMatchObject({ ok: false });
+      if (applied.ok) return;
+      expect(applied.error).toContain('tool_permissions');
+    });
   });
 
   test('an inline prompt stays inline', () => {
     const applied = applyAgentConfigV3(manifest(), 'researcher', {
       governance: {},
-      behavior: { mode: 'subagent', prompt: 'You research accounts and cite sources.' },
+      behavior: { prompt: 'You research accounts and cite sources.' },
     });
 
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
     expect(applied.promptWrite).toBeNull();
-    expect(block(applied.raw, 'researcher')).toEqual({ mode: 'subagent', prompt: 'You research accounts and cite sources.' });
+    expect(block(applied.raw, 'researcher')).toEqual({ prompt: 'You research accounts and cite sources.' });
   });
 
   test('a new agent with a prompt gets agents/<name>.md as its prompt file', () => {
@@ -181,20 +237,21 @@ describe('applyAgentConfigV3', () => {
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
     expect(applied.promptWrite).toEqual({ path: 'agents/writer.md', content: 'You write.\n' });
-    expect(block(applied.raw, 'writer')).toEqual({ mode: 'all', prompt_file: 'agents/writer.md', skills: ['triage'] });
+    // An old client's `mode: all` maps to no `primary`, and `mode` is never written.
+    expect(block(applied.raw, 'writer')).toEqual({ prompt_file: 'agents/writer.md', skills: ['triage'] });
   });
 
   test('clearing an inline prompt removes the key', () => {
-    const applied = applyAgentConfigV3(manifest(), 'researcher', { governance: {}, behavior: { mode: 'subagent' } });
+    const applied = applyAgentConfigV3(manifest(), 'researcher', { governance: {}, behavior: {} });
 
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
-    expect(block(applied.raw, 'researcher')).toEqual({ mode: 'subagent' });
+    expect(block(applied.raw, 'researcher')).toEqual({});
   });
 
   test('a v3 grant sent as none clears it', () => {
     const applied = applyAgentConfigV3(manifest(), 'support', {
-      governance: { subagents: 'none', commands: 'none', extensions: 'none' },
+      governance: { commands: 'none', extensions: 'none' },
     });
 
     expect(applied.ok).toBe(true);
@@ -239,12 +296,105 @@ describe('applyAgentConfigV3', () => {
     expect(applied.error).toContain('agents/support.md');
   });
 
+  test('the deprecated kortix_cli beside a different kortix_permissions is refused; the same value saves one form', () => {
+    for (const m of [manifest(), switched()]) {
+      const refused = applyAgentConfigV3(m, 'support', {
+        governance: { kortix_cli: ['project.file.read'], kortix_permissions: ['project.secret.read'] },
+      });
+      expect(refused).toMatchObject({ ok: false });
+      if (refused.ok) return;
+      expect(refused.error).toContain('kortix_cli must match kortix_permissions');
+    }
+
+    const governance = { kortix_cli: ['project.file.read'], kortix_permissions: ['project.file.read'] };
+    const kept = applyAgentConfigV3(manifest(), 'support', { governance });
+    if (!kept.ok) throw new Error(kept.error);
+    expect(block(kept.raw, 'support')).toMatchObject({ kortix_permissions: ['project.file.read'] });
+    expect(block(kept.raw, 'support').kortix_cli).toBeUndefined();
+    expect(block(kept.raw, 'support').policy_sets).toBeUndefined();
+
+    const rules = applyAgentConfigV3(switched(), 'support', { governance });
+    if (!rules.ok) throw new Error(rules.error);
+    const support = block(rules.raw, 'support');
+    expect(support.kortix_cli).toBeUndefined();
+    expect(support.kortix_permissions).toBeUndefined();
+    expect(support.policy_sets).toEqual({ kortix: { policies: [FILE_READ, BLOCK_REST] } });
+  });
+
+  test('AD95: only with Drive-style access does a save write the permissions as kortix rules; elsewhere the key, as before', () => {
+    const off = applyAgentConfigV3(manifest(), 'support', { governance: { kortix_permissions: 'all' } });
+    if (!off.ok) throw new Error(off.error);
+    expect(block(off.raw, 'support').kortix_permissions).toBe('*');
+    expect(block(off.raw, 'support').policy_sets).toBeUndefined();
+
+    const on = applyAgentConfigV3(switched(), 'support', { governance: { kortix_permissions: 'all' } });
+    if (!on.ok) throw new Error(on.error);
+    expect(block(on.raw, 'support').kortix_permissions).toBeUndefined();
+    expect(block(on.raw, 'support').policy_sets).toEqual({ kortix: { policies: [ALLOW_ALL] } });
+  });
+
+  test('AD95: outside Drive-style access a rules block saves back as the key; the view serves either form as kortix_permissions', () => {
+    const rules = parseManifestString(V3.replace('    kortix_permissions: [project.session.start]\n', `    policy_sets:\n      kortix:\n        policies:\n          - { match: workspace.file.read, action: always_run }\n          - { match: "workspace.*", action: block }\n`), 'kortix.yaml');
+    const view = agentConfigViewV3(block(rules.raw, 'support'), null);
+    expect(view.governance.kortix_permissions).toEqual(['workspace.file.read']);
+    expect(view.governance.policy_sets).toBeUndefined();
+
+    const saved = applyAgentConfigV3(rules, 'support', { governance: view.governance });
+    if (!saved.ok) throw new Error(saved.error);
+    expect(block(saved.raw, 'support').kortix_permissions).toEqual(['workspace.file.read']);
+    expect(block(saved.raw, 'support').policy_sets).toBeUndefined();
+
+    const widened = widenAgentGrantV2(rules, 'support', 'kortix_permissions', 'workspace.secret.read');
+    if (!widened.ok) throw new Error(widened.error);
+    expect(block(widened.raw, 'support').kortix_permissions).toEqual(['workspace.file.read', 'workspace.secret.read']);
+    expect(block(widened.raw, 'support').policy_sets).toBeUndefined();
+
+    const widenedOn = widenAgentGrantV2({ ...rules, agentFiles: true }, 'support', 'kortix_permissions', 'workspace.secret.read');
+    if (!widenedOn.ok) throw new Error(widenedOn.error);
+    expect(block(widenedOn.raw, 'support').kortix_permissions).toBeUndefined();
+    expect(block(widenedOn.raw, 'support').policy_sets).toEqual({
+      kortix: { policies: [FILE_READ, { match: 'workspace.secret.read', action: 'always_run' }, BLOCK_REST] },
+    });
+  });
+
   test('a grant naming an unregistered thing is a validation error', () => {
     const applied = applyAgentConfigV3(manifest(), 'support', { governance: { extensions: ['nope'] } });
 
     expect(applied).toMatchObject({ ok: false });
     if (applied.ok) return;
     expect(applied.error).toContain('agents.support.extensions');
+  });
+
+  test('primary: true writes `primary: true` and drops the deprecated `mode` and `hidden`; false deletes the key', () => {
+    // A file read without the deprecation rewrite still holds the old keys.
+    const old = manifest();
+    Object.assign(block(old.raw, 'researcher'), { mode: 'subagent', hidden: true });
+    const promoted = applyAgentConfigV3(old, 'researcher', { governance: {}, behavior: { primary: true, prompt: 'You research accounts.' } });
+    if (!promoted.ok) throw new Error(promoted.error);
+    expect(block(promoted.raw, 'researcher')).toEqual({ primary: true, prompt: 'You research accounts.' });
+
+    const demoted = applyAgentConfigV3(manifest(), 'support', { governance: {}, behavior: { primary: false } });
+    if (!demoted.ok) throw new Error(demoted.error);
+    expect(block(demoted.raw, 'support')).not.toHaveProperty('primary');
+  });
+
+  test('an old client: `mode: primary` maps to `primary: true`; a body with neither keeps the agent\'s; a governance edit migrates `mode`', () => {
+    const mapped = applyAgentConfigV3(manifest(), 'researcher', { governance: {}, behavior: { mode: 'primary', prompt: 'R.' } });
+    if (!mapped.ok) throw new Error(mapped.error);
+    expect(block(mapped.raw, 'researcher')).toEqual({ primary: true, prompt: 'R.' });
+
+    const kept = applyAgentConfigV3(manifest(), 'support', { governance: {}, behavior: { description: 'Answers.' } });
+    if (!kept.ok) throw new Error(kept.error);
+    expect(block(kept.raw, 'support').primary).toBe(true);
+
+    const old = manifest();
+    const support = block(old.raw, 'support');
+    delete support.primary;
+    support.mode = 'primary';
+    const touched = applyAgentConfigV3(old, 'support', { governance: { connectors: 'all' } });
+    if (!touched.ok) throw new Error(touched.error);
+    expect(block(touched.raw, 'support')).toMatchObject({ primary: true });
+    expect(block(touched.raw, 'support')).not.toHaveProperty('mode');
   });
 
   test('a v2-only behavior key is refused', () => {
@@ -275,7 +425,7 @@ describe('the v2 writers accept a v3 manifest', () => {
 
     expect(granted).toMatchObject({ ok: true, alreadyGranted: false });
     if (!granted.ok) return;
-    expect(block(granted.raw, 'researcher')).toEqual({ mode: 'subagent', prompt: 'You research accounts.', tools: 'all', secrets: ['HELPDESK_TOKEN'] });
+    expect(block(granted.raw, 'researcher')).toEqual({ prompt: 'You research accounts.', tools: 'all', secrets: ['HELPDESK_TOKEN'] });
   });
 });
 
@@ -287,7 +437,7 @@ describe('synthesizeBlankManifest', () => {
     expect(validateManifest(synthesized.raw).issues.filter((issue) => issue.severity === 'error')).toEqual([]);
     expect(serializeManifest(synthesized)).not.toContain('kortix_version');
     expect(block(synthesized.raw, 'worker')).toMatchObject({
-      mode: 'primary',
+      primary: true,
       skills: '*',
       connectors: '*',
       secrets: '*',
@@ -319,15 +469,14 @@ describe('the shipped v3 starter compiles', () => {
   });
 });
 
-describe('the current workspace map survives the editor', () => {
-  test('a read serves it and a write keeps it; only the legacy shapes are dropped', () => {
+describe('the editor writes `environment`, never `workspace`', () => {
+  test('a write drops `workspace` (repos and setup live on the environment) and keeps `environment`', () => {
     const workspace = { repos: [{ path: '/workspace' }], setup: ['pnpm install'] };
-    const applied = applyAgentConfigV3(manifest(), 'researcher', { governance: { workspace, skills: 'all' } } as never);
+    const applied = applyAgentConfigV3(manifest(), 'researcher', { governance: { workspace, environment: 'ml', skills: 'all' } } as never);
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
-    expect(block(applied.raw, 'researcher').workspace).toEqual(workspace);
-    expect(agentConfigViewV3(block(applied.raw, 'researcher'), null).governance.workspace).toEqual(workspace);
-    const legacy = applyAgentConfigV3(manifest(), 'researcher', { governance: { workspace: { project_repository: true } } } as never);
-    expect(legacy.ok && block(legacy.raw, 'researcher')).not.toHaveProperty('workspace');
+    expect(block(applied.raw, 'researcher')).not.toHaveProperty('workspace');
+    expect(block(applied.raw, 'researcher').environment).toBe('ml');
+    expect(agentConfigViewV3(block(applied.raw, 'researcher'), null).governance.environment).toBe('ml');
   });
 });

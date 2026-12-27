@@ -32,7 +32,8 @@ export function ColorPickerPanel({
 }) {
   const current = value.toLowerCase();
   const isPreset = presets.some((preset) => preset.toLowerCase() === current);
-  const [customOpen, setCustomOpen] = useState(!isPreset);
+  // No colour yet (`''`) opens on the presets: only a set colour that no preset matches opens the custom field.
+  const [customOpen, setCustomOpen] = useState(current !== '' && !isPreset);
 
   if (customOpen) {
     return <CustomColor color={current} onChange={onChange} onClose={() => setCustomOpen(false)} />;

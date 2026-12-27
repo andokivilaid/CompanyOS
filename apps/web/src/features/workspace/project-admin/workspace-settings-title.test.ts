@@ -37,7 +37,7 @@ describe('workspaceSettingsSectionLabelKey', () => {
 
   test('the three renamed pages use the rail word', () => {
     expect(labels[workspaceSettingsSectionLabelKey('git')!]).toBe('Git');
-    expect(labels[workspaceSettingsSectionLabelKey('repo')!]).toBe('Repository');
+    expect(labels[workspaceSettingsSectionLabelKey('repo')!]).toBe('Code');
     expect(labels[workspaceSettingsSectionLabelKey('sandbox')!]).toBe('Sandbox');
   });
 

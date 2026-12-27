@@ -17,6 +17,7 @@ import { useTone } from '@/lib/utils/tone';
 
 import { memo, useMemo } from 'react';
 import { Text as RNText, ScrollView, View } from 'react-native';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { normalizeLanguage } from '@/lib/code-theme';
 import type { CodeLine } from '@/lib/highlight/shiki';
@@ -33,48 +34,55 @@ import { TURN_TYPE, monoFont, useTurnPalette } from './styles';
 
 type LineRow = Extract<DiffRow, { kind: 'line' }>;
 
-function sideText(rows: DiffRow[], side: 'old' | 'new'): string {
-  const lines: string[] = [];
-  for (const row of rows) {
-    if (row.kind !== 'line') continue;
-    if (side === 'old' ? row.type !== 'add' : row.type !== 'del') lines.push(row.text);
-  }
-  return lines.join('\n');
-}
-
 /**
- * Token lines for each row. With the full file text, each row reads its own
- * line number; from a patch, each side is highlighted as the run of lines the
- * patch carries (a hunk boundary can break a multi-line construct).
+ * Token lines for each visible diff hunk row. Tokenizes ONLY the visible hunk
+ * lines (never the full `oldText`/`newText` files) and skips Shiki completely
+ * for sides that have no lines to render.
  */
 function useRowTokens(
   diff: UnifiedDiff,
   language: string,
-  full?: { oldText: string; newText: string },
 ): (CodeLine | undefined)[] {
   const scheme = useTone();
-  const oldSource = full ? full.oldText : sideText(diff.rows, 'old');
-  const newSource = full ? full.newText : sideText(diff.rows, 'new');
+  const { oldSource, newSource, hasDel, hasNew } = useMemo(() => {
+    const oldLines: string[] = [];
+    const newLines: string[] = [];
+    let delFound = false;
+    let newFound = false;
+    for (const row of diff.rows) {
+      if (row.kind !== 'line') continue;
+      if (row.type !== 'add') {
+        oldLines.push(row.text);
+        if (row.type === 'del') delFound = true;
+      }
+      if (row.type !== 'del') {
+        newLines.push(row.text);
+        newFound = true;
+      }
+    }
+    return {
+      oldSource: delFound ? oldLines.join('\n') : '',
+      newSource: newFound ? newLines.join('\n') : '',
+      hasDel: delFound,
+      hasNew: newFound,
+    };
+  }, [diff.rows]);
+
   const lang = normalizeLanguage(language);
-  const oldTokens = useCodeTokens(oldSource, lang, scheme).lines;
-  const newTokens = useCodeTokens(newSource, lang, scheme).lines;
+  const oldTokens = useCodeTokens(oldSource, lang, scheme, { enabled: hasDel }).lines;
+  const newTokens = useCodeTokens(newSource, lang, scheme, { enabled: hasNew }).lines;
 
   return useMemo(() => {
     let oldIndex = 0;
     let newIndex = 0;
     return diff.rows.map((row) => {
       if (row.kind !== 'line') return undefined;
-      if (full) {
-        return row.type === 'del'
-          ? oldTokens[(row.oldLine ?? 1) - 1]
-          : newTokens[(row.newLine ?? 1) - 1];
-      }
       if (row.type === 'del') return oldTokens[oldIndex++];
       if (row.type === 'add') return newTokens[newIndex++];
       oldIndex++;
       return newTokens[newIndex++];
     });
-  }, [diff.rows, full, oldTokens, newTokens]);
+  }, [diff.rows, oldTokens, newTokens]);
 }
 
 const DiffLine = memo(function DiffLine({
@@ -105,15 +113,15 @@ const DiffLine = memo(function DiffLine({
       <RNText selectable={false} style={[text, { width: webSpace(4), color: signColor }]}>
         {row.type === 'add' ? '+' : row.type === 'del' ? '−' : ' '}
       </RNText>
-      <RNText selectable style={[text, { paddingRight: webSpace(3), color: palette.foreground }]}>
+      <MarkdownText selectable style={[text, { paddingRight: webSpace(3), color: palette.foreground }]}>
         {tokens && tokens.length > 0
           ? tokens.map((token, i) => (
-              <RNText key={i} style={{ color: token.color }}>
+              <MarkdownText key={i} style={{ color: token.color }}>
                 {token.content}
-              </RNText>
+              </MarkdownText>
             ))
           : row.text}
-      </RNText>
+      </MarkdownText>
     </View>
   );
 });
@@ -121,14 +129,12 @@ const DiffLine = memo(function DiffLine({
 function DiffRows({
   diff,
   language,
-  full,
 }: {
   diff: UnifiedDiff;
   language: string;
-  full?: { oldText: string; newText: string };
 }) {
   const palette = useTurnPalette();
-  const tokens = useRowTokens(diff, language, full);
+  const tokens = useRowTokens(diff, language);
   const maxLine = diff.rows.reduce(
     (max, row) => (row.kind === 'line' ? Math.max(max, row.oldLine ?? 0, row.newLine ?? 0) : max),
     0,
@@ -177,9 +183,8 @@ export function DiffView(
     () => (isPatch ? parseUnifiedPatch(patch) : buildUnifiedDiff(before, after)),
     [isPatch, patch, before, after],
   );
-  const full = useMemo(() => (isPatch ? undefined : { oldText: before, newText: after }), [isPatch, before, after]);
   const language = isPatch ? (props.language ?? 'text') : languageFromPath(props.after.name || props.before.name);
-  return <DiffRows diff={diff} language={language} full={full} />;
+  return <DiffRows diff={diff} language={language} />;
 }
 
 export function InlineDiffView({

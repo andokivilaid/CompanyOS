@@ -82,6 +82,22 @@ export function filterWorkspaceRows(rows: WorkspaceRow[], query: string): Worksp
 }
 
 /**
+ * The switcher's order: with no search, the open workspace leads the list, so
+ * a long list never hides it far down. The rest keep the served order. A
+ * search keeps the served order (its matches are few).
+ */
+export function currentWorkspaceFirst(
+  rows: WorkspaceRow[],
+  currentProjectId: string | null | undefined,
+  query: string,
+): WorkspaceRow[] {
+  if (!currentProjectId || query.trim()) return rows;
+  const index = rows.findIndex((row) => row.project.project_id === currentProjectId);
+  if (index <= 0) return rows;
+  return [rows[index]!, ...rows.slice(0, index), ...rows.slice(index + 1)];
+}
+
+/**
  * The route a workspace opens at — shared by the switcher sheet and the
  * Workspaces page (`router.replace`). expo-router's typed routes need the
  * dynamic segment as `params`, not interpolated into `pathname`, so this

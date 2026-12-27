@@ -4,7 +4,7 @@ import { FileXlsIcon as FileSpreadsheet } from '@phosphor-icons/react';
 import { useTranslations } from '../../../i18n';
 import { useIsDark } from '../../../hooks/use-is-dark';
 import { cn } from '../../../lib/utils';
-import { XlsxViewerPreview } from './xlsx-viewer';
+import { XlsxViewerPreview, type XlsxSave } from './xlsx-viewer';
 
 interface XlsxRendererProps {
   /** The workbook bytes. The parent owns the read (useBinaryBlob), like it
@@ -19,6 +19,9 @@ interface XlsxRendererProps {
   /** False when the host's own toolbar already has the Download button, so the
    *  viewer does not show a second one. */
   showDownload?: boolean;
+  /** Given: the workbook opens editable and Save writes it here. Absent: read-only. */
+  onSave?: XlsxSave;
+  onUnsavedChange?: (unsaved: boolean) => void;
 }
 
 export function XlsxRenderer({
@@ -28,6 +31,8 @@ export function XlsxRenderer({
   compact = false,
   toolbarActions,
   showDownload = true,
+  onSave,
+  onUnsavedChange,
 }: XlsxRendererProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const isDark = useIsDark();
@@ -55,6 +60,8 @@ export function XlsxRenderer({
       fileName={fileName}
       isDark={isDark}
       onIsDarkChange={() => {}}
+      onSave={onSave}
+      onUnsavedChange={onUnsavedChange}
       showToolbar={!compact}
       showDownload={showDownload}
       showUpload={false}

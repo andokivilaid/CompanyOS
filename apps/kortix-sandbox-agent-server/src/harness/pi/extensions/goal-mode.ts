@@ -66,7 +66,7 @@ export function stopRefusal(input: unknown, inPersonTurn: boolean): string | nul
   if (inPersonTurn) return null
   const command = typeof (input as { command?: unknown } | null)?.command === 'string' ? (input as { command: string }).command : JSON.stringify(input ?? '')
   if (!STOP_COMMAND.test(command)) return null
-  return 'Only the person stops this goal, in a message of their own, and this turn came from a wake, a loop or another session. Do the next step, or ask them: `kortix goals transition waiting_on_user --reason "<question>"`.'
+  return 'Only the person stops this goal, in a message of their own, and this turn came from a wake, a trigger or another session. Do the next step, or ask them: `kortix goals transition waiting_on_user --reason "<question>"`.'
 }
 
 function blocks(message: Message): Block[] {

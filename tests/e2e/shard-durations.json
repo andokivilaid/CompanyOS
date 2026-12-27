@@ -16,8 +16,10 @@
     "e2e/specs/56-deleted-project-gone.spec.ts": 0,
     "e2e/specs/58-workspace-settings-panel.spec.ts": 0,
     "e2e/specs/60-marketing-native-scroll.spec.ts": 24.9,
+    "e2e/specs/61-native-history.spec.ts": 16.575,
     "e2e/specs/docs-home-link.spec.ts": 0,
-    "e2e/specs/free-tier-pricing-onboarding.spec.ts": 1.9
+    "e2e/specs/free-tier-pricing-onboarding.spec.ts": 1.9,
+    "e2e/specs/sales-booking.spec.ts": 16.575
   },
   "local": {
     "e2e/specs/01-account-auth.spec.ts": 20.3,
@@ -36,7 +38,9 @@
     "e2e/specs/56-deleted-project-gone.spec.ts": 78,
     "e2e/specs/58-workspace-settings-panel.spec.ts": 0,
     "e2e/specs/60-marketing-native-scroll.spec.ts": 24.9,
+    "e2e/specs/61-native-history.spec.ts": 22.1,
     "e2e/specs/docs-home-link.spec.ts": 0,
-    "e2e/specs/free-tier-pricing-onboarding.spec.ts": 8.4
+    "e2e/specs/free-tier-pricing-onboarding.spec.ts": 8.4,
+    "e2e/specs/sales-booking.spec.ts": 22.1
   }
 }

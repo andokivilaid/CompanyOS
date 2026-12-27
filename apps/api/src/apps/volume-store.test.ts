@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 
 const calls: Array<{ method: string; path: string; body?: string }> = [];
 let commitStatus = 200;
+// Spread the real module: a hand-listed stub loses every export added later.
+const realPlatinum = await import('../shared/platinum');
 mock.module('../shared/platinum', () => ({
+  ...realPlatinum,
   platinumFetch: async (path: string, init: RequestInit = {}) => {
     calls.push({ method: init.method ?? 'GET', path, body: init.body as string | undefined });
     if (path.endsWith('/commit')) {

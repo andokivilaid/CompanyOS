@@ -1,10 +1,10 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 const projectId = '00000000-0000-4000-a000-000000000111';
-const entry = resolve(import.meta.dir, '../index.ts');
 const root = mkdtempSync(join(tmpdir(), 'sessions-missing-project-'));
 let server: ReturnType<typeof Bun.serve> | undefined;
 
@@ -47,7 +47,7 @@ async function run(status: number, json = false) {
   const env: Record<string, string | undefined> = { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_NO_UPDATE_CHECK: '1',
     KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', NO_COLOR: '1' };
   for (const key of ['KORTIX_API_URL', 'KORTIX_TOKEN', 'KORTIX_PROJECT_ID', 'BASH_ENV']) delete env[key];
-  const child = Bun.spawn([process.execPath, entry, 'sessions', 'ls', ...(json ? ['--json'] : [])], {
+  const child = Bun.spawn([...cliCommand, 'sessions', 'ls', ...(json ? ['--json'] : [])], {
     cwd: root, env, stdout: 'pipe', stderr: 'pipe',
   });
   const [code, stdout, stderr] = await Promise.all([

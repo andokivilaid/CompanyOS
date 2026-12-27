@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 
 import { useWorkspaceSettingsRailStore } from '../../internal/stores/workspace-settings-rail-store';
 import { prefersReducedMotion } from '../../internal/hooks/use-reduced-motion';
@@ -63,6 +63,52 @@ export function useSettingsSearchLanding(
       window.clearTimeout(timer);
     };
   }, [pending, projectId, section, rootRef, setPendingFind]);
+}
+
+/**
+ * Lands a `#<id>` link (`/admin/general#general-compliance`): once the
+ * section's pane renders the element with that id, scroll it to the top of
+ * the pane. An old section id that now names a part of another section
+ * (`/admin/security` → General's Sign-in) arrives here as such a link
+ * (`workspaceSettingsAnchor`). Waits for the lazy pane up to 4s, like a search.
+ */
+export function useSettingsAnchorLanding(
+  section: string | undefined,
+  rootRef: RefObject<HTMLElement | null>,
+  /** The part to land on before the URL carries it as its hash (a folded section's old address). */
+  anchor?: string | null,
+) {
+  // The anchor holds for its section while the address moves to carry it as
+  // its hash, so the move does not cancel a landing still waiting for the pane.
+  const latched = useRef<{ section: string | undefined; anchor: string } | null>(null);
+  if (anchor) latched.current = { section, anchor };
+  const held = latched.current;
+  const target = anchor || (held && held.section === section ? held.anchor : null);
+  useEffect(() => {
+    const root = rootRef.current;
+    const id = target || (typeof window === 'undefined' ? '' : decodeURIComponent(window.location.hash.slice(1)));
+    if (!section || !root || !id) return;
+
+    const land = (): boolean => {
+      const target = root.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`);
+      if (!target) return false;
+      // Instant: a long smooth scroll is motion the person did not ask for.
+      target.scrollIntoView({ block: 'start', behavior: 'instant' });
+      return true;
+    };
+
+    if (land()) return;
+    const observer = new MutationObserver(() => {
+      if (land()) finish();
+    });
+    const timer = window.setTimeout(() => finish(), FIND_TIMEOUT_MS);
+    function finish() {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    }
+    observer.observe(root, { childList: true, subtree: true });
+    return finish;
+  }, [section, rootRef, target]);
 }
 
 /** The first visible element whose own text is exactly `text` (case-insensitive). */

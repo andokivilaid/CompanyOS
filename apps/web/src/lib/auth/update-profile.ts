@@ -11,17 +11,14 @@
  * route (its schema is `.strict()`), so a caller cannot smuggle one through
  * here by accident.
  *
- * The access token still comes from `getSupabaseAccessToken` for now. That is
- * the intermediate state on purpose: the token SOURCE is the session cutover,
- * and moving it is atomic with the middleware and the auth provider — whoever
- * writes the session cookie owns auth, and two session sources disagreeing is
- * a logout that does not log out. Call sites move first; the source moves last.
+ * The access token comes from `getSupabaseAccessToken`, which reads the
+ * in-memory browser session; the server owns the HttpOnly session cookie.
  */
 
 import { updateUserMetadata } from '@kortix/sdk';
 
-import { getSupabaseAccessToken } from '@/lib/auth-token';
-import { createClient } from '@/lib/supabase/client';
+import { getSupabaseAccessToken, invalidateTokenCache } from '@/lib/auth-token';
+import { getBrowserSession } from '@/lib/auth/browser-session';
 
 /** Thrown when there is no session to attribute the write to. */
 export class NotSignedInError extends Error {
@@ -36,10 +33,11 @@ export async function updateProfileMetadata(data: Record<string, unknown>): Prom
   if (!token) throw new NotSignedInError();
   await updateUserMetadata({ data }, token);
 
-  // The API write does not update the browser's session. Middleware reads
-  // locale from JWT claims, and AuthProvider reads the cached session user.
-  // Refresh both before reporting success so reloads keep the saved locale.
-  const { data: refreshed, error } = await createClient().auth.refreshSession();
-  if (error) throw error;
-  if (!refreshed.session) throw new NotSignedInError();
+  // The API write does not update the session. Middleware reads locale from
+  // JWT claims, and AuthProvider reads the session user. A server-side refresh
+  // rewrites the cookie with the new claims and hands this tab the new user
+  // (TOKEN_REFRESHED), so reloads keep the saved locale.
+  const refreshed = await getBrowserSession({ force: true });
+  if (!refreshed) throw new NotSignedInError();
+  invalidateTokenCache();
 }

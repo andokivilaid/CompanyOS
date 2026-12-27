@@ -1,8 +1,9 @@
 /**
  * Characterization: the floating composer surfaces draw the composer card and
- * the one capped list. The question card (`QuestionPrompt`) and the suggestion
- * card (`SuggestionCard`, MentionSuggestions) draw the same card surface and
- * the same 260pt scroll cap; the status pill draws the same card as its row.
+ * the one capped list. The suggestion card (`SuggestionCard`,
+ * MentionSuggestions) draws the card surface and the 260pt scroll cap; the
+ * status pill draws the same card as its row. The question card has its own
+ * surface since #13425 (`QuestionPrompt.test.tsx`).
  * The assertions pass before and after the shared `ComposerCard` /
  * `ComposerPopover` extraction, so the restructure cannot drift the chrome.
  */
@@ -57,6 +58,8 @@ mock.module('@/components/ui/text', () => ({ Text: host('text'), TextClassContex
 mock.module('@/components/kortix/pill-input', () => ({ INPUT_FONT_FAMILY: 'roobert', INPUT_FONT_SIZE: 16, PillInput: host('pill-input') }));
 mock.module('@/components/kortix/kortix-loader', () => ({ KortixLoader: host('loader') }));
 mock.module('@/components/kortix/dictation-waveform', () => ({ DictationWaveform: host('waveform') }));
+// Skia does not load under bun; the glow is decoration over the waveform.
+mock.module('@/components/kortix/dictation-glow', () => ({ DictationGlow: none }));
 mock.module('@/components/kortix/StopIcon', () => ({ StopIcon: host('icon-stop') }));
 mock.module('@/components/session/composer-attachment-tiles', () => ({ ComposerAttachmentTiles: none }));
 mock.module('@/hooks/useDictation', () => ({
@@ -64,11 +67,15 @@ mock.module('@/hooks/useDictation', () => ({
     active: false,
     state: 'idle',
     levels: [] as number[],
+    pending: [] as string[],
     start: () => {},
     cancel: () => {},
     finish: () => {},
+    retry: () => {},
+    discard: () => {},
   }),
 }));
+mock.module('@/components/kortix/confirm-dialog', () => ({ useConfirmDialog: () => ({ confirm: () => {}, dialog: null }) }));
 // The theme lives behind the expo-router barrel bun cannot parse; the question
 // behavior under test does not depend on the palette's values.
 mock.module('@/lib/utils/theme', () => ({
@@ -92,11 +99,9 @@ const COMPOSER_CARD_CLASS = 'rounded-3xl border border-border bg-background p-2'
 /** The card surface's tokens without the composer's `p-2` inset. */
 const CARD_SURFACE_TOKENS = ['rounded-3xl', 'border', 'border-border', 'bg-background'];
 
-let QuestionPrompt: typeof import('./QuestionPrompt').QuestionPrompt;
 let MentionSuggestions: typeof import('./MentionSuggestions').MentionSuggestions;
 let ComposerStatusPill: typeof import('./ComposerStatusPill').ComposerStatusPill;
 beforeAll(async () => {
-  ({ QuestionPrompt } = await import('./QuestionPrompt'));
   ({ MentionSuggestions } = await import('./MentionSuggestions'));
   ({ ComposerStatusPill } = await import('./ComposerStatusPill'));
 });
@@ -119,33 +124,7 @@ const scrollViews = (root: ReactTestRenderer) =>
   root.root.findAll(({ type }: { type: unknown }) => type === 'scroll-view') as ReactTestInstance[];
 const classTokens = (node: ReactTestInstance) => String(node.props.className ?? '').split(' ');
 
-const request = {
-  id: 'q1',
-  questions: [
-    {
-      question: 'Which shell?',
-      header: 'shell',
-      options: [
-        { label: 'zsh', description: 'Z shell' },
-        { label: 'fish', description: 'Friendly shell' },
-      ],
-    },
-  ],
-} as never;
-
 describe('the floating composer surfaces draw the composer card', () => {
-  test('the question card draws the composer card and its capped option list', async () => {
-    await render(React.createElement(QuestionPrompt, { request, onReply: () => {}, onReject: () => {} }));
-    const card = views(tree!).find((node) => node.props.className === COMPOSER_CARD_CLASS);
-    expect(card).toBeDefined();
-    // The option list is the one capped scroll: about five rows, then it scrolls.
-    const list = scrollViews(tree!);
-    expect(list).toHaveLength(1);
-    expect(list[0].props.style).toMatchObject({ maxHeight: 260 });
-    expect(list[0].props.showsVerticalScrollIndicator).toBe(false);
-    expect(list[0].props.keyboardShouldPersistTaps).toBe('handled');
-  });
-
   test('the suggestion card draws the composer card and the same capped list', async () => {
     await render(
       React.createElement(MentionSuggestions, {

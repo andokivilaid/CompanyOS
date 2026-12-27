@@ -2,7 +2,10 @@ import { expect, mock, test } from 'bun:test';
 
 let status = 416;
 let receivedRange: string | null = null;
+// Spread the real module: a hand-listed stub loses every export added later.
+const realPlatinum = await import('../shared/platinum');
 mock.module('../shared/platinum', () => ({
+  ...realPlatinum,
   isPlatinumConfigured: () => true,
   platinumRegionControlPlane: () => null,
   platinumFetch: async (_path: string, init: RequestInit) => {

@@ -20,7 +20,7 @@ import type { ReactNode } from 'react';
 /** The row every section draws: one height, one hover, one text edge. Its
  *  parent is a flex row (`<li className="flex">`) so `flex-1` fills it. */
 export const PANEL_ROW = cn(
-  'mx-1 flex h-8 flex-1 min-w-0 items-center gap-3 rounded-md px-2 text-left text-sm',
+  'mx-1 flex h-8 flex-1 min-w-0 items-center gap-3 rounded-lg px-2 text-left text-sm',
   'hover:bg-hover transition-colors duration-(--duration-fast) ease-out',
   'disabled:cursor-default disabled:hover:bg-transparent',
 );
@@ -49,6 +49,23 @@ export interface PanelCardProps {
    * title stays put. Exactly ONE section in the column may set it.
    */
   fill?: boolean;
+  /**
+   * With `fill`: the rows this section keeps on screen when the column runs
+   * short. Without a floor, a long section under it (Context draws one row per
+   * tool) squeezed this one to 0px, and its title then drew over the next
+   * section's title. Never pass more rows than the body draws: the floor would
+   * add blank space under a short list.
+   */
+  minRows?: number;
+}
+
+/**
+ * The floor for `minRows`: the title block (`pt-4`, a 20px line, `pb-1.5`),
+ * the body's `pb-2`, and one `PANEL_ROW` (`h-8`) per row. It stays at or under
+ * the section's natural height, so it only acts when the column squeezes.
+ */
+function fillFloor(rows: number): string {
+  return `calc(3.125rem + ${rows} * 2rem)`;
 }
 
 export function PanelCard({
@@ -62,6 +79,7 @@ export function PanelCard({
   contentClassName = 'pb-3',
   headerAction,
   fill = false,
+  minRows,
 }: PanelCardProps) {
   return (
     <section
@@ -70,6 +88,7 @@ export function PanelCard({
         'text-foreground group/section',
         fill ? 'flex min-h-0 flex-col' : 'shrink-0',
       )}
+      style={fill && minRows ? { minHeight: fillFloor(minRows) } : undefined}
     >
       {/* Between sections only: the first section draws no rule above it. */}
       <div className="border-border mx-3 border-t group-first/section:hidden" aria-hidden />

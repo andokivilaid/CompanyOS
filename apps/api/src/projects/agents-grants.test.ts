@@ -134,3 +134,35 @@ describe('agentGrantAllowsRepository — repository bytes follow the agent grant
     expect(agentGrantAllowsRepository('w', extractAgents(parseManifestString('project:\n  name: p\n', 'kortix.yaml')))).toBe(true);
   });
 });
+
+describe('grant maps of a manifest text (the shared builder the grant ceiling diffs)', () => {
+  test('a text that is not YAML: governed, no workspace agent grant, the default session denied, and My Kortix on its platform grant (repair mode, as the runtime runs it)', async () => {
+    const { grantsOfManifestText } = await import('./agents/grants');
+    const grants = grantsOfManifestText('agents: [\n');
+    expect([...grants.keys()]).toEqual(['mykortix']);
+    expect(grants.get('mykortix')).toMatchObject({ permissions: 'all', connectors: 'all', env: 'all' });
+    expect(grants.governance).toMatchObject({
+      governed: true,
+      defaultGrant: { agent: DEFAULT_AGENT_SENTINEL, permissions: [], connectors: [], env: [] },
+    });
+  });
+
+  test('builtin_agents.my_kortix: true puts the grant the resolver gives My Kortix into the map; off, or absent, puts none', async () => {
+    const { grantsOfManifestText } = await import('./agents/grants');
+    const manifest = 'default_agent: w\nagents:\n  w:\n    kortix_permissions: [project.read]\n';
+    const on = grantsOfManifestText(`builtin_agents:\n  my_kortix: true\n${manifest}`);
+    expect(on.get('mykortix') ?? null).toEqual(grantFromLoadedAgents('mykortix', { specs: [], errors: [], defaultAgent: null, builtinAgents: { my_kortix: true } }));
+    expect(on.get('mykortix')).toMatchObject({ permissions: 'all', connectors: 'all', env: 'all' });
+    expect(grantsOfManifestText(`builtin_agents:\n  my_kortix: false\n${manifest}`).has('mykortix')).toBe(false);
+    expect(grantsOfManifestText(manifest).has('mykortix')).toBe(false);
+  });
+
+  test('a declared agent named like My Kortix (mykortix, or the old meta) never reaches the map: the resolver keys that name before any spec', async () => {
+    const { grantsOfManifestText } = await import('./agents/grants');
+    const declared = 'agents:\n  w:\n    kortix_permissions: [project.read]\n  mykortix:\n    kortix_permissions: "*"\n  meta:\n    kortix_permissions: "*"\n';
+    expect([...grantsOfManifestText(declared).keys()]).toEqual(['w']);
+    const on = grantsOfManifestText(`builtin_agents:\n  my_kortix: true\n${declared}`);
+    expect([...on.keys()].sort()).toEqual(['mykortix', 'w']);
+    expect(on.get('mykortix')).toMatchObject({ agent: 'mykortix', permissions: 'all' });
+  });
+});

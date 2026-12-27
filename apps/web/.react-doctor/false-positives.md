@@ -39,8 +39,6 @@ one-shot intrinsic-size animations.
 
 - `src/app/[locale]/(auth)/auth/github-connect/page.tsx:28`: `armClose` stores
   the id in `closeTimer`. Both returned cleanups clear it.
-- `src/app/[locale]/(auth)/auth/github-popup/page.tsx:26`: every timer id is a
-  mutable local. The returned cleanup clears each one and sets `cancelled`.
 - `src/app/[locale]/(system)/debug/session-fixture/bench/bench.tsx:272`: the
   `PerformanceObserver`s go into `observers` and are disconnected at the end of
   the run (line ~316).

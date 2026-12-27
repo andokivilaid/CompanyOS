@@ -5,6 +5,8 @@ import type { ReactNode } from 'react';
 
 import { useFeatureFlag } from '@kortix/sdk/react';
 
+import { LibraryPageSkeleton } from '@/features/apps/library-skeleton';
+
 /**
  * /workspaces/[id]/artifacts* — the project's artifacts. Artifacts are paths in
  * Files, so they exist wherever the platform stores Files (Platinum): the API
@@ -12,10 +14,11 @@ import { useFeatureFlag } from '@kortix/sdk/react';
  * artifact data loads, as for the Drive page.
  */
 export default function ProjectArtifactsLayout({ children }: { children: ReactNode }) {
-  const { id } = useParams<{ id: string }>();
+  const { id, artifactId } = useParams<{ id: string; artifactId?: string }>();
   const artifacts = useFeatureFlag(id, 'artifacts');
 
-  if (artifacts.isLoading) return null;
+  // The list keeps its skeleton while the flag loads; an artifact's page draws its own.
+  if (artifacts.isLoading) return artifactId ? null : <LibraryPageSkeleton section="artifacts" />;
   if (!artifacts.enabled) notFound();
   return <>{children}</>;
 }

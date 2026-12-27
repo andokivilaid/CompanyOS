@@ -21,7 +21,7 @@ import { ToolResultCard } from '../shared/result-card';
 import type { ToolProps } from '../shared/types';
 import { ToolError } from '../tool-error';
 import { cn } from '../../../lib/utils';
-import { useFilePreviewStore } from '../../../internal/stores/file-preview-store';
+import { useFilePreview } from '../../../internal/stores/file-preview-store';
 import {
   BrainIcon as Brain,
   CaretRightIcon as ChevronRight,
@@ -114,7 +114,7 @@ export function MemoryTool({ call, defaultOpen, forceOpen, locked }: ToolProps) 
   // Field selector, not the whole store: destructuring the hook subscribes this
   // row to every field, so opening ONE file preview re-rendered every memory row
   // on screen.
-  const openPreview = useFilePreviewStore((s) => s.openPreview);
+  const { openPreview } = useFilePreview();
 
   const command = (input.command as string) || (streamingInput.command as string) || '';
   const path =

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { allBindings } from '../keymap.ts';
 import {
   COMMANDS,
+  standaloneGoalsEnabled,
   type CommandContext,
   findCommand,
   matchScore,
@@ -80,11 +81,11 @@ describe('ranking', () => {
     expect(menuEntries('exit', FULL)[0]?.name).toBe('quit');
   });
 
-  test('an empty query lists every built-in in table order when all can run', () => {
+  test('an empty query lists discoverable built-ins in table order', () => {
     const names = menuEntries('', FULL)
       .filter((entry) => entry.source === 'builtin')
       .map((entry) => entry.name);
-    expect(names).toEqual(COMMANDS.map((spec) => spec.name));
+    expect(names).toEqual(COMMANDS.filter((spec) => standaloneGoalsEnabled || spec.name !== 'goals').map((spec) => spec.name));
   });
 });
 
@@ -104,6 +105,13 @@ describe('availability', () => {
     );
     // Not read yet: hide nothing.
     expect(unavailableReason(compact, { ...FULL, capabilities: null })).toBeNull();
+  });
+
+  test('keeps direct Goals access and resolves old Triggers names without advertising them', () => {
+    expect(findCommand('goals')?.name).toBe('goals');
+    expect(menuEntries('goals', FULL).some((entry) => entry.name === 'goals')).toBe(standaloneGoalsEnabled);
+    expect(findCommand('loops')?.name).toBe('triggers');
+    expect(menuEntries('loops', FULL)[0]?.name).toBe('triggers');
   });
 
   test('within one match tier, what can run here ranks first', () => {
@@ -140,7 +148,7 @@ describe('project commands', () => {
   test('never shadow a built-in and survive a malformed list', () => {
     const rows = menuEntries('new', FULL, [{ name: 'new', description: 'a project new' }]);
     expect(rows.filter((row) => row.name === 'new')).toHaveLength(1);
-    expect(menuEntries('', FULL, { bogus: true } as never).length).toBe(COMMANDS.length);
+    expect(menuEntries('', FULL, { bogus: true } as never).length).toBe(COMMANDS.length - (standaloneGoalsEnabled ? 0 : 1));
   });
 });
 

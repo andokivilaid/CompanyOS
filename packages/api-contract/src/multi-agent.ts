@@ -265,3 +265,24 @@ export type WorkflowControlBody = z.infer<typeof WorkflowControlBodySchema>;
 
 /** Agents in one run above which the card warns "Large workflow". */
 export const WORKFLOW_LARGE_AGENT_COUNT = 25;
+
+// ── A Kortix Bot task's plan (`update_plan`, flag `kortix_v2_ux`) ─────────────
+
+/** One step of a Bot task's plan. `in_progress` marks the step the task works on now. */
+export const BotRunStepStatusSchema = z.enum(['pending', 'in_progress', 'completed']);
+export type BotRunStepStatus = z.infer<typeof BotRunStepStatusSchema>;
+
+/** Steps a plan holds at most, and characters a step title holds at most. */
+export const BOT_RUN_STEPS_MAX = 12;
+export const BOT_RUN_STEP_TITLE_MAX = 120;
+
+export const BotRunStepSchema = z.object({
+  /** Short and verb-first, e.g. "Install the repo". */
+  title: z.string().trim().min(1).max(BOT_RUN_STEP_TITLE_MAX),
+  status: BotRunStepStatusSchema,
+});
+export type BotRunStep = z.infer<typeof BotRunStepSchema>;
+
+/** `PUT /v1/projects/:id/sessions/:sessionId/plan`: the whole plan, replacing the last one. */
+export const BotRunPlanBodySchema = z.object({ steps: z.array(BotRunStepSchema).max(BOT_RUN_STEPS_MAX) }).strict();
+export type BotRunPlanBody = z.infer<typeof BotRunPlanBodySchema>;

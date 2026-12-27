@@ -19,10 +19,10 @@ const LOGO_TILE_BACKGROUND = 'bg-white';
 const KORTIX_TILE_COLORS = 'bg-white text-black';
 
 const TILE_SIZE = {
-  xl: 'size-14 rounded-xl',
-  lg: 'size-10 rounded-md',
-  md: 'size-8 rounded-md',
-  xs: 'size-5 rounded-sm',
+  xl: 'size-14 rounded-2xl',
+  lg: 'size-10 rounded-lg',
+  md: 'size-8 rounded-lg',
+  xs: 'size-5 rounded-md',
 } as const;
 
 /**
@@ -71,19 +71,22 @@ export function ConnectorAppMark({
   slug,
   iconUrl,
   size = 'md',
+  bare = false,
 }: {
   name: string;
   /** The connector's slug, so a Kortix-built connector shows its own mark. */
   slug?: string | null;
   iconUrl: string | null | undefined;
   size?: keyof typeof TILE_SIZE;
+  /** The logo with no tile behind it (`ConnectorLogo`'s `bare`). */
+  bare?: boolean;
 }) {
   if (iconUrl === undefined && !slug) {
     return <Skeleton aria-hidden className={cn('shrink-0 py-0', TILE_SIZE[size])} />;
   }
   // The one connector logo (`ConnectorLogo`), so a connect card, an approval and the
   // connector's own page show the same mark.
-  return <ConnectorLogo source={{ slug, icon: iconUrl ?? null }} size={size} />;
+  return <ConnectorLogo source={{ slug, icon: iconUrl ?? null }} size={size} bare={bare} />;
 }
 
 /** The Kortix glyph inside its tile, per tile size. */

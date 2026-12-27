@@ -11,8 +11,15 @@ const path = require('node:path');
 
 const OVERRIDE_FILE = 'frontend_url';
 const SETUP_PENDING_FILE = 'instance_setup_pending';
-// Finder writes this into any directory it has shown; it is never app state.
-const IGNORED_PROFILE_ENTRIES = new Set(['.DS_Store']);
+// Finder and Electron's single-instance lock write these into a fresh profile
+// directory; they are never prior user app state.
+const IGNORED_PROFILE_ENTRIES = new Set([
+  '.DS_Store',
+  'SingletonLock',
+  'SingletonSocket',
+  'SingletonCookie',
+  'lockfile',
+]);
 
 /**
  * @param {{ dir: string, envUrl?: string, defaultUrl: string }} config
@@ -22,13 +29,35 @@ function createInstanceStore({ dir, envUrl, defaultUrl }) {
   const overridePath = path.join(dir, OVERRIDE_FILE);
   const pendingPath = path.join(dir, SETUP_PENDING_FILE);
 
-  /** The saved URL, or null. */
+  let overrideLoaded = false;
+  let cachedOverride = null;
+  let cachedAppUrl = null;
+  let cachedOrigin = null;
+  let cachedHomeUrl = null;
+
+  function clearDerivedCache() {
+    cachedAppUrl = null;
+    cachedOrigin = null;
+    cachedHomeUrl = null;
+  }
+
+  /** Drop the in-memory cache so the next read hits disk (tests, external edits). */
+  function resetCache() {
+    overrideLoaded = false;
+    cachedOverride = null;
+    clearDerivedCache();
+  }
+
+  /** The saved URL, or null. Cached in memory after first read; updated on save(). */
   function override() {
+    if (overrideLoaded) return cachedOverride;
+    overrideLoaded = true;
     try {
-      return fs.readFileSync(overridePath, 'utf8').trim() || null;
+      cachedOverride = fs.readFileSync(overridePath, 'utf8').trim() || null;
     } catch {
-      return null;
+      cachedOverride = null;
     }
+    return cachedOverride;
   }
 
   /** The URL when nothing is saved. */
@@ -38,7 +67,20 @@ function createInstanceStore({ dir, envUrl, defaultUrl }) {
 
   /** The URL the app loads. */
   function appUrl() {
-    return override() || baseUrl();
+    if (cachedAppUrl !== null) return cachedAppUrl;
+    cachedAppUrl = override() || baseUrl();
+    return cachedAppUrl;
+  }
+
+  /** Parsed origin of `appUrl()`, cached alongside it, or null if malformed. */
+  function appOrigin() {
+    if (cachedOrigin !== null) return cachedOrigin || null;
+    try {
+      cachedOrigin = new URL(appUrl()).origin;
+    } catch {
+      cachedOrigin = '';
+    }
+    return cachedOrigin || null;
   }
 
   /**
@@ -48,14 +90,18 @@ function createInstanceStore({ dir, envUrl, defaultUrl }) {
    * is the user's choice and stays.
    */
   function homeUrl() {
+    if (cachedHomeUrl !== null) return cachedHomeUrl;
+    const current = appUrl();
     let url;
     try {
-      url = new URL(appUrl());
+      url = new URL(current);
     } catch {
-      return appUrl(); // the load fails and did-fail-load offers the chooser
+      cachedHomeUrl = current; // the load fails and did-fail-load offers the chooser
+      return cachedHomeUrl;
     }
     if (/^\/(?:workspaces|projects)\/?$/.test(url.pathname)) url.pathname = '/';
-    return url.toString();
+    cachedHomeUrl = url.toString();
+    return cachedHomeUrl;
   }
 
   /**
@@ -100,9 +146,14 @@ function createInstanceStore({ dir, envUrl, defaultUrl }) {
       if (choice.kind === 'custom') {
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(overridePath, choice.url, 'utf8');
+        overrideLoaded = true;
+        cachedOverride = choice.url.trim() || null;
       } else {
         fs.rmSync(overridePath, { force: true });
+        overrideLoaded = true;
+        cachedOverride = null;
       }
+      clearDerivedCache();
       fs.rmSync(pendingPath, { force: true });
       return null;
     } catch (e) {
@@ -110,7 +161,7 @@ function createInstanceStore({ dir, envUrl, defaultUrl }) {
     }
   }
 
-  return { override, baseUrl, appUrl, homeUrl, markIfNewProfile, needsSetup, save };
+  return { override, baseUrl, appUrl, appOrigin, homeUrl, markIfNewProfile, needsSetup, save, resetCache };
 }
 
 module.exports = { createInstanceStore, OVERRIDE_FILE, SETUP_PENDING_FILE };

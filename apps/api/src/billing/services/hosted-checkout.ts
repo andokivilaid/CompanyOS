@@ -3,12 +3,18 @@ import type Stripe from "stripe";
 export function createHostedCheckout(
   stripe: Stripe,
   params: Stripe.Checkout.SessionCreateParams,
+  options: {
+    /** false: the return carries no account (it is not a Billing return). */
+    returnToBilling?: boolean;
+    /** Stripe returns the same session for the same key and parameters (24 h). */
+    idempotencyKey?: string;
+  } = {},
 ) {
   // Only the server knows the account chosen by an unscoped checkout. Carry
   // that same resolved identity back to Billing, not the browser's selection.
   const accountId = params.metadata?.account_id;
   const successUrl =
-    params.success_url && accountId ? new URL(params.success_url) : null;
+    params.success_url && accountId && options.returnToBilling !== false ? new URL(params.success_url) : null;
   if (successUrl && typeof accountId === "string") {
     successUrl.searchParams.set("accountId", accountId);
     successUrl.searchParams.set("accountTab", "billing");
@@ -21,5 +27,6 @@ export function createHostedCheckout(
   };
   return stripe.checkout.sessions.create(checkoutParams, {
     apiVersion: "2025-04-30.basil",
+    ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
   });
 }

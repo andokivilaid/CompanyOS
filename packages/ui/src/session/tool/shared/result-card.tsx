@@ -61,7 +61,7 @@ export function ToolResultCard({
         // adding a second inset. The rows' own inset (`px-2 py-1.5`) is the
         // callers' `bodyClassName`, inside the scroller where it belongs.
         'p-1',
-        framed && ['rounded-md border', TONE_CLASS[tone]],
+        framed && ['rounded-lg border', TONE_CLASS[tone]],
         // The same `mt-1.5` seam + shared indent every other card under a tool
         // row uses (`ToolCodeCard`, `ToolOutputCard`, `bash`'s command card),
         // and gated the same way. The indent was `ml-7` — 28px, derived from a

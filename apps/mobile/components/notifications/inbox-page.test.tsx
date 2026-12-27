@@ -16,7 +16,7 @@ const fakes: Record<string, Record<string, unknown>> = {
   '@kortix/sdk/react': { useNotificationInbox: () => ({ data: { notifications: [notification] }, unreadCount: 1, refetch: async () => {}, markAllRead: async () => {}, markRead: async (ids: unknown) => { reads.push(ids); } }) },
   '@/components/kortix/settings-list': { SettingsPage: Children, SettingsGroup: Children, SettingsHeader: Empty, SettingsRow: (props: { onPress(): void }) => { rowProps.push(props); return null; } },
   '@/components/kortix/toast-provider': { useToast: () => ({ error() {} }) },
-  '@/components/session/ProjectRoutes': { useCoveringRoute() {}, useProjectRoute: () => ({ openDrawer() {} }) },
+  '@/components/session/ProjectRoutes': { useCoveringRoute() {}, useProjectRoute: () => ({ openDrawer() {} }), useProjectDrawerOpen: () => false },
   '@/contexts': { useAuthContext: () => ({ user: { id: 'synthetic-user' } }) },
   '@/lib/haptics': { haptics: { tap() {} } },
   '@/lib/utils/index': { cn: (...parts: string[]) => parts.join(' ') },

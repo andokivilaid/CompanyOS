@@ -13,9 +13,10 @@ import { JsonFailureOutputCard } from '../shared/infrastructure-output';
 import { ToolRegistry } from '../shared/registry';
 import { ToolResultCard } from '../shared/result-card';
 import type { ToolProps } from '../shared/types';
-import { WebSourceRow } from '../shared/web-source-row';
+import { WebResultsCard, WebSourceRow, WebTriggerLabel } from '../shared/web-source-row';
 import { MagnifyingGlassIcon as Search } from '@phosphor-icons/react';
 import { useMemo } from 'react';
+import { useTranslations } from '../../../i18n';
 
 import { humanizeSearchQuery } from '@kortix/sdk';
 import {
@@ -31,22 +32,16 @@ function queryFailure(error: string) {
 }
 
 /**
- * Every source, flat, inside one bordered card.
+ * Every source, flat, inside one tinted card under a muted "Results" caption.
  *
  * The card is the point: a run of sources reads as a single object the search
- * returned, not as loose rows leaking into the step list around it. It borrows
- * the popover surface because that is what this is — a panel of results
- * hanging off the row above — even though it is rendered inline rather than
- * floated, so expanding never moves the reader out of the conversation.
+ * returned, not as loose rows leaking into the step list around it. See
+ * `WebResultsCard` for the surface.
  *
- * Elevation is the hairline alone. The tool-view grammar forbids shadows
- * (asserted in conformance.test.ts), and `--popover` already lifts off
- * `--background` in dark mode; in light both are pure white, so the border is
- * doing exactly the work it does in the reference.
- *
- * Long lists scroll inside the card (`max-h` + overflow). Multi-query searches
- * get a muted one-line query caption between segments — a caption, not a
- * control. No accordions, no "show more" button.
+ * A URL appears once: the first row that names it wins, across every query of
+ * a batch. Long lists scroll inside the card (`max-h` + overflow).
+ * Multi-query searches get a muted one-line query caption between segments —
+ * a caption, not a control. No accordions, no "show more" button.
  */
 /** The one error every query of a batch failed with, or null. A provider
  *  limit fails them all alike, and five copies of it read as five problems. */
@@ -78,11 +73,24 @@ function FlatSourceList({ queryResults }: { queryResults: WebSearchQueryResult[]
       </ToolResultCard>
     );
   }
+  // Repeats drop within a query; a result two queries share stays under both, so no query of a
+  // batch ends up with an empty list.
+  const segments = queryResults.map((qr) => {
+    const seen = new Set<string>();
+    return {
+      ...qr,
+      sources: qr.sources.filter((src) => {
+        if (seen.has(src.url)) return false;
+        seen.add(src.url);
+        return true;
+      }),
+    };
+  });
   return (
-    <ToolResultCard>
-      {queryResults.map((qr, qi) => (
+    <WebResultsCard>
+      {segments.map((qr, qi) => (
         <div key={qi}>
-          {queryResults.length > 1 && (qr.sources.length > 0 || qr.error) && <QueryCaption query={qr.query} />}
+          {segments.length > 1 && (qr.sources.length > 0 || qr.error) && <QueryCaption query={qr.query} />}
           {/* A failed query of a batch says why: without it a quota-limited
               batch rendered an empty card (KRTX-3016). */}
           {qr.error && <JsonFailureOutputCard failure={queryFailure(qr.error)} />}
@@ -91,11 +99,12 @@ function FlatSourceList({ queryResults }: { queryResults: WebSearchQueryResult[]
           ))}
         </div>
       ))}
-    </ToolResultCard>
+    </WebResultsCard>
   );
 }
 
 export function WebSearchTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
+  const tWeb = useTranslations('tools.web');
   const input = partInput(call);
   const output = partOutput(call);
   const status = partStatus(call);
@@ -106,49 +115,29 @@ export function WebSearchTool({ call, defaultOpen, forceOpen, locked }: ToolProp
     () => parseWebSearchOutput(rawOutput ?? output),
     [rawOutput, output],
   );
-  const totalSources = useMemo(
-    () => queryResults.reduce((n, q) => n + q.sources.length, 0),
-    [queryResults],
-  );
   // `isErrorOutput` runs a second full `trim()` + `JSON.parse` over the same
   // payload `parseWebSearchOutput` already parsed above — unmemoised, that was a
   // whole extra parse of the search result set on every render.
   const isError = useMemo(() => status === 'completed' && isErrorOutput(output), [status, output]);
 
-  // A non-technical reader doesn't need to be told this is "a web search" —
-  // the magnifying-glass icon already says that. The row is just what was
-  // searched for, so it reads the same way a search-results page would.
+  // Muted verb, then what was searched for in foreground ink — the same
+  // "verb muted, subject foreground" rule every inline row follows.
   //
-  // Which is exactly why the query cannot go through raw: models write engine
-  // syntax (`site:daytona.io Daytona sandboxes`), and a search-results page
-  // never shows you your own operators back. See `humanizeSearchQuery`.
-  const triggerLabel =
+  // The query cannot go through raw: models write engine syntax
+  // (`site:daytona.io Daytona sandboxes`), and a search-results page never
+  // shows you your own operators back. See `humanizeSearchQuery`.
+  const subject =
     queryResults.length === 1
       ? humanizeSearchQuery(queryResults[0].query) || humanizeSearchQuery(query)
       : queryResults.length > 1
-        ? `${queryResults.length} searches`
+        ? tWeb('searches', { count: queryResults.length })
         : humanizeSearchQuery(query);
-
-  // "results", never "sources"/"queries" — one word, used consistently
-  // whether it's one query or several.
-  const triggerBadge =
-    status === 'completed' && !isError && totalSources > 0
-      ? `${totalSources} ${totalSources === 1 ? 'result' : 'results'}`
-      : undefined;
+  const verb = status === 'running' ? tWeb('searching') : tWeb('searched');
 
   return (
     <BasicTool
       icon={<Search className="size-3.5 shrink-0" />}
-      trigger={
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="text-foreground min-w-0 truncate text-sm">{triggerLabel}</span>
-          {triggerBadge && (
-            <span className="text-muted-foreground ml-auto shrink-0 text-sm whitespace-nowrap">
-              {triggerBadge}
-            </span>
-          )}
-        </div>
-      }
+      trigger={<WebTriggerLabel verb={verb} subject={subject} />}
       defaultOpen={defaultOpen}
       forceOpen={forceOpen}
       locked={locked}

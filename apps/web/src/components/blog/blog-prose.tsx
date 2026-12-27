@@ -26,12 +26,12 @@ const prose = cn(
   '[&_ol]:my-4 [&_ol]:list-outside [&_ol]:list-decimal [&_ol]:space-y-1 [&_ol]:pl-6 [&_ol]:marker:text-muted-foreground [&_ol]:marker:font-medium [&_ol]:marker:tabular-nums',
   '[&_li]:leading-relaxed [&_li]:font-medium [&_li_p]:mb-2',
   // Code: the inline chip and the bordered block.
-  '[&_code]:rounded-sm [&_code]:border [&_code]:border-border [&_code]:bg-card [&_code]:px-1.5 [&_code]:font-mono [&_code]:text-sm [&_code]:font-medium',
-  '[&_pre]:my-5 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:border [&_pre]:bg-popover [&_pre]:px-4 [&_pre]:py-2.5 [&_pre]:text-xs [&_pre_code]:border-0 [&_pre_code]:bg-transparent [&_pre_code]:p-0',
+  '[&_code]:rounded-md [&_code]:border [&_code]:border-border [&_code]:bg-card [&_code]:px-1.5 [&_code]:font-mono [&_code]:text-sm [&_code]:font-medium',
+  '[&_pre]:my-5 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:bg-popover [&_pre]:px-4 [&_pre]:py-2.5 [&_pre]:text-xs [&_pre_code]:border-0 [&_pre_code]:bg-transparent [&_pre_code]:p-0',
   // Quotes, rules, media
   '[&_blockquote]:my-5 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-6 [&_blockquote]:italic [&_blockquote]:text-muted-foreground',
   '[&_hr]:my-6 [&_hr]:border-border',
-  '[&_img]:my-5 [&_img]:rounded-md [&_img]:border [&_img]:border-border',
+  '[&_img]:my-5 [&_img]:rounded-lg [&_img]:border [&_img]:border-border',
   // Tables
   '[&_table]:my-5 [&_table]:w-full [&_table]:text-sm',
   '[&_thead]:border-b [&_thead]:border-border [&_thead]:bg-muted',

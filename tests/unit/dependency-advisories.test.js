@@ -9,8 +9,11 @@ const FIXED = {
   // GHSA-mrhx-c7xc-m3w5 (unbounded issue accumulation). zod 3 is affected too but has
   // no fixed 3.x release: a documented exception (.trivyignore, pnpm.auditConfig).
   zod: '<4 || >=4.6.6',
-  // GHSA-86w9-cpqp-85rv (PKCS#1 v1.5 verification)
-  'node-forge': '>=1.4.1',
+  // GHSA-86w9-cpqp-85rv (PKCS#1 v1.5 verification), GHSA-w73w-hhm4-q25p
+  // (multi-prime RSA private keys)
+  'node-forge': '>=1.4.4',
+  // GHSA-fchq-xxfc-3c5m (AWS Lambda adapter host header path confusion)
+  hono: '>=4.13.26',
   // GHSA-27r3-jxmh-p828 (DoS on trailing bytes after a compressed body)
   'body-parser': '>=2.4.0',
   // GHSA-w74x-v6f9-j3xg, GHSA-wjr9-j795-jxcr (scheme spoofing, host confusion)
@@ -19,6 +22,8 @@ const FIXED = {
   'happy-dom': '>=21.0.4',
   // GHSA-rj75-hqrm-r3gf (quadratic selector parsing)
   'postcss-selector-parser': '>=6.1.5',
+  // GHSA-rwwr-mcmf-whxp (plist parser)
+  plist: '>=5.0.1',
 };
 
 function resolved(keys, name, prefix) {
@@ -37,21 +42,30 @@ test('the workspace lockfile resolves every advisory package at its fixed versio
   }
 });
 
-test('the independently installed daemon lockfile resolves node-forge at its fixed version', () => {
+test('the independently installed daemon lockfile resolves its advisory packages at fixed versions', () => {
   const lock = Bun.JSONC.parse(readFileSync(new URL('../../apps/kortix-sandbox-agent-server/bun.lock', import.meta.url), 'utf8'));
-  const versions = Object.values(lock.packages)
-    .map((entry) => entry[0])
-    .filter((id) => id.startsWith('node-forge@'))
-    .map((id) => id.slice('node-forge@'.length));
-  expect(versions.length).toBeGreaterThan(0);
-  for (const version of versions) expect(Bun.semver.satisfies(version, FIXED['node-forge']), version).toBe(true);
+  const ids = Object.values(lock.packages).map((entry) => entry[0]);
+  for (const name of ['hono', 'node-forge']) {
+    const versions = ids
+      .filter((id) => id.startsWith(`${name}@`))
+      .map((id) => id.slice(`${name}@`.length));
+    expect(versions.length, name).toBeGreaterThan(0);
+    for (const version of versions) {
+      expect(Bun.semver.satisfies(version, FIXED[name]), `${name}@${version}`).toBe(true);
+    }
+  }
 });
 
-// The scanner workspace (.deepsec) has its own lockfile. Its zod 4 copies must
-// be fixed releases too.
-test('the scanner workspace resolves zod 4 at its fixed version', () => {
+// The scanner workspace (.deepsec) has its own lockfile. Its copies must be
+// fixed releases too.
+test('the scanner workspace resolves advisory packages at fixed versions', () => {
   const scanner = Bun.YAML.parse(readFileSync(new URL('../../.deepsec/pnpm-lock.yaml', import.meta.url), 'utf8'));
-  const versions = resolved(Object.keys(scanner.packages), 'zod', '');
-  expect(versions.length).toBeGreaterThan(0);
-  for (const version of versions) expect(Bun.semver.satisfies(version, FIXED.zod), `zod@${version}`).toBe(true);
+  const keys = Object.keys(scanner.packages);
+  for (const name of ['hono', 'zod']) {
+    const versions = resolved(keys, name, '');
+    expect(versions.length, name).toBeGreaterThan(0);
+    for (const version of versions) {
+      expect(Bun.semver.satisfies(version, FIXED[name]), `${name}@${version}`).toBe(true);
+    }
+  }
 });

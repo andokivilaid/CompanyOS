@@ -108,7 +108,7 @@ describe('a deleted workspace closes its side doors', () => {
     expect(created.error?.status).toBe(404);
     expect(created.error?.body).toMatchObject({ code: 'project_archived' });
     expect(await continueSession({ source: 'slack', projectId: PROJECT, sessionId: SESSION, text: 'hi' })).toBe(
-      'no-session',
+      'target-gone',
     );
   });
 });

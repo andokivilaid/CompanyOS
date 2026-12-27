@@ -30,14 +30,14 @@ export default function AssistantLayout({ children }: { children: React.ReactNod
         </div>
         <ScrollArea className="flex-1 px-2">
           <ul aria-label="Threads" className="space-y-0.5 pb-3">
-            {threads === undefined && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="mx-1 my-1 h-9 rounded-md" />)}
+            {threads === undefined && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="mx-1 my-1 h-9 rounded-lg" />)}
             {threads?.length === 0 && <p className="px-3 py-6 text-center text-xs text-muted-foreground">No conversations yet.</p>}
             {threads?.map((t) => (
               <li key={t._id}>
                 <Link
                   href={threadPath(matter._id, t._id)}
                   className={cn(
-                    'block rounded-md px-3 py-2 text-sm transition-colors',
+                    'block rounded-lg px-3 py-2 text-sm transition-colors',
                     t._id === activeId ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
                   )}
                 >

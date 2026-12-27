@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +15,6 @@ import { join, resolve } from 'node:path';
  */
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const PROJECT_ID = 'proj-test-machine-errors';
 
 let server: ReturnType<typeof Bun.serve>;
@@ -36,7 +36,7 @@ const json = (payload: unknown, status: number) =>
 
 async function runCli(args: string[], machine: boolean) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: CLI_ROOT,
     env: {
       ...(process.env as Record<string, string>),
@@ -81,6 +81,22 @@ describe('KORTIX_ERROR_FORMAT=json', () => {
     expect(result.lines.find((line) => line.kind === 'denied')).toMatchObject({ kind: 'denied', status: 403, action: 'project.agent.update' });
   });
 
+  test('a refusal line keeps the server message: it names what is missing and who grants it (KRTX-5776)', async () => {
+    const message = 'You don\'t have permission to create or change agents. A workspace owner or admin grants "workspace.agent.write" in Settings → People.';
+    respondWith = () =>
+      json({ error: true, message, status: 403, code: 'project_role_insufficient', action: 'project.agent.write', workspace_action: 'workspace.agent.write' }, 403);
+    const file = join(dir, 'block.json');
+    writeFileSync(file, JSON.stringify({ behavior: { prompt: 'x' } }));
+    const result = await runCli(['agents', 'config', 'writer', '--file', file, '--json'], true);
+    expect(result.lines.find((line) => line.kind === 'denied')).toEqual({
+      kind: 'denied',
+      status: 403,
+      code: 'project_role_insufficient',
+      action: 'workspace.agent.write',
+      message,
+    });
+  });
+
   test('without the variable, people still get the human output and no machine line', async () => {
     respondWith = () => json({ error: true, message: 'Validation failed', status: 400 }, 400);
     const file = join(dir, 'block.json');
@@ -99,7 +115,7 @@ describe('a session box reads its own project usage', () => {
     const stub = Bun.serve({ port: 0, fetch: (req) => { seen.push(new URL(req.url).pathname + new URL(req.url).search); return respondWith(); } });
     try {
       const proc = Bun.spawn({
-        cmd: [process.execPath, CLI_ENTRY, 'billing', 'costs', '--project', PROJECT_ID, '--json'],
+        cmd: [...cliCommand, 'billing', 'costs', '--project', PROJECT_ID, '--json'],
         cwd: CLI_ROOT,
         env: { ...(process.env as Record<string, string>), KORTIX_TOKEN: 'session-agent-token', KORTIX_API_URL: `http://127.0.0.1:${stub.port}/v1`, KORTIX_PROJECT_ID: PROJECT_ID, KORTIX_NO_UPDATE_CHECK: '1', KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', NO_COLOR: '1' },
         stdout: 'pipe',
@@ -133,7 +149,7 @@ describe('kortix agents ls', () => {
     });
     try {
       const proc = Bun.spawn({
-        cmd: [process.execPath, CLI_ENTRY, 'agents', 'ls'],
+        cmd: [...cliCommand, 'agents', 'ls'],
         cwd: CLI_ROOT,
         env: { ...(process.env as Record<string, string>), KORTIX_TOKEN: 'session-agent-token', KORTIX_API_URL: `http://127.0.0.1:${stub.port}/v1`, KORTIX_PROJECT_ID: PROJECT_ID, KORTIX_NO_UPDATE_CHECK: '1', KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', NO_COLOR: '1' },
         stdout: 'pipe',

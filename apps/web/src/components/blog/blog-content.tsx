@@ -90,7 +90,7 @@ export function renderInline(text: string): ReactNode[] {
 
 function Favicon({ domain, name }: Logo) {
   return (
-    <span className="border-border bg-background flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border">
+    <span className="border-border bg-background flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={`https://www.google.com/s2/favicons?domain=${domain}&sz=128`}
@@ -106,7 +106,7 @@ function Favicon({ domain, name }: Logo) {
 
 function LogosBlock({ label, items }: { label?: string; items: Logo[] }) {
   return (
-    <div className="border-border bg-card my-8 flex flex-wrap items-center gap-x-5 gap-y-3 rounded-2xl border p-5">
+    <div className="border-border bg-card my-8 flex flex-wrap items-center gap-x-5 gap-y-3 rounded-3xl border p-5">
       {label && <span className="text-muted-foreground text-sm font-medium">{label}</span>}
       <div className="flex flex-wrap items-center gap-4">
         {items.map((logo) => (
@@ -134,14 +134,14 @@ function VerdictBlock({
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   return (
     <div className="my-10 grid grid-cols-1 gap-4 md:grid-cols-2">
-      <div className="border-border bg-card flex flex-col rounded-2xl border p-6">
+      <div className="border-border bg-card flex flex-col rounded-3xl border p-6">
         <span className="text-muted-foreground text-sm font-medium">
           {tI18nComplete.raw('textc7f937836f5d')} {themLabel}{' '}
           {tI18nComplete.raw('text0d8226e31464')}
         </span>
         <p className="text-foreground mt-3 text-sm leading-relaxed font-medium">{renderInline(them)}</p>
       </div>
-      <div className="border-kortix-green/30 bg-kortix-green/[0.06] flex flex-col rounded-2xl border p-6">
+      <div className="border-kortix-green/30 bg-kortix-green/[0.06] flex flex-col rounded-3xl border p-6">
         <span className="text-foreground flex items-center gap-2 text-sm font-semibold">
           <span className="bg-kortix-green size-2 rounded-full" />{' '}
           {tI18nComplete.raw('text3db55a8a36d9')}
@@ -170,7 +170,7 @@ function CompareBlock({ them, rows }: { them: string; rows: CompareRow[] }) {
       <div className="flex items-end px-2.5 pb-4 sm:px-4">
         <span className="text-muted-foreground text-sm font-medium">{them}</span>
       </div>
-      <div className="bg-foreground flex items-center gap-2 rounded-t-2xl px-2.5 pt-5 pb-4 sm:px-4">
+      <div className="bg-foreground flex items-center gap-2 rounded-t-3xl px-2.5 pt-5 pb-4 sm:px-4">
         <KortixLogo size={15} variant="logomark" className="text-background" />
       </div>
       {rows.map((row, i) => {
@@ -198,7 +198,7 @@ function CompareBlock({ them, rows }: { them: string; rows: CompareRow[] }) {
             <div
               className={cn(
                 'bg-foreground text-background flex items-start gap-2 px-2.5 py-4 text-xs font-medium sm:px-4 sm:text-sm',
-                last ? 'rounded-b-2xl' : 'border-background/15 border-b',
+                last ? 'rounded-b-3xl' : 'border-background/15 border-b',
               )}
             >
               <LeanMark side="kortix" lean={lean} />
@@ -251,7 +251,7 @@ export function BlockView({ block }: { block: Block }) {
       );
     case 'callout':
       return (
-        <div className="border-l-primary bg-primary/[0.05] my-8 rounded-r-2xl border-l-2 py-4 pr-5 pl-5">
+        <div className="border-l-primary bg-primary/[0.05] my-8 rounded-r-3xl border-l-2 py-4 pr-5 pl-5">
           <p className="text-foreground text-base leading-relaxed">{renderInline(block.text)}</p>
         </div>
       );
@@ -263,7 +263,7 @@ export function BlockView({ block }: { block: Block }) {
       return <CompareBlock them={block.them} rows={block.rows} />;
     case 'cta':
       return (
-        <div className="border-border bg-card my-10 rounded-2xl border p-7 text-center">
+        <div className="border-border bg-card my-10 rounded-3xl border p-7 text-center">
           <h2 className="text-foreground text-xl font-medium tracking-tight sm:text-2xl">
             {block.title}
           </h2>

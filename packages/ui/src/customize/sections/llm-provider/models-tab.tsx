@@ -31,7 +31,7 @@ import {
   useProjectModelPickerCatalog,
   useProjectModels,
 } from '@kortix/sdk/react';
-import { useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useMemo, useRef, useState } from 'react';
 
 import {
   InputGroupSearch,
@@ -66,6 +66,7 @@ export function ModelsTab({
   const tList = useTranslations('modelsList');
   const [ownSearch, setOwnSearch] = useState('');
   const search = hostSearch ?? ownSearch;
+  const deferredSearch = useDeferredValue(search);
   const ownsSearch = hostSearch === undefined;
 
   // The SAME server list the session picker renders (`GET /model-picker`), so
@@ -97,7 +98,14 @@ export function ModelsTab({
   // this tab is where the scopes are actually managed.
   const defaults = useModelDefaults(projectId);
 
-  const groups = useMemo(() => buildModelGroups(models, search), [models, search]);
+  const disabledModelSet = useMemo(
+    () => new Set(access.data?.disabledModels ?? []),
+    [access.data?.disabledModels],
+  );
+  const groups = useMemo(
+    () => buildModelGroups(models, deferredSearch),
+    [models, deferredSearch],
+  );
   const enabledCount = useMemo(() => models.filter((m) => m.enabled).length, [models]);
   // Only when this tab draws its own search; a host's search is the host's.
   const searchRef = useRef<HTMLInputElement>(null);
@@ -145,9 +153,8 @@ export function ModelsTab({
         {!enablement.usingDefaults && (
           <Button
             variant="ghost"
-            size="sm"
             disabled={!canWrite || enablement.isUpdating || access.isUpdating}
-            className="text-muted-foreground hover:text-foreground h-7 shrink-0 px-2 text-xs"
+            className="text-muted-foreground hover:text-foreground shrink-0"
             onClick={() =>
               void enablement
                 .resetToDefaults()
@@ -183,6 +190,7 @@ export function ModelsTab({
                 key={group.providerID}
                 group={group}
                 access={access}
+                disabledModelSet={disabledModelSet}
                 enablement={enablement}
                 defaults={defaults}
                 canWrite={canWrite}

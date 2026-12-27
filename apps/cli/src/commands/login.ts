@@ -44,6 +44,8 @@ Options:
   --api <url>       API base URL the host points at (default: stored
                     host URL or ${DEFAULT_API_BASE}).
   --device          Authorize from any browser, without a local callback.
+                    The default over SSH and on a Linux machine with no
+                    display.
   --token <pat>     Skip the browser flow and authenticate directly
                     with a token. Useful for CI or headless boxes.
   --account <slug>  Bind a workspace of this account (legacy account slug
@@ -141,7 +143,11 @@ export async function performLogin(opts: PerformLoginOptions): Promise<number> {
   }
 
   const dashboardUrl = existing && sameApiBase(apiBase, existing.url) ? existing.dashboard_url : undefined;
-  const token = opts.token ?? (await (opts.device ? deviceLogin(apiBase, dashboardUrl) : browserLogin(apiBase, dashboardUrl)));
+  // A remote shell signs in with a device code: the approving browser cannot
+  // reach this machine's localhost callback reliably.
+  const token =
+    opts.token ??
+    (await (opts.device || remoteShell() ? deviceLogin(apiBase, dashboardUrl) : browserLogin(apiBase, dashboardUrl)));
   if (!token) return 1;
 
   if (!token.startsWith('kortix_pat_') && !token.startsWith('kortix_sa_')) {
@@ -267,23 +273,16 @@ async function resolveLoginAccount(
 }
 
 /**
- * Browser-callback login. Spawns a one-shot HTTP server on a random
- * localhost port, opens the dashboard's /cli/authorize page, waits for
- * the dashboard to POST the freshly-minted PAT back. Returns the token
- * or null on failure.
+ * The browser half of `kortix login`, with no output: a one-shot HTTP server
+ * on a random localhost port, the dashboard's /cli/authorize URL that sends
+ * the freshly minted PAT back to it, and a cancel that closes the server.
+ * `kortix tui` signs in through this too.
  */
-async function browserLogin(apiBase: string, dashboardUrl?: string): Promise<string | null> {
-  let session;
-  try {
-    session = await startCallbackServer();
-  } catch (err) {
-    process.stderr.write(
-      `${status.err(`Could not start local callback: ${(err as Error).message}`)}\n`,
-    );
-    process.stderr.write("Run `kortix login --device` to authorize without a local callback.\n");
-    return null;
-  }
-
+export async function beginBrowserLogin(
+  apiBase: string,
+  dashboardUrl?: string,
+): Promise<{ url: string; token: Promise<string>; cancel(): void }> {
+  const session = await startCallbackServer();
   // Login targets the selected host, not the deployment running this shell.
   const dashUrl = dashboardUrl?.trim().replace(/\/+$/, '') || deriveFrontendFromApiBase(apiBase);
   const deviceLabel = encodeURIComponent(safeHostname());
@@ -297,6 +296,26 @@ async function browserLogin(apiBase: string, dashboardUrl?: string): Promise<str
     `?callback=${encodeURIComponent(`http://cli.localhost:${session.port}/callback`)}` +
     `&state=${session.state}` +
     `&label=${deviceLabel}`;
+  return { url, token: session.awaitToken.then((result) => result.token), cancel: session.close };
+}
+
+/**
+ * Browser-callback login: opens the dashboard's /cli/authorize page and waits
+ * for the dashboard to POST the freshly minted PAT back. Returns the token or
+ * null on failure.
+ */
+async function browserLogin(apiBase: string, dashboardUrl?: string): Promise<string | null> {
+  let login;
+  try {
+    login = await beginBrowserLogin(apiBase, dashboardUrl);
+  } catch (err) {
+    process.stderr.write(
+      `${status.err(`Could not start local callback: ${(err as Error).message}`)}\n`,
+    );
+    process.stderr.write("Run `kortix login --device` to authorize without a local callback.\n");
+    return null;
+  }
+  const { url } = login;
 
   process.stdout.write(`\n  ${C.bold}Authorize Kortix CLI${C.reset}\n`);
   process.stdout.write(`  ${C.dim}Opening your browser at:${C.reset}\n`);
@@ -307,8 +326,7 @@ async function browserLogin(apiBase: string, dashboardUrl?: string): Promise<str
   openInBrowser(url);
 
   try {
-    const result = await session.awaitToken;
-    return result.token;
+    return await login.token;
   } catch (err) {
     process.stderr.write(`\n${status.err((err as Error).message)}\n`);
     return null;
@@ -320,32 +338,66 @@ function safeHostname(): string {
   return raw.length > 60 ? `${raw.slice(0, 60)}…` : raw;
 }
 
-/** Device login never opens a listening socket. The polling secret stays in
- * this process; the browser receives only the separate approval code. */
-async function deviceLogin(apiBase: string, dashboardUrl?: string): Promise<string | null> {
+/**
+ * The approving browser runs on another computer: a callback on this
+ * machine's localhost is not reliably reachable from it. A shell over SSH, and
+ * a Linux machine with no display (a cloud dev box), sign in with a device code
+ * instead, which needs no callback.
+ */
+export function remoteShell(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {
+  if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) return true;
+  return platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY;
+}
+
+/**
+ * The device-code half of `kortix login`, with no output. Never opens a
+ * listening socket: the polling secret stays in this process, the browser
+ * receives only the separate approval code, which it shows for the person to
+ * compare. `kortix tui` signs in through this too.
+ */
+export async function beginDeviceLogin(
+  apiBase: string,
+  dashboardUrl?: string,
+): Promise<{ url: string; code: string; token: Promise<string>; cancel(): void }> {
   const deadline = Date.now() + 600_000;
-  const signal = AbortSignal.timeout(600_000);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
+  const grant = await cliDeviceRequest<{ device_code: string; user_code: string; expires_in?: number; interval?: number; verification_uri?: string }>(apiBase, 'start', {}, signal);
+  const dash = dashboardUrl?.trim().replace(/\/+$/, '') || deriveFrontendFromApiBase(apiBase);
+  const approvalPage = grant.verification_uri || `${dash}/cli/authorize`;
+  const token = pollDeviceGrant(grant, {
+    poll: () => cliDeviceRequest<DevicePollAnswer>(apiBase, 'poll', { device_code: grant.device_code }, signal),
+    sleep: (ms) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, ms);
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new Error('Sign-in cancelled.'));
+        }, { once: true });
+      }),
+    now: Date.now,
+  }, deadline).catch((err: Error) => {
+    // no_workspace (a 409, or the poll answer's error): the approver has no
+    // workspace, so no key exists yet and `kortix workspaces create` cannot
+    // run. Point at the web.
+    if (err.message === NO_WORKSPACE_LINE || err.message === NO_WORKSPACE_CODE) throw new Error(noWorkspaceLoginLine(dash));
+    throw err;
+  });
+  return {
+    url: `${approvalPage}?user_code=${encodeURIComponent(grant.user_code)}`,
+    code: grant.user_code,
+    token,
+    cancel: () => controller.abort(),
+  };
+}
+
+/** Device login, printed for a terminal. */
+async function deviceLogin(apiBase: string, dashboardUrl?: string): Promise<string | null> {
   try {
-    const grant = await cliDeviceRequest<{ device_code: string; user_code: string; expires_in?: number; interval?: number; verification_uri?: string }>(apiBase, 'start', {}, signal);
-    const dash = dashboardUrl?.trim().replace(/\/+$/, '') || deriveFrontendFromApiBase(apiBase);
-    const approvalPage = grant.verification_uri || `${dash}/cli/authorize`;
-    const url = `${approvalPage}?user_code=${encodeURIComponent(grant.user_code)}`;
-    process.stdout.write(`\nOpen ${url} in any browser.\nConfirm code: ${grant.user_code}\nWaiting for approval (Ctrl+C to cancel)…\n`);
-    openInBrowser(url);
-    try {
-      return await pollDeviceGrant(grant, {
-        poll: () => cliDeviceRequest<DevicePollAnswer>(apiBase, 'poll', { device_code: grant.device_code }, signal),
-        sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
-        now: Date.now,
-      }, deadline);
-    } catch (err) {
-      // no_workspace (a 409, or the poll answer's error): the approver has no
-      // workspace, so no key exists yet and `kortix workspaces create` cannot
-      // run. Point at the web.
-      const message = (err as Error).message;
-      if (message === NO_WORKSPACE_LINE || message === NO_WORKSPACE_CODE) throw new Error(noWorkspaceLoginLine(dash));
-      throw err;
-    }
+    const login = await beginDeviceLogin(apiBase, dashboardUrl);
+    process.stdout.write(`\nOpen ${login.url} in any browser.\nConfirm code: ${login.code}\nWaiting for approval (Ctrl+C to cancel)…\n`);
+    openInBrowser(login.url);
+    return await login.token;
   } catch (error) {
     process.stderr.write(`${status.err((error as Error).message)}\n`);
     return null;

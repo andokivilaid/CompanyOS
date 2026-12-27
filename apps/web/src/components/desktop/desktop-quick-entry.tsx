@@ -6,7 +6,7 @@ import { useAuth } from '@/features/providers/auth-provider';
 import {
   getSessionDisplayTitle,
   sessionLastActivityAt,
-} from '@kortix/ui/session';
+} from '@kortix/ui/session/actions/project-session-list-helpers';
 import {
   isDesktop,
   setDesktopQuickEntryTarget,
@@ -143,13 +143,25 @@ export function DesktopQuickEntry() {
     );
   }, []);
 
+  const lastTargetKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!desktop || !userId) return;
+    if (!desktop || !userId) {
+      lastTargetKeyRef.current = null;
+      return;
+    }
+    const targetKey = JSON.stringify([projectId, name, recent, composerKey]);
+    if (lastTargetKeyRef.current === targetKey) return;
+    lastTargetKeyRef.current = targetKey;
     const snapshot = composerRef.current?.projectId === projectId ? composerRef.current : null;
     const composer = snapshot ? { agents: snapshot.agents, agent: snapshot.agent } : null;
     void setDesktopQuickEntryTarget(projectId ? { projectId, name, sessions: recent, composer } : null);
-    if (projectId) router.prefetch(`/workspaces/${projectId}`);
-  }, [desktop, userId, projectId, name, recent, composerKey, router]);
+  }, [desktop, userId, projectId, name, recent, composerKey]);
+
+  useEffect(() => {
+    if (!desktop || !userId || !projectId) return;
+    router.prefetch(`/workspaces/${projectId}`);
+  }, [desktop, userId, projectId, router]);
 
   // An agent picked in the bar, applied by the composer's own setter.
   useEffect(() => {

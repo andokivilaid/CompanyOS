@@ -12,7 +12,7 @@ const triggerClasses = (out: string, label: string): string =>
     new RegExp(`<button[^>]*class="([^"]*)"[^>]*>${label}</button>`),
   )?.[1] ?? "";
 
-const TRACK = ["bg-muted", "rounded-md", "p-[2px]"];
+const TRACK = ["bg-muted", "rounded-lg", "p-[2px]"];
 const CHIP = [
   "data-[state=active]:bg-popover",
   "data-[state=active]:ring-1",
@@ -40,7 +40,7 @@ describe("segmented tabs", () => {
     );
     const cls = triggerClasses(out, "GitHub");
     expect(cls).toContain("h-full");
-    expect(cls).toContain("rounded-sm");
+    expect(cls).toContain("rounded-md");
     expect(cls).toContain("data-[state=inactive]:text-muted-foreground");
   });
 
@@ -103,9 +103,6 @@ describe("segmented tabs", () => {
       </TabsList>,
     );
     expect(vertical).not.toContain("bg-muted");
-    expect(triggerClasses(vertical, "Kortix managed")).not.toContain(
-      "rounded-sm",
-    );
   });
 
   test("an explicit outline trigger keeps its bordered chip", () => {
@@ -130,7 +127,7 @@ describe("segmented tabs", () => {
     for (const cls of TRACK) expect(out).toContain(cls);
     const cls = triggerClasses(out, "Kortix managed");
     expect(cls).toContain("h-full");
-    expect(cls).toContain("rounded-sm");
+    expect(cls).toContain("rounded-md");
     for (const chip of CHIP) expect(cls).toContain(chip);
   });
 });

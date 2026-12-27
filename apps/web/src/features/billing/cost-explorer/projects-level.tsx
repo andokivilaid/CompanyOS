@@ -1,7 +1,7 @@
 'use client';
 
 import { useLocale, useTranslations } from '@/i18n/use-translations';
-import { useState, type ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 
 import type { CostSeriesPoint, CostSummary, ProjectCostPage, ProjectCostSort } from '@kortix/sdk';
 import { ReceiptIcon as ReceiptText } from '@phosphor-icons/react';
@@ -31,7 +31,7 @@ import {
 import { formatSessionCostCredits } from '@kortix/ui/internal/billing/session-cost-format';
 import { CostDayStrip, CostDayStripLegend, maxDailyCost } from './cost-day-strip';
 import { CostExportButton } from './cost-export-button';
-import { CostLevelShell } from './cost-level-shell';
+import { COST_TABLE_CLASS, CostLevelShell } from './cost-level-shell';
 import { CostSortHeader } from './cost-sort-header';
 
 /** The whole explorer's default landing preset (`parseExplorerState` in the
@@ -280,6 +280,8 @@ export interface ProjectsLevelContentProps {
   sort: ProjectCostSort;
   onSort: (column: ProjectSortColumn) => void;
   onSelectProject: (projectId: string) => void;
+  /** The page's filters, beside the period tabs. */
+  filters?: ReactNode;
   onPreviousPage: () => void;
   onNextPage: () => void;
   /** Each visible workspace's daily series, by project id, for the heatmap
@@ -330,6 +332,7 @@ export function ProjectsLevelContent({
   sort,
   onSort,
   onSelectProject,
+  filters,
   onPreviousPage,
   onNextPage,
   dailySeries = NO_DAILY_SERIES,
@@ -387,7 +390,7 @@ export function ProjectsLevelContent({
     tableSlot = (
       <div className="space-y-2" aria-label={tI18nComplete.raw('texta5986e5e04f8')}>
         {Array.from({ length: 5 }, (_, index) => (
-          <Skeleton key={index} className="h-12 w-full rounded-md" />
+          <Skeleton key={index} className="h-12 w-full rounded-lg" />
         ))}
       </div>
     );
@@ -400,7 +403,7 @@ export function ProjectsLevelContent({
         title={tI18nComplete.raw('text3b915cdff384')}
         description={tI18nComplete.raw('text4e29720c2372')}
         action={
-          <Button type="button" variant="outline" size="sm" onClick={onResetRange}>
+          <Button type="button" variant="outline" onClick={onResetRange}>
             {tI18nComplete.raw('texte25e80a85459')}
           </Button>
         }
@@ -415,7 +418,10 @@ export function ProjectsLevelContent({
     );
   } else {
     tableSlot = (
-      <Table>
+      // Hangs out by its cell padding: the first column's text starts on the
+      // edge of the section heading above it (the keyline).
+      <div className="sm:-mx-4">
+      <Table className={COST_TABLE_CLASS}>
         <TableHeader>
           <TableRow>
             {/* Only Workspace and Total are sortable, the two the route can order
@@ -468,7 +474,6 @@ export function ProjectsLevelContent({
                     <Button
                       type="button"
                       variant="ghost"
-                      size="sm"
                       onClick={onToggleIdle}
                       aria-expanded={showIdle}
                       aria-label={`${showIdle ? tCredits('hideIdle') : tCredits('showIdle')}: ${tCredits('idleWorkspaces', { count: idleCount })}`}
@@ -504,6 +509,7 @@ export function ProjectsLevelContent({
           </TableRow>
         </TableFooter>
       </Table>
+      </div>
     );
   }
 
@@ -514,6 +520,8 @@ export function ProjectsLevelContent({
       summary={summary}
       isSummaryLoading={isSummaryLoading}
       summaryError={summaryError}
+      listTitle={tI18nComplete.raw('text2730183d6b77')}
+      filters={filters}
       controls={
         <CostExportButton
           kind="projects"
@@ -535,7 +543,6 @@ export function ProjectsLevelContent({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
                 disabled={offset === 0}
                 onClick={onPreviousPage}
               >
@@ -544,7 +551,6 @@ export function ProjectsLevelContent({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
                 disabled={page?.next_offset == null}
                 onClick={onNextPage}
               >
@@ -567,7 +573,7 @@ interface StripContext {
   describe: (name: string, peak: { day: string; usd: number } | null) => string;
 }
 
-function ProjectRow({
+const ProjectRow = memo(function ProjectRow({
   row,
   onSelectProject,
   strip,
@@ -631,6 +637,7 @@ function ProjectRow({
             series={series}
             max={strip.max}
             locale={strip.locale}
+            workspaceName={row.project_name}
             describe={(peak) => strip.describe(row.project_name, peak)}
           />
         ) : null}
@@ -663,12 +670,16 @@ function ProjectRow({
       {cells}
     </TableRow>
   );
-}
+});
 
 export interface ProjectsLevelProps {
   range: CostRange;
   onRangeChange: (next: CostRange) => void;
   onSelectProject: (projectId: string) => void;
+  /** One member's spend (user id); null = everyone. */
+  memberId?: string | null;
+  /** The page's filters, beside the period tabs. */
+  filters?: ReactNode;
 }
 
 /**
@@ -683,15 +694,22 @@ export interface ProjectsLevelProps {
  * `applyProjectSort` the single place the "reset to page 1" rule lives, instead
  * of a rule each call site has to remember.
  */
-export function ProjectsLevel({ range, onRangeChange, onSelectProject }: ProjectsLevelProps) {
+export function ProjectsLevel({
+  range,
+  onRangeChange,
+  onSelectProject,
+  memberId = null,
+  filters,
+}: ProjectsLevelProps) {
   const [showIdle, setShowIdle] = useState(false);
   const [query, setQuery] = useState<ProjectsLevelQueryState>({
     sort: DEFAULT_PROJECTS_SORT,
     offset: 0,
   });
 
-  const summaryQuery = useCostSummary({ from: range.from, to: range.to });
+  const summaryQuery = useCostSummary({ memberId, from: range.from, to: range.to });
   const projectsQuery = useCostByProject({
+    memberId,
     from: range.from,
     to: range.to,
     sort: query.sort,
@@ -700,6 +718,7 @@ export function ProjectsLevel({ range, onRangeChange, onSelectProject }: Project
 
   const dailySeries = useWorkspaceDailySeries({
     projectIds: workspacesNeedingSeries(projectsQuery.data),
+    memberId,
     from: range.from,
     to: range.to,
   });
@@ -728,6 +747,7 @@ export function ProjectsLevel({ range, onRangeChange, onSelectProject }: Project
       sort={query.sort}
       onSort={(column) => setQuery((current) => applyProjectSort(current, column))}
       onSelectProject={onSelectProject}
+      filters={filters}
       dailySeries={dailySeries}
       showIdle={showIdle}
       onToggleIdle={() => setShowIdle((current) => !current)}

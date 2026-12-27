@@ -1,3 +1,4 @@
+import { AnnouncementsView } from './announcements-view';
 import { getLocale, getTranslations } from '@/i18n/get-translations';
 
 import { Band, PageFrame } from '@/features/marketing/kit/page-frame';
@@ -8,8 +9,23 @@ import Link from 'next/link';
 
 import { ReleaseNotes } from './changelog-view';
 import { CopyLinkButton } from './copy-link-button';
+import { WeeklyCover } from './weekly-cover';
 import type { ChangelogWeekDetail } from './types';
 import { WeekSummary, weekRange } from './weekly-view';
+
+const RELEASE_DATE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+function getReleaseDateFormat(locale: string): Intl.DateTimeFormat {
+  let formatter = RELEASE_DATE_FORMATS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    });
+    RELEASE_DATE_FORMATS.set(locale, formatter);
+  }
+  return formatter;
+}
 
 /**
  * `/changelog/<slug>`: one week with every New, Improved and Fixed item,
@@ -18,13 +34,11 @@ import { WeekSummary, weekRange } from './weekly-view';
  * hairlines, a sticky label on the left and the list on the right.
  */
 export async function WeekView({ data }: { data: ChangelogWeekDetail }) {
-  const tI18nComplete = await getTranslations('hardcodedUi.i18nComplete');
-  const locale = await getLocale();
-  const releaseDate = new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  });
+  const [tI18nComplete, locale] = await Promise.all([
+    getTranslations('hardcodedUi.i18nComplete'),
+    getLocale(),
+  ]);
+  const releaseDate = getReleaseDateFormat(locale);
   const { week, sections } = data;
   const parts = [
     {
@@ -75,6 +89,8 @@ export async function WeekView({ data }: { data: ChangelogWeekDetail }) {
         <h1 className="text-foreground mt-4 max-w-261 text-3xl font-medium tracking-tight text-balance sm:text-4xl lg:text-[44px] lg:leading-13">
           {week.headline}
         </h1>
+        {week.announcements?.length ? <div className="mt-8"><AnnouncementsView announcements={week.announcements} /></div> : null}
+        {week.media && <div className="mt-8"><WeeklyCover media={week.media} /></div>}
         {week.summary && <WeekSummary lines={week.summary} className="mt-8 max-w-2xl" />}
         <ul className="mt-6 -ml-2 flex flex-wrap gap-1">
           {week.releases.map((release) => (
@@ -82,7 +98,7 @@ export async function WeekView({ data }: { data: ChangelogWeekDetail }) {
               <Link
                 href={release.href}
                 title={release.headline}
-                className="hover:bg-hover focus-visible:bg-hover duration-fast flex items-baseline gap-2 rounded-md px-2 py-1 text-sm transition-colors outline-none"
+                className="hover:bg-hover focus-visible:bg-hover duration-fast flex items-baseline gap-2 rounded-lg px-2 py-1 text-sm transition-colors outline-none"
               >
                 <span className="text-foreground font-mono tabular-nums">{release.tag}</span>
                 <time dateTime={release.publishedAt} className="text-muted-foreground tabular-nums">

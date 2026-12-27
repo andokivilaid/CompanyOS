@@ -30,6 +30,7 @@ import {
   scopeLabel,
 } from '../iam.ts';
 import { C, help, pad, status } from '../style.ts';
+import { accessAsk, accessAsks, accessDecide } from './access-ask.ts';
 import {
   type ProjectRole,
   ROLES,
@@ -74,6 +75,15 @@ Workspace members:
   resend <invite-id>                Re-send an invite email + refresh its
                                     14-day expiry. Prints the link too.
   cancel <invite-id>                Cancel a pending invitation.
+
+Asking for access to one resource (a person, or an agent with its session token):
+  ask <type> <id> [--level <l>] [--reason "…"]
+                                    Ask for an App, connector, secret, permission,
+                                    folder (<drive id>:<path>, --level read|write|manage)
+                                    or agent. Whoever could grant it decides.
+  asks [--json]                     List the open requests.
+  decide <request-id> allow|deny    Decide one, with your own authority: an allow
+                                    you may not grant is refused and stays open.
 
 Access requests (people asking to join this workspace):
   requests ls [--json]              List pending access requests.
@@ -185,6 +195,8 @@ export async function runAccess(argv: string[]): Promise<number> {
     f.everyone = takeFlagBool(rest, ['--everyone']) ? 'yes' : undefined;
     f.principal = takeFlagValue(rest, ['--principal']);
     f.accountId = takeFlagValue(rest, ['--account-id']);
+    f.level = takeFlagValue(rest, ['--level']);
+    f.reason = takeFlagValue(rest, ['--reason']);
     json = takeFlagBool(rest, ['--json']);
     accountScope = takeFlagBool(rest, ['--account']);
     allScopes = takeFlagBool(rest, ['--all']);
@@ -246,6 +258,12 @@ export async function runAccess(argv: string[]): Promise<number> {
       case 'requests':
       case 'access-requests':
         return await accessRequests(ctx, positional, role, json);
+      case 'ask':
+        return await accessAsk(ctx.client, base, positional, f.level, f.reason, json);
+      case 'asks':
+        return await accessAsks(ctx.client, base, json);
+      case 'decide':
+        return await accessDecide(ctx.client, base, positional, json);
       default:
         process.stderr.write(`${status.err(`unknown subcommand "${sub}"`)}\n\n${HELP}`);
         return 2;

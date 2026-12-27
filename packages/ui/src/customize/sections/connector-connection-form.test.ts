@@ -90,7 +90,7 @@ describe('Easy Connect connection draft', () => {
     // connector had no connect flow anywhere.
     expect(
       buildEasyConnectConnectorDraft(
-        { slug: 'google_drive', name: 'Google Drive' },
+        { slug: 'google_drive', name: 'Google Drive', provider: 'composio' },
         {
           name: 'Finance Drive',
           slug: 'google_drive-finance',
@@ -99,7 +99,7 @@ describe('Easy Connect connection draft', () => {
     ).toEqual({
       slug: 'google_drive-finance',
       name: 'Finance Drive',
-      provider: 'pipedream',
+      provider: 'composio',
       app: 'google_drive',
       account: 'default',
       create_only: true,

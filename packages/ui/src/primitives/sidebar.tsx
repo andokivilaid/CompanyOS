@@ -69,9 +69,11 @@ function SidebarProvider({
   // We use openProp and setOpenProp for control from outside the component.
   const [_open, _setOpen] = React.useState(defaultOpen);
   const open = openProp ?? _open;
+  const openRef = React.useRef(open);
+  openRef.current = open;
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
-      const openState = typeof value === 'function' ? value(open) : value;
+      const openState = typeof value === 'function' ? value(openRef.current) : value;
       if (setOpenProp) {
         // Controlled: whoever owns the state owns its persistence. The
         // settings shell (`packages/ui/src/internal/account-hub/account-settings-shell.tsx`)
@@ -85,7 +87,7 @@ function SidebarProvider({
       // This sets the cookie to keep the sidebar state.
       document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`;
     },
-    [setOpenProp, open],
+    [setOpenProp],
   );
 
   // Helper to toggle the sidebar.
@@ -124,6 +126,7 @@ function SidebarProvider({
   // Edge-peek flyout state — hover intent lives in a plain controller so the
   // open/close delays are testable without React or wall-clock timers.
   const [peek, setPeek] = React.useState(false);
+  const [rail, setRail] = React.useState(false);
   const peekController = React.useMemo(() => createPeekController(setPeek), []);
   React.useEffect(() => () => peekController.cancel(), [peekController]);
   React.useEffect(() => {
@@ -210,6 +213,8 @@ function SidebarProvider({
   // This makes it easier to style the sidebar with Tailwind classes.
   const state = open ? 'expanded' : 'collapsed';
 
+  const [pagePanel, setPagePanel] = React.useState<HTMLDivElement | null>(null);
+  const [pageTools, setPageTools] = React.useState<HTMLDivElement | null>(null);
   const contextValue = React.useMemo<SidebarContextProps>(
     () => ({
       state,
@@ -227,8 +232,17 @@ function SidebarProvider({
       width: width ?? SIDEBAR_WIDTH_PX,
       setWidth,
       previewWidth,
+      rail,
+      setRail,
+      pagePanel,
+      setPagePanel,
+      pageTools,
+      setPageTools,
     }),
     [
+      pagePanel,
+      pageTools,
+      rail,
       state,
       open,
       setOpen,
@@ -249,7 +263,7 @@ function SidebarProvider({
 
   return (
     <SidebarContext.Provider value={contextValue}>
-      <TooltipProvider delayDuration={0}>
+      <TooltipProvider>
         <div
           data-slot="sidebar-wrapper"
           suppressHydrationWarning

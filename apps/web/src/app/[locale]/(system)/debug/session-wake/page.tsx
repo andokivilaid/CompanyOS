@@ -29,13 +29,13 @@ export default function DebugSessionWakePage() {
   return (
     <QueryClientProvider client={qc}>
       <main className="bg-background text-foreground flex min-h-screen flex-col gap-6 p-6">
-        <section id="loader-near" className="border-border h-48 rounded-md border">
+        <section id="loader-near" className="border-border h-48 rounded-lg border">
           <SessionStartingLoader reason="runtime_wake_cooldown" failure={cooldown(near)} />
         </section>
-        <section id="loader-far" className="border-border h-48 rounded-md border">
+        <section id="loader-far" className="border-border h-48 rounded-lg border">
           <SessionStartingLoader reason="runtime_wake_cooldown" failure={cooldown(far)} />
         </section>
-        <section id="banner-near" className="border-border relative h-16 rounded-md border">
+        <section id="banner-near" className="border-border relative h-16 rounded-lg border">
           <SessionConnectingBanner reason="runtime_wake_cooldown" failure={cooldown(near)} />
         </section>
       </main>

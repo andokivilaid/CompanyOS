@@ -1,7 +1,8 @@
+import { cliCommand } from '../../__tests__/support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 import {
   CATEGORY_ORDER,
@@ -35,8 +36,8 @@ describe('secrets-registry pure helpers', () => {
     expect(platinum.required).toBe(true);
     expect(platinum.kind).toBe('operator');
     expect(platinum.masked).toBe('plt…mnop');
-    // Daytona is a legacy fallback: listed, never required. E2B is listed, never required.
-    expect(sandboxGroup.rows.find((r) => r.key === 'DAYTONA_API_KEY')?.required).toBe(false);
+    // Daytona is gone. E2B is listed, never required.
+    expect(sandboxGroup.rows.some((r) => r.key.startsWith('DAYTONA_'))).toBe(false);
     expect(sandboxGroup.rows.find((r) => r.key === 'E2B_API_KEY')?.required).toBe(false);
 
     const llmGroup = groups.find((g) => g.category === 'llm')!;
@@ -100,7 +101,7 @@ describe('secrets-registry pure helpers', () => {
     // KORTIX_APP_REPLICAS, so hand-setting it is refused for the same reason.
     expect(isUpdaterManagedKey('KORTIX_INSTANCE_DIR')).toBe(true);
     expect(isUpdaterManagedKey('OPENROUTER_API_KEY')).toBe(false);
-    expect(isUpdaterManagedKey('DAYTONA_API_KEY')).toBe(false);
+    expect(isUpdaterManagedKey('PLATINUM_API_KEY')).toBe(false);
   });
 });
 
@@ -171,15 +172,34 @@ describe('missingRequiredSecrets', () => {
     expect(gitProviderConfigured(env)).toBe(false);
   });
 
-  test('an operator on the legacy Daytona fallback with its key reports nothing missing', () => {
+  test('an instance whose env still names Daytona gets one message to switch to Platinum, even with its old key', () => {
     const env = baseEnv({ ALLOWED_SANDBOX_PROVIDERS: 'daytona', DAYTONA_API_KEY: 'dtn_live_key' });
-    expect(missingRequiredSecrets(env)).toEqual([]);
-    expect(sandboxProviderConfigured(env)).toBe(true);
+    expect(sandboxProviderConfigured(env)).toBe(false);
+    expect(missingRequiredSecrets(env)).toEqual([
+      {
+        label: 'Agent sandbox runtime: Kortix no longer supports "daytona". Switch this instance to Platinum',
+        hint: 'kortix self-host env set ALLOWED_SANDBOX_PROVIDERS=platinum PLATINUM_API_KEY=<key>',
+      },
+    ]);
+  });
+
+  test('a Platinum key does not hide a retired provider still named in ALLOWED_SANDBOX_PROVIDERS', () => {
+    const env = baseEnv({ ALLOWED_SANDBOX_PROVIDERS: 'daytona,platinum', PLATINUM_API_KEY: 'plt_live_key' });
+    expect(missingRequiredSecrets(env).map((m) => m.hint)).toEqual([
+      'kortix self-host env set ALLOWED_SANDBOX_PROVIDERS=platinum PLATINUM_API_KEY=<key>',
+    ]);
+  });
+
+  test('E2B without its API key names the E2B key, not the Platinum one', () => {
+    expect(missingRequiredSecrets(baseEnv({ ALLOWED_SANDBOX_PROVIDERS: 'e2b' }))).toEqual([
+      { label: 'Agent sandbox runtime (e2b API key)', hint: 'kortix self-host env set E2B_API_KEY=<key>' },
+    ]);
   });
 
   test('E2B with its API key is a configured sandbox provider', () => {
     const env = baseEnv({ ALLOWED_SANDBOX_PROVIDERS: 'e2b', E2B_API_KEY: 'e2b_live_key' });
     expect(sandboxProviderConfigured(env)).toBe(true);
+    expect(missingRequiredSecrets(env)).toEqual([]);
   });
 
   test('a fully-configured env (Platinum + GitHub PAT + OpenRouter) also reports nothing missing', () => {
@@ -257,7 +277,6 @@ describe('shouldPullImages', () => {
 
 // ── `kortix self-host env` CLI black-box coverage ────────────────────────────
 
-const CLI_ENTRY = resolve(import.meta.dir, '..', '..', 'index.ts');
 
 // IMPORTANT: every invocation below is pinned to a random, never-reused
 // `--instance` name. `env set`/`env rotate` (unlike every other
@@ -293,7 +312,7 @@ describe('kortix self-host env (CLI)', () => {
 
   async function run(args: string[]) {
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI_ENTRY, 'self-host', ...args, '--instance', instance],
+      cmd: [...cliCommand, 'self-host', ...args, '--instance', instance],
       cwd: tmp,
       env: {
         ...process.env,
@@ -490,7 +509,7 @@ describe('kortix self-host init/start required-secrets warning (CLI)', () => {
 
   async function run(args: string[]) {
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI_ENTRY, 'self-host', ...args, '--instance', instance],
+      cmd: [...cliCommand, 'self-host', ...args, '--instance', instance],
       cwd: tmp,
       env: {
         ...process.env,

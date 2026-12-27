@@ -10,7 +10,7 @@ import {
 } from './project-settings-page';
 
 /**
- * `/workspaces/[id]/admin/general` is the SECOND host of `SettingsNav` — the context
+ * `/workspaces/[id]/settings/general` is the SECOND host of `SettingsNav` — the context
  * `packages/ui/src/internal/layout/settings-nav-context.tsx` was deliberately kept
  * panel-agnostic for. The panes it still mounts (General, the Sandbox/Snapshots
  * pair) speak the settings overlay's vocabulary, so the adapter's whole job is
@@ -138,10 +138,10 @@ describe('projectCapabilityNavTarget', () => {
     // out of it, because `capabilityTabHref` builds paths without a query.
     expect(projectCapabilityNavTarget('channels')).toBe('connectors');
     expect(projectCapabilityNavHref('p1', 'channels', 'connectors')).toBe(
-      '/workspaces/p1/admin/connectors?scope=channels',
+      '/workspaces/p1/settings/connectors?scope=channels',
     );
     expect(projectCapabilityNavHref('p1', 'secrets', 'secrets')).toBe(
-      '/workspaces/p1/admin/secrets',
+      '/workspaces/p1/settings/secrets',
     );
   });
 
@@ -165,13 +165,13 @@ describe('buildProjectSettingsNav', () => {
   test('navigate() to another section pushes its URL', () => {
     const { nav, pushed } = navFor('sandbox');
     nav.navigate('feature-flags');
-    expect(pushed).toEqual(['/workspaces/p1/admin/feature-flags']);
+    expect(pushed).toEqual(['/workspaces/p1/settings/feature-flags']);
   });
 
   test('navigate("llm-providers") leaves this page entirely — Models is its own top-level tab now', () => {
     const { nav, pushed } = navFor('sandbox');
     nav.navigate('llm-providers');
-    expect(pushed).toEqual(['/workspaces/p1/admin/models']);
+    expect(pushed).toEqual(['/workspaces/p1/settings/models']);
   });
 
   test('navigate("secrets") and navigate("channels") also leave this page', () => {
@@ -179,10 +179,10 @@ describe('buildProjectSettingsNav', () => {
     nav.navigate('secrets');
     nav.navigate('channels');
     expect(pushed).toEqual([
-      '/workspaces/p1/admin/secrets',
+      '/workspaces/p1/settings/secrets',
       // Channels keeps its scope across the hop. Pushing the bare Connectors
       // route would land a person who asked for Slack on the catalogue.
-      '/workspaces/p1/admin/connectors?scope=channels',
+      '/workspaces/p1/settings/connectors?scope=channels',
     ]);
   });
 

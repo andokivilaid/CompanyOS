@@ -151,20 +151,38 @@ export function useMentions({
     clearFileSearch();
   }, []);
 
-  return {
-    isOpen,
-    query,
-    items,
-    selectedIndex: mentionIndex,
-    mentions,
-    fileSearchLoading,
-    prune,
-    detect,
-    selectMention,
-    addFileMention,
-    moveUp,
-    moveDown,
-    dismiss,
-    reset,
-  };
+  return useMemo(
+    () => ({
+      isOpen,
+      query,
+      items,
+      selectedIndex: mentionIndex,
+      mentions,
+      fileSearchLoading,
+      prune,
+      detect,
+      selectMention,
+      addFileMention,
+      moveUp,
+      moveDown,
+      dismiss,
+      reset,
+    }),
+    [
+      isOpen,
+      query,
+      items,
+      mentionIndex,
+      mentions,
+      fileSearchLoading,
+      prune,
+      detect,
+      selectMention,
+      addFileMention,
+      moveUp,
+      moveDown,
+      dismiss,
+      reset,
+    ],
+  );
 }

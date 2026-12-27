@@ -47,8 +47,7 @@ This CLI is the one control surface of the computer. The desktop app runs
 these same commands (`status --json`, `access`, `keep-awake`, `stop`,
 `start`, `logout`) and never edits the agent's files itself. A change made
 in the app, in the terminal, or through Kortix is the same change. Without the app,
-the service runs on `node`, and Computer Use needs a separately installed
-`cua-driver`.
+the service runs on `node` and has no Computer Use.
 
 The service restarts itself when its code changes on disk (an app update or
 a new vendored bundle). macOS refuses every permission to a process whose
@@ -136,6 +135,8 @@ Remote API URLs must use HTTPS. Plain HTTP is accepted only for `localhost`,
 | `access.json` | `{ mode: ask\|always\|off, grantedUntil, deniedUntil, keepAwake }`, mode `0600`. See "Access control". |
 | `access-request.json` | `{ id, requestedAt, capability, method, change? }`: the call, or the wider access asked for through Kortix (`change`), waiting for the owner. |
 | `desktop-app.json` | Written by the Kortix desktop app: how to start it to show an access prompt. |
+| `links.json` | `{ pid, links: [{ sessionId, projectId, sessionTitle, since, state, ports: [{ port, local, name?, web? }] }] }`: the sessions linked to this computer now, and where each sandbox port is on this computer's `localhost`. `status --json` shows them as `links`. No credential, no ticket. |
+| `ports.json` | The local number each session's port got when its own number was taken here, and the `localhost` ports sessions have connected to. |
 | `logs/` | Service output. |
 
 `AGENT_TUNNEL_HOME` replaces the config directory (default `~/.agent-tunnel`).
@@ -196,12 +197,101 @@ is always a blocked path: no file or shell call can change these files.
 The agent reports its state to Kortix as the signed notification
 `tunnel.access.state` on connect and on every change: the access fields, the
 waiting request, and `desktopPermissions` (`{ accessibility, screenRecording }`
-as macOS answers for the agent process itself, checked every 60 s). Kortix
-shows exactly this.
+as macOS answers for the agent process itself, checked every 60 s), and `links`
+(the sessions linked now, each with its ports here). Kortix shows exactly this.
 
 `keep-awake on` keeps the computer from sleeping while the agent runs:
 `caffeinate -s` on macOS (on AC power only), `systemd-inhibit --what=sleep` on
 Linux. Windows is not supported.
+
+## Your files in your sessions
+
+In your private sessions, the sandbox reaches this computer's files,
+clipboard and browser as if they were local. Kortix calls the agent's
+`computer.link` method (a `filesystem` method: the same grant, no extra
+capability). The agent then dials that session's sandbox through the Kortix
+API and answers its requests. Nothing listens on this computer.
+
+What a session sees:
+
+- Your files under `/computer`, at the paths this computer uses:
+  `/computer/Users/ada/Desktop/shot.png`. On macOS, `/Users`, `/var/folders`
+  and `/private/var/folders` also work as they are, so a path you paste or
+  drag in works. On Linux, your home folder works as it is.
+- Your home folder (read and write) and your temp folder (read only). A
+  narrower `allowedPaths` in `config.json`, or the `paths` of a filesystem
+  grant, narrows this. A grant whose `operations` do not include `write` makes
+  the link read only.
+- Your clipboard (text and images, for example Ctrl+V of a screenshot in a
+  coding agent), `open <url>` in your browser (`http`, `https` and `mailto`
+  only), and, on Linux and Windows, notifications a session sends. These need
+  the `desktop` capability on this computer.
+
+Which sessions: only your own private sessions. A shared session, or a
+session that runs for no person (a trigger, a channel), never links.
+
+Never reachable, whatever the settings: this agent's home (`~/.agent-tunnel`),
+`~/.ssh`, `~/Library/Keychains`, the Kortix CLI and desktop app data
+(`~/.config/kortix`, `~/Library/Application Support/Kortix`), other tools'
+logins and keys (cloud CLIs, `.netrc`, `.npmrc`, `.git-credentials`, password
+managers, browser profiles), secret files (`.env.keys*`, `.env.prod*`,
+`.env.production*`, browser cookie and login databases), and `blockedPaths`.
+Never written: files that run code on their own (shell startup files,
+`~/.local/bin`, `~/bin`, login items, `.gitconfig`, coding agent and editor
+config, anything in `.git`, `.husky`, `.vscode`, `.idea`, `.claude`, `.codex`,
+`.cursor`, `.githooks` or `node_modules/.bin`, and files such as
+`package.json`, `Makefile` and `.envrc`). A folder that holds one of these
+cannot be moved or deleted. A refused request reaches the session as "your
+computer's settings do not allow read (or write) of this path".
+
+You see it: the sessions linked now, each with its ports, in Kortix (Settings ›
+My computer), the desktop app's menu bar item and `status --json`. The log has
+a line for each link that opens or closes, and at most one per 10 minutes per
+session when it reads your clipboard. The agent posts no notifications of its
+own. A link with no request for 30 minutes closes. A
+stopped sandbox is never started by a link.
+
+### Ports: the sandbox's servers on this computer's `localhost`
+
+A server that listens in the sandbox (port 1024 and above) also listens on
+this computer: `npm run dev` on 3000 in a session opens on
+`http://localhost:3000` here, and a database client here reaches the
+sandbox's Postgres on `localhost:5432`.
+
+- The same number when nothing on this computer answers on it, on
+  `127.0.0.1` and `::1`. A program already listening here is never shadowed.
+- Taken here: the number this session got last time, else the next free one
+  up to 19 above (`5432` on `localhost:5433`). Every
+  5 s the port moves back to its own number once that is free.
+- Several sessions: the first to take a number keeps it; the others move.
+- A port the sandbox closes closes here after 2 s.
+- A port that answers HTTP is marked `web`, and Kortix shows it as a link.
+  Database ports (5432, 3306, 6379, 27017) are never probed.
+- `open http://localhost:3000` in the session opens this computer's port for
+  3000.
+
+A connection to such a port waits up to 5 s while the link reconnects, then
+it is refused. A link that carries ports or connections stays open; the
+30-minute idle close applies only to a link without either.
+
+### This computer's `localhost` in the sandbox
+
+A session can also connect to a program on this computer's `localhost` (a
+database, a dev server). This needs the `shell` capability on this computer:
+a program on `localhost` is about as powerful as running a command. A log line
+names the session and the port. A connection to one of the sandbox's own ports
+forwarded here is refused (a loop).
+
+Turn it off:
+
+- `access off` closes every link at its next request and refuses new ones.
+  `access ask` asks you before a session links.
+- Turn off the `desktop` capability (pair again without it) to keep the
+  clipboard, the browser and notifications out of every session.
+- Turn off the `shell` capability (pair again without it) to keep sessions
+  off this computer's `localhost`.
+- Remove the `filesystem` capability (pair again without it) to turn the link
+  off.
 
 ## Machine-readable connect
 
@@ -255,9 +345,11 @@ is `rm`).
 ## Computer Use driver
 
 Agent Tunnel never downloads or executes a desktop driver. The Kortix desktop
-app bundles `cua-driver` on macOS and Windows (x64), and the agent it runs uses
-that copy. A CLI install uses an existing binary from `CUA_DRIVER_BIN`,
-`~/.local/bin`, `/usr/local/bin`, or `/opt/homebrew/bin`.
+app bundles `cua-driver` on macOS and Windows (x64), and the agent uses only
+that copy: it runs it as its own child, so macOS gives Accessibility and Screen
+Recording to Kortix. A driver installed anywhere else (a CuaDriver app,
+`~/.local/bin`, Homebrew) is never used. A CLI install without the app has no
+Computer Use; files and shell work without it.
 
 An approved `desktop` registers whenever the driver is present. Missing macOS
 grants do not unregister it: the agent reports `desktopPermissions` and the

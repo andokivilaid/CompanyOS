@@ -111,7 +111,7 @@ export async function resolveByoCreateTarget(
   c: Context,
   scope: ByoCreateScope,
   opts: { tokenPath: boolean },
-): Promise<{ response: Response } | { target: ByoCreateTarget }> {
+): Promise<{ response: Response & import('hono').TypedResponse<import('hono/utils/types').JSONValue, 403 | 409, 'json'> } | { target: ByoCreateTarget }> {
   if (scope.accountId === null) {
     return {
       target: { kind: 'new_workspace', sourceAccountId: null, mayUseSourceInstallation: false, userId: scope.userId },
@@ -137,7 +137,7 @@ export async function resolveByoCreateTarget(
 export async function createByoWorkspaceAccount(
   c: Context,
   name: string,
-): Promise<{ accountId: string } | { response: Response }> {
+): Promise<{ accountId: string } | { response: Response & import('hono').TypedResponse<import('hono/utils/types').JSONValue, 403 | 409, 'json'> }> {
   const account = await resolveNewWorkspaceAccount(newWorkspaceCallerOf(c), name, null);
   if (!account.ok) {
     return { response: c.json(account.result.body as never, account.result.status as 403) };

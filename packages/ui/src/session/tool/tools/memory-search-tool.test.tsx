@@ -12,7 +12,7 @@ import { hitPreview, MemorySearchTool } from './memory-search-tool';
 // and each hit FOLDED behind its own identity line rather than laid out flat.
 //
 // This file used to check the opposite — that every hit field rendered at once
-// on a row of flat `bg-muted/20 rounded-sm` chrome. The fold replaced that, so
+// on a row of flat `bg-muted/20 rounded-md` chrome. The fold replaced that, so
 // the assertions inverted with it: the identity line (source/type, id,
 // confidence, `hitPreview`'s first 80 chars) is what must be ON screen, and the
 // body it hides — the tail of the content, the files, `OutputBlock`'s own
@@ -90,7 +90,7 @@ describe('MemorySearchTool joins the shared BasicTool shell', () => {
       ),
     );
 
-    expect(html).not.toContain('rounded-2xl');
+    expect(html).not.toContain('rounded-3xl');
     expect(html).not.toContain('shadow-sm');
     expect(html).not.toContain('bg-gradient');
     expect(html).not.toContain('sky-');
@@ -143,7 +143,7 @@ describe('MemorySearchTool joins the shared BasicTool shell', () => {
     );
 
     expect(html).not.toContain('sticky');
-    expect(html).toContain('bg-popover border-border overflow-hidden rounded-md border');
+    expect(html).toContain('bg-popover border-border overflow-hidden rounded-lg border');
     expect(html).toContain('LTM Search');
     expect(html).toContain('User previously flagged that Acme undercuts');
   });

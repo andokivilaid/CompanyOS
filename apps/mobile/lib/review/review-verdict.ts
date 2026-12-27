@@ -17,25 +17,51 @@
  *
  * Pure data: unit-tested under `bun test`.
  */
-import { reviewItemTarget, type ReviewItemKind, type ReviewVerdict } from '@kortix/sdk';
+import {
+  reviewItemTarget,
+  type ChangeRequestDismissInput,
+  type ReviewItemKind,
+  type ReviewVerdict,
+} from '@kortix/sdk';
 
 export type ReviewVerdictCall =
   | { call: 'act'; reviewItemId: string; verdict: ReviewVerdict; feedback: string | undefined }
-  | { call: 'merge'; changeRequestId: string }
-  | { call: 'close'; changeRequestId: string }
+  /** `expectedRevision`: the revision captured when the person decided; absent, the merge names none. */
+  | { call: 'merge'; changeRequestId: string; expectedRevision?: number }
+  /** `input`: why the person dismissed it (Review v2), stored with the close. */
+  | { call: 'close'; changeRequestId: string; input?: ChangeRequestDismissInput }
   | { call: 'request_changes'; changeRequestId: string; feedback: string }
   | { call: 'resolve_approval'; executionId: string; decision: 'approve' | 'deny' };
 
-/** The call for `verdict` on item `id`, or null when that flow has no such verdict. */
+/**
+ * What an accept captured when the person decided (the Merge tap or the
+ * swipe): the revision of the diff on screen (Drive-style Access Plan A6.9).
+ * Undefined when nothing was read, or for a change request with none.
+ */
+export interface ReviewedAccept {
+  expectedRevision: number | undefined;
+}
+
+/**
+ * The call for `verdict` on item `id`, or null when that flow has no such
+ * verdict. A merge names `reviewed.expectedRevision` when one was captured,
+ * and no revision otherwise (a git change request's body stays `{}`).
+ */
 export function planReviewVerdict(
   id: string,
   verdict: ReviewVerdict,
   feedback?: string,
+  reviewed?: ReviewedAccept,
 ): ReviewVerdictCall | null {
   const target = reviewItemTarget(id);
   if (target.type === 'change_request') {
     const { changeRequestId } = target;
-    if (verdict === 'approve') return { call: 'merge', changeRequestId };
+    if (verdict === 'approve') {
+      const expectedRevision = reviewed?.expectedRevision;
+      return expectedRevision === undefined
+        ? { call: 'merge', changeRequestId }
+        : { call: 'merge', changeRequestId, expectedRevision };
+    }
     if (verdict === 'dismiss' || verdict === 'reject') return { call: 'close', changeRequestId };
     if (verdict === 'changes') return { call: 'request_changes', changeRequestId, feedback: feedback ?? '' };
     return null;
@@ -50,7 +76,7 @@ export function planReviewVerdict(
 }
 
 const VERDICTS_BY_KIND: Record<ReviewItemKind, ReviewVerdict[]> = {
-  // The footer's verdicts. A change's Close (`dismiss`) is not among them: it
+  // The footer's verdicts. A change's Dismiss (`dismiss`) is not among them: it
   // is the sheet's last row, apart from Merge (Jay, 2026-09-21 / 2026-09-27).
   change: ['approve', 'changes'],
   approval: ['approve', 'reject'],

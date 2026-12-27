@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { failureNames, failureText } from './error-cause';
 import { errorSqlstate, innermostMessage, retryOnDeadlock } from './error-cause';
 
 describe('errorSqlstate', () => {
@@ -90,5 +91,26 @@ describe('retryOnDeadlock', () => {
     let calls = 0;
     await expect(retryOnDeadlock(async () => { calls += 1; throw Object.assign(new Error('x'), { code: '23503' }); })).rejects.toThrow('x');
     expect(calls).toBe(1);
+  });
+});
+
+describe('failureText and failureNames: what a log line says of a failure', () => {
+  const pg = Object.assign(new Error('deadlock detected'), { code: '40P01' });
+  const wrapped = new Error('Failed query: insert into "x" values ($1)\nparams: private words', { cause: pg });
+
+  test('the message with the code of the store that refused', () => {
+    expect(failureText(Object.assign(new Error('Drive storage is unavailable'), { code: 'drive_storage_unavailable' }))).toBe('Drive storage is unavailable (drive_storage_unavailable)');
+    expect(failureText(new Error('plain'))).toBe('plain');
+    expect(failureText('text')).toBe('text');
+  });
+
+  test('a failed query says what Postgres said, never the statement or its values', () => {
+    expect(failureText(wrapped)).toBe('deadlock detected (40P01)');
+    expect(failureText(new Error('Failed query: select 1\nparams: private words'))).toBe('the query failed');
+  });
+
+  test('names only, for an error whose message may hold a credential', () => {
+    expect(failureNames(new TypeError('https://token@example.test', { cause: pg }))).toBe('TypeError < Error (40P01)');
+    expect(failureNames('text')).toBe('string');
   });
 });

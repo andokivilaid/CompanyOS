@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import worker, { signAppRequest } from './worker.mjs';
+import { readFileSync } from 'node:fs';
+import worker, { setStartingRetryDelaysForTests, signAppRequest } from './worker.mjs';
 
+/** Who may frame an App on its Kortix host: the Kortix web app origins, exactly. */
+const FRAMERS =
+  "frame-ancestors 'self' https://kortix.com https://www.kortix.com https://dev.kortix.com https://staging.kortix.com https://kortix.cloud https://www.kortix.cloud http://localhost:* http://127.0.0.1:*";
 const originalFetch = globalThis.fetch;
 const originalCaches = globalThis.caches;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   globalThis.caches = originalCaches;
+  setStartingRetryDelaysForTests(null);
 });
 
 /** caches.default: a Map keyed on the request URL, like the Workers Cache API. */
@@ -55,6 +60,19 @@ const env = {
 };
 
 describe('Kortix Apps Cloudflare router', () => {
+  test('a path that starts with // never leaves the API origin: it is refused before any fetch', async () => {
+    let fetched = 0;
+    globalThis.fetch = async () => {
+      fetched += 1;
+      return new Response('attacker page');
+    };
+    for (const path of ['//evil.example/x', '/\\evil.example/x']) {
+      const response = await worker.fetch(new Request(`https://dev-hello-0123456789abcdef.apps.kortix.com${path}`), env);
+      expect(response.status).toBe(400);
+    }
+    expect(fetched).toBe(0);
+  });
+
   test('selects the API by the hostname environment and replaces internal headers', async () => {
     let forwarded;
     globalThis.fetch = async (request) => {
@@ -78,9 +96,11 @@ describe('Kortix Apps Cloudflare router', () => {
     );
     expect(response.headers.get('x-kortix-app-environment')).toBe('dev');
     expect(response.headers.get('content-security-policy')).toBe(
-      "frame-ancestors 'self' https://kortix.com https://*.kortix.com http://localhost:* http://127.0.0.1:*",
+      FRAMERS,
     );
     expect(response.headers.get('x-frame-options')).toBeNull();
+    // Exact Kortix web app origins only: no tenant App or preview host can frame an App.
+    expect(response.headers.get('content-security-policy')).not.toContain('*.kortix.com');
   });
 
   test('a client with no User-Agent reaches the API with one; a client User-Agent passes through', async () => {
@@ -116,7 +136,7 @@ describe('Kortix Apps Cloudflare router', () => {
 
     expect(response.headers.get('x-frame-options')).toBeNull();
     expect(response.headers.get('content-security-policy')).toBe(
-      "default-src 'self'; frame-ancestors 'self' https://kortix.com https://*.kortix.com http://localhost:* http://127.0.0.1:*",
+      `default-src 'self'; ${FRAMERS}`,
     );
   });
 
@@ -254,5 +274,215 @@ describe('Kortix Apps Cloudflare router', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('A');
     });
+  });
+
+  describe('retry while the App is starting', () => {
+    const app = 'https://prod-docs-0123456789abcdef.apps.kortix.com/assets/app.js';
+    /** The API's answer to a browser sub-resource while it reports the App as starting. */
+    const starting = (status = 503) => Response.json(
+      { error: 'App deployment is starting', code: 'app_starting', status: 'starting' },
+      { status, headers: { 'retry-after': '3', 'cache-control': 'no-store' } },
+    );
+
+    test('retries a GET that got app_starting, re-signed, and returns the App response', async () => {
+      setStartingRetryDelaysForTests([1, 1, 1]);
+      const seen = [];
+      globalThis.fetch = async (request) => {
+        seen.push(request);
+        return seen.length < 3 ? starting(seen.length === 1 ? 503 : 202) : new Response('console.log(1)', { status: 200 });
+      };
+      const request = new Request(app, { headers: { 'sec-fetch-dest': 'script' } });
+      const response = await worker.fetch(request, env);
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('console.log(1)');
+      expect(response.headers.get('x-kortix-edge-retries')).toBe('2');
+      expect(seen).toHaveLength(3);
+      for (const forwarded of seen) {
+        const timestamp = forwarded.headers.get('x-kortix-app-timestamp');
+        expect(forwarded.headers.get('x-kortix-app-signature')).toBe(
+          await signAppRequest(request, timestamp, env.PROD_EDGE_SECRET),
+        );
+      }
+    });
+
+    test('returns the last app_starting answer after the final retry', async () => {
+      setStartingRetryDelaysForTests([1, 1]);
+      let calls = 0;
+      globalThis.fetch = async () => { calls += 1; return starting(); };
+      const response = await worker.fetch(new Request(app), env);
+
+      expect(calls).toBe(3);
+      expect(response.status).toBe(503);
+      expect((await response.json()).code).toBe('app_starting');
+      expect(response.headers.get('retry-after')).toBe('3');
+      expect(response.headers.get('x-kortix-edge-retries')).toBe('2');
+    });
+
+    test('retries a GET that Platinum refused for a moment (revocation lookup, transport cap)', async () => {
+      setStartingRetryDelaysForTests([1, 1]);
+      for (const verdict of ['revocation-unavailable', 'edge-transport-overloaded']) {
+        let calls = 0;
+        globalThis.fetch = async () => {
+          calls += 1;
+          return calls === 1
+            ? new Response('Preview access denied', { status: 503, headers: { 'x-pt-edge-verdict': verdict, 'cache-control': 'no-store' } })
+            : new Response('ok', { status: 200 });
+        };
+        const response = await worker.fetch(new Request(app), env);
+        expect(calls).toBe(2);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('x-kortix-edge-retries')).toBe('1');
+      }
+    });
+
+    test("retries a GET that got the API's 502 for an unreachable warm App, never the App's own 502", async () => {
+      setStartingRetryDelaysForTests([1, 1]);
+      const fromApi = [
+        Response.json({ error: 'App upstream unavailable', code: 'app_upstream_unavailable' }, { status: 502 }),
+        new Response('<!DOCTYPE html><title>502: Bad gateway</title>', {
+          status: 502, headers: { 'content-type': 'text/html; charset=UTF-8', server: 'cloudflare', 'retry-after': '60' },
+        }),
+      ];
+      for (const answer of fromApi) {
+        let calls = 0;
+        globalThis.fetch = async () => { calls += 1; return calls === 1 ? answer.clone() : new Response('ok', { status: 200 }); };
+        const response = await worker.fetch(new Request(app), env);
+        expect(calls).toBe(2);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('x-kortix-edge-retries')).toBe('1');
+      }
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls += 1;
+        return new Response('upstream down', { status: 502, headers: { 'x-pt-edge-served': '1' } });
+      };
+      const own = await worker.fetch(new Request(app), env);
+      expect(calls).toBe(1);
+      expect(own.status).toBe(502);
+      expect(await own.text()).toBe('upstream down');
+    });
+
+    test('never retries a Platinum verdict that is not transient', async () => {
+      setStartingRetryDelaysForTests([1, 1]);
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls += 1;
+        return new Response('Preview access denied', { status: 404, headers: { 'x-pt-edge-verdict': 'bad-token' } });
+      };
+      const response = await worker.fetch(new Request(app), env);
+      expect(calls).toBe(1);
+      expect(response.status).toBe(404);
+    });
+
+    test('never retries a write', async () => {
+      setStartingRetryDelaysForTests([1, 1]);
+      let calls = 0;
+      globalThis.fetch = async () => { calls += 1; return starting(); };
+      const response = await worker.fetch(new Request(app, { method: 'POST', body: '{}' }), env);
+
+      expect(calls).toBe(1);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('x-kortix-edge-retries')).toBeNull();
+    });
+
+    test("never retries the App's own 503 or the HTML starting page of a navigation", async () => {
+      setStartingRetryDelaysForTests([1, 1]);
+      const answers = [
+        Response.json({ error: 'maintenance', code: 'app_down' }, { status: 503 }),
+        new Response('Service Unavailable', { status: 503, headers: { 'content-type': 'text/plain' } }),
+        new Response('<!doctype html><title>Starting</title>', {
+          status: 202, headers: { 'content-type': 'text/html; charset=utf-8', 'retry-after': '3' },
+        }),
+      ];
+      for (const answer of answers) {
+        let calls = 0;
+        globalThis.fetch = async () => { calls += 1; return answer.clone(); };
+        const response = await worker.fetch(new Request(app), env);
+        expect(calls).toBe(1);
+        expect(response.status).toBe(answer.status);
+      }
+    });
+  });
+});
+
+
+describe('custom domains', () => {
+  test('the kortix-apps-domains script of an environment forwards to that API, signed for the custom host', async () => {
+    let forwarded;
+    globalThis.fetch = async (request) => {
+      forwarded = request;
+      return new Response('hello', {
+        status: 200,
+        headers: { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" },
+      });
+    };
+    const request = new Request('https://app.acme.test/pricing?plan=pro');
+    const response = await worker.fetch(request, { ...env, CUSTOM_DOMAIN_ENVIRONMENT: 'prod' });
+
+    expect(forwarded.url).toBe('https://api.kortix.com/pricing?plan=pro');
+    expect(forwarded.headers.get('x-kortix-app-host')).toBe('app.acme.test');
+    const timestamp = forwarded.headers.get('x-kortix-app-timestamp');
+    expect(forwarded.headers.get('x-kortix-app-signature')).toBe(
+      await signAppRequest(request, timestamp, env.PROD_EDGE_SECRET),
+    );
+    expect(response.headers.get('x-kortix-app-environment')).toBe('prod');
+    // The owner's domain keeps the App's own framing policy.
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
+  });
+
+  test('the App router answers 404 for a host outside the Apps base domain and reaches no API', async () => {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls += 1;
+      return new Response('unexpected');
+    };
+    for (const host of ['app.acme.test', 'dev-hello-0123456789abcdef.acme.test']) {
+      const response = await worker.fetch(new Request(`https://${host}/`), env);
+      expect(response.status).toBe(404);
+    }
+    expect(calls).toBe(0);
+  });
+
+  test('an App host keeps its own environment, whichever script serves it', async () => {
+    let forwarded;
+    globalThis.fetch = async (request) => {
+      forwarded = request;
+      return new Response('ok');
+    };
+    const host = 'dev-hello-0123456789abcdef.apps.kortix.com';
+    await worker.fetch(new Request(`https://${host}/`), { ...env, CUSTOM_DOMAIN_ENVIRONMENT: 'prod' });
+    expect(forwarded.url).toBe('https://dev-api.kortix.com/');
+  });
+});
+
+describe('deploy config', () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+  /** `KEY = value` lines of one TOML table, sorted. */
+  const table = (text, name) => {
+    const header = new RegExp(`^\\[${name.replaceAll('.', '\\.')}\\]$`, 'm').exec(text);
+    const rest = text.slice(header.index + header[0].length);
+    const next = rest.search(/^\[/m);
+    return (next === -1 ? rest : rest.slice(0, next))
+      .split('\n').map((line) => line.trim()).filter((line) => /^[A-Z_]+ = /.test(line)).sort();
+  };
+
+  test('no custom-domain script lists routes, so a deploy never deletes the routes the API made', () => {
+    const domains = read('./wrangler.domains.toml');
+    expect(domains).not.toMatch(/^\s*routes?\s*=/m);
+    for (const environment of ['dev', 'staging', 'prod', 'preview']) {
+      expect(domains).toContain(`name = "kortix-apps-domains-${environment}"`);
+      expect(table(domains, `env.${environment}.vars`)).toContain(`CUSTOM_DOMAIN_ENVIRONMENT = "${environment}"`);
+    }
+  });
+
+  test('every custom-domain script forwards to the same API origins as the App router', () => {
+    const origins = table(read('./wrangler.toml'), 'vars');
+    for (const environment of ['dev', 'staging', 'prod', 'preview']) {
+      const vars = table(read('./wrangler.domains.toml'), `env.${environment}.vars`)
+        .filter((line) => !line.startsWith('CUSTOM_DOMAIN_ENVIRONMENT'));
+      expect(vars).toEqual(origins);
+    }
   });
 });

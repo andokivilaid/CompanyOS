@@ -85,6 +85,13 @@ async function pending(summary: Record<string, unknown> = { args_preview: { draf
   return row.id;
 }
 
+/** The line naming when the session asked and the redacted arguments (connectors/approval-request-line.ts). */
+async function askedLine(executionId: string): Promise<string> {
+  const [call] = await db.select({ createdAt: connectorCalls.createdAt }).from(connectorCalls).where(eq(connectorCalls.executionId, executionId));
+  const at = call!.createdAt.toISOString().slice(0, 19).replace('T', ' ');
+  return `This session asked for it at ${at} UTC, in a tool call or from a program it ran (such as a script that runs the kortix CLI). Arguments: {"draft_id":"r-1"}`;
+}
+
 const press = (executionId: string, decision: 'approve' | 'deny', aad: string, note?: string) =>
   handleAdaptiveCardAction({
     type: 'invoke',
@@ -188,7 +195,7 @@ test('a manager denies with a message: denied, the card becomes the outcome, the
   expect(response.type).toBe('application/vnd.microsoft.card.adaptive');
   expect(JSON.stringify(response.value)).toContain('Denied: gmail.send_draft');
   expect(resumed).toEqual([
-    'Your request to run gmail.send_draft was denied. Message from the approver:\nAsk about Thursday instead.',
+    `Your request to run gmail.send_draft was denied.\n${await askedLine(executionId)}\n\nMessage from the approver:\nAsk about Thursday instead.`,
   ]);
 });
 

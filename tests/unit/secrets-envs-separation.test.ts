@@ -352,7 +352,7 @@ describe('scripts/secrets-envs-separation.py', () => {
         SUPABASE_URL: 'postgres://u:p@supa.kortix.com:5432/db',
         KORTIX_GATEWAY_URL: 'postgres://u:p@gateway.kortix.com:6543/db',
         DATABASE_URL: 'postgres://u:p@API.KORTIX.COM.:5432/db',
-        PIPEDREAM:
+        REPLICA_URL:
           'postgres://u:p@api-ecs-fargate.kortix.com:5432/db|postgres://u:p@dev.kortix.com:5432/db',
         DEV_DB: 'postgres://u:p@dev-api.kortix.com:5432/db',
         STAGE_DB: 'postgres://u:p@staging.kortix.com:5432/db',
@@ -364,7 +364,7 @@ describe('scripts/secrets-envs-separation.py', () => {
     expect(r.out).toMatch(/✗ local +SUPABASE_URL +names supa\.kortix\.com/);
     expect(r.out).toMatch(/✗ local +KORTIX_GATEWAY_URL +names gateway\.kortix\.com/);
     expect(r.out).toMatch(/✗ local +DATABASE_URL +names api\.kortix\.com/);
-    expect(r.out).toMatch(/✗ local +PIPEDREAM +names api-ecs-fargate\.kortix\.com/);
+    expect(r.out).toMatch(/✗ local +REPLICA_URL +names api-ecs-fargate\.kortix\.com/);
     expect(r.out).not.toMatch(/DEV_DB|STAGE_DB|LOCAL_DB|FRONTEND_URL/);
   });
 

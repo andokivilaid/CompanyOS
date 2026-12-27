@@ -58,12 +58,17 @@
  * `GET …/transcript`, because the history read raced the snapshot and the
  * sync layer kept its own read. The snapshot now carries it alone.
  */
-import { type Page, expect, test } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+import { lockProjectFirst } from '../../src/fixtures/token-binding-lock';
+import { type Page, type Request, expect, test } from '@playwright/test';
 import { loadEnv } from '../../src/core/env';
 import { createDatabaseSession } from '../../src/fixtures/database-project';
 import { journalSessionLog, seedSessionTranscript } from '../../src/fixtures/session-transcript';
 import { runDatabaseSql } from '../helpers/database';
 import { createApiJsonClient } from '../helpers/http';
+import { ensureOwnedAccount } from '../helpers/accounts';
 import { createManifestProject, fundAccount } from '../helpers/manifest-project';
 import { createAuthUser, installBrowserSessionDirect, signIn } from '../helpers/session-auth';
 import { dismissOnboarding, selectAccountForUi } from '../helpers/ui';
@@ -248,17 +253,12 @@ async function firstShown(page: Page): Promise<Record<string, number>> {
 type SavedMessages = Parameters<typeof seedSessionTranscript>[1]['messages'];
 
 /** A user, a project and a stopped session with saved history in its session log. */
-async function setup(page: Page, label: string, messages?: SavedMessages) {
+async function setup(page: Page, label: string, messages?: SavedMessages, realRuntime = false) {
   const env = loadEnv();
   const email = `instant-${label}-${Date.now()}@example.test`;
   const user = await createAuthUser(email, authOptions);
   const auth = await signIn(email, authOptions);
-  const accounts = await api<Array<{ account_id: string; personal_account?: boolean }>>(
-    auth.access_token,
-    'GET',
-    '/accounts',
-  );
-  const accountId = (accounts.find((a) => a.personal_account) ?? accounts[0]).account_id;
+  const accountId = await ensureOwnedAccount(api, auth.access_token);
   await fundAccount(env.databaseUrl!, accountId);
   const project = await createManifestProject({
     api,
@@ -273,7 +273,7 @@ async function setup(page: Page, label: string, messages?: SavedMessages) {
     accountId,
     userId: user.id,
   });
-  const seeded = await seedSessionTranscript(env, {
+  const seeded = realRuntime ? { root: '', messages: [] } : await seedSessionTranscript(env, {
     projectId: project.id,
     accountId,
     sessionId,
@@ -288,7 +288,7 @@ async function setup(page: Page, label: string, messages?: SavedMessages) {
   // The recordings are PR demos: keep the personal welcome card a new account
   // gets off the session pages they show.
   await page.addInitScript(() => localStorage.setItem('kortix:marko-welcome-dismissed', '1'));
-  await installBrowserSessionDirect(page, auth, `/workspaces/${project.id}`, authOptions);
+  await installBrowserSessionDirect(page, auth, realRuntime ? '/favicon.png' : `/workspaces/${project.id}`, authOptions);
   await selectAccountForUi(page, accountId);
   await dismissOnboarding(page);
   return { user, auth, accountId, project, sessionId, root: seeded.root, seeded: seeded.messages };
@@ -1066,7 +1066,16 @@ test('34 — loading older messages leaves the turn the reader is reading where 
 }, testInfo) => {
   test.setTimeout(300_000);
   const { project, sessionId, root } = await setup(page, 'older', savedTurns(60));
+  // The side panel can request history during idle time before the reader
+  // scrolls. Hold the real response until the observer is watching the anchor.
+  let releaseHistory!: () => void;
+  const reading = new Promise<void>((resolve) => { releaseHistory = resolve; });
   try {
+    await page.exposeFunction('releaseHistory', releaseHistory);
+    await page.route(`**/sessions/${sessionId}/log?*`, async (route) => {
+      if (new URL(route.request().url()).searchParams.has('before_seq')) await reading;
+      await route.continue();
+    });
     await page.route(`**/sessions/${sessionId}/start*`, async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
       await route.fulfill({
@@ -1098,13 +1107,16 @@ test('34 — loading older messages leaves the turn the reader is reading where 
       const shifts: number[] = [];
       let ro: ResizeObserver | null = null;
       let sawRow = false;
-      const mo = new MutationObserver(() => {
+      const watchRow = () => {
         if (!rowUp()) return;
         sawRow = true;
         ro ??= new ResizeObserver(() => shifts.push(seen() - start));
         ro.observe(content);
-      });
+      };
+      const mo = new MutationObserver(watchRow);
       mo.observe(content, { childList: true, subtree: true });
+      watchRow();
+      await (window as unknown as { releaseHistory(): Promise<void> }).releaseHistory();
       const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const t0 = performance.now();
       while (performance.now() - t0 < 30_000 && !(turns().length > before && sawRow && !rowUp())) await wait(50);
@@ -1126,7 +1138,266 @@ test('34 — loading older messages leaves the turn the reader is reading where 
     expect(result.maxShiftPx, `the reader's turn never moved on screen (${JSON.stringify(result)})`).toBeLessThanOrEqual(1);
     expect(Math.abs(result.finalShiftPx), 'and ends where it started').toBeLessThanOrEqual(1);
   } finally {
+    releaseHistory();
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     await project?.dispose?.();
+  }
+});
+
+test('34 — real pi persisted reply survives invalidation during a held page read without reload', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  const env = loadEnv();
+  const { auth, accountId, project, sessionId } = await setup(page, 'held-invalidation', undefined, true);
+  let credential: { token_id: string; secret_key: string } | undefined;
+  let child: ReturnType<typeof spawn> | undefined;
+  const network = await page.context().newCDPSession(page);
+  await network.send('Network.enable');
+  const streamRequests = new Set<string>();
+  let streamFrames = 0;
+  let streamDrops = 0;
+  network.on('Network.loadingFailed', ({ requestId }) => {
+    if (streamRequests.has(requestId)) streamDrops += 1;
+  });
+  network.on('Network.responseReceived', ({ requestId, response }) => {
+    if (!new URL(response.url).pathname.endsWith(`/sessions/${sessionId}/events`)) return;
+    streamRequests.add(requestId);
+  });
+  network.on('Network.dataReceived', ({ requestId, dataLength }) => {
+    if (streamRequests.has(requestId) && dataLength > 0) streamFrames += 1;
+  });
+  const reconnect = async () => {
+    const before = streamFrames;
+    const drops = streamDrops;
+    child!.stdin!.write('disconnect\n');
+    await expect.poll(() => streamDrops, { timeout: 20_000 }).toBeGreaterThan(drops);
+    streamRequests.clear();
+    await expect.poll(() => streamFrames, { timeout: 20_000 }).toBeGreaterThan(before);
+  };
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let holdNext = false;
+  let holding = false;
+  let released = false;
+  let freshReads = 0;
+  let navigations = 0;
+  let staleDelivered = false;
+  let staleRequest: Request | null = null;
+  page.on('requestfinished', (request) => {
+    if (request === staleRequest) staleDelivered = true;
+  });
+  page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations += 1; });
+  try {
+    // External inference is scripted; pi, its journal, the API and browser are real.
+    // This proves persisted-history recovery, not cloud provisioning or composer send.
+    await runDatabaseSql(
+      "UPDATE kortix.project_sessions SET status='stopped', sandbox_id=$1, sandbox_url='http://127.0.0.1:1' WHERE session_id=$1",
+      [sessionId], env.databaseUrl!,
+    );
+    await runDatabaseSql(
+      "INSERT INTO kortix.session_sandboxes (sandbox_id, session_id, account_id, project_id, status, external_id, base_url) VALUES ($1::uuid,$1,$2,$3,'active',$1,'http://127.0.0.1:1')",
+      [sessionId, accountId, project.id], env.databaseUrl!,
+    );
+    const minted = await fetch(`${env.apiUrl}/accounts/tokens`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${auth.access_token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Real pi browser fixture', account_id: accountId }),
+    });
+    expect(minted.status).toBe(201);
+    credential = await minted.json() as NonNullable<typeof credential>;
+    await runDatabaseSql(lockProjectFirst('UPDATE kortix.account_tokens SET project_id=$2, session_id=$3 WHERE token_id=$1'),
+      [credential.token_id, project.id, sessionId], env.databaseUrl!);
+    child = spawn('bun', ['run', '--tsconfig-override', 'tsconfig.json', fileURLToPath(new URL('../../../apps/kortix-sandbox-agent-server/src/__tests__/helpers/browser-transcript-process.ts', import.meta.url))], {
+      cwd: fileURLToPath(new URL('../../../apps/kortix-sandbox-agent-server', import.meta.url)), stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    const events = createInterface({ input: child.stdout! });
+    const messages: Record<string, unknown>[] = [];
+    let processError: Error | undefined;
+    child.on('error', (error) => { processError = error; });
+    child.stdin!.on('error', (error) => { processError = error; });
+    child.on('exit', (code, signal) => { processError = new Error(`pi fixture exited (${code}, ${signal})`); });
+    events.on('line', (line) => {
+      try { messages.push(JSON.parse(line)); } catch { /* Runtime diagnostics are not protocol messages. */ }
+    });
+    const waitFor = async (key: string) => {
+      await expect.poll(() => {
+        if (processError) throw processError;
+        return messages.some((message) => message[key] === true);
+      }, { timeout: 60_000, message: `pi fixture ${key}` }).toBe(true);
+      return messages.find((message) => message[key] === true)!;
+    };
+    child.stdin!.write(`${JSON.stringify({ apiUrl: env.apiUrl, projectId: project.id, sessionId, token: credential.secret_key, historyTurns: Number(process.env.E2E_TRANSCRIPT_HISTORY_TURNS ?? 0), finalOutcome: process.env.E2E_TRANSCRIPT_FINAL_OUTCOME ?? 'completed' })}\n`);
+    const ready = await waitFor('ready');
+    expect(typeof ready.rootId).toBe('string');
+    expect(typeof ready.relayPort).toBe('number');
+    await network.send('Fetch.enable', { patterns: [{ urlPattern: `*/sessions/${sessionId}/events*`, requestStage: 'Request' }] });
+    network.on('Fetch.requestPaused', async ({ requestId, request }) => {
+      const url = new URL(request.url);
+      url.host = `127.0.0.1:${ready.relayPort}`;
+      await network.send('Fetch.continueRequest', { requestId, url: url.href });
+    });
+    await runDatabaseSql('UPDATE kortix.project_sessions SET runtime_session_id=$2 WHERE session_id=$1',
+      [sessionId, ready.rootId], env.databaseUrl!);
+    const sandboxStatus = (status: string) => runDatabaseSql(
+      'UPDATE kortix.session_sandboxes SET status=$2 WHERE session_id=$1', [sessionId, status], env.databaseUrl!);
+    await sandboxStatus('stopped');
+    // Neither boot nor the snapshot can supply the reply or provision a cloud computer.
+    for (const path of ['start', 'snapshot']) {
+      await page.route(`**/sessions/${sessionId}/${path}*`, async (route) => {
+        await held;
+        await route.abort().catch(() => {});
+      });
+    }
+    await page.route(`**/sessions/${sessionId}/log*`, async (route) => {
+      const url = new URL(route.request().url());
+      if (route.request().method() !== 'GET' || url.searchParams.has('before_seq') || url.searchParams.has('thread')) {
+        return route.continue();
+      }
+      // Capture a real stored page BEFORE the journal commits the assistant. Its
+      // metadata and message revisions stay canonical, including source: 'store'.
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      const body = await response.json();
+      if (holdNext) {
+        holdNext = false;
+        holding = true;
+        staleRequest = route.request();
+        expect(body.messages.some((message: { blocks: { text?: string }[] }) => message.blocks.some(block => block.text === SAVED_PROMPT))).toBe(true);
+        expect(body.messages.some((message: { blocks: { text?: string }[] }) => message.blocks.some(block => block.text === SAVED_REPLY))).toBe(false);
+        await held;
+      } else if (released) {
+        freshReads += 1;
+      }
+      expect(body.source).toBe('store');
+      await route.fulfill({ response });
+    });
+    await page.goto(`/workspaces/${project.id}/sessions/${sessionId}`, { waitUntil: 'commit' });
+    await expect(page.getByText(SAVED_PROMPT, { exact: true })).toBeVisible({ timeout: 120_000 });
+    await expect(page.getByText(SAVED_REPLY, { exact: true })).toHaveCount(0);
+
+    holdNext = true;
+    await reconnect();
+    await expect.poll(() => holding, { message: 'reconnect has a user-only page held on the wire' }).toBe(true);
+    await sandboxStatus('active');
+    child.stdin!.write('release\n');
+    const completed = await waitFor('complete');
+    expect(completed.modelCalls).toBe(Number(process.env.E2E_TRANSCRIPT_HISTORY_TURNS ?? 0) * 2 + 1);
+    await sandboxStatus('stopped');
+    const navigationCount = navigations;
+    // This invalidation must survive the read already in flight. No navigation,
+    // reload, or additional visibility signal is allowed to rescue the assertion.
+    if (Number(process.env.E2E_TRANSCRIPT_HISTORY_TURNS ?? 0) === 0) await reconnect();
+    released = true;
+    release();
+    await expect.poll(() => staleDelivered, { message: 'the held stale response completed successfully' }).toBe(true);
+    expect(staleRequest?.failure()).toBeNull();
+    await expect.poll(() => freshReads, { timeout: 15_000, message: 'a fresh GET follows the stale response' }).toBeGreaterThan(0);
+    if (process.env.E2E_TRANSCRIPT_FINAL_OUTCOME !== 'cancelled') await expect(page.getByText(SAVED_REPLY, { exact: true })).toBeVisible({ timeout: 15_000 });
+    expect(navigations, 'recovery does not navigate or reload').toBe(navigationCount);
+    const persistedResponse = await fetch(`${env.apiUrl}/projects/${project.id}/sessions/${sessionId}/log?limit=40`, {
+      headers: { authorization: `Bearer ${auth.access_token}` },
+    });
+    expect(persistedResponse.status).toBe(200);
+    const persisted = await persistedResponse.json();
+    expect(persisted.source).toBe('store');
+    const allMessages = [...persisted.messages];
+    let olderPage = persisted;
+    while (olderPage.has_more) {
+      const before = olderPage.messages[0]?.seq;
+      expect(typeof before).toBe('number');
+      const response = await fetch(`${env.apiUrl}/projects/${project.id}/sessions/${sessionId}/log?limit=100&before_seq=${before}`, {
+        headers: { authorization: `Bearer ${auth.access_token}` },
+      });
+      expect(response.status).toBe(200);
+      olderPage = await response.json();
+      allMessages.unshift(...olderPage.messages);
+    }
+    const texts = allMessages.filter((message: { role: string }) => message.role === 'user' || message.role === 'assistant').map((message: { message_id: string; role: string; blocks: { type: string; text?: string }[] }) => ({
+      id: message.message_id, role: message.role,
+      text: message.blocks.filter((block) => block.type === 'text').map((block) => block.text ?? '').join(''),
+    }));
+    const historyTurns = Number(process.env.E2E_TRANSCRIPT_HISTORY_TURNS ?? 0);
+    if (process.env.E2E_TRANSCRIPT_FINAL_OUTCOME === 'cancelled') {
+      const stoppedTool = allMessages.flatMap((message: { blocks: { type: string; input?: unknown; status?: string; result?: unknown }[] }) => message.blocks)
+        .find((block: { type: string; input?: unknown }) => block.type === 'tool_call' && JSON.stringify(block.input).includes('sleep 30'));
+      expect(stoppedTool).toBeDefined();
+      expect(stoppedTool.status).toBe('error');
+      expect(JSON.stringify(stoppedTool.result)).toContain('Command aborted');
+      expect(texts.some((message: { text: string }) => message.text.includes('cancelled turn must not reach'))).toBe(false);
+    }
+    expect(texts.filter((message: { role: string }) => message.role === 'user')).toHaveLength(historyTurns + 1);
+    expect(new Set(texts.map((message: { id: string }) => message.id)).size).toBe(texts.length);
+    const assertTranscript = async () => {
+      const turn = page.locator('[data-turn-id]').filter({ has: page.getByText(SAVED_PROMPT, { exact: true }) });
+      await expect(turn).toHaveCount(1);
+      await expect(turn).toHaveAttribute('data-turn-id', texts.find((message: { text: string }) => message.text === SAVED_PROMPT).id);
+      for (const message of texts.filter((message: { text: string }) => message.text === SAVED_PROMPT || message.text === SAVED_REPLY)) {
+        await expect(turn.getByText(message.text, { exact: true })).toHaveCount(1);
+        await expect(turn.getByText(message.text, { exact: true })).toBeVisible();
+      }
+      await expect(page.locator('[data-turn-id="optimistic"]')).toHaveCount(0);
+    };
+    await assertTranscript();
+    if (historyTurns > 0) {
+      // Load older records through the real scroll sentinel, never inject SDK state.
+      for (let pull = 0; pull < 12 && await page.getByText('History prompt 1.', { exact: true }).count() === 0; pull += 1) {
+        await page.locator('[data-follow]').evaluate((node) => {
+          node.dispatchEvent(new WheelEvent('wheel', { deltaY: -800, bubbles: true }));
+          node.scrollTop = 0;
+        });
+        await page.waitForTimeout(700);
+      }
+      for (let index = 1; index <= historyTurns; index += 1) {
+        const expectedPrompt = texts.find((message: { text: string }) => message.text === `History prompt ${index}.`);
+        expect(expectedPrompt).toBeDefined();
+        const historyTurn = page.locator(`[data-turn-id="${expectedPrompt.id}"]`);
+        const prompt = historyTurn.getByText(`History prompt ${index}.`, { exact: true });
+        await expect(prompt).toHaveCount(1);
+        await prompt.scrollIntoViewIfNeeded();
+        await expect(prompt).toBeVisible();
+        await expect(historyTurn.getByText(`History reply ${index}.`, { exact: true })).toHaveCount(1);
+      }
+      const toolBlocks = allMessages.flatMap((message: { blocks: { type: string }[] }) => message.blocks).filter((block: { type: string }) => block.type === 'tool_call');
+      expect(toolBlocks).toHaveLength(historyTurns + (process.env.E2E_TRANSCRIPT_FINAL_OUTCOME === 'cancelled' ? 1 : 0));
+      console.log(`long transcript oracle: ${historyTurns} native tool turns, ${allMessages.length} persisted records, complete prompt/reply multiplicity; ${toolBlocks.length} persisted tool blocks (expanded tool UI not asserted)`);
+    }
+    for (let repetition = 0; repetition < 3; repetition += 1) {
+      const reads = freshReads;
+      await reconnect();
+      await expect.poll(() => freshReads).toBeGreaterThan(reads);
+      await assertTranscript();
+      const foregroundReads = freshReads;
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect.poll(() => freshReads).toBeGreaterThan(foregroundReads);
+      await assertTranscript();
+      await page.goto(`/workspaces/${project.id}/sessions`, { waitUntil: 'commit' });
+      await expect(page).toHaveURL(new RegExp(`/workspaces/${project.id}/sessions$`));
+      await page.goBack({ waitUntil: 'commit' });
+      await assertTranscript();
+    }
+    console.log(`transcript oracle: ${allMessages.length} persisted records, exact turn identity/content, 3 reconnect + 3 foreground-signal + 3 navigation/back cycles`);
+    await page.screenshot({ path: testInfo.outputPath('held-read-finished-reply.png') });
+
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.stdin?.write('stop\n');
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => { child!.kill('SIGKILL'); resolve(); }, 5_000);
+        child!.once('exit', () => { clearTimeout(timer); resolve(); });
+      });
+    }
+    try {
+      if (credential) {
+        const revoked = await fetch(`${env.apiUrl}/accounts/tokens/${credential.token_id}?account_id=${accountId}`, {
+          method: 'DELETE', headers: { authorization: `Bearer ${auth.access_token}` },
+        });
+        expect(revoked.ok).toBe(true);
+      }
+    } finally {
+      await project.dispose();
+    }
   }
 });

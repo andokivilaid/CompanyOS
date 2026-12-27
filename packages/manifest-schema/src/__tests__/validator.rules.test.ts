@@ -10,62 +10,6 @@ function summarize(input: string | Record<string, unknown>) {
   return { ...result, errorPaths, warningPaths };
 }
 
-describe('validateManifest — per-agent sandbox templates', () => {
-  test('accepts a declared template and the reserved platform default', () => {
-    const { valid, issues } = summarize(`
-default_agent: researcher
-sandbox:
-  default: node
-  templates:
-    - slug: node
-      name: Node
-      image: node:22
-    - slug: ml
-      name: ML
-      image: python:3.12
-agents:
-  researcher:
-    sandbox: ml
-  fallback:
-    sandbox: default
-`);
-    expect(valid).toBe(true);
-    expect(issues.filter((issue) => issue.severity === 'error')).toEqual([]);
-  });
-
-  test('accepts a valid dashboard-managed template slug', () => {
-    const { valid, issues } = summarize(`
-default_agent: researcher
-sandbox:
-  templates:
-    - slug: node
-      name: Node
-      image: node:22
-agents:
-  researcher:
-    sandbox: missing
-`);
-    expect(valid).toBe(true);
-    expect(issues.filter((issue) => issue.severity === 'error')).toEqual([]);
-  });
-
-  test('rejects an invalid agent sandbox slug', () => {
-    const { valid, issues } = summarize(`
-default_agent: researcher
-agents:
-  researcher:
-    sandbox: "Not Valid!"
-`);
-    expect(valid).toBe(false);
-    expect(issues).toContainEqual(
-      expect.objectContaining({
-        path: 'agents.researcher.sandbox',
-        severity: 'error',
-      }),
-    );
-  });
-});
-
 // `per_user` connector credential mode was removed 2026-07-05:
 // legacy value; it is an error now, same pattern as the removed CLI actions.
 describe('validateManifest — connector `credential: per_user` removal', () => {
@@ -76,7 +20,7 @@ agents:
   w: {}
 connectors:
   - slug: gmail
-    provider: pipedream
+    provider: composio
     app: gmail
     credential: per_user
 `);
@@ -92,7 +36,7 @@ agents:
   w: {}
 connectors:
   - slug: gmail
-    provider: pipedream
+    provider: composio
     app: gmail
     credential: shared
 `);
@@ -106,7 +50,7 @@ agents:
   w: {}
 connectors:
   - slug: gmail
-    provider: pipedream
+    provider: composio
     app: gmail
     credential: team
 `);
@@ -124,12 +68,12 @@ agents:
 connectors:
   - slug: gmail-read
     name: Gmail read only
-    provider: pipedream
+    provider: composio
     app: gmail
     authorization_strategy: project
   - slug: gmail-send
     name: Gmail send
-    provider: pipedream
+    provider: composio
     app: gmail
     authorization_strategy: user
 `);
@@ -144,7 +88,7 @@ agents:
   worker: {}
 connectors:
   - slug: gmail
-    provider: pipedream
+    provider: composio
     app: gmail
     authorization_strategy: both
 `);
@@ -159,7 +103,7 @@ agents:
   worker: {}
 connectors:
   - slug: gmail
-    provider: pipedream
+    provider: composio
     app: gmail
 `);
     expect(valid).toBe(true);
@@ -181,7 +125,7 @@ agents:
   w: {}
 connectors:
   - slug: gmail
-    provider: pipedream
+    provider: composio
     app: gmail
     agent_scope: [support]
 `);

@@ -1,6 +1,7 @@
 'use client';
 
-import { ArrowSquareOutIcon, CheckIcon, CopyIcon, FileCodeIcon, LockSimpleIcon, RobotIcon } from '@phosphor-icons/react';
+import { ArrowSquareOutIcon, CheckIcon, FileCodeIcon, LockSimpleIcon } from '@phosphor-icons/react';
+import { Copy } from '../../icons/copy';
 import { useEffect, useState } from 'react';
 
 import { useTranslations } from '../../i18n';
@@ -11,6 +12,7 @@ import { EmptyState } from '../../primitives/empty-state';
 import { errorToast } from '../../primitives/toast';
 
 import { EXISTING_REPO_DOCS_URL, existingRepoSetupPrompt, repositoryLabel } from './existing-repo-setup-prompt';
+import { AgentIcon } from '../../icons';
 
 /**
  * Why no agent runs here. `setup`: the repository has no `kortix.yaml` and the
@@ -69,13 +71,13 @@ export function NoAgentHome({
           title={t('setup.title')}
           description={t.rich('setup.body', { branch: branch || t('defaultBranch'), code })}
           action={
-            <Button variant="outline" size="sm" className="gap-1.5" onClick={copyPrompt}>
-              {copied ? <CheckIcon className="size-3.5 shrink-0" aria-hidden /> : <CopyIcon className="size-3.5 shrink-0" aria-hidden />}
+            <Button variant="outline" className="gap-1.5" onClick={copyPrompt}>
+              {copied ? <CheckIcon className="size-3.5 shrink-0" aria-hidden /> : <Copy className="size-3.5 shrink-0" aria-hidden />}
               {copied ? t('copied') : t('copy')}
             </Button>
           }
           secondaryAction={
-            <Button variant="outline" size="sm" className="gap-1.5" asChild>
+            <Button variant="outline" className="gap-1.5" asChild>
               <a href={EXISTING_REPO_DOCS_URL} target="_blank" rel="noreferrer">
                 <ArrowSquareOutIcon className="size-3.5 shrink-0" aria-hidden />
                 {t('docs')}
@@ -85,7 +87,7 @@ export function NoAgentHome({
         />
       ) : (
         <EmptyState
-          media={<EmptyArt icon={reason === 'noAccess' ? LockSimpleIcon : RobotIcon} />}
+          media={<EmptyArt icon={reason === 'noAccess' ? LockSimpleIcon : AgentIcon} />}
           title={t(`${reason}.title`)}
           description={t(`${reason}.body`)}
         />

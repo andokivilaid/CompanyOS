@@ -18,7 +18,7 @@ export function RowList({
   rows: readonly { readonly id: string; readonly k: string; readonly v: string }[];
 }): ReactNode {
   return (
-    <dl className="border-border bg-card overflow-hidden rounded-sm border">
+    <dl className="border-border bg-card overflow-hidden rounded-md border">
       {rows.map((row, i) => (
         <div
           key={row.id}

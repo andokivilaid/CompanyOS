@@ -37,34 +37,12 @@ export function shortPrincipalId(userId: string): string {
   return userId.slice(0, 8);
 }
 
-// Module-scope formatters: constructing `Intl.DateTimeFormat` is the
-// expensive half, and these (locale, options) pairs are static.
-const relativeFallbackFormat = new Intl.DateTimeFormat();
+// Module scope: constructing `Intl.DateTimeFormat` is the expensive half.
 const rowDateFormat = new Intl.DateTimeFormat(undefined, {
   month: 'short',
   day: 'numeric',
   year: 'numeric',
 });
-
-/**
- * "just now" / "12m ago" / "3h ago" / "9d ago" / absolute date past 30
- * days. Byte-for-byte the ladder that `audit-tab.tsx` and `scim-card.tsx`
- * each carried their own copy of; this version takes both an ISO string
- * and a `Date` so both call sites collapse onto it.
- */
-export function formatRelative(input: string | Date | null | undefined): string {
-  if (!input) return '—';
-  const date = input instanceof Date ? input : new Date(input);
-  if (Number.isNaN(date.getTime())) return '—';
-  const minutes = Math.floor((Date.now() - date.getTime()) / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return relativeFallbackFormat.format(date);
-}
 
 /** "Aug 18, 2026" — the row-meta date used by every access list. */
 export function formatDate(input: string | null | undefined): string {

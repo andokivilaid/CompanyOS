@@ -21,7 +21,7 @@ import { projectSessions, type projectSpaces } from '@kortix/db';
 import { spaceDriveFolders } from '@kortix/shared';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { config } from '../../../config';
-import { findProjectDrive, listFolderGrants, personalFolderFor, type DriveRow } from '../../../drives/service';
+import { findProjectDrive, listFolderGrants, memberPersonalFolder, type DriveRow } from '../../../drives/service';
 import { logger } from '../../../lib/logger';
 import { volumeOps } from '../../../memory/volume-ops';
 import { db } from '../../../shared/db';
@@ -62,7 +62,7 @@ export async function spaceFolderFor(space: SpaceRow): Promise<{ drive: DriveRow
     return folder ? { drive, folder } : null;
   }
   if (!space.dmUserId || !space.dmAgentName) return null;
-  const personal = personalFolderFor(await listFolderGrants(drive), space.dmUserId);
+  const personal = await memberPersonalFolder(drive, await listFolderGrants(drive), space.dmUserId);
   const folder = personal ? spaceDriveFolders('dm', space.dmAgentName, personal)?.files : null;
   return folder ? { drive, folder } : null;
 }
@@ -72,9 +72,9 @@ export function spacePlace(space: Pick<SpaceRow, 'kind' | 'slug' | 'name'>): str
   return space.kind === 'channel' ? `#${space.slug ?? space.name}` : `the private space "${space.name}"`;
 }
 
-/** The agent the watcher runs: the space's default agent (a DM's agent), else My Kortix. */
-export function watcherAgent(space: Pick<SpaceRow, 'kind' | 'agents' | 'dmAgentName'>): string {
-  return space.kind === 'dm' ? (space.dmAgentName ?? CHAT_AGENT) : (space.agents?.[0] ?? CHAT_AGENT);
+/** The agent the watcher runs: a DM's agent, else My Kortix. A channel has no agents of its own. */
+export function watcherAgent(space: Pick<SpaceRow, 'kind' | 'dmAgentName'>): string {
+  return space.kind === 'dm' ? (space.dmAgentName ?? CHAT_AGENT) : CHAT_AGENT;
 }
 
 /** Creates a wake's session; tests record the call instead (`setWakeSessionCreatorForTests`). */
@@ -150,7 +150,7 @@ async function writeEventsFile(place: { drive: DriveRow; folder: string } | null
 /** The owner as the watcher reads them: their name and the exact `@` token that mentions them. */
 async function ownerName(userId: string): Promise<string> {
   const who = (await resolveUserIdentities([userId])).get(userId);
-  const name = who?.displayName?.trim() || who?.email?.split('@')[0] || 'the space owner';
+  const name = who?.displayName?.trim() || who?.email?.split('@')[0] || 'the channel owner';
   const token = await mentionOf(userId);
   return token ? `${name} (mention them as ${token})` : name;
 }
@@ -205,7 +205,7 @@ export async function recordOverdueAsks(candidates: readonly WatchCandidate[], n
       const thread = threads.get(ask.surface_session_id);
       if (!thread || !watched.has(thread.spaceId)) continue;
       const line = eventLine({ kind: 'ask_overdue', threadId: ask.surface_session_id, title: thread.title, ask: ask.title, askedAt: new Date(ask.asked_at) }, now);
-      if (await recordSpaceEvent({ spaceId: thread.spaceId, kind: 'ask_overdue', line, dedupeKey: `ask:${ask.id}`, urgent: true })) written += 1;
+      if (await recordSpaceEvent({ projectId, spaceId: thread.spaceId, kind: 'ask_overdue', line, dedupeKey: `ask:${ask.id}`, urgent: true })) written += 1;
     }
   }
   return written;

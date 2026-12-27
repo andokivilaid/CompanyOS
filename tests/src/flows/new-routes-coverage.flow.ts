@@ -577,7 +577,9 @@ flow(
       'POST /internal/gateway/billing',
       'POST /internal/gateway/budget-check',
       'POST /internal/gateway/claude-credentials',
+      'POST /internal/gateway/claude-forbidden',
       'POST /internal/gateway/claude-refused',
+      'POST /internal/gateway/codex-model-refused',
       'POST /internal/gateway/idempotency/get',
       'POST /internal/gateway/idempotency/put',
       'POST /internal/gateway/models',
@@ -596,7 +598,9 @@ flow(
       '/internal/gateway/billing',
       '/internal/gateway/budget-check',
       '/internal/gateway/claude-credentials',
+      '/internal/gateway/claude-forbidden',
       '/internal/gateway/claude-refused',
+      '/internal/gateway/codex-model-refused',
       '/internal/gateway/idempotency/get',
       '/internal/gateway/idempotency/put',
       '/internal/gateway/models',
@@ -620,13 +624,9 @@ flow(
   {
     domain: 'sandboxes',
     tags: ['deployed'],
-    routes: ['POST /v1/webhooks/sandbox/daytona', 'POST /v1/webhooks/sandbox/platinum'],
+    routes: ['POST /v1/webhooks/sandbox/platinum'],
   },
   async (ctx) => {
-    await ctx.step('the legacy Daytona sandbox webhook rejects an unsigned payload', async () => {
-      const r = await ctx.client.as(ctx.P.ANON).post('/v1/webhooks/sandbox/daytona', {});
-      r.status([400, 401, 403, 503]);
-    });
     await ctx.step('Platinum ingress is absent or rejects an unsigned payload', async () => {
       const r = await ctx.client.as(ctx.P.ANON).post('/v1/webhooks/sandbox/platinum', {});
       r.status([401, 404]);

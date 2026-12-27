@@ -1,6 +1,7 @@
 // Shared helpers + cross-cutting types used by multiple projects-client modules.
 
 import { withWorkspaceRouteFallback } from '../../http/workspace-routes';
+import type { ConfigChangeHeld } from './config-versions';
 
 export type AccountRole = 'owner' | 'admin' | 'member';
 /**
@@ -76,6 +77,28 @@ export function unwrap<T>(
     throw response.error ?? new Error(fallbackMessage);
   }
   return response.data;
+}
+
+/**
+ * The held answer in a config write's response body (HTTP 202: a change the
+ * API keeps for a person to accept), or null. Only the full shape counts:
+ * another `held` field is not one. The wire answer names no `status`; the
+ * result does (`'held'`), as {@link ConfigChangeHeld} narrows on it.
+ */
+export function heldAnswerOf(data: unknown): ConfigChangeHeld | null {
+  if (!data || typeof data !== 'object') return null;
+  const body = data as { held?: unknown; message?: unknown; change_request?: unknown };
+  if (body.held !== true || typeof body.message !== 'string') return null;
+  const cr = body.change_request as { cr_id?: unknown; number?: unknown; url?: unknown } | null | undefined;
+  if (!cr || typeof cr !== 'object' || typeof cr.cr_id !== 'string' || typeof cr.number !== 'number' || typeof cr.url !== 'string') return null;
+  return { ...(data as Omit<ConfigChangeHeld, 'status'>), status: 'held' };
+}
+
+/** The error's response body, as `ApiError.details` (or `data`) carries it; `{}` when there is none. */
+export function errorBody(error: object): Record<string, unknown> {
+  const e = error as { details?: unknown; data?: unknown };
+  const raw = e.details ?? e.data;
+  return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
 }
 
 // ── Explicit-token server fetch ─────────────────────────────────────────────

@@ -11,7 +11,7 @@
 
 import { useWorkspace } from '@kortix/sdk/react';
 import { XIcon } from '@phosphor-icons/react';
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 
 import { useLocale, useTranslations } from '../../i18n';
 import { Button } from '../../primitives/button';
@@ -34,6 +34,8 @@ export function splitNoticeOf(workspace: unknown): WorkspaceSplitNotice | null {
 
 const DISMISS_KEY = (workspaceId: string) => `kortix.splitNotice.dismissed.${workspaceId}`;
 
+const subscribeNoop = () => () => {};
+
 function readDismissed(workspaceId: string): boolean {
   try {
     return window.localStorage.getItem(DISMISS_KEY(workspaceId)) === '1';
@@ -47,7 +49,13 @@ export function SplitNoticeBanner({ workspaceId, className }: { workspaceId: str
   const locale = useLocale();
   const workspace = useWorkspace(workspaceId);
   const notice = splitNoticeOf(workspace.data);
-  const [dismissed, setDismissed] = useState(() => (typeof window === 'undefined' ? false : readDismissed(workspaceId)));
+  const storedDismissed = useSyncExternalStore(
+    subscribeNoop,
+    () => readDismissed(workspaceId),
+    () => false,
+  );
+  const [dismissedWorkspaceId, setDismissedWorkspaceId] = useState<string | null>(null);
+  const dismissed = storedDismissed || dismissedWorkspaceId === workspaceId;
   if (!notice || dismissed) return null;
 
   const date = formatWorkspaceDate(notice.completed_at, locale);
@@ -70,7 +78,7 @@ export function SplitNoticeBanner({ workspaceId, className }: { workspaceId: str
       {billing ? ` ${billing}` : null}
     </BannerAlertDescription><BannerAlertActions>{<Button
           variant="ghost"
-          size="icon-xs"
+          size="icon"
           aria-label={t('dismiss')}
           onClick={() => {
             try {
@@ -78,7 +86,7 @@ export function SplitNoticeBanner({ workspaceId, className }: { workspaceId: str
             } catch {
               // Private mode: the banner hides for this view only.
             }
-            setDismissed(true);
+            setDismissedWorkspaceId(workspaceId);
           }}
         >
           <XIcon className="size-3.5" />

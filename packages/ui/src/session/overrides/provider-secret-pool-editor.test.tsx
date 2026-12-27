@@ -16,7 +16,7 @@ function render(input: {
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   if (input.session) client.setQueryData(qk.project.session('project', 'session'), { session_id: 'session', ...input.session });
-  client.setQueryData(['provider-pool-project', 'project'], { project: { account_id: 'account' } });
+  client.setQueryData(qk.project.summary('project'), { account_id: 'account' });
   client.setQueryData(['account-secret-resources', 'account', 'project'], { secrets: input.resources ?? [] });
   const listKey = ['session-provider-secret-pools', 'project', 'session'];
   const singleKey = ['session-provider-secret-pool', 'project', 'session', 'anthropic'];
@@ -68,6 +68,12 @@ test('the selection limit is visible before the API rejects an eleventh key', ()
   const html = render({ resources: [...ids, 'extra'].map(key), selection: { anthropic: ids } });
   expect(html).toContain('Maximum 10 keys per provider');
   expect(html).toMatch(/data-state="unchecked"[^>]*disabled/);
+});
+
+test('a paused key says so in the session picker, so the person knows the gateway skips it', () => {
+  const html = render({ resources: [{ ...key('Paused key'), paused_at: '2026-12-03T01:00:00.000Z' }, key('Working key')] });
+  expect(html).toMatch(/Paused key<\/span><span[^>]*>Paused<\/span>/);
+  expect(html).not.toMatch(/Working key<\/span><span[^>]*>Paused/);
 });
 
 test('read-only viewers can switch providers while selection controls stay locked', () => {

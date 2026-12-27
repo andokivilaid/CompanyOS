@@ -22,7 +22,7 @@ import { cn } from '@kortix/ui';
 /**
  * The console's search field. `InputGroupSearch` is the system's search
  * primitive (`kortix-design-system` → *Required primitives*); the three admin
- * pages previously used `PageSearchBar`, whose input is `rounded-2xl` — a
+ * pages previously used `PageSearchBar`, whose input is `rounded-3xl` — a
  * marketing radius on an app-chrome control.
  *
  * `variant="popover"` puts it on the same surface token as the panels beside
@@ -48,7 +48,7 @@ export function AdminSearch({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         variant="popover"
-        size="sm"
+        size="md"
       />
       <InputGroupSearchClear onClick={() => onChange('')} />
     </InputGroupSearch>
@@ -95,7 +95,7 @@ export function AdminSortHeader<TColumn extends string>({
         aria-label={tI18nComplete('text9ad125fe331f', { value0: label })}
         className={cn(
           'inline-flex cursor-pointer items-center gap-1 text-sm outline-none',
-          'focus-visible:ring-ring rounded-sm focus-visible:ring-2',
+          'focus-visible:ring-ring rounded-md focus-visible:ring-2',
           active ? 'text-foreground font-medium' : 'text-muted-foreground hover:text-foreground',
           align === 'right' && 'flex-row-reverse',
         )}

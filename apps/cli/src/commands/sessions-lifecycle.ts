@@ -116,6 +116,28 @@ Options:
 Needs project.session.start.
 `;
 
+const AGENT_HELP = help`Usage: kortix sessions agent <session-id> [<agent>] [options]
+
+Read or switch the agent an existing session runs, and keep the conversation.
+The web, mobile and Slack pickers switch through the same server contract: the
+session's saved agent moves, and every later prompt runs it. Without <agent>
+it prints the agent the session saves.
+
+A switch is refused, and changes nothing, while the session works, starts or
+does not answer, or a message waits in its queue (409 SESSION_BUSY), for an
+agent the workspace does not turn on (400 AGENT_NOT_DECLARED), for an agent you
+or the session owner may not run (403), and for one the running session could
+not load (409 AGENT_NOT_LOADED).
+
+Options:
+  --workspace <id>  Operate on this workspace id (default: linked).
+  --host <name>     Operate against a non-default Kortix host.
+  --json            Machine-readable output.
+  -h, --help        Show this help.
+
+Needs the session owner or a workspace manager.
+`;
+
 const MODEL_HELP = help`Usage: kortix sessions model <session-id> <model-id> [options]
 
 Change the model a session runs, mid-session. A live sandbox is re-pointed and
@@ -433,6 +455,44 @@ export async function runSessionsModel(argv: string[]): Promise<number> {
         : `Stored ${C.bold}${result.model}${C.reset}${C.dim} — it applies when this session next starts${C.reset}`,
     )}\n`,
   );
+  return 0;
+}
+
+export async function runSessionsAgent(argv: string[]): Promise<number> {
+  const parsed = parseCommon(argv, AGENT_HELP);
+  if (typeof parsed === 'number') return parsed;
+  const { rest, opts, json } = parsed;
+  const [sessionId, agent] = rest.filter((a) => !a.startsWith('-'));
+  if (!sessionId) {
+    process.stderr.write(`${status.err('Pass a session id.')}\n\n${AGENT_HELP}`);
+    return 2;
+  }
+  const located = await locateSessionAnywhere(
+    sessionId,
+    opts,
+    (host) => `kortix sessions agent ${sessionId}${agent ? ` ${agent}` : ''} --host ${host}`,
+  );
+  if (!located) return 1;
+  const { client, projectId, session } = located.located;
+
+  if (!agent) {
+    if (json) emitJson({ agent_name: session.agent_name });
+    else process.stdout.write(`${session.agent_name ?? 'default'}\n`);
+    return 0;
+  }
+
+  let result: { agent_name: string; previous_agent: string | null; applied_live: boolean; detail?: string };
+  try {
+    result = await client.put(`/workspaces/${projectId}/sessions/${session.session_id}/agent`, { agent_name: agent });
+  } catch (err) {
+    return surfaceApiError(err);
+  }
+  if (json) {
+    emitJson(result);
+    return 0;
+  }
+  const note = result.detail ? `${C.dim} — ${result.detail}${C.reset}` : '';
+  process.stdout.write(`${status.ok(`${C.bold}${result.agent_name}${C.reset}${note}`)}\n`);
   return 0;
 }
 

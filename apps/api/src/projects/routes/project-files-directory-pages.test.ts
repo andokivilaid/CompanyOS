@@ -6,7 +6,7 @@
  * first page read. A request with neither keeps the one-response contract (up
  * to 5,000 entries, `next_cursor: null`). The test drives the REAL handler
  * through the shared `projectsApp` against a REAL git repository; only the
- * mirror location, the access layer and the visibility denier are stubbed
+ * mirror location, the access layer, the branch read view and the visibility denier are stubbed
  * (`mock.module` is process-global in bun:test, so this runs in its own file).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
@@ -26,7 +26,10 @@ let mirrorDown = false;
 /** Paths the visibility denier hides. */
 let hidden: (path: string) => boolean = () => false;
 
+// Spread the real module: modules this test loads read its other exports (afterDbCommit).
+const realDb = await import('../../shared/db');
 mock.module('../../shared/db', () => ({
+  ...realDb,
   withDbTransaction: <T,>(action: () => Promise<T>): Promise<T> => action(),
   hasDatabase: () => true,
   db: new Proxy({}, {
@@ -52,7 +55,13 @@ mock.module('../lib/access', () => ({
     projectRole: 'owner',
     effectiveRole: 'owner',
   }),
-  assertProjectCapability: async () => {},
+}));
+
+// The synthetic owner is admitted; this fixture tests Git reads, not IAM.
+const realProjectAccess = await import('../lib/http-project-access');
+mock.module('../lib/http-project-access', () => ({
+  ...realProjectAccess,
+  assertConfigRead: async () => ({ fileRead: true }),
 }));
 
 const realGitLib = await import('../lib/git');
@@ -64,7 +73,22 @@ mock.module('../lib/git', () => ({
 const realResources = await import('../lib/project-resources');
 mock.module('../lib/project-resources', () => ({
   ...realResources,
-  resourceDenierForRequest: async () => ({ isDenied: (path: string) => hidden(path), containsDenied: () => false }),
+  resourceDenierAtRef: async () => ({ isDenied: (path: string) => hidden(path), containsDenied: () => false }),
+}));
+
+// The caller is the owner with no hidden channel: every branch opens (#13859's read view).
+const realReadView = await import('../lib/project-read-view');
+mock.module('../lib/project-read-view', () => ({
+  ...realReadView,
+  projectReadView: async () => ({
+    full: true,
+    where: () => undefined,
+    allows: async () => true,
+    refsVisible: async () => true,
+    refsWhere: () => undefined,
+    visibleSessionIds: async (ids: readonly string[]) => new Set(ids),
+    openableSessionIds: async (ids: readonly string[]) => new Set(ids),
+  }),
 }));
 
 const { projectsApp } = await import('../lib/app');
@@ -179,7 +203,7 @@ describe('GET /:projectId/files?depth=1 — pages', () => {
     const res = await projectsApp.request(`/${PROJECT_ID}/files?depth=1&path=a&limit=500`);
     expect(res.status).toBe(200);
     expect(res.headers.get('X-Kortix-Repo-Status')).toBe('unavailable');
-    expect(await res.json()).toEqual({ entries: [], truncated: false, next_cursor: null });
+    expect(await res.json()).toEqual({ entries: [], truncated: false, next_cursor: null, source: 'git' });
   });
 });
 

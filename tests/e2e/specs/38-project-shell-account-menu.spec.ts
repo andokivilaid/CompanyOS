@@ -17,8 +17,8 @@ import { ensureOwnedAccount } from '../helpers/accounts';
  * control — the "Logged in as" menu existed only on /projects and /new — and
  * the Settings dialog reachable by URL carried the project's name in its
  * accessible title while showing only personal settings. The account menu
- * lives in the project sidebar's switcher now, and the dialog it opens is
- * titled "Settings", not "Settings — <project>".
+ * lives in the project sidebar's switcher now, and its Preferences row opens
+ * the settings page of the workspace on Account. The dialog is gone.
  */
 
 const authOptions = {
@@ -94,7 +94,7 @@ test.describe('38 — The project shell knows who you are', () => {
         expect([...order].sort((x, y) => x - y)).toEqual(order);
         // Rows with a better home are gone for an owner: Leave (Workspace
         // settings › Danger zone), Appearance (Preferences), Download app
-        // (the sidebar's promo card).
+        // (Apps and extensions).
         for (const gone of ['More', 'Leave', 'Appearance', 'Download app']) {
           expect(rows.some((row) => row.startsWith(gone))).toBe(false);
         }
@@ -104,12 +104,17 @@ test.describe('38 — The project shell knows who you are', () => {
         expect(rows.some((row) => row.trim() === 'Settings')).toBe(false);
       });
 
-      await test.step('Preferences opens the personal settings dialog, untitled by the workspace', async () => {
+      await test.step('Preferences opens the settings page of the workspace on Account, never a dialog', async () => {
         await page.getByRole('menuitem', { name: /Preferences/ }).click();
-        await expect(page.getByRole('dialog', { name: 'Preferences', exact: true })).toBeVisible({
-          timeout: 30_000,
-        });
-        await expect(page.getByRole('dialog', { name: `Preferences — ${projectName}` })).toHaveCount(0);
+        await expect(page).toHaveURL(new RegExp(`/workspaces/${projectId}/settings/account`), { timeout: 30_000 });
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+      });
+
+      await test.step('the short /settings address forwards to the same settings page', async () => {
+        await page.goto('/settings/profile', { waitUntil: 'domcontentloaded' });
+        await expect(page).toHaveURL(new RegExp(`/workspaces/${projectId}/settings/account`), { timeout: 60_000 });
+        await page.goto('/settings/security', { waitUntil: 'domcontentloaded' });
+        await expect(page).toHaveURL(new RegExp(`/workspaces/${projectId}/settings/account\\?tab=security`), { timeout: 60_000 });
       });
     } finally {
       if (projectId) await deleteDatabaseProject(env, projectId).catch(() => undefined);

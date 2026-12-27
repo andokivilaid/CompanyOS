@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // Characterization of `kortix whoami`'s two HUMAN-facing renderings, black-box
 // against a real local API: the `--token-only` block and the human summary's
@@ -12,7 +13,6 @@ import { join, resolve } from 'node:path';
 // --token-only header says `user token`, the human summary's `token` line says
 // `token` — so both are pinned here before the rendering code is shared.
 
-const CLI_ENTRY = resolve(import.meta.dir, '..', 'index.ts');
 
 const HOST_NAME = 'test';
 const EMAIL = 'owner@example.test';
@@ -158,7 +158,7 @@ function childEnv(dir: string, config: string): Record<string, string | undefine
 
 async function runCli(args: string[], dir: string, config: string): Promise<CliResult> {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: dir,
     env: childEnv(dir, config),
     stdin: 'ignore',

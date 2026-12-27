@@ -1,6 +1,7 @@
 'use client';
 
-import { useTranslations } from '../../i18n';
+import { useLocale, useTranslations } from '../../i18n';
+import { timeAgo } from '../../internal/lib/relative-time';
 /**
  * In-session "agent needs your approval" card, pinned above the composer.
  *
@@ -60,7 +61,6 @@ import {
   type DecidedApproval,
 } from './session-approval-review';
 import {
-  relativeTime,
   useResolveApproval,
   useSessionAudit,
 } from '../panel/session-audit-shared';
@@ -77,6 +77,7 @@ import {
 } from '@phosphor-icons/react';
 import { slackChannelNames } from '../turn/channel-message';
 import { useChannelBindings } from '../../internal/hooks/use-channel-bindings';
+import { humanizeReviewActionPath } from '@kortix/sdk';
 import { useProjectSession } from '@kortix/sdk/react';
 import { useSessionIds } from '../../providers/session-ids';
 import { useEffect, useRef, useState } from 'react';
@@ -196,7 +197,7 @@ interface SessionApprovalNoticeProps {
 }
 
 const ICON_BUTTON_CLASS =
-  'text-muted-foreground hover:text-foreground hover:bg-muted hit-area-2 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-30';
+  'text-muted-foreground hover:text-foreground hover:bg-muted hit-area-2 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors disabled:pointer-events-none disabled:opacity-30';
 
 /**
  * The card itself — no data fetching, no mutation, so every state is directly
@@ -218,6 +219,7 @@ export function SessionApprovalNotice({
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tCommon = useTranslations('common');
   const tWaiting = useTranslations('hardcodedUi.approvalWaiting');
+  const locale = useLocale();
   const [collapsed, setCollapsed] = useState(false);
   if (rows.length === 0) return null;
 
@@ -243,7 +245,7 @@ export function SessionApprovalNotice({
         </div>
         {rows.map(({ action, decision }) => (
           <div key={action.execution_id} className="flex min-h-6 items-center gap-1.5 pl-5">
-            <code className="text-foreground min-w-0 truncate font-mono">{action.action}</code>
+            <span className="text-foreground min-w-0 truncate" title={action.action}>{humanizeReviewActionPath(action.action)}</span>
             <span
               className={cn(
                 'shrink-0',
@@ -277,7 +279,7 @@ export function SessionApprovalNotice({
     request.resolvedPreview,
   );
   const panelId = `${executionId}-approval-panel`;
-  const collapsedLabel = [action.action, summary].filter(Boolean).join(' · ');
+  const collapsedLabel = [humanizeReviewActionPath(action.action), summary].filter(Boolean).join(' · ');
 
   return (
     // `w-full`, or the composer's `items-center` strip shrinks this to its
@@ -388,7 +390,7 @@ export function SessionApprovalNotice({
                 <span className="text-muted-foreground font-normal">
                   {tI18nComplete.raw('text00d60e31a4e6')}{' '}
                 </span>
-                <code className="font-mono">{action.action}</code>
+                <span title={action.action}>{humanizeReviewActionPath(action.action)}</span>
               </span>
               {action.risk ? (
                 <span
@@ -401,7 +403,7 @@ export function SessionApprovalNotice({
                 </span>
               ) : null}
               <span className="text-muted-foreground ml-auto shrink-0 text-xs">
-                {relativeTime(action.at)}
+                {timeAgo(action.at, locale)}
               </span>
             </div>
             <ApprovalAgentContext dense context={request.approvalContext} />

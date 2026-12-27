@@ -7,6 +7,7 @@
 import { homedir } from 'node:os'
 import type { ProjectEnvStore } from '@/services/sandbox-env/project-env'
 import type { HarnessDefinition, HarnessService, HarnessStartupOptions } from '../harness'
+import { logger } from '@/lib/log/logger'
 import { runtimeAssetsActivity } from '@/services/runtime-assets/runtime-assets'
 import { compiledAgentConfigFromEnv } from '@/services/config-provider/compiled-agent-config'
 import { createPiAssetsService, registerPiSkillReload } from './assets'
@@ -19,6 +20,8 @@ import { createPiDiagnosticsService } from './diagnostics'
 import { createPiQueryService } from './queries'
 import { registerRuntimeStateReader, scheduleRuntimeProjectionPush } from '../shared/projection-relay'
 import { stopSessionLogJournal } from '../shared/session-log-journal'
+import type { SessionWorkspaceTree } from '@/services/workspace-tree'
+import { onWorkspaceViewNote } from '@/services/workspace-view'
 import { PiRuntime, parseCompiledAgentConfig, type PiRuntimeHooks } from './runtime'
 import { createPiSurface } from './surface'
 import { createPiTurnService } from './turns'
@@ -29,6 +32,8 @@ export interface PiHarnessService extends HarnessService {
   readonly runtime: () => PiRuntime | null
   /** What config the runtime reads: a config release, or the working tree while releases are off. */
   readonly releases: PiConfigReleases
+  /** What the session tree says changed: the release notice and the prompt follow. */
+  treeChanged(): void
 }
 
 export function createPiHarnessService(
@@ -39,15 +44,29 @@ export function createPiHarnessService(
     sessionId?: string
     env?: NodeJS.ProcessEnv
     releases?: Omit<PiConfigReleasesOptions, 'cfg' | 'env'>
+    /** The workspace's files in this box (services/workspace-tree); off until `config_one_tree` is on. */
+    tree?: SessionWorkspaceTree | null
   } = {},
 ): PiHarnessService {
   const env = options.env ?? process.env
   const sessionId = (options.sessionId ?? env.KORTIX_SESSION_ID ?? '').trim() || 'session-local'
-  const releases = createPiConfigReleases({ cfg, env, ...options.releases })
-  const runtime = new PiRuntime({ cfg, sessionId, hooks: options.hooks, env, releases })
+  const { tree } = options
+  const releases = createPiConfigReleases({
+    cfg,
+    env,
+    oneTree: () => tree?.status() === 'on',
+    // The tree first: its note and the skills of the new flags then reach the prompt together.
+    onFlags: () => {
+      tree?.follow()
+      void live()?.reloadSkills().catch((err) => logger.warn('[pi] skill reload failed', { err: (err as Error).message }))
+    },
+    ...options.releases,
+  })
+  const runtime = new PiRuntime({ cfg, sessionId, hooks: options.hooks, env, releases, tree })
   let started = false
   const live = () => (started ? runtime : null)
   registerPiSkillReload(async () => live()?.reloadSkills())
+  onWorkspaceViewNote(() => live()?.refreshSystemPrompt())
   const surface = createPiSurface(live)
   registerRuntimeStateReader(async () => {
     const rt = live()
@@ -61,6 +80,10 @@ export function createPiHarnessService(
     id: 'pi',
     runtime: live,
     releases,
+    treeChanged() {
+      releases.refreshNotice()
+      live()?.refreshSystemPrompt()
+    },
     environment: { home: homedir() },
     lifecycle: {
       async start() {
@@ -72,10 +95,14 @@ export function createPiHarnessService(
         options.onStartupMark?.('pi-ready')
       },
       async stop() {
-        // The journal reads the runtime: its last flush runs before the runtime stops.
-        await stopSessionLogJournal()
-        started = false
-        await runtime.stop()
+        // Abort/abandonment can produce final records. Flush after finalization,
+        // while pi still exposes its transcript, and close the journal on errors too.
+        try {
+          await runtime.stop(stopSessionLogJournal)
+        } finally {
+          await stopSessionLogJournal()
+          started = false
+        }
       },
       async restart() {
         await runtime.restart()
@@ -106,7 +133,7 @@ export function createPiHarnessService(
       },
       forward: (input) => surface.handle(input),
     },
-    control: createPiControlService(live, releases, () => pushProjection('kortix-env-applied')),
+    control: createPiControlService(live, releases, () => pushProjection('kortix-env-applied'), () => tree?.settled),
     diagnostics: createPiDiagnosticsService(live, () => runtime.lastStartError, releases),
     queries: createPiQueryService(live),
     turns: createPiTurnService(live),

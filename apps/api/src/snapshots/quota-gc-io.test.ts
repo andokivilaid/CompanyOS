@@ -9,6 +9,9 @@ import {
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..', '..');
 const MODULE_URL = pathToFileURL(join(import.meta.dir, 'quota-gc.ts')).href;
+const SELECT_MODULE_URL = pathToFileURL(join(import.meta.dir, 'quota-gc-select.ts')).href;
+/** The Platinum org cap these cases run against: reclaim from 80, plan for 70. */
+const ORG_LIMIT = 100;
 const RESULT_MARKER = '__KORTIX_QUOTA_GC_RESULT__';
 const NOW = Date.parse('2026-08-21T00:00:00Z');
 const OLD = new Date(NOW - 30 * 86400000).toISOString();
@@ -56,10 +59,7 @@ function runQuotaGc(script: string): unknown {
       SUPABASE_SERVICE_ROLE_KEY: 'test-service-role',
       API_KEY_SECRET: 'test-api-key-secret',
       TUNNEL_SIGNING_SECRET: 'test-tunnel-signing-secret',
-      ALLOWED_SANDBOX_PROVIDERS: 'daytona',
-      DAYTONA_API_KEY: 'test-daytona-key',
-      DAYTONA_SERVER_URL: 'https://daytona.example.test',
-      DAYTONA_TARGET: 'test-target',
+      ALLOWED_SANDBOX_PROVIDERS: 'platinum',
       FRONTEND_URL: 'http://localhost:3000',
       INTERNAL_KORTIX_ENV: 'dev',
     },
@@ -72,9 +72,12 @@ function runQuotaGc(script: string): unknown {
 function runReconcile(input: OperationInput): OperationResult {
   return runQuotaGc(`
     const quota = await import(${JSON.stringify(MODULE_URL)});
+    const { platinumOrgBudget } = await import(${JSON.stringify(SELECT_MODULE_URL)});
     const input = ${JSON.stringify(input)};
     const deleteCalls = [];
     const io = {
+      provider: 'platinum',
+      budget: platinumOrgBudget(${ORG_LIMIT}),
       isConfigured: () => input.configured !== false,
       listSnapshots: async () => {
         if (input.failure === 'list') throw new Error('org list unavailable');
@@ -94,7 +97,7 @@ function runReconcile(input: OperationInput): OperationResult {
 function stockSnapshots(total: number) {
   return Array.from({ length: total }, (_, index) => ({
     id: `stock-${index}`,
-    name: `daytonaio/stock-${index}`,
+    name: `stock/base-${index}`,
     state: 'active',
     createdAt: OLD,
     lastUsedAt: OLD,

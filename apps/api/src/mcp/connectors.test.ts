@@ -63,6 +63,13 @@ describe('denialNext', () => {
   test('connector_not_assigned tells the agent never to retry by starting another agent (KRTX-4643)', () => {
     expect(denialNext('connector_not_assigned', {})).toContain('Do not start another agent');
   });
+
+  test('a refusal that carries an ask tells the agent to run that exact line', () => {
+    const ask = 'kortix access ask connector stripe --reason "<why>"';
+    expect(denialNext('connector_not_assigned', { ask })).toContain(ask);
+    expect(denialNext('connector_not_shared', { ask })).toContain(ask);
+    expect(denialNext('connector_capability_withheld', {})).toContain('Do not retry');
+  });
 });
 
 test('every connector tool is titled, described, strict, and names project_id', () => {

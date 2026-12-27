@@ -15,7 +15,9 @@
  * records the POST instead of waking a sandbox, and the drain kick is a no-op.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { accountMembers } from '@kortix/db';
 import { sql } from 'drizzle-orm';
+import { insertIntoView } from './helpers/compat-views';
 import * as realRuntimeMapping from '../projects/runtime-session-mapping';
 import * as realContinueSession from '../projects/session-lifecycle/continue-session';
 import * as realDrain from '../projects/session-lifecycle/drain';
@@ -252,6 +254,10 @@ beforeAll(async () => {
   await db.execute(sql`
     INSERT INTO kortix.projects (project_id, account_id, name, repo_url)
     VALUES (${PROJECT_ID}::uuid, ${ACCOUNT_ID}::uuid, 'interrupted-turn-it', 'https://example.invalid/r.git')`);
+  // The member's prompt names its sender (`bindTurnIdentity`), and delivery
+  // re-checks that the sender may still run the agent (`delivery-agent-grant.ts`).
+  // The sender owns the account: an owner may run every agent.
+  await insertIntoView(db, accountMembers, { userId: AUTHOR, accountId: ACCOUNT_ID, accountRole: 'owner' });
   (globalThis as { fetch: unknown }).fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     let origin: string | null;

@@ -4,8 +4,10 @@ import {
   IN_PLACE_RESTART_CLEARED_KEYS,
   RUNTIME_READINESS_CLOCK_KEYS,
   STALE_RUNTIME_BOOT_HARD_MS,
+  notReadyBudgetMs,
   RUNTIME_PROVEN_AT_KEY,
   runtimeBootEpochMs,
+  runtimeBootIsWake,
   runtimeReadyWaitPatch,
   servesThroughProbeMiss,
   shouldWarnRuntimeUnreachable,
@@ -207,6 +209,25 @@ describe('an automatic rung never inherits the previous attempt boot budget', ()
       ),
     ).toBe('runtime_not_ready_timeout');
   });
+
+  // KRTX-1642: the runtime's first answer counts toward a resume only after a wake.
+  test('runtimeBootIsWake: the newest boot epoch is a wake confirmation', () => {
+    expect(runtimeBootIsWake({})).toBe(false);
+    expect(runtimeBootIsWake({ initSucceededAt: attempt1.toISOString() })).toBe(false);
+    expect(
+      runtimeBootIsWake({
+        initSucceededAt: attempt1.toISOString(),
+        providerRunningConfirmedAt: attempt2.toISOString(),
+      }),
+    ).toBe(true);
+    // A provision after an older wake: that boot is not a wake.
+    expect(
+      runtimeBootIsWake({
+        providerRunningConfirmedAt: attempt1.toISOString(),
+        initSucceededAt: attempt2.toISOString(),
+      }),
+    ).toBe(false);
+  });
 });
 
 describe('who resets the retry accounting', () => {
@@ -352,5 +373,17 @@ describe('shouldWarnRuntimeUnreachable — one warn per unreachable spell past i
     // spell starts while a stale mark survived.
     const metadata = spell(SPELL_START, SPELL_START - 600_000);
     expect(shouldWarnRuntimeUnreachable(metadata, SPELL_START + BUDGET_MS, BUDGET_MS)).toBe(true);
+  });
+});
+
+describe('notReadyBudgetMs', () => {
+  const defaults = { unreachableMs: 30_000, notReadyMs: 90_000 };
+  test('a kortixd box keeps the per-reason budgets', () => {
+    expect(notReadyBudgetMs('platinum', 'not_ready', defaults)).toBe(90_000);
+    expect(notReadyBudgetMs('platinum', 'unreachable', defaults)).toBe(30_000);
+  });
+  test('a Managed PI session waits for the hard ceiling while Platinum builds its image', () => {
+    expect(notReadyBudgetMs('managed_pi', 'not_ready', defaults)).toBe(STALE_RUNTIME_BOOT_HARD_MS);
+    expect(notReadyBudgetMs('managed_pi', 'unreachable', defaults)).toBe(STALE_RUNTIME_BOOT_HARD_MS);
   });
 });

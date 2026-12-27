@@ -37,7 +37,6 @@ import {
   HandPointingIcon,
   LockKeyIcon,
   PlugIcon,
-  RobotIcon,
   UsersIcon,
   WarningIcon,
   type Icon,
@@ -47,7 +46,10 @@ import { AgentChip } from '../../agents/agent-surface';
 import { peerHandleLabel } from '@kortix/shared';
 import { MULTI_AGENT_ICON, multiAgentBody, PeerSendRow, peerReceiverId, runningKey } from './multi-agent-tool-bodies';
 import { parsePeerSend, toolCallConnectorSignIns } from '@kortix/sdk';
-import { useSessionConnectRequests } from '../../prompts/session-connect-card';
+import { PersonActionRow, useSessionConnectRequests } from '../../prompts/session-connect-card';
+import { ConnectorAppMark } from '../../../markdown/setup-links/connector-handshake';
+import { parseWeeklyCron, WeekStrip } from './schedule-visual';
+import { ConnectorLogo } from '../../../internal/connector-logo/connector-logo';
 import {
   KORTIX_PLATFORM_TOOLS,
   isReadAction,
@@ -62,6 +64,7 @@ import {
   type KortixPlatformTool,
   type KortixToolError,
 } from './kortix-tool-card';
+import { AgentIcon } from '../../../icons';
 
 /**
  * The card of a My Kortix platform tool (`kortix_agents`, `kortix_sessions`, …).
@@ -87,7 +90,7 @@ import {
 type ObjectKey = 'agents' | 'sessions' | 'schedules' | 'connectors' | 'people' | 'access' | 'usage' | 'changeRequests' | 'memory';
 
 const TOOL_META: Record<KortixPlatformTool, { icon: Icon; object: ObjectKey }> = {
-  kortix_agents: { icon: RobotIcon, object: 'agents' },
+  kortix_agents: { icon: AgentIcon, object: 'agents' },
   kortix_sessions: { icon: ChatsCircleIcon, object: 'sessions' },
   kortix_schedules: { icon: CalendarDotsIcon, object: 'schedules' },
   kortix_connectors: { icon: PlugIcon, object: 'connectors' },
@@ -100,7 +103,7 @@ const TOOL_META: Record<KortixPlatformTool, { icon: Icon; object: ObjectKey }> =
 
 /** Row badge words that name a state with a hue (color.md status table). Any other word stays neutral. */
 const SUCCESS_WORDS = new Set(['running', 'active', 'connected', 'enabled', 'done', 'live', 'merged', 'on']);
-const ATTENTION_WORDS = new Set(['paused', 'expired', 'not signed in', 'disconnected', 'needs you']);
+const ATTENTION_WORDS = new Set(['paused', 'held', 'expired', 'not signed in', 'disconnected', 'needs you']);
 
 function badgeVariant(badge: string): 'success' | 'warning' | 'muted' {
   const word = badge.toLowerCase();
@@ -166,17 +169,26 @@ function CardTrigger({
   );
 }
 
-const ROW_CLASS = 'flex min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-xs';
+const ROW_CLASS = 'flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs';
 
-function CardRowLine({ row }: { row: KortixCardRow }) {
+/** A schedule row's state in the leading slot: green while it runs on its own, grey once paused or held. */
+const STOPPED_WORDS = new Set(['paused', 'held', 'off', 'disabled', 'stopped']);
+
+function CardRowLine({ row, stateDot = false }: { row: KortixCardRow; stateDot?: boolean }) {
+  const stopped = stateDot && !!row.badge && STOPPED_WORDS.has(row.badge.toLowerCase());
   // A row titled with an agent handle (`@pricing-scout`) is an agent: its chip, as everywhere else.
   const handle = row.title.startsWith('@') ? row.title.slice(1) : null;
   const body = (
     <>
+      {stateDot && (
+        <span className="flex w-3 shrink-0 items-center justify-center">
+          <StatusDot tone={stopped ? 'neutral' : 'success'} />
+        </span>
+      )}
       {handle ? (
         <AgentChip handle={handle} name={peerHandleLabel(handle).replace(/^@/, '')} className="shrink" />
       ) : (
-        <span className="text-foreground min-w-0 truncate font-medium" title={row.title}>
+        <span className={cn('min-w-0 truncate font-medium', stopped ? 'text-muted-foreground' : 'text-foreground')} title={row.title}>
           {row.title}
         </span>
       )}
@@ -192,7 +204,7 @@ function CardRowLine({ row }: { row: KortixCardRow }) {
         (badgeVariant(row.badge) === 'muted' ? (
           <span className="text-muted-foreground shrink-0">{row.badge}</span>
         ) : (
-          <Badge variant={badgeVariant(row.badge)} size="sm" className="shrink-0">
+          <Badge variant={badgeVariant(row.badge)} className="shrink-0">
             {row.badge}
           </Badge>
         ))}
@@ -208,16 +220,16 @@ function CardRowLine({ row }: { row: KortixCardRow }) {
   );
 }
 
-function ChangeLine({ change }: { change: KortixCardChange }) {
+function ChangeLine({ change, plain = false }: { change: KortixCardChange; plain?: boolean }) {
   const t = useTranslations('tools.kortixAction');
   return (
     <li className={ROW_CLASS}>
-      <span className="text-muted-foreground shrink-0">{change.field}</span>
+      <span className="text-muted-foreground min-w-16 shrink-0">{change.field}</span>
       {change.before === null ? (
         <>
-          <Badge variant="new" size="sm" className="shrink-0">
+          {!plain && <Badge variant="new" className="shrink-0">
             {t('newSetting')}
-          </Badge>
+          </Badge>}
           <span className="text-foreground min-w-0 truncate" title={change.after ?? ''}>
             {change.after}
           </span>
@@ -227,7 +239,7 @@ function ChangeLine({ change }: { change: KortixCardChange }) {
           <span className="text-muted-foreground min-w-0 truncate line-through" title={change.before}>
             {change.before}
           </span>
-          <Badge variant="muted" size="sm" className="shrink-0">
+          <Badge variant="muted" className="shrink-0">
             {t('removedSetting')}
           </Badge>
         </>
@@ -294,14 +306,14 @@ function CardLinks({ links }: { links: KortixCardLink[] }) {
   const external = links.filter((link) => link.external);
   const internal = links.filter((link) => !link.external);
   const internalButtons = internal.map((link) => (
-    <Button key={`${link.label}-${link.href}`} asChild variant="outline" size="xs">
+    <Button key={`${link.label}-${link.href}`} asChild variant="outline">
       <UiLink href={link.href}>{link.label}</UiLink>
     </Button>
   ));
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5', indent && 'mt-1.5', indent, panel && 'px-2')}>
       {external.map((link) => (
-        <Button key={`${link.label}-${link.href}`} asChild size="xs">
+        <Button key={`${link.label}-${link.href}`} asChild>
           <a href={link.href} target="_blank" rel="noopener noreferrer" title={t('opensInNewTab')}>
             {link.label}
             <ArrowSquareOutIcon aria-hidden className="size-3 shrink-0" />
@@ -310,6 +322,50 @@ function CardLinks({ links }: { links: KortixCardLink[] }) {
       ))}
       {internalButtons.length > 1 ? <ButtonGroup>{internalButtons}</ButtonGroup> : internalButtons}
     </div>
+  );
+}
+
+/**
+ * A connector sign-in link from `kortix_connectors connect`, drawn as the
+ * Connect card the session's own sign-ins use (`PersonActionRow`): the
+ * app's mark, "Connect <app>", what it unlocks, and Connect on the right. The
+ * link opens the provider's sign-in in a new tab.
+ */
+function ConnectLinkCard({ app, subtitle, links }: { app: string; subtitle?: string; links: KortixCardLink[] }) {
+  const t = useTranslations('tools.kortixAction');
+  const tConnect = useTranslations('connectSignIn');
+  const indent = useToolIndent();
+  const panel = useContext(ToolSurfaceContext) === 'panel';
+  return (
+    <ul className={cn('flex flex-col gap-1', indent && 'mt-1.5', indent, panel && 'px-2')}>
+      {links.map((link) => (
+        <PersonActionRow
+          key={`${link.label}-${link.href}`}
+          testId="session-connect-row"
+          mark={
+            <ConnectorAppMark
+              name={app}
+              slug={app}
+              iconUrl={`https://logos.composio.dev/api/${encodeURIComponent(app.trim().toLowerCase())}`}
+              size="md"
+              bare
+            />
+          }
+          title={link.label}
+          detail={subtitle ?? ''}
+          done={false}
+          doneLabel={tConnect('connected')}
+          action={
+            <Button asChild className="shrink-0">
+              <a href={link.href} target="_blank" rel="noopener noreferrer" title={t('opensInNewTab')}>
+                {tConnect('connect')}
+                <ArrowSquareOutIcon aria-hidden />
+              </a>
+            </Button>
+          }
+        />
+      ))}
+    </ul>
   );
 }
 
@@ -355,7 +411,20 @@ export function KortixActionTool(props: ToolProps) {
   }
 
   const ToolIcon = platform ? TOOL_META[platform].icon : MULTI_AGENT_ICON[multi!];
-  const icon = <ToolIcon className="size-4 shrink-0" />;
+  // A call about one connector (connect Slack, Linear's status) leads with
+  // that app's own logo: a plug says only "some app".
+  const app = platform === 'kortix_connectors' ? partInput(call).app : undefined;
+  const icon =
+    typeof app === 'string' && app.trim() ? (
+      <ConnectorLogo
+        bare
+        size="xs"
+        className="size-4"
+        source={{ slug: app, icon: `https://logos.composio.dev/api/${encodeURIComponent(app.trim().toLowerCase())}` }}
+      />
+    ) : (
+      <ToolIcon className="size-4 shrink-0" />
+    );
 
   if (!result) {
     const title = platform
@@ -376,6 +445,23 @@ export function KortixActionTool(props: ToolProps) {
   const card = connectCardShown
     ? { ...result.card, links: result.card.links.filter((link) => !link.external) }
     : result.card;
+  // `connect <app>` with a provider link and no session sign-in card: the link
+  // becomes a Connect card, and the card says the subtitle the trigger would repeat.
+  const input = partInput(call);
+  const connectApp =
+    platform === 'kortix_connectors' && input.action === 'connect' && typeof input.app === 'string' ? input.app : null;
+  const connectLinks = connectApp ? card.links.filter((link) => link.external) : [];
+  const otherLinks = connectLinks.length > 0 ? card.links.filter((link) => !link.external) : card.links;
+  // A schedule that runs on set days at a set time: the week strip draws it,
+  // so its "When" change would say it twice.
+  const weekly =
+    platform === 'kortix_schedules' && typeof input.cron === 'string' && !isReadAction(input.action)
+      ? parseWeeklyCron(input.cron, typeof input.timezone === 'string' && input.timezone ? input.timezone : 'UTC')
+      : null;
+  const changes = weekly ? card.changes.filter((change) => !/^(when|schedule)$/i.test(change.field)) : card.changes;
+  // A new thing's settings are all new: a NEW badge on every line says nothing.
+  const plainChanges = changes.every((change) => change.before === null);
+  const scheduleRows = platform === 'kortix_schedules';
   // A message to another agent is one plain row with the receiver's face, sent or not.
   if (multi === 'send_message') {
     const send = parsePeerSend(result.data);
@@ -385,8 +471,8 @@ export function KortixActionTool(props: ToolProps) {
   // A multi-agent result draws its own body from `data`; the card's rows would say it twice.
   const rich = multi && !denied ? multiAgentBody(multi, result) : null;
   // A rich body says what the subtitle sums up: the open card shows it in full instead.
-  const subtitleInBody = denied || Boolean(rich);
-  const hasBody = denied || Boolean(rich) || card.rows.length > 0 || card.changes.length > 0 || card.links.length > 0;
+  const subtitleInBody = denied || Boolean(rich) || connectLinks.length > 0;
+  const hasBody = denied || Boolean(rich) || Boolean(weekly) || card.rows.length > 0 || card.changes.length > 0 || card.links.length > 0;
   // What the person must see or act on opens itself: a refusal, a change, a sign-in link.
   const attention = denied || card.status === 'needs_you' || card.changes.length > 0 || card.links.some((link) => link.external);
 
@@ -409,22 +495,26 @@ export function KortixActionTool(props: ToolProps) {
                 <ul>
                   {card.rows.map((row, index) => (
                     <li key={`${row.title}-${index}`}>
-                      <CardRowLine row={row} />
+                      <CardRowLine row={row} stateDot={scheduleRows} />
                     </li>
                   ))}
                 </ul>
               </ToolResultCard>
             )}
-            {card.changes.length > 0 && (
+            {(weekly || changes.length > 0) && (
               <ToolResultCard bodyClassName="py-0.5">
-                <ul>
-                  {card.changes.map((change, index) => (
-                    <ChangeLine key={`${change.field}-${index}`} change={change} />
-                  ))}
-                </ul>
+                {weekly && <WeekStrip schedule={weekly} />}
+                {changes.length > 0 && (
+                  <ul className={cn(weekly && 'border-border/60 border-t pt-0.5')}>
+                    {changes.map((change, index) => (
+                      <ChangeLine key={`${change.field}-${index}`} change={change} plain={plainChanges} />
+                    ))}
+                  </ul>
+                )}
               </ToolResultCard>
             )}
-            {card.links.length > 0 && <CardLinks links={card.links} />}
+            {connectLinks.length > 0 && <ConnectLinkCard app={connectApp!} subtitle={card.subtitle} links={connectLinks} />}
+            {otherLinks.length > 0 && <CardLinks links={otherLinks} />}
           </>
         ) : undefined}
       </BasicTool>

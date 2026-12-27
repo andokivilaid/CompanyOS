@@ -1,22 +1,13 @@
 'use client';
 
 /**
- * Settings overlay store.
+ * A request to open settings on a tab.
  *
- * Settings is a full-screen overlay that floats over whatever project page is
- * active (a session, the project home, …) instead of a route that swaps the
- * content area and spawns a tab. Keeping the open/tab state here lets every
- * trigger — the sidebar button, project-home tiles, the command palette, the
- * user menu, deep-link routes — open the same surface without navigating, so
- * you never lose your place. ESC / backdrop closes it and you're exactly
- * where you were.
- *
- * This is a NEW store, alongside the legacy Customize store — it is not a
- * rename and not a re-export shim of it. The legacy store keeps the legacy
- * panel working (`CustomizeSection` ids: `git`, `commands`, `settings`,
- * `llm-management`, `upgrade`, ...) until the cutover task deletes both the
- * legacy panel and this comment's caveat. See `settings-tabs.ts`'s header for
- * why the two id vocabularies cannot be aliased together.
+ * Any trigger inside a workspace (the workspace menu, Mod+, the command
+ * palette, a toast) calls `openSettings(tab)`. `SettingsPanel`, mounted by the
+ * project shell, answers it: it goes to `/workspaces/<id>/settings/<page>` and
+ * closes the request. Where no project shell is mounted nothing answers, so
+ * link to `/settings/<tab>` there.
  */
 
 import { create } from 'zustand';
@@ -53,37 +44,23 @@ interface SettingsPanelState {
   /** Which sub-tab the Members tab should land on. Reset to "people" on every
    *  open unless a trigger explicitly asks otherwise (e.g. Invite). */
   membersTab: MembersTab;
-  /** True when the last open named a tab. On mobile the overlay then opens on
-   *  that pane instead of the section list. */
-  paneRequested: boolean;
   /** Open the overlay. Pass a tab to jump straight to it; omit to resume
    *  wherever you left off. */
   openSettings: (tab?: SettingsTab, opts?: SettingsPanelOptions) => void;
   setTab: (tab: SettingsTab) => void;
   close: () => void;
-  /** Where a close is going: a link in the panel (a workspace row) sets it, so
-   *  the `/settings` route's exit navigation goes there instead of back to the
-   *  last workspace. Null for a plain close (Escape, the backdrop). */
-  exitTo: string | null;
-  /** Close the panel on the way to `href` (the link navigates). */
-  closeTo: (href: string) => void;
 }
 
 export const useSettingsPanelStore = create<SettingsPanelState>((set) => ({
   open: false,
   tab: DEFAULT_SETTINGS_TAB,
   membersTab: 'people',
-  paneRequested: false,
   openSettings: (tab, opts) =>
     set((s) => ({
       open: true,
       tab: tab ?? s.tab,
       membersTab: opts?.membersTab ?? 'people',
-      paneRequested: tab !== undefined,
-      exitTo: null,
     })),
   setTab: (tab) => set({ tab }),
-  close: () => set({ open: false, exitTo: null }),
-  exitTo: null,
-  closeTo: (href) => set({ open: false, exitTo: href }),
+  close: () => set({ open: false }),
 }));

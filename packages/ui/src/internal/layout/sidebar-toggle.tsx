@@ -52,7 +52,7 @@ export function SidebarToggle({
    * `'inline'` — in flow with the row that hosts it. The default, and the right
    * answer whenever there is a header, tab bar, or toolbar to sit in.
    *
-   * `'floating'` — `absolute top-2 left-2` over the surface, for the headerless
+   * `'floating'` — `absolute top-1.5 left-3.5` over the surface, for the headerless
    * full-screen states (boot loader, terminal error cards) that have no row to
    * join. The nearest positioned ancestor must be `relative`.
    */
@@ -83,13 +83,13 @@ export function SidebarToggle({
         onPointerEnter={collapsed ? sidebar.peekEnter : undefined}
         onPointerLeave={collapsed ? sidebar.peekLeave : undefined}
         className={cn(
-          'hover:bg-sidebar-accent hover:text-sidebar-foreground shrink-0 cursor-pointer items-center justify-center rounded-md transition-[color,background-color,transform] duration-150 ease-out active:scale-[0.96]',
-          // A `size-7` ghost box (≈26px) is far below the 44px mobile tap
+          'hover:bg-sidebar-accent hover:text-sidebar-foreground shrink-0 cursor-pointer items-center justify-center transition-[color,background-color,transform] duration-normal ease-out active:scale-[0.96]',
+          // The 24px `icon` ghost box is far below the 44px mobile tap
           // floor (KRTX-2004); the shared hit-area pseudo-element lifts the
           // pointer target to ≈48px without changing the box in the header
           // rows this control renders into.
           'hit-area-3',
-          placement === 'floating' && 'absolute top-2 left-2 z-20',
+          placement === 'floating' && 'absolute top-1.5 left-3.5 z-20',
           className,
         )}
       >

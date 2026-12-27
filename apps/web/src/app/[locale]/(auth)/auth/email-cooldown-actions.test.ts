@@ -41,7 +41,7 @@ mock.module('@/lib/public-env-server', () => ({
   getServerPublicEnv: () => ({ APP_URL: 'http://localhost:13000', BACKEND_URL: 'http://localhost:8008/v1' }),
 }));
 mock.module('@/lib/auth/sign-out-actions', () => ({ clearAuthBounceCookie: async () => {} }));
-mock.module('@kortix/sdk', () => ({ checkAccessEmail: async () => check, submitAccessRequest: async () => ({}) }));
+mock.module('@kortix/sdk', () => ({ checkAccessEmail: async () => check, submitAccessRequest: async () => ({}), issueMobileHandoffCode: async () => ({ code: 'synthetic-handoff-code' }) }));
 mock.module('@/i18n/get-translations', () => ({ getTranslations: async () => translator }));
 mock.module('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { signUp, signInWithOtp, signInWithPassword } }),
@@ -137,7 +137,9 @@ test('password signup inside the window still signs a confirmed account in', asy
   coolDown(42);
   const result = await signUpWithPassword(null, form());
   expect(signUp).not.toHaveBeenCalled();
-  expect(result).toMatchObject({ success: true, accessToken: 'at' });
+  // The public part of the session; the refresh token stays in the HttpOnly cookie.
+  expect(result).toMatchObject({ success: true, session: { access_token: 'at' } });
+  expect(JSON.stringify(result)).not.toContain('refresh');
 });
 
 test('password signup inside the window with a wrong password reads as an existing account', async () => {

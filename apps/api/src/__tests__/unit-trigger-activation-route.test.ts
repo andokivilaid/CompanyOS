@@ -90,7 +90,9 @@ describe('runtime trigger routes vs kortix.yaml slugs', () => {
     ['get', '/{projectId}/triggers/{slug}/runs'],
     ['post', '/{projectId}/triggers/{slug}/runs/{run_id}/replay'],
     ['get', '/{projectId}/triggers/all'],
+    ['get', '/{projectId}/triggers/scheduling-state'],
     ['post', '/{projectId}/triggers/runtime'],
+    ['get', '/{projectId}/triggers/runtime/{id}'],
     ['patch', '/{projectId}/triggers/runtime/{id}'],
     ['delete', '/{projectId}/triggers/runtime/{id}'],
     ['post', '/{projectId}/triggers/runtime/{id}/run'],
@@ -109,6 +111,8 @@ describe('runtime trigger routes vs kortix.yaml slugs', () => {
 
   test('the runtime routes reach their own handlers', async () => {
     expect(await hit('GET', '/p1/triggers/all')).toBe('/{projectId}/triggers/all');
+    expect(await hit('GET', '/p1/triggers/scheduling-state')).toBe('/{projectId}/triggers/scheduling-state');
+    expect(await hit('GET', '/p1/triggers/runtime/trigger.0123456789ab')).toBe('/{projectId}/triggers/runtime/{id}');
     expect(await hit('POST', '/p1/triggers/runtime')).toBe('/{projectId}/triggers/runtime');
     expect(await hit('PATCH', '/p1/triggers/runtime/trigger.0123456789ab')).toBe('/{projectId}/triggers/runtime/{id}');
     expect(await hit('DELETE', '/p1/triggers/runtime/trigger.0123456789ab')).toBe('/{projectId}/triggers/runtime/{id}');

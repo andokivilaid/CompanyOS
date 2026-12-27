@@ -27,6 +27,7 @@ import type { CHANNEL_PLATFORMS } from '@kortix/manifest-schema';
 import { type ChannelEnvelope, channelPromptText, isModelNativeAttachmentMime } from '@kortix/shared';
 import { eq } from 'drizzle-orm';
 import { accountMayUseManagedModels } from '../../billing/services/entitlements';
+import { recordChannelFailure } from './delivery-health';
 import { logger } from '../../lib/logger';
 import { platformDefaultModelId } from '../../llm-gateway/models/served-managed-models';
 import { resolveEffectiveModel } from '../../llm-gateway/resolution/default-model';
@@ -43,6 +44,7 @@ import { type ImageTurn, imageTurnModel, NO_VISION_NOTE, promptModelOverride } f
 import type { RuntimeQuestion, TurnErrorCode } from '@kortix/api-contract/transcript';
 import type { ConnectorPrincipal } from '../../connectors/router-contract';
 import type { QuestionPort } from './questions';
+import { recordChannelMessage } from './channel-event';
 import {
   type ChatThreadKey,
   claimThreadCreate,
@@ -51,6 +53,7 @@ import {
   releaseThreadCreate,
   touchChatThread,
 } from './threads';
+import { checkUploadType, UPLOAD_SNIFF_BYTES } from '../../shared/upload-type-policy';
 
 type CreateError = NonNullable<Awaited<ReturnType<typeof createSession>>['error']>;
 
@@ -83,6 +86,8 @@ export interface ChannelTarget extends ChatThreadKey {
    * keeps no message id, so that notice is posted unanchored.
    */
   messageId?: string;
+  /** The event type the inbound is recorded as, when it is not a plain message (a phone call, a voicemail). */
+  eventType?: string;
 }
 
 /** An outcome the agent will not report itself. The port words it, or stays silent. */
@@ -110,7 +115,7 @@ export type ChannelNotice =
   | { kind: 'start_failed'; sessionId: string; reason: string | null }
   /**
    * Session-addressed: the sandbox failed to start for a reason the provider may
-   * clear (capacity, a rate limit); the lifecycle retries it for a few minutes.
+   * clear (capacity, a rate limit, a refused Git credential); the lifecycle retries it for a few minutes.
    * `reason`: the classified user-facing cause. Told once per session.
    */
   | { kind: 'start_retrying'; sessionId: string; reason: string };
@@ -178,6 +183,12 @@ export interface ChannelMessage {
   };
   /** The message as the agent and the session view read it, rendered by the core. */
   followUp: ChannelEnvelope;
+  /**
+   * `principal` only when the sender proved to be a member of the workspace
+   * (a linked Kortix identity). Anyone else makes the session untrusted
+   * (projects/session-trust.ts): their text may be written to hijack it.
+   */
+  senderTrust: 'principal' | 'untrusted';
   /** The message's own files, never a quoted message's. Read once per attempt, after the retry guard, on the way into a session. */
   files?: readonly ChannelFile[];
   /** How the thread's session starts. Null drops the message (the adapter logs why). */
@@ -277,6 +288,8 @@ export async function routeChannelMessage(
     });
     return;
   }
+  // Write first: the message is in the workspace event log before it reaches a session.
+  const eventId = await recordChannelMessage(target, message.followUp, keys.followUp, { files: message.files?.length ?? 0 });
   // A message's files: read once per attempt, after the retry guard, and only on the way into a session.
   let reading: Promise<MessageFiles> | undefined;
   const files = () => (reading ??= readMessageFiles(target, message.files ?? [], run));
@@ -293,6 +306,7 @@ export async function routeChannelMessage(
   const userId = plan.userId ?? (await lifecycle.resolveProjectAutomationActor(plan.project.accountId));
   if (!userId) {
     logger.warn('[channel] no automation actor for the project', { platform: target.platform, projectId: target.projectId });
+    await recordDrop(target, 'no_automation_actor', 'The workspace has no owner or admin to run its channel sessions as. Add one in Members.');
     return;
   }
   // Before the claim: a read that throws holds no claim, and a racing message's 8 s wait does not grow.
@@ -314,6 +328,7 @@ export async function routeChannelMessage(
     }
     if (!run.finalAttempt) throw new Error(`${target.platform} thread create in flight`);
     logger.warn('[channel] a racing create never bound the thread', { platform: target.platform, projectId: target.projectId });
+    await recordDrop(target, 'create_in_flight', "A message arrived while an earlier message's session was starting, and that session never started.");
     await port.notify(target, { kind: 'create_in_flight' });
     return;
   }
@@ -336,7 +351,8 @@ export async function routeChannelMessage(
       requestingPrincipalType: 'human',
       body: { base_ref: plan.project.defaultBranch, ...plan.body },
       visibility: plan.visibility,
-      metadata: { source: target.platform, ...plan.metadata },
+      // An untrusted sender's first message makes the session untrusted from birth.
+      metadata: { source: target.platform, ...plan.metadata, ...(eventId ? { caused_by_event_id: eventId } : {}), ...(message.senderTrust === 'untrusted' ? { trust: 'untrusted', trust_reason: target.platform } : {}) },
       ...(plan.extraEnvVars ? { extraEnvVars: plan.extraEnvVars } : {}),
       ...(plan.mayManageSystemConnections ? { mayManageSystemConnections: true } : {}),
       idempotencyKey: keys.create,
@@ -364,6 +380,10 @@ export async function routeChannelMessage(
     // refresh the claim from the create's lease heartbeat.
     const owner = await lifecycle.createCommandStatus(keys.create, target.projectId).catch(() => 'unknown' as const);
     if (owner !== 'unknown' && !createStarted(owner)) await releaseThreadCreate(keys.createClaim, claim);
+    // The last attempt gives the message up: the channel's owners see why.
+    if (run.finalAttempt) {
+      await recordDrop(target, 'session_create_error', `The session could not start: ${error instanceof Error ? error.message : String(error)}`);
+    }
     throw error;
   }
 
@@ -408,6 +428,16 @@ async function followUpJustBound(
     platform: message.target.platform,
     sessionId: thread.sessionId,
   });
+  await recordDrop(message.target, 'follow_up_dropped', "A message could not reach its thread's session, which another message had just started.");
+}
+
+/**
+ * A message this core gives up on before the lifecycle saw it: the channel's
+ * owners see it on the channel and hear about a new failure streak once
+ * (delivery-health.ts). A drop the lifecycle sees records there.
+ */
+async function recordDrop(target: ChannelTarget, code: string, message: string): Promise<void> {
+  await recordChannelFailure({ projectId: target.projectId, platform: target.platform, workspaceId: target.workspaceId, code, message });
 }
 
 /** A create the lifecycle owns: it binds the thread and delivers the first prompt. */
@@ -433,7 +463,7 @@ export async function forgetChatThread(target: ChannelTarget, createClaim: strin
 
 async function followUp(
   port: ChannelPort,
-  { target, keys, followUp: envelope }: ChannelMessage,
+  { target, keys, followUp: envelope, senderTrust }: ChannelMessage,
   thread: { sessionId: string; projectId: string },
   run: { finalAttempt: boolean },
   files: () => Promise<MessageFiles>,
@@ -458,6 +488,7 @@ async function followUp(
     idempotencyKey: keys.followUp,
     projectId: target.projectId,
     sessionId: thread.sessionId,
+    senderTrust,
     ...prompt,
   });
   if (outcome === 'delivered' || outcome === 'queued') await touchChatThread(target);
@@ -586,6 +617,18 @@ async function readMessageFiles(target: ChannelTarget, files: readonly ChannelFi
       read.notes.push(bytes === 'too_large'
         ? `The ${file.kind} was not attached: a chat message brings at most ${CAP_MB} MB of files. Tell the sender, and ask for a smaller file or the text.`
         : `The ${file.kind} was not attached: Kortix could not download it. Ask the sender to send it again.`);
+      continue;
+    }
+    // The shared upload type policy: a refused file stays out of the prompt, and the agent learns why.
+    const typed = checkUploadType({ surface: 'channel_message', filename: file.name ?? fileName(file, mime), mime: file.mime, head: bytes.subarray(0, UPLOAD_SNIFF_BYTES) });
+    if (!typed.ok) {
+      read.notes.push(
+        typed.code === 'upload_type_blocked'
+          ? `The ${file.kind} was not attached: Kortix does not accept programs or installers. Tell the sender.`
+          : typed.code === 'upload_content_mismatch'
+            ? `The ${file.kind} was not attached: its contents do not match its file type. Tell the sender.`
+            : `The ${file.kind} was not attached: Kortix does not accept this file type. Tell the sender.`,
+      );
       continue;
     }
     room -= bytes.byteLength;

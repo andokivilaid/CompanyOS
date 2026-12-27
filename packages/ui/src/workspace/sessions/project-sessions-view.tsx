@@ -1,52 +1,47 @@
 'use client';
 
+import { useLastTarget, useMountAfterOpen } from '../../hooks/use-lazy-dialog';
 import { uiRoutes } from '../../lib/routes';
 import { PROJECT_ACTIONS } from '../../internal/lib/project-actions';
 import { useProjectCan } from '../../internal/lib/use-project-can';
+import { agentDisplayName } from '../../internal/components/agent-mark';
+import { ActionBar, ActionBarDock, type ActionBarAction } from '../../primitives/action-bar';
 import { Button } from '../../primitives/button';
+import { ButtonGroup } from '../../primitives/button-group';
 import { Disclosure, DisclosureContent, DisclosureTrigger } from '../../primitives/disclosure';
 import { FadedScrollArea } from '../../primitives/faded-scroll-area';
 import { Skeleton } from '../../primitives/skeleton';
-import { Tabs, TabsList, TabsTrigger} from '../../primitives/tabs';
 import { errorToast, successToast, warningToast } from '../../primitives/toast';
 import { EmptyState } from '../../primitives/empty-state';
 import { ErrorState } from '../../primitives/error-state';
 import { useSessionNeedsYouCounts } from '../../internal/hooks/use-review-session-summary';
 import { SidebarToggle } from '../../internal/layout/sidebar-toggle';
-import { RenameSessionModal } from '../sidebar/modal/rename-session-modal';
-import { SessionLabelsModal } from '../sidebar/modal/session-labels-modal';
-import {
-  RESTORE_DAYS,
-  restoreWhenRemoved,
-  SessionDeleteModal,
-} from '../../session/actions/session-delete-modal';
-import { ShareSessionModal } from '../sidebar/modal/share-session-modal';
 import {
   projectSessionsRefetchInterval,
   resolveSessionListViewState,
   sessionLastActivityAt,
 } from '../../session/actions/project-session-list-helpers';
-import {
-  groupSessions,
-  type SessionSection,
-} from '../sidebar/session-grouping';
+import { groupSessions, type SessionSection } from '../sidebar/session-grouping';
+import { resolveSectionLabels } from '../sidebar/session-section-labels';
+import { formatSessionLabel } from '../sidebar/modal/session-labels';
 import { useDebounce } from '../../internal/hooks/use-debounced-value';
 import { useIsCreatingProjectSession } from '../../internal/hooks/projects/new-session-guard';
-import { useTranslations } from '../../i18n';
+import { useLocale, useTranslations } from '../../i18n';
 import { cn } from '../../internal/lib/utils';
 import {
   selectExpandedIds,
   useSessionExpandedStore,
 } from '../../internal/stores/session-expanded-store';
 import {
+  selectAccessFilters,
+  selectAgentFilter,
   selectCollapsedSections,
   selectGroupMode,
   selectHiddenSections,
-  selectOrderMode,
-  selectSourceFilters,
   selectLabelFilters,
-  selectAccessFilters,
+  selectOrderMode,
   selectOwnerFilters,
+  selectSourceFilters,
   selectStatusFilters,
   useSessionFilterStore,
 } from '../../internal/stores/session-filter-store';
@@ -65,11 +60,21 @@ import {
   useSessionChildren,
 } from '@kortix/sdk/react';
 import { CaretRightIcon, KanbanIcon, ListIcon, MagnifyingGlassIcon } from '@phosphor-icons/react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { format, formatDistanceToNowStrict } from 'date-fns';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { formatDistanceToNowStrict } from 'date-fns';
 import { useUiPathname, useUiRouter, useUiSearchParams } from '../../providers/ui-provider';
 import { useSessionListActions } from '../../session/actions/use-session-list-actions';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import {
   cachedSessionsScope,
@@ -80,102 +85,75 @@ import {
   summarizeBulkDelete,
   toggleSelection,
 } from './project-sessions-helpers';
-import { DeletedSessionRow } from './deleted-session-row';
+import { DeletedSessionRow, getExactFormat } from './deleted-session-row';
 import { SessionDetail } from './session-detail';
-import { SessionsBulkDeleteDialog } from './sessions-bulk-delete-dialog';
-import { SessionRow, type SessionRowActions } from './session-row';
+import {
+  SESSION_TABLE_GRID,
+  SessionRow,
+  SessionTableHead,
+  type SessionRowActions,
+} from './session-row';
 import { SessionsEmptyState } from './sessions-empty-state';
-import { SessionsSelectionBar } from './sessions-selection-bar';
-import { SessionsToolbar } from './sessions-toolbar';
-import { sessionsLayoutOf, withSessionsLayout, type SessionsLayout } from './board-dispatch';
-import { SessionsBoard } from './sessions-board';
+import { SessionsToolbar, type ActiveSessionFilterChip } from './sessions-toolbar';
+import {
+  matchesAgentFilter,
+  parseSessionsUrlState,
+  patchSessionsUrlSearch,
+  type SessionsLayout,
+  type SessionsTab,
+} from './sessions-url-state';
+import { UNKNOWN_OWNER_KEY } from './session-owner-filters';
 
-/**
- * This page's view state is its OWN — narrowing the manager inventory here must not
- * narrow the sidebar you navigate with. It still OPENS matching the sidebar:
- * a surface with no stored choice inherits the sidebar's, and only diverges once
- * you change something here.
- *
- * One exception, deliberately: COLLAPSED SECTIONS are not inherited, so every
- * section here starts expanded regardless of what is folded in the sidebar. You
- * navigate to this page to see everything. See `selectCollapsedSections`.
- */
+const SessionsBoard = lazy(() =>
+  import('./sessions-board').then((m) => ({ default: m.SessionsBoard })),
+);
+const SessionsBulkDeleteDialog = lazy(() =>
+  import('./sessions-bulk-delete-dialog').then((m) => ({ default: m.SessionsBulkDeleteDialog })),
+);
+const ShareSessionModal = lazy(() =>
+  import('../sidebar/modal/share-session-modal').then((m) => ({ default: m.ShareSessionModal })),
+);
+const SessionLabelsModal = lazy(() =>
+  import('../sidebar/modal/session-labels-modal').then((m) => ({ default: m.SessionLabelsModal })),
+);
+const RenameSessionModal = lazy(() =>
+  import('../sidebar/modal/rename-session-modal').then((m) => ({ default: m.RenameSessionModal })),
+);
+const SessionDeleteModal = lazy(() =>
+  import('../../session/actions/session-delete-modal').then((m) => ({ default: m.SessionDeleteModal })),
+);
+
+const RESTORE_DAYS = 30;
 const SURFACE = 'page' as const;
-
-/** Milliseconds between the last keystroke and the server search. */
+// Match the row padding plus checkbox column, keeping both inside the scroll area.
+const SESSION_COLUMN_INSET = 'pl-9';
 const SEARCH_DEBOUNCE_MS = 250;
-
-/** Rows per "Show more" click under an expanded parent. */
 const CHILDREN_PAGE_SIZE = 20;
-
-type StartedByFilter = 'all' | 'me' | 'others' | 'automated';
-/** The tabs: who started the session, the viewer's own archive (KRTX-2418),
- *  or Recently deleted: the deleted sessions they may restore (KRTX-2853). */
-type SessionsTab = StartedByFilter | 'archived' | 'deleted';
-/** A `?view=` that opens a tab: the sidebar menu's Archived / Recently deleted links. */
-const viewTab = (view: string | null | undefined): SessionsTab | null =>
-  view === 'archived' || view === 'deleted' ? view : null;
-const STARTED_BY_FILTERS: readonly StartedByFilter[] = ['all', 'me', 'others', 'automated'];
-
-/** Concurrent DELETEs during a bulk removal. There is no bulk endpoint, so a
- *  27-session batch would otherwise open 27 sockets at once. */
 const DELETE_CONCURRENCY = 4;
 
-function formatTimestamp(value: string): { relative: string; exact: string } {
-  try {
-    const date = new Date(value);
-    return {
-      relative: formatDistanceToNowStrict(date, { addSuffix: false }),
-      exact: format(date, 'MMM d, yyyy, h:mm a'),
-    };
-  } catch {
-    return { relative: 'Unknown', exact: value };
-  }
-}
-
-// Staggered (unique) widths so the block reads as a list of rows rather than a
-// solid bar; each width doubles as a stable key, which an array index is not.
-// Same device as the sidebar's session skeleton.
 const SKELETON_ROW_WIDTHS = ['w-56', 'w-40', 'w-64', 'w-44', 'w-72', 'w-36', 'w-52', 'w-48'];
 
-/**
- * Shape-matched to `SessionRow`: the same `bg-popover` bordered row at the same
- * `px-3 py-2`, a `size-8 rounded-sm` status tile, the title, and the fixed `w-10`
- * slot that holds relative time. Matching the real geometry is what stops the
- * list jumping when data lands.
- *
- * `py-0` on every `Skeleton` is load-bearing: the primitive's base is
- * `rounded-md py-4`, and with `box-sizing: border-box` that 32px of padding
- * beats any smaller explicit height — so the previous `size-4` tile rendered as
- * a 16×32 bar and each `h-3.5` line as a 32px slab, none of which matched a row.
- */
 function SessionListSkeleton() {
   return (
-    <div className="space-y-2 pt-4" aria-hidden data-testid="session-list-skeleton">
+    <div className="space-y-1 pt-2" aria-hidden data-testid="session-list-skeleton">
       {SKELETON_ROW_WIDTHS.map((width) => (
-        <div key={width} className="bg-popover flex items-center gap-3 rounded-md border px-3 py-2">
-          <Skeleton className="size-8 shrink-0 rounded-sm py-0" />
-          <Skeleton className={cn('h-3.5 py-0', width)} />
-          <Skeleton className="ml-auto h-3 w-10 shrink-0 py-0" />
+        <div key={width} className={cn(SESSION_TABLE_GRID, 'h-11 px-2')}>
+          <span />
+          <span className="flex items-center gap-2.5 pr-3">
+            <Skeleton className="size-7 shrink-0 rounded-md py-0" />
+            <Skeleton className={cn('h-3.5 py-0', width)} />
+          </span>
+          <Skeleton className="h-3 w-20 py-0 @max-3xl/sessions:hidden" />
+          <Skeleton className="h-3 w-14 py-0 @max-3xl/sessions:hidden" />
+          <Skeleton className="h-3 w-20 py-0 @max-3xl/sessions:hidden" />
+          <Skeleton className="ml-auto h-3 w-8 py-0" />
+          <span />
         </div>
       ))}
     </div>
   );
 }
 
-/**
- * One grouped section of the list — the page's counterpart to the sidebar's
- * `SessionListSection`, and it follows the same two rules.
- *
- * `showHeaders` false (at most one section is populated, see `groupSessions`)
- * renders the plain list: one header divides nothing. Otherwise the section is
- * a `Disclosure` whose `open` mirrors the store's collapsed list — collapsed is
- * NOT open — so the header toggle and the menu's `Collapse all` agree.
- *
- * No per-section `⋯` here, unlike the sidebar: the page's toolbar menu sits a
- * few pixels away and is the same menu, so a copy on every section header would
- * be pure duplication on a surface this wide.
- */
 function SessionsSection({
   section,
   showHeader,
@@ -189,17 +167,20 @@ function SessionsSection({
   onOpenChange: (open: boolean) => void;
   children: ReactNode;
 }) {
-  if (!showHeader) return <div className="space-y-2">{children}</div>;
+  if (!showHeader) return <div className="space-y-0.5">{children}</div>;
 
   return (
     <Disclosure
       open={open}
       onOpenChange={onOpenChange}
-      className="group/section space-y-2"
+      className="group/section space-y-0.5"
       transition={{ duration: 0.15, ease: 'easeOut' }}
     >
       <DisclosureTrigger>
-        <div className="group/section-header text-muted-foreground flex h-8 cursor-pointer items-center gap-1.5 px-1 text-sm font-medium">
+        <div className={cn(
+          'group/section-header text-muted-foreground flex h-8 cursor-pointer items-center gap-1.5 pr-2 text-xs font-medium',
+          SESSION_COLUMN_INSET,
+        )}>
           <span className="truncate">{section.label}</span>
           <span className="text-muted-foreground text-xs tabular-nums">
             {section.sessions.length}
@@ -210,45 +191,51 @@ function SessionsSection({
           />
         </div>
       </DisclosureTrigger>
-      <DisclosureContent contentClassName="space-y-2">{children}</DisclosureContent>
+      <DisclosureContent contentClassName="space-y-0.5">{children}</DisclosureContent>
     </Disclosure>
   );
 }
 
-/**
- * The sessions one parent spawned, loaded when the parent opens, 20 at a time.
- * `q` narrows them to the matching children when the parent matched only
- * through them.
- */
 function SessionChildrenRows({
   projectId,
   parentId,
   q,
+  onChildrenChange,
   renderRow,
 }: {
   projectId: string;
   parentId: string;
   q?: string;
+  onChildrenChange: (parentId: string, rows: ProjectSession[] | null) => void;
   renderRow: (session: ProjectSession) => ReactNode;
 }) {
   const tSidebar = useTranslations('sidebar');
   const children = useSessionChildren(projectId, parentId, { limit: CHILDREN_PAGE_SIZE, q });
+  useLayoutEffect(() => {
+    onChildrenChange(parentId, children.sessions);
+    return () => onChildrenChange(parentId, null);
+  }, [parentId, children.sessions, onChildrenChange]);
+
   if (children.isError && children.sessions.length === 0) {
     return (
-      <div className="text-destructive/80 px-3 py-1 text-xs">{tSidebar('sessionList.loadError')}</div>
+      <div className={cn(SESSION_COLUMN_INSET, 'text-destructive/80 py-1 text-xs')}>{tSidebar('sessionList.loadError')}</div>
     );
   }
   if (children.data === undefined) {
-    return <Skeleton className="ml-6 h-9 py-0" aria-hidden />;
+    return (
+      <div className={SESSION_COLUMN_INSET}>
+        <Skeleton className="h-9 py-0" aria-hidden />
+      </div>
+    );
   }
   return (
-    <div className="border-border ml-3 space-y-2 border-l-2 pl-3" data-session-children={parentId}>
+    <div className="space-y-0.5" data-session-children={parentId}>
       {children.sessions.map((child) => renderRow(child))}
       {children.hasNextPage && (
         <Button
           variant="ghost"
           size="xs"
-          className="text-muted-foreground"
+          className="text-muted-foreground ml-7"
           disabled={children.isFetchingNextPage}
           onClick={() => children.fetchNextPage()}
         >
@@ -266,165 +253,200 @@ function SessionChildrenRows({
 export function ProjectSessionsView({ projectId }: { projectId: string }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tSidebar = useTranslations('sidebar');
+  const tFilter = useTranslations('sidebar.filter');
   const tPinArchive = useTranslations('sidebar.pinArchive');
   const tDeleted = useTranslations('sidebar.recentlyDeleted');
   const tSessionDelete = useTranslations('sessionDelete');
   const tBoard = useTranslations('multiAgent.board');
+  const locale = useLocale();
+  const formatTimestamp = useCallback(
+    (value: string): { relative: string; exact: string } => {
+      try {
+        const date = new Date(value);
+        return {
+          relative: formatDistanceToNowStrict(date, { addSuffix: false }),
+          exact: getExactFormat(locale).format(date),
+        };
+      } catch {
+        return { relative: tI18nComplete.raw('textb764cdc0eab7'), exact: value };
+      }
+    },
+    [locale, tI18nComplete],
+  );
   const queryClient = useQueryClient();
   const router = useUiRouter();
   const pathname = useUiPathname();
   const searchParams = useUiSearchParams();
   const channelsOn = useFeatureFlag(projectId, 'chat').enabled;
-  const [search, setSearch] = useState('');
-  // `?view=archived` opens the archive, `?view=deleted` Recently deleted (the
-  // sidebar menu's links).
-  const [startedBy, setStartedBy] = useState<SessionsTab>(
-    () => viewTab(searchParams?.get('view')) ?? 'all',
+
+  // Read URL state as the canonical source for layout, tab, search, and filters.
+  const searchString = searchParams?.toString() ?? '';
+  const urlState = useMemo(
+    () => parseSessionsUrlState(new URLSearchParams(searchString)),
+    [searchString],
   );
+  const layout = urlState.layout;
+  const startedBy = urlState.tab;
   const archivedTab = startedBy === 'archived';
   const deletedTab = startedBy === 'deleted';
-  // The sidebar's link can land while this page is already open: a new
-  // `?view=archived` opens the archive (state adjusted during render).
-  const viewParam = searchParams?.get('view') ?? null;
-  const [seenViewParam, setSeenViewParam] = useState(viewParam);
-  if (viewParam !== seenViewParam) {
-    setSeenViewParam(viewParam);
-    const tab = viewTab(viewParam);
-    if (tab) setStartedBy(tab);
+  const listInset = layout === 'list' && !deletedTab && SESSION_COLUMN_INSET;
+
+  const replaceUrl = useCallback(
+    (patch: Parameters<typeof patchSessionsUrlSearch>[1]) => {
+      // A second click can land after navigation but before React renders the new query.
+      const current = window.location.pathname === pathname ? window.location.search.slice(1) : searchString;
+      const next = patchSessionsUrlSearch(current, patch);
+      if (next === current) return;
+      router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchString],
+  );
+
+  // Local input mirrors URL `?q=` immediately; debounced query writes back to URL
+  // and drives the server search so typing never spams history or requests.
+  const [search, setSearch] = useState(urlState.q);
+  const [seenUrlQ, setSeenUrlQ] = useState(urlState.q);
+  if (urlState.q !== seenUrlQ) {
+    setSeenUrlQ(urlState.q);
+    setSearch(urlState.q);
   }
-  // `?view=board` is the agent board (Claude Code's agent view); the toggle writes it.
-  const layout = sessionsLayoutOf(viewParam);
-  const selectLayout = (next: SessionsLayout) => {
-    if (next === layout) return;
-    const query = withSessionsLayout(searchParams?.toString() ?? '', next);
-    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-  };
-  // A tab writes `?view=`: a reload keeps it, and the sidebar link opens the
-  // view again after the viewer picked another tab.
-  const selectTab = (tab: SessionsTab) => {
-    setStartedBy(tab);
-    const view = viewTab(tab);
-    if (view === viewParam) return;
-    const params = new URLSearchParams(searchParams?.toString());
-    if (view) params.set('view', view);
-    else params.delete('view');
-    const query = params.toString();
-    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-  };
-  // Search is the server's: `q` reaches every session the viewer may open, not
-  // only the pages already loaded. Debounced so a keystroke is not a request.
   const searchQuery = useDebounce(search.trim(), SEARCH_DEBOUNCE_MS);
   const searching = searchQuery.length > 0;
-  // A root that matched only through a child opens by default while searching;
-  // the ids here are the ones the viewer closed again, for THIS query.
+
+  useEffect(() => {
+    if (searchQuery !== search.trim() || searchQuery === urlState.q) return;
+    replaceUrl({ q: searchQuery });
+  }, [search, searchQuery, urlState.q, replaceUrl]);
+
+  const selectLayout = (next: SessionsLayout) => {
+    if (next === layout) return;
+    replaceUrl({ layout: next });
+  };
+
+  const selectTab = (tab: SessionsTab) => {
+    if (tab === startedBy) return;
+    setSelected(new Set());
+    replaceUrl({ tab });
+  };
+
+  const clearPageFilters = (clearSearch = false) => {
+    setSelected(new Set());
+    if (clearSearch) setSearch('');
+    replaceUrl({
+      tab: 'all', statuses: [], sources: [], owners: [], access: [], labels: [], agent: null,
+      ...(clearSearch ? { q: '' } : {}),
+    });
+  };
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Restore the menu from the URL before subscribing to user changes. This also
+  // handles clearing the last filter on Board or opening a link with no filters.
+  useEffect(() => {
+    if (layout !== 'list') return;
+    const store = useSessionFilterStore.getState();
+    store.resetFilters(projectId, SURFACE);
+    for (const v of urlState.statuses) store.toggleStatusFilter(projectId, v, SURFACE);
+    for (const v of urlState.sources) store.toggleSourceFilter(projectId, v, SURFACE);
+    for (const v of urlState.owners) store.toggleOwnerFilter(projectId, v, SURFACE);
+    for (const v of urlState.access) store.toggleAccessFilter(projectId, v, SURFACE);
+    for (const v of urlState.labels) store.toggleLabelFilter(projectId, v, SURFACE);
+    if (urlState.agent) store.setAgentFilter(projectId, urlState.agent, SURFACE);
+
+    return useSessionFilterStore.subscribe((state) => {
+      replaceUrl({
+        statuses: selectStatusFilters(projectId, SURFACE)(state),
+        sources: selectSourceFilters(projectId, SURFACE)(state),
+        owners: selectOwnerFilters(projectId, SURFACE)(state),
+        access: selectAccessFilters(projectId, SURFACE)(state),
+        labels: selectLabelFilters(projectId, SURFACE)(state),
+        agent: selectAgentFilter(projectId, SURFACE)(state),
+      });
+    });
+  }, [layout, projectId, urlState, replaceUrl]);
+
   const [closedInSearch, setClosedInSearch] = useState<{ q: string; ids: string[] }>({
     q: '',
     ids: [],
   });
   const expandedParents = useSessionExpandedStore(selectExpandedIds(projectId));
   const toggleExpandedParent = useSessionExpandedStore((state) => state.toggleExpanded);
-  const [searchOpen, setSearchOpen] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [sessionToRename, setSessionToRename] = useState<{ id: string; name: string } | null>(null);
   const [sessionToShare, setSessionToShare] = useState<ProjectSession | null>(null);
   const [sessionToLabel, setSessionToLabel] = useState<ProjectSession | null>(null);
-  // Server-side facet, like search: a label match on an unloaded page still lists.
-  const labelFilters = useSessionFilterStore(selectLabelFilters(projectId, SURFACE));
   const [sessionToDelete, setSessionToDelete] = useState<{ id: string; label: string } | null>(
     null,
   );
+  const bulkConfirmMounted = useMountAfterOpen(bulkConfirmOpen);
+  const shareTarget = useLastTarget(sessionToShare);
+  const labelTarget = useLastTarget(sessionToLabel);
+  const renameTarget = useLastTarget(sessionToRename);
+  const deleteTarget = useLastTarget(sessionToDelete);
   const creatingSession = useIsCreatingProjectSession(projectId);
 
-  // The 'project' scope is manager-only: the API answers 403 "Project manager
-  // access is required to list every session" unless the caller holds
-  // `project.members.manage`. A plain member opened this page onto that error
-  // while the sidebar listed their sessions fine. They read the default
-  // 'visible' scope — the same list the sidebar shows. The request waits for
-  // the probe so a manager does not fetch both scopes.
-  const manage = useProjectCan(projectId, PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE);
-  const listFilters = {
-    // Top-level sessions only; spawned sessions load under their parent. The
-    // archive is flat: an archived spawned session is listed on its own.
-    parent: archivedTab || deletedTab ? undefined : 'root',
-    startedBy: startedBy === 'all' || archivedTab || deletedTab ? undefined : startedBy,
-    q: searchQuery || undefined,
-    labels: labelFilters.length > 0 ? labelFilters : undefined,
-    view: archivedTab ? 'archived' : deletedTab ? 'deleted' : undefined,
-  } as const;
-  const sessionsQuery = useProjectSessions(projectId, {
-    enabled: !manage.isLoading,
-    // 'project' scope: the manager-only lifecycle inventory — a
-    // DIFFERENT server request than the default 'visible' scope every other
-    // reader uses. It includes accessible warm and soft-deleted rows, but never
-    // sessions the manager cannot open. It MUST carry its own scope segment in
-    // the key (see qk.project.sessionsPaged' doc comment). Sharing the
-    // default-scope key here is the exact bug this file existed to fix.
-    // The probe is not kept across a reload: until it answers, the page shows
-    // the scope this user's restored cache holds, and fetches nothing.
-    scope: manage.isLoading
-      ? (cachedSessionsScope(queryClient, projectId, listFilters) ?? 'visible')
-      : manage.allowed
-        ? 'project'
-        : 'visible',
-    ...listFilters,
-    // The shared policy, not a local copy of the provisioning rule. This view
-    // stopped polling the moment every session settled, so a title written
-    // seconds later (server-side, with no event — see `sessionTitleHasLanded`)
-    // was invisible here until the window regained focus, while the sidebar
-    // and header had already moved on. Three surfaces, three policies, one
-    // name: that divergence IS the bug.
-    refetchInterval: (loaded) =>
-      projectSessionsRefetchInterval({
-        sessions: loaded,
-        hasOpenSession: false,
-      }),
-    // The poll stops once every session settles, so without this a session
-    // deleted from another surface would linger here indefinitely.
-    refetchOnWindowFocus: true,
-  });
-
-  const invalidateSessions = useCallback(() => {
-    // The PREFIX, not the scoped read key: this view reads the 'project'
-    // scope, but every other surface (sidebar, header, palette, ...) reads
-    // the default 'visible' scope. A rename/share/delete here has to reach
-    // BOTH, or the other scope goes stale — see qk.project.sessionsScope.
-    queryClient.invalidateQueries({ queryKey: qk.project.sessionsScope(projectId) });
-  }, [projectId, queryClient]);
-
-  const sessions = sessionsQuery.sessions;
-
-  // Grouping, ordering, the two multi-select facets, hidden and collapsed
-  // sections all come from the SAME per-project store the sidebar writes, via
-  // the SAME `SessionFilterMenu`. Choose "Group by status" in either surface and
-  // both show it.
   const groupMode = useSessionFilterStore(selectGroupMode(projectId, SURFACE));
   const orderMode = useSessionFilterStore(selectOrderMode(projectId, SURFACE));
   const statusFilters = useSessionFilterStore(selectStatusFilters(projectId, SURFACE));
   const sourceFilters = useSessionFilterStore(selectSourceFilters(projectId, SURFACE));
   const ownerFilters = useSessionFilterStore(selectOwnerFilters(projectId, SURFACE));
   const accessFilters = useSessionFilterStore(selectAccessFilters(projectId, SURFACE));
+  const labelFilters = useSessionFilterStore(selectLabelFilters(projectId, SURFACE));
+  const agentFilter = useSessionFilterStore(selectAgentFilter(projectId, SURFACE));
   const hiddenSections = useSessionFilterStore(selectHiddenSections(projectId, SURFACE));
   const collapsedSections = useSessionFilterStore(selectCollapsedSections(projectId, SURFACE));
   const collapsedSectionSet = useMemo(() => new Set(collapsedSections), [collapsedSections]);
   const toggleSectionCollapsed = useSessionFilterStore((s) => s.toggleSectionCollapsed);
-  const resetFilters = useSessionFilterStore((s) => s.resetFilters);
+  const toggleStatusFilter = useSessionFilterStore((s) => s.toggleStatusFilter);
+  const toggleSourceFilter = useSessionFilterStore((s) => s.toggleSourceFilter);
+  const toggleOwnerFilter = useSessionFilterStore((s) => s.toggleOwnerFilter);
+  const toggleAccessFilter = useSessionFilterStore((s) => s.toggleAccessFilter);
+  const toggleLabelFilter = useSessionFilterStore((s) => s.toggleLabelFilter);
+  const setAgentFilter = useSessionFilterStore((s) => s.setAgentFilter);
 
-  // What waits on the viewer, by session (the review inbox, open agent
-  // questions, connector approvals): each row's status, `status` grouping's
-  // `needs-you` section and the menu's Show list. The sidebar reads the same.
+  const manage = useProjectCan(projectId, PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE);
+  const listFilters = {
+    parent: archivedTab || deletedTab ? undefined : 'root',
+    startedBy: startedBy === 'all' || archivedTab || deletedTab ? undefined : startedBy,
+    q: searchQuery || undefined,
+    labels: labelFilters.length > 0 ? labelFilters : undefined,
+    view: archivedTab ? 'archived' : deletedTab ? 'deleted' : undefined,
+  } as const;
+
+  const sessionsQuery = useProjectSessions(projectId, {
+    enabled: !manage.isLoading,
+    keepPreviousData: true,
+    scope: manage.isLoading
+      ? (cachedSessionsScope(queryClient, projectId, listFilters) ?? 'visible')
+      : manage.allowed
+        ? 'project'
+        : 'visible',
+    ...listFilters,
+    refetchInterval: (loaded) =>
+      projectSessionsRefetchInterval({
+        sessions: loaded,
+        hasOpenSession: false,
+      }),
+    refetchOnWindowFocus: true,
+  });
+
+  const invalidateSessions = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: qk.project.sessionsScope(projectId) });
+  }, [projectId, queryClient]);
+
+  const sessions = sessionsQuery.sessions;
   const needsYouBySession = useSessionNeedsYouCounts(projectId);
 
-  const visibleSessions = useMemo(
-    () =>
-      filterProjectSessions(sessions, statusFilters, sourceFilters, tI18nComplete, {
-        owners: ownerFilters,
-        access: accessFilters,
-      }),
-    [sessions, statusFilters, sourceFilters, ownerFilters, accessFilters, tI18nComplete],
-  );
+  const visibleSessions = useMemo(() => {
+    const filtered = filterProjectSessions(sessions, statusFilters, sourceFilters, tI18nComplete, {
+      owners: ownerFilters,
+      access: accessFilters,
+    });
+    if (!agentFilter) return filtered;
+    return filtered.filter((session) => matchesAgentFilter(session, agentFilter));
+  }, [sessions, statusFilters, sourceFilters, ownerFilters, accessFilters, agentFilter, tI18nComplete]);
 
   const grouped = useMemo(
     () =>
@@ -442,40 +464,130 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
         },
         tI18nComplete,
       ),
-    [
-      tSidebar,
-      visibleSessions,
-      groupMode,
-      orderMode,
-      needsYouBySession,
-      hiddenSections,
-      tI18nComplete,
-    ],
+    [tSidebar, visibleSessions, groupMode, orderMode, needsYouBySession, hiddenSections, tI18nComplete],
   );
 
-  // Keyed on `sessions` alone, deliberately NOT on the search query: this is
-  // two `date-fns` calls per session, and re-deriving it per keystroke would
-  // also hand every surviving row a brand-new `time` object and re-render the
-  // whole list past the memo on SessionRow.
+  // Build readable active filter chips so every applied facet is visible & 1-click removable.
+  const activeFilterChips = useMemo<ActiveSessionFilterChip[]>(() => {
+    const chips: ActiveSessionFilterChip[] = [];
+    const sectionLabels = resolveSectionLabels(tFilter);
+    const ownerNameByKey = new Map<string, string>();
+    for (const s of sessions) {
+      if (s.created_by) {
+        ownerNameByKey.set(
+          s.created_by,
+          s.is_owner ? tFilter('ownerValue.you') : (s.owner_name ?? s.owner_email ?? s.created_by),
+        );
+      }
+    }
+    if (agentFilter) {
+      chips.push({
+        key: `agent:${agentFilter}`,
+        category: tI18nComplete.raw('text11b39c93777e'),
+        label: agentDisplayName(agentFilter),
+        onRemove: () => setAgentFilter(projectId, null, SURFACE),
+      });
+    }
+    for (const status of statusFilters) {
+      chips.push({
+        key: `status:${status}`,
+        category: tFilter('status'),
+        label: tFilter(`statusValue.${status}`),
+        onRemove: () => toggleStatusFilter(projectId, status, SURFACE),
+      });
+    }
+    for (const source of sourceFilters) {
+      const label = source === 'shared' ? tFilter('sourceValue.shared') : (sectionLabels[source] ?? source);
+      chips.push({
+        key: `source:${source}`,
+        category: tFilter('source'),
+        label,
+        onRemove: () => toggleSourceFilter(projectId, source, SURFACE),
+      });
+    }
+    for (const label of labelFilters) {
+      chips.push({
+        key: `label:${label}`,
+        category: tFilter('labels'),
+        label: formatSessionLabel(label),
+        onRemove: () => toggleLabelFilter(projectId, label, SURFACE),
+      });
+    }
+    for (const owner of ownerFilters) {
+      const label =
+        owner === UNKNOWN_OWNER_KEY
+          ? tFilter('ownerValue.unknown')
+          : (ownerNameByKey.get(owner) ?? owner);
+      chips.push({
+        key: `owner:${owner}`,
+        category: tFilter('owner'),
+        label,
+        onRemove: () => toggleOwnerFilter(projectId, owner, SURFACE),
+      });
+    }
+    for (const access of accessFilters) {
+      chips.push({
+        key: `access:${access}`,
+        category: tFilter('access'),
+        label: tFilter(`accessValue.${access}`),
+        onRemove: () => toggleAccessFilter(projectId, access, SURFACE),
+      });
+    }
+    return chips;
+  }, [
+    agentFilter,
+    statusFilters,
+    sourceFilters,
+    labelFilters,
+    ownerFilters,
+    accessFilters,
+    sessions,
+    projectId,
+    tFilter,
+    tI18nComplete,
+    setAgentFilter,
+    toggleStatusFilter,
+    toggleSourceFilter,
+    toggleLabelFilter,
+    toggleOwnerFilter,
+    toggleAccessFilter,
+  ]);
+
   const timestamps = useMemo(() => {
     const map = new Map<string, { relative: string; exact: string }>();
     for (const session of sessions) {
       map.set(session.session_id, formatTimestamp(sessionLastActivityAt(session)));
     }
     return map;
-  }, [sessions]);
+  }, [sessions, formatTimestamp]);
 
-  const selectableSessions = useMemo(
-    () => visibleSessions.filter(sessionIsDeletable),
-    [visibleSessions],
-  );
+  // The paged list contains parents only. Include loaded children while their group is mounted.
+  const [childRows, setChildRows] = useState(() => new Map<string, ProjectSession[]>());
+  const onChildrenChange = useCallback((parentId: string, rows: ProjectSession[] | null) => {
+    setChildRows((current) => {
+      const next = new Map(current);
+      if (rows) next.set(parentId, rows);
+      else next.delete(parentId);
+      return next;
+    });
+  }, []);
+  const selectableSessions = useMemo(() => {
+    const rows = grouped.sections.flatMap((section) =>
+      grouped.showHeaders && collapsedSectionSet.has(section.id) ? [] : section.sessions,
+    );
+    return rows
+      .flatMap((row) => [row, ...(childRows.get(row.session_id) ?? [])])
+      .filter(sessionIsDeletable);
+  }, [grouped, collapsedSectionSet, childRows]);
 
-  // The sidebar's rule: rows win over a failed refetch, and a first load that
-  // has not run yet (waiting on the manager probe, or paused offline) is
-  // loading, never "No sessions yet". No-matches is decided below from
-  // `grouped`, which also sees hidden sections.
+  const showingStaleDeletedTransition =
+    sessionsQuery.isPlaceholderData &&
+    (deletedTab
+      ? sessions.some((session) => !session.deleted_at)
+      : sessions.some((session) => Boolean(session.deleted_at)));
+
   const listState = resolveSessionListViewState({
-    hasData: sessionsQuery.data !== undefined,
+    hasData: sessionsQuery.data !== undefined && !showingStaleDeletedTransition,
     isError: sessionsQuery.isError,
     totalCount: sessions.length,
     visibleCount: visibleSessions.length,
@@ -488,11 +600,9 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
     <div className="flex justify-center pb-2">
       <Button
         variant="outline"
-        size="sm"
         disabled={sessionsQuery.isFetchingNextPage}
         onClick={() => sessionsQuery.fetchNextPage()}
       >
-        {/* A failed page keeps the rows above it; the button is the retry. */}
         {sessionsQuery.isFetchingNextPage
           ? tSidebar('loadingMore')
           : sessionsQuery.isFetchNextPageError
@@ -502,51 +612,43 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
     </div>
   );
 
-  // Selection must never outlive its own visibility: narrowing the filter after
-  // selecting would otherwise leave "N selected" counting off-screen rows, and
-  // "Delete N" would destroy sessions the user cannot see.
-  //
-  // DERIVED, not synced. This used to be a `useEffect` calling `setSelected`,
-  // which fires a second render pass every time `visibleSessions` changes —
-  // i.e. on every keystroke while a selection is live. `pruneSelection` returns
-  // the SAME Set when nothing was dropped, so this stays referentially stable
-  // and every read below sees a value that is already correct for this render.
   const visibleSelection = useMemo(
-    () => (selected.size === 0 ? selected : pruneSelection(selected, visibleSessions)),
-    [selected, visibleSessions],
+    () => (selected.size === 0 ? selected : pruneSelection(selected, selectableSessions)),
+    [selected, selectableSessions],
   );
 
-  const exitSelectMode = useCallback(() => {
-    setSelectMode(false);
+  // A hidden selection must not come back when the group reopens.
+  useLayoutEffect(() => {
+    if (visibleSelection !== selected) setSelected(visibleSelection);
+  }, [selected, visibleSelection]);
+
+  const clearSelection = useCallback(() => {
     setSelected(new Set());
   }, []);
 
+  // Escape clears selection; "/" focuses the inline search bar.
   useEffect(() => {
-    if (!selectMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') exitSelectMode();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectMode, exitSelectMode]);
-
-  // "/" focuses search, the way it does in the rest of the product.
-  useEffect(() => {
-    if (searchOpen || selectMode) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === 'Escape' && visibleSelection.size > 0) {
+        clearSelection();
+        return;
+      }
+      if (layout !== 'list' || event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (
         target?.isContentEditable ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName ?? '')
-      )
+      ) {
         return;
+      }
       event.preventDefault();
-      setSearchOpen(true);
+      searchInputRef.current?.focus();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [searchOpen, selectMode]);
+  }, [layout, visibleSelection.size, clearSelection]);
 
   const restartMutation = useMutation({
     mutationFn: ({ sessionId }: { sessionId: string; label: string }) =>
@@ -586,10 +688,6 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
       );
       return summarizeBulkDelete(results, tI18nComplete);
     },
-    // Every selected row leaves the lists before the first DELETE is sent.
-    // Only the FIRST removal's restore is kept: it returns the lists to their
-    // state before the batch, and each later one would miss the rows the
-    // earlier removals had already taken out.
     onMutate: (sessionIds) => {
       const [restore] = sessionIds.map((sessionId) =>
         removeCachedProjectSession(queryClient, projectId, sessionId),
@@ -597,21 +695,18 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
       return restore;
     },
     onSuccess: (summary, _sessionIds, restore) => {
-      // The rows the server kept come back; the deleted ones stay gone.
       if (summary.failed.length > 0) {
         restore?.();
         for (const sessionId of summary.succeeded) {
           removeCachedProjectSession(queryClient, projectId, sessionId);
         }
       }
-      // Partial failure is a real outcome, not an error. Reporting "Deleted 7"
-      // while two rows survive is worse than reporting nothing.
       if (summary.failed.length === 0) successToast(summary.message);
       else if (summary.succeeded.length === 0) errorToast(summary.message);
       else warningToast(summary.message);
 
       setBulkConfirmOpen(false);
-      exitSelectMode();
+      clearSelection();
       invalidateSessions();
     },
     onError: (error, _sessionIds, restore) => {
@@ -621,8 +716,6 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
     },
   });
 
-  // Archive (or, in the archive, unarchive) the selection in the viewer's own
-  // list. Per session, so a refusal leaves the rest done.
   const bulkArchiveMutation = useMutation({
     mutationFn: async ({ sessionIds, archived }: { sessionIds: string[]; archived: boolean }) => {
       const results = await mapWithConcurrency(sessionIds, DELETE_CONCURRENCY, async (sessionId) => {
@@ -641,17 +734,18 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
         successToast(tPinArchive(archived ? 'bulkArchived' : 'bulkUnarchived', { count: succeeded }));
       }
       if (failed > 0) errorToast(tPinArchive('bulkFailed', { count: failed }));
-      exitSelectMode();
+      clearSelection();
       invalidateSessions();
     },
   });
 
   const listActions = useSessionListActions(projectId);
 
-  // Recently deleted: take one back. The row leaves this tab and the session
-  // returns to every list (the prefix invalidation reaches both scopes).
   const restoreMutation = useMutation({
-    mutationFn: (session: ProjectSession) => restoreWhenRemoved(projectId, session.session_id),
+    mutationFn: async (session: ProjectSession) => {
+      const { restoreWhenRemoved } = await import('../../session/actions/session-delete-modal');
+      return restoreWhenRemoved(projectId, session.session_id);
+    },
     onSuccess: (_result, session) => {
       successToast(tSessionDelete('restored'), {
         actions: [
@@ -669,11 +763,6 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
   });
   const restoreSession = restoreMutation.mutate;
 
-  // Depends on the two `mutate` functions, not on the mutation objects.
-  // `useMutation` returns a NEW object every render (isPending, variables and
-  // friends all live on it), so the old deps rebuilt `rowActions` on every
-  // render and pushed a fresh `actions` prop into every row. `mutate` itself is
-  // referentially stable in react-query v5, which is what makes this hold.
   const restart = restartMutation.mutate;
   const stop = stopMutation.mutate;
   const rowActions: SessionRowActions = useMemo(
@@ -690,7 +779,6 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
     [restart, stop, listActions],
   );
 
-  // One callback shared by every row, rather than a closure per row per render.
   const handleToggleOpen = useCallback((sessionId: string, open: boolean) => {
     setExpanded(open ? sessionId : null);
   }, []);
@@ -700,49 +788,73 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
 
   const allSelected =
     selectableSessions.length > 0 && visibleSelection.size === selectableSessions.length;
-  // The batch in flight, not the live selection: its rows leave the list, and
-  // with them the selection, the moment the delete starts.
   const selectedCount = bulkDeleteMutation.isPending
     ? bulkDeleteMutation.variables.length
     : visibleSelection.size;
 
+  const toggleSelectAll = useCallback(() => {
+    if (allSelected) clearSelection();
+    else setSelected(new Set(selectableSessions.map((session) => session.session_id)));
+  }, [allSelected, clearSelection, selectableSessions]);
+
+  const expandedParentSet = useMemo(() => new Set(expandedParents), [expandedParents]);
+  const closedInSearchSet = useMemo(
+    () => new Set(closedInSearch.q === searchQuery ? closedInSearch.ids : []),
+    [closedInSearch, searchQuery],
+  );
+  const childMatchSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const session of sessions) {
+      if (session.search_match === 'child') ids.add(session.session_id);
+    }
+    return ids;
+  }, [sessions]);
+
   const isParentOpen = (session: ProjectSession) => {
     if (searching && session.search_match === 'child') {
-      return !(closedInSearch.q === searchQuery && closedInSearch.ids.includes(session.session_id));
+      return !closedInSearchSet.has(session.session_id);
     }
-    return expandedParents.includes(session.session_id);
+    return expandedParentSet.has(session.session_id);
   };
-  const handleToggleChildren = (session: ProjectSession) => {
-    if (searching && session.search_match === 'child') {
-      const ids =
-        closedInSearch.q === searchQuery ? closedInSearch.ids : ([] as string[]);
-      setClosedInSearch({
-        q: searchQuery,
-        ids: ids.includes(session.session_id)
-          ? ids.filter((id) => id !== session.session_id)
-          : [...ids, session.session_id],
-      });
-      return;
-    }
-    toggleExpandedParent(projectId, session.session_id);
-  };
+  const handleToggleChildren = useCallback(
+    (sessionId: string) => {
+      if (searching && childMatchSessionIds.has(sessionId)) {
+        setClosedInSearch((prev) => {
+          const ids = prev.q === searchQuery ? prev.ids : [];
+          return {
+            q: searchQuery,
+            ids: ids.includes(sessionId) ? ids.filter((id) => id !== sessionId) : [...ids, sessionId],
+          };
+        });
+        return;
+      }
+      toggleExpandedParent(projectId, sessionId);
+    },
+    [searching, childMatchSessionIds, searchQuery, toggleExpandedParent, projectId],
+  );
 
-  /** One session row. Top-level rows carry the spawned-sessions toggle and the
-   *  rows beneath it; a spawned row is a plain row (no orphan, no nesting). */
   const renderRow = (session: ProjectSession, topLevel = false): ReactNode => {
     const time = timestamps.get(session.session_id) ?? formatTimestamp(sessionLastActivityAt(session));
     const isOpen = expanded === session.session_id;
     const childCount = topLevel ? (session.child_count ?? 0) : 0;
     const childrenOpen = childCount > 0 && isParentOpen(session);
     return (
-      <div key={session.session_id} className="space-y-2">
+      <div
+        key={session.session_id}
+        className={cn(
+          'space-y-0.5',
+          // One quiet surface holds a row with whatever it opened.
+          (childrenOpen || isOpen) && 'bg-foreground/[0.025] rounded-xl',
+        )}
+      >
         <SessionRow
           session={session}
           time={time}
           open={isOpen}
           onToggleOpen={handleToggleOpen}
-          selectMode={selectMode}
+          hasSelection={selectedCount > 0}
           selected={visibleSelection.has(session.session_id)}
+          canSelect={!deletedTab}
           onToggleSelect={handleToggleSelect}
           restarting={
             restartMutation.isPending && restartMutation.variables?.sessionId === session.session_id
@@ -752,19 +864,26 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
           }
           actions={rowActions}
           needsYouCount={needsYouBySession[session.session_id] ?? 0}
+          isChild={!topLevel}
           childCount={childCount}
           childrenOpen={childrenOpen}
-          onToggleChildren={() => handleToggleChildren(session)}
+          onToggleChildren={
+            // Opening the children closes the details, so the first child sits
+            // directly under its parent.
+            isOpen && !childrenOpen
+              ? (id) => {
+                  handleToggleOpen(id, false);
+                  handleToggleChildren(id);
+                }
+              : handleToggleChildren
+          }
         >
-          {/* Mounted only while expanded — 27 collapsed detail grids
-              would otherwise all format timestamps on every render. */}
           {isOpen ? (
             <SessionDetail
               projectId={projectId}
               session={session}
               formatted={{
                 created: formatTimestamp(session.created_at).exact,
-                updated: time.exact,
                 deleted: session.deleted_at ? formatTimestamp(session.deleted_at).exact : null,
               }}
             />
@@ -774,6 +893,7 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
           <SessionChildrenRows
             projectId={projectId}
             parentId={session.session_id}
+            onChildrenChange={onChildrenChange}
             q={searching && session.search_match === 'child' ? searchQuery : undefined}
             renderRow={(child) => renderRow(child)}
           />
@@ -782,248 +902,280 @@ export function ProjectSessionsView({ projectId }: { projectId: string }) {
     );
   };
 
-  const header = selectMode ? (
-    <SessionsSelectionBar
-      selectedCount={selectedCount}
-      selectableCount={selectableSessions.length}
-      allSelected={allSelected}
-      onSelectAll={() =>
-        setSelected(new Set(selectableSessions.map((session) => session.session_id)))
-      }
-      onClearSelection={() => setSelected(new Set())}
-      onExit={exitSelectMode}
-      onDelete={() => setBulkConfirmOpen(true)}
-      deleting={bulkDeleteMutation.isPending}
-      onArchive={() =>
-        bulkArchiveMutation.mutate({ sessionIds: [...visibleSelection], archived: !archivedTab })
-      }
-      archiveLabel={tPinArchive(archivedTab ? 'bulkUnarchive' : 'bulkArchive')}
-      archiving={bulkArchiveMutation.isPending}
-    />
-  ) : (
-    <SessionsToolbar
-      projectId={projectId}
-      sessions={sessions}
-      reviewCountBySession={needsYouBySession}
-      search={search}
-      onSearchChange={setSearch}
-      searchOpen={searchOpen}
-      onSearchOpenChange={setSearchOpen}
-      onEnterSelectMode={() => setSelectMode(true)}
-      creatingSession={creatingSession}
-      canSelect={sessions.length > 0 && !deletedTab}
-      showNewSession={!channelsOn}
-    />
-  );
+  const bulkBusy = bulkDeleteMutation.isPending || bulkArchiveMutation.isPending;
+  const selectionBarActions = useMemo<ActionBarAction[]>(() => {
+    const items: ActionBarAction[] = [
+      {
+        id: 'select-all',
+        label: allSelected
+          ? tI18nComplete.raw('text83b12c2216ef')
+          : tI18nComplete.raw('text1fc9a387654d'),
+        disabled: selectableSessions.length === 0,
+        onSelect: toggleSelectAll,
+      },
+      {
+        id: 'archive',
+        label: tPinArchive(archivedTab ? 'bulkUnarchive' : 'bulkArchive'),
+        loading: bulkArchiveMutation.isPending,
+        onSelect: () =>
+          bulkArchiveMutation.mutate({ sessionIds: [...visibleSelection], archived: !archivedTab }),
+      },
+      {
+        id: 'delete',
+        label: tI18nComplete.raw('texte2d0a54968ea'),
+        tone: 'destructive',
+        loading: bulkDeleteMutation.isPending,
+        onSelect: () => setBulkConfirmOpen(true),
+      },
+    ];
+    return items;
+  }, [
+    allSelected,
+    archivedTab,
+    bulkArchiveMutation,
+    bulkDeleteMutation.isPending,
+    selectableSessions.length,
+    tI18nComplete,
+    tPinArchive,
+    toggleSelectAll,
+    visibleSelection,
+  ]);
 
   return (
     <>
-      {/* Fixed shell: the header is a non-scrolling band and the list below it
-          owns the only scroll container on the page. `overflow-hidden` here
-          stops the app shell from scrolling when the list grows. */}
       <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
         <SidebarToggle placement="floating" />
-        <header
-          className={cn(
-            'mx-auto w-full max-w-4xl shrink-0 px-4 pt-10 pb-5 lg:pt-20',
-            'flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between',
-          )}
-        >
-          <div className="space-y-1">
+        <div className="@container/sessions mx-auto flex min-h-0 w-full min-w-0 max-w-5xl flex-1 flex-col px-4 pb-4 sm:px-6">
+          <header className={cn(
+            'flex shrink-0 items-center justify-between gap-3 pt-2 pb-3 md:pt-6',
+            listInset || 'max-md:pl-10',
+          )}>
             <h2 className="text-foreground text-xl font-medium">
               {tI18nComplete.raw('text6fa3cbf451b2')}
             </h2>
-          </div>
-          <div className="mt-2 flex shrink-0 items-center gap-2 sm:mt-0">
-            <Tabs value={layout} onValueChange={(value) => selectLayout(value as SessionsLayout)}>
-              <TabsList aria-label={tBoard('layoutLabel')}>
-                <TabsTrigger value="list" size="sm" className="gap-1.5">
-                  <ListIcon className="size-3.5" />
-                  {tBoard('layoutList')}
-                </TabsTrigger>
-                <TabsTrigger value="board" size="sm" className="gap-1.5">
-                  <KanbanIcon className="size-3.5" />
-                  {tBoard('layoutBoard')}
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
-            {/* The board has its own input: it starts sessions and filters them. */}
-            {layout === 'list' ? header : null}
-          </div>
-        </header>
-
-        <div className={cn('mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col px-4 pb-4')}>
+            <ButtonGroup aria-label={tBoard('layoutLabel')}>
+              <Button
+                type="button"
+                variant={layout === 'list' ? 'secondary' : 'outline'}
+                className="relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2"
+                aria-pressed={layout === 'list'}
+                onClick={() => selectLayout('list')}
+              >
+                <ListIcon />
+                {tBoard('layoutList')}
+              </Button>
+              <Button
+                type="button"
+                variant={layout === 'board' ? 'secondary' : 'outline'}
+                className="relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2"
+                aria-pressed={layout === 'board'}
+                onClick={() => selectLayout('board')}
+              >
+                <KanbanIcon />
+                {tBoard('layoutBoard')}
+              </Button>
+            </ButtonGroup>
+          </header>
           {layout === 'board' ? (
-            <SessionsBoard projectId={projectId} />
+            <Suspense fallback={<SessionListSkeleton />}>
+              <SessionsBoard projectId={projectId} />
+            </Suspense>
           ) : (
-          <>
-          <Tabs
-            value={startedBy}
-            onValueChange={(value) => selectTab(value as SessionsTab)}
-            className="shrink-0"
-          >
-            <TabsList size="xs" aria-label={tSidebar('startedBy.label')}>
-              {STARTED_BY_FILTERS.map((value) => (
-                <TabsTrigger key={value} value={value}>
-                  {tSidebar(`startedBy.${value}`)}
-                </TabsTrigger>
-              ))}
-              <TabsTrigger value="archived">{tPinArchive('view')}</TabsTrigger>
-              <TabsTrigger value="deleted">{tDeleted('view')}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          {listState === 'loading' ? (
-            <SessionListSkeleton />
-          ) : listState === 'error' ? (
-            <ErrorState
-              size="sm"
-              title={tI18nComplete.raw('textb6d85433a7ee')}
-              description={
-                sessionsQuery.error instanceof Error ? sessionsQuery.error.message : undefined
-              }
-              action={
-                <Button variant="outline" size="sm" onClick={() => sessionsQuery.refetch()}>
-                  {tI18nComplete.raw('text942087cc2d41')}
-                </Button>
-              }
-            />
-          ) : listState === 'more' ? (
-            // No row the viewer can see on the pages read so far, and more
-            // pages exist (KRTX-1727): offer them, never "No sessions yet".
-            <div className="pt-6">{loadMoreButton}</div>
-          ) : listState === 'empty' && !searching && archivedTab ? (
-            <EmptyState size="sm" title={tPinArchive('empty')} />
-          ) : listState === 'empty' && !searching && deletedTab ? (
-            <EmptyState size="sm" title={tDeleted('empty', { days: RESTORE_DAYS })} />
-          ) : deletedTab && listState !== 'empty' ? (
-            // Flat, newest first as the server pages it. No grouping or client
-            // facets: these are the rows the restore route would still take.
-            <div className="relative min-h-0 flex-1">
-              <div className="absolute inset-0">
-                <FadedScrollArea fadeColor="from-background" className="pt-4">
-                  <div className="space-y-2 pb-6" aria-live="polite" data-recently-deleted>
-                    {sessions.map((session) => (
-                      <DeletedSessionRow
-                        key={session.session_id}
-                        session={session}
-                        restoring={
-                          restoreMutation.isPending &&
-                          restoreMutation.variables?.session_id === session.session_id
-                        }
-                        onRestore={restoreSession}
-                      />
-                    ))}
-                    {sessionsQuery.hasNextPage && loadMoreButton}
-                  </div>
-                </FadedScrollArea>
+            <>
+              <div className={cn('shrink-0 pt-1 pb-2', listInset)}>
+                <SessionsToolbar
+                  projectId={projectId}
+                  sessions={sessions}
+                  reviewCountBySession={needsYouBySession}
+                  search={search}
+                  onSearchChange={setSearch}
+                  searchInputRef={searchInputRef}
+                  activeFilters={activeFilterChips}
+                  scope={startedBy}
+                  onScopeChange={selectTab}
+                  onClearAllFilters={() => clearPageFilters()}
+                  creatingSession={creatingSession}
+                  showNewSession={!channelsOn}
+                />
               </div>
-            </div>
-          ) : listState === 'empty' && !searching && startedBy === 'all' ? (
-            <SessionsEmptyState className="flex-1 pb-24" />
-          ) : grouped.sections.length === 0 || listState === 'empty' ? (
-            // Covers BOTH "the filters/search match nothing" and "every section
-            // was hidden via the menu's Show list" — `visibleSessions.length`
-            // alone cannot see the second, and the list would otherwise render
-            // an empty scroll area with no explanation.
-            <EmptyState
-              size="sm"
-              icon={MagnifyingGlassIcon}
-              title={tI18nComplete.raw('text2732406e3be5')}
-              description={
-                visibleSessions.length > 0
-                  ? tI18nComplete.raw('text67f2187d81d7')
-                  : tI18nComplete.raw('text2749b54ef956')
-              }
-              action={
-                <Button
-                  variant="outline"
+
+              {listState === 'loading' ? (
+                <SessionListSkeleton />
+              ) : listState === 'error' ? (
+                <ErrorState
                   size="sm"
-                  onClick={() => {
-                    resetFilters(projectId, SURFACE);
-                    setSearch('');
-                    selectTab('all');
-                  }}
-                >
-                  {tI18nComplete.raw('text7179ea0035fc')}
-                </Button>
-              }
-            />
-          ) : (
-            /* The list gets a containing block whose height cannot depend on
-                   its children. `FadedScrollArea` sizes its outer element with
-                   `h-full`, and `height: 100%` only resolves against a definite
-                   height — inside a flex chain still being measured from content it
-                   resolves to `auto`, so the component grows to fit every row and
-                   the whole app shell scrolls instead of the list. An
-                   `absolute inset-0` layer is out of flow, so this parent
-                   contributes no content height and takes only what flexbox gives
-                   it, which makes the percentage definite. */
-            <div className="relative min-h-0 flex-1">
-              <div className="absolute inset-0">
-                <FadedScrollArea fadeColor="from-background" className="pt-4">
-                  <div className="space-y-4 pb-6" aria-live="polite">
-                    {grouped.sections.map((section) => (
-                      <SessionsSection
-                        key={section.id}
-                        section={section}
-                        showHeader={grouped.showHeaders}
-                        open={!collapsedSectionSet.has(section.id)}
-                        onOpenChange={() => toggleSectionCollapsed(projectId, section.id, SURFACE)}
-                      >
-                        {section.sessions.map((session) => renderRow(session, true))}
-                      </SessionsSection>
-                    ))}
-                    {sessionsQuery.hasNextPage && loadMoreButton}
+                  title={tI18nComplete.raw('textb6d85433a7ee')}
+                  description={
+                    sessionsQuery.error instanceof Error ? sessionsQuery.error.message : undefined
+                  }
+                  action={
+                    <Button variant="outline" onClick={() => sessionsQuery.refetch()}>
+                      {tI18nComplete.raw('text942087cc2d41')}
+                    </Button>
+                  }
+                />
+              ) : listState === 'more' ? (
+                <div className="pt-6">{loadMoreButton}</div>
+              ) : listState === 'empty' && !searching && archivedTab ? (
+                <EmptyState size="sm" title={tPinArchive('empty')} />
+              ) : listState === 'empty' && !searching && deletedTab ? (
+                <EmptyState size="sm" title={tDeleted('empty', { days: RESTORE_DAYS })} />
+              ) : deletedTab && listState !== 'empty' ? (
+                <div className="relative min-h-0 flex-1">
+                  <div className="absolute inset-0">
+                    <FadedScrollArea fadeColor="from-background" className="pt-2">
+                      <div className="space-y-1 pb-6" aria-live="polite" data-recently-deleted>
+                        {sessions.map((session) => (
+                          <DeletedSessionRow
+                            key={session.session_id}
+                            session={session}
+                            restoring={
+                              restoreMutation.isPending &&
+                              restoreMutation.variables?.session_id === session.session_id
+                            }
+                            onRestore={restoreSession}
+                          />
+                        ))}
+                        {sessionsQuery.hasNextPage && loadMoreButton}
+                      </div>
+                    </FadedScrollArea>
                   </div>
-                </FadedScrollArea>
-              </div>
-            </div>
-          )}
-          </>
+                </div>
+              ) : listState === 'empty' && !searching && startedBy === 'all' && activeFilterChips.length === 0 ? (
+                <SessionsEmptyState className="flex-1 pb-24" />
+              ) : grouped.sections.length === 0 || listState === 'empty' ? (
+                <EmptyState
+                  size="sm"
+                  icon={MagnifyingGlassIcon}
+                  title={tI18nComplete.raw('text2732406e3be5')}
+                  description={
+                    visibleSessions.length > 0
+                      ? tI18nComplete.raw('text67f2187d81d7')
+                      : tI18nComplete.raw('text2749b54ef956')
+                  }
+                  action={
+                    <Button
+                      variant="outline"
+                      onClick={() => clearPageFilters(true)}
+                    >
+                      {tI18nComplete.raw('text7179ea0035fc')}
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="relative min-h-0 flex-1">
+                  <div className="absolute inset-0">
+                    <FadedScrollArea fadeColor="from-background">
+                      <div
+                        role="table"
+                        aria-label={tI18nComplete.raw('text6fa3cbf451b2')}
+                        className={cn(
+                          'min-w-0 pb-16 transition-opacity duration-fast',
+                          sessionsQuery.isPlaceholderData && 'opacity-70',
+                        )}
+                        aria-live="polite"
+                      >
+                        <SessionTableHead
+                          selectedCount={selectedCount}
+                          selectableCount={selectableSessions.length}
+                          allSelected={allSelected}
+                          onToggleSelectAll={toggleSelectAll}
+                        />
+                        <div className="space-y-3 pt-2">
+                          {grouped.sections.map((section) => (
+                            <SessionsSection
+                              key={section.id}
+                              section={section}
+                              showHeader={grouped.showHeaders}
+                              open={!collapsedSectionSet.has(section.id)}
+                              onOpenChange={() => toggleSectionCollapsed(projectId, section.id, SURFACE)}
+                            >
+                              {section.sessions.map((session) => renderRow(session, true))}
+                            </SessionsSection>
+                          ))}
+                          {sessionsQuery.hasNextPage && loadMoreButton}
+                        </div>
+                      </div>
+                    </FadedScrollArea>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
+
+        {/* Floating bottom ActionBar on selection — exact Settings → People UX */}
+        {layout === 'list' && !deletedTab && selectedCount > 0 ? (
+          <ActionBarDock>
+            <ActionBar
+              title={`${selectedCount} ${tI18nComplete.raw('textd7cbbb688b2e')}`}
+              actions={selectionBarActions}
+              busy={bulkBusy}
+              close={{
+                label: tI18nComplete.raw('text22206bc67806'),
+                onSelect: clearSelection,
+              }}
+            />
+          </ActionBarDock>
+        ) : null}
       </div>
 
-      <SessionsBulkDeleteDialog
-        count={selectedCount}
-        open={bulkConfirmOpen}
-        isPending={bulkDeleteMutation.isPending}
-        onOpenChange={setBulkConfirmOpen}
-        onConfirm={() => bulkDeleteMutation.mutate([...visibleSelection])}
-      />
+      {bulkConfirmMounted ? (
+        <Suspense fallback={null}>
+          <SessionsBulkDeleteDialog
+            count={selectedCount}
+            open={bulkConfirmOpen}
+            isPending={bulkDeleteMutation.isPending}
+            onOpenChange={setBulkConfirmOpen}
+            onConfirm={() => bulkDeleteMutation.mutate([...visibleSelection])}
+          />
+        </Suspense>
+      ) : null}
 
-      <ShareSessionModal
-        projectId={projectId}
-        session={sessionToShare}
-        open={!!sessionToShare}
-        onOpenChange={(open) => !open && setSessionToShare(null)}
-        onSaved={invalidateSessions}
-      />
-      <SessionLabelsModal
-        projectId={projectId}
-        session={sessionToLabel}
-        open={!!sessionToLabel}
-        onOpenChange={(open) => !open && setSessionToLabel(null)}
-      />
-      <RenameSessionModal
-        projectId={projectId}
-        sessionId={sessionToRename?.id ?? null}
-        currentName={sessionToRename?.name}
-        open={!!sessionToRename}
-        onOpenChange={(open) => !open && setSessionToRename(null)}
-      />
-      <SessionDeleteModal
-        projectId={projectId}
-        sessionId={sessionToDelete?.id ?? null}
-        sessionLabel={sessionToDelete?.label}
-        open={!!sessionToDelete}
-        onOpenChange={(open) => !open && setSessionToDelete(null)}
-        // The modal's own onSuccess already invalidates qk.project.sessionsScope
-        // — the prefix that reaches the 'project'-scoped key this view reads
-        // — so this is a harmless duplicate, kept so the two do not silently
-        // diverge again if either is edited independently.
-        onDeleted={invalidateSessions}
-      />
+      {shareTarget ? (
+        <Suspense fallback={null}>
+          <ShareSessionModal
+            projectId={projectId}
+            session={shareTarget}
+            open={!!sessionToShare}
+            onOpenChange={(open) => !open && setSessionToShare(null)}
+            onSaved={invalidateSessions}
+          />
+        </Suspense>
+      ) : null}
+      {labelTarget ? (
+        <Suspense fallback={null}>
+          <SessionLabelsModal
+            projectId={projectId}
+            session={labelTarget}
+            open={!!sessionToLabel}
+            onOpenChange={(open) => !open && setSessionToLabel(null)}
+          />
+        </Suspense>
+      ) : null}
+      {renameTarget ? (
+        <Suspense fallback={null}>
+          <RenameSessionModal
+            projectId={projectId}
+            sessionId={renameTarget.id}
+            currentName={renameTarget.name}
+            open={!!sessionToRename}
+            onOpenChange={(open) => !open && setSessionToRename(null)}
+          />
+        </Suspense>
+      ) : null}
+      {deleteTarget ? (
+        <Suspense fallback={null}>
+          <SessionDeleteModal
+            projectId={projectId}
+            sessionId={deleteTarget.id}
+            sessionLabel={deleteTarget.label}
+            open={!!sessionToDelete}
+            onOpenChange={(open) => !open && setSessionToDelete(null)}
+            onDeleted={invalidateSessions}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }

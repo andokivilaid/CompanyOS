@@ -78,7 +78,9 @@ export function useModelDefaults(
     ]);
   }, [projectId, queryClient, queryKey]);
 
+  // Keyed, so another view of the project can tell that a default is being saved.
   const setMutation = useMutation({
+    mutationKey: queryKey,
     mutationFn: (input: {
       scope: 'account' | 'agent' | 'project';
       agentName?: string;
@@ -112,6 +114,7 @@ export function useModelDefaults(
     },
   });
   const clearMutation = useMutation({
+    mutationKey: queryKey,
     mutationFn: (params: {
       scope: 'account' | 'agent' | 'project';
       agentName?: string;

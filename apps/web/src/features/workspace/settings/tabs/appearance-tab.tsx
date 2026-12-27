@@ -31,7 +31,8 @@ import {
   ShuffleIcon,
 } from '@phosphor-icons/react';
 import { useTheme } from 'next-themes';
-import { useMemo, useState } from 'react';
+import { memo, useContext, useMemo, useState, type ReactNode } from 'react';
+import { AppearanceBeforeDensityContext } from './appearance-slot';
 
 import {
   CommandEmpty,
@@ -46,7 +47,7 @@ import {
 } from '@kortix/ui/command';
 import { Button } from '@kortix/ui/button';
 import { GradientWallpaperStill } from '@kortix/ui/gradient-wallpaper';
-import { Separator } from '@kortix/ui/separator';
+import { SettingsRow, SettingsRowGroup } from '@kortix/ui/settings-row';
 import { SettingsSubsectionHeader } from '@kortix/ui/settings-subsection-header';
 import { Switch } from '@kortix/ui/switch';
 import {
@@ -111,6 +112,8 @@ interface AppearanceTabCopy {
   conversationDensityDescription: string;
   richAnswers: string;
   richAnswersDescription: string;
+  foldFinishedWork: string;
+  foldFinishedWorkDescription: string;
   wallpaper: string;
   wallpaperDescription: string;
   defaultWallpaper: string;
@@ -134,6 +137,9 @@ export const DEFAULT_APPEARANCE_TAB_COPY: AppearanceTabCopy = {
   richAnswers: 'Rich answers',
   richAnswersDescription:
     'Show comparisons, tables, charts, and maps as visuals in answers. When off, the same content appears as text.',
+  foldFinishedWork: 'Fold finished work',
+  foldFinishedWorkDescription:
+    'When a reply is done, its steps fold under one “Worked for” line. The answer and anything it made stay open.',
   wallpaper: 'Wallpaper',
   wallpaperDescription: 'The background behind your workspace.',
   defaultWallpaper: 'Default',
@@ -249,12 +255,12 @@ function DensityCard({
       aria-checked={isActive}
       data-density={option.id}
       onClick={onSelect}
-      className="group relative cursor-pointer rounded-md text-left"
+      className="group relative cursor-pointer rounded-lg text-left"
     >
       <div
         className={cn(
-          'bg-popover duration-moderate relative h-24 w-full overflow-hidden rounded-md border p-3 transition-colors',
-          isActive ? 'border-primary/40' : 'border-border group-hover:border-border/80',
+          'bg-popover duration-moderate relative h-24 w-full overflow-hidden rounded-lg border p-3 transition-colors',
+          isActive ? 'border-primary/40' : 'border-border',
         )}
       >
         <DensityPreview density={option.id} />
@@ -285,8 +291,12 @@ interface AppearanceTabViewProps {
   onPresetOverrideChange?: (id: GradientWallpaperId, override: PresetOverride | null) => void;
   conversationDensity?: ConversationDensity;
   onConversationDensityChange?: (density: ConversationDensity) => void;
+  /** Drawn right above Conversation density (the settings page's Language and motion rows). */
+  beforeDensity?: ReactNode;
   genuiEnabled?: boolean;
   onGenuiEnabledChange?: (enabled: boolean) => void;
+  foldFinishedWork?: boolean;
+  onFoldFinishedWorkChange?: (fold: boolean) => void;
   copy?: AppearanceTabCopy;
 }
 
@@ -331,7 +341,7 @@ const DARK_TERMINAL_OPTIONS = INTERFACE_THEME_OPTIONS.filter(
  * to the trigger's end edge because the trigger sits at the right of the
  * settings row.
  */
-function ThemePicker({
+const ThemePicker = memo(function ThemePicker({
   theme,
   themeChoice,
   onThemeChange,
@@ -375,7 +385,7 @@ function ThemePicker({
             <ThemeSwatch value={theme} choice={themeChoice} />
             <span className="truncate">{nameFor(optionFor(theme), copy)}</span>
           </span>
-          <CaretDownIcon className={cn(TRIGGER_CARET_CLASS, TRIGGER_ICON_SIZE.sm)} />
+          <CaretDownIcon className={cn(TRIGGER_CARET_CLASS, TRIGGER_ICON_SIZE.md)} />
         </button>
       </CommandPopoverTrigger>
       <CommandPopoverContent
@@ -393,27 +403,31 @@ function ThemePicker({
           '[&_[cmdk-group-heading]]:!text-muted-foreground [&_[cmdk-group-heading]]:!font-sans [&_[cmdk-group-heading]]:!font-medium [&_[cmdk-group-heading]]:!tracking-normal',
         )}
       >
-        <CommandInput compact placeholder={copy.themeSearch.placeholder} />
-        <CommandList className="max-h-[360px]">
-          <CommandEmpty>{copy.themeSearch.empty}</CommandEmpty>
-          <CommandGroup>{row(optionFor('system'))}</CommandGroup>
-          <CommandSeparator />
-          <CommandGroup heading={copy.themeGroups.kortix}>
-            {KORTIX_OPTIONS.map((option) => row(option))}
-          </CommandGroup>
-          <CommandSeparator />
-          <CommandGroup heading={copy.themeGroups.lightThemes}>
-            {LIGHT_TERMINAL_OPTIONS.map((option) => row(option))}
-          </CommandGroup>
-          <CommandSeparator />
-          <CommandGroup heading={copy.themeGroups.darkThemes}>
-            {DARK_TERMINAL_OPTIONS.map((option) => row(option))}
-          </CommandGroup>
-        </CommandList>
+        {open ? (
+          <>
+            <CommandInput compact placeholder={copy.themeSearch.placeholder} />
+            <CommandList className="max-h-[360px]">
+              <CommandEmpty>{copy.themeSearch.empty}</CommandEmpty>
+              <CommandGroup>{row(optionFor('system'))}</CommandGroup>
+              <CommandSeparator />
+              <CommandGroup heading={copy.themeGroups.kortix}>
+                {KORTIX_OPTIONS.map((option) => row(option))}
+              </CommandGroup>
+              <CommandSeparator />
+              <CommandGroup heading={copy.themeGroups.lightThemes}>
+                {LIGHT_TERMINAL_OPTIONS.map((option) => row(option))}
+              </CommandGroup>
+              <CommandSeparator />
+              <CommandGroup heading={copy.themeGroups.darkThemes}>
+                {DARK_TERMINAL_OPTIONS.map((option) => row(option))}
+              </CommandGroup>
+            </CommandList>
+          </>
+        ) : null}
       </CommandPopoverContent>
     </CommandPopover>
   );
-}
+});
 
 /** Presentational only — no hooks, no store read. Every prop is optional with
  *  a safe default so the bare `<AppearanceTabView />` renders every section. */
@@ -430,8 +444,11 @@ export function AppearanceTabView({
   onPresetOverrideChange = () => {},
   conversationDensity = 'normal',
   onConversationDensityChange = () => {},
+  beforeDensity = null,
   genuiEnabled = true,
   onGenuiEnabledChange = () => {},
+  foldFinishedWork = false,
+  onFoldFinishedWorkChange = () => {},
   copy = DEFAULT_APPEARANCE_TAB_COPY,
 }: AppearanceTabViewProps) {
   const customGradient = useMemo(() => customGradientConfig(customWallpaper), [customWallpaper]);
@@ -440,21 +457,37 @@ export function AppearanceTabView({
     <div className="mx-auto w-full max-w-2xl space-y-8">
       <SettingsTabHeader tab="appearance" />
 
-      {/* Theme */}
-      <section className="flex flex-col items-start justify-between gap-4 md:flex-row md:gap-10">
-        <SettingsSubsectionHeader title={copy.theme} description={copy.themeDescription} />
-        <ThemePicker
-          theme={theme}
-          themeChoice={themeChoice}
-          onThemeChange={onThemeChange}
-          copy={copy}
-        />
-      </section>
+      {/* One card of rows: a select or a switch beside each label. */}
+      <SettingsRowGroup>
+        <SettingsRow label={copy.theme} description={copy.themeDescription}>
+          <ThemePicker
+            theme={theme}
+            themeChoice={themeChoice}
+            onThemeChange={onThemeChange}
+            copy={copy}
+          />
+        </SettingsRow>
+        <SettingsRow label={copy.richAnswers} description={copy.richAnswersDescription}>
+          <Switch
+            checked={genuiEnabled}
+            onCheckedChange={onGenuiEnabledChange}
+            aria-label={copy.richAnswers}
+          />
+        </SettingsRow>
+        {/* Fold finished work: off by default, every step of a reply stays in view. */}
+        <SettingsRow label={copy.foldFinishedWork} description={copy.foldFinishedWorkDescription}>
+          <Switch
+            checked={foldFinishedWork}
+            onCheckedChange={onFoldFinishedWorkChange}
+            aria-label={copy.foldFinishedWork}
+          />
+        </SettingsRow>
+      </SettingsRowGroup>
 
-      <Separator />
+      {beforeDensity}
 
-      {/* Conversation density */}
-      <section className="flex flex-col items-start justify-between gap-4 space-y-3 md:flex-row md:gap-10">
+      {/* Conversation density: two preview cards, too wide for a row's control slot. */}
+      <section className="space-y-3">
         <SettingsSubsectionHeader
           title={copy.conversationDensity}
           description={copy.conversationDensityDescription}
@@ -474,24 +507,6 @@ export function AppearanceTabView({
           ))}
         </div>
       </section>
-
-      <Separator />
-
-      {/* Rich answers — a switch stays beside its label at every width, so
-          this row does not stack on mobile like the pickers above. */}
-      <section className="flex items-start justify-between gap-4 md:gap-10">
-        <SettingsSubsectionHeader
-          title={copy.richAnswers}
-          description={copy.richAnswersDescription}
-        />
-        <Switch
-          checked={genuiEnabled}
-          onCheckedChange={onGenuiEnabledChange}
-          aria-label={copy.richAnswers}
-        />
-      </section>
-
-      <Separator />
 
       {/* Wallpaper */}
       <section className="space-y-3">
@@ -536,7 +551,7 @@ export function AppearanceTabView({
                     <Button
                       type="button"
                       variant="secondary"
-                      size="icon-xs"
+                      size="icon"
                       aria-label={`${copy.custom.editColors}: ${copy.wallpapers[wp.id]}`}
                       className={cn(
                         'duration-moderate absolute top-1.5 right-1.5 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100 data-[state=open]:opacity-100',
@@ -558,7 +573,7 @@ export function AppearanceTabView({
                 <Button
                   type="button"
                   variant="secondary"
-                  size="icon-xs"
+                  size="icon"
                   aria-label={copy.custom.shuffle}
                   className="absolute top-1.5 left-1.5"
                   onClick={() => {
@@ -589,7 +604,7 @@ export function AppearanceTabView({
                   <Button
                     type="button"
                     variant="secondary"
-                    size="icon-xs"
+                    size="icon"
                     aria-label={copy.custom.editColors}
                     className="absolute top-1.5 right-1.5"
                     onClick={() => onWallpaperSelect('custom')}
@@ -635,6 +650,9 @@ export function AppearanceTab() {
   const setConversationDensity = useUserPreferencesStore((s) => s.setConversationDensity);
   const genuiEnabled = useGenuiEnabled();
   const setGenuiEnabled = useUserPreferencesStore((s) => s.setGenuiEnabled);
+  // `=== true` — legacy persisted preferences predate this key.
+  const foldFinishedWork = useUserPreferencesStore((s) => s.preferences.foldFinishedWork === true);
+  const setFoldFinishedWork = useUserPreferencesStore((s) => s.setFoldFinishedWork);
 
   const copy = useMemo(
     () =>
@@ -644,8 +662,11 @@ export function AppearanceTab() {
     [t],
   );
 
+  const beforeDensity = useContext(AppearanceBeforeDensityContext);
+
   return (
     <AppearanceTabView
+      beforeDensity={beforeDensity}
       copy={copy}
       theme={selected}
       onThemeChange={select}
@@ -661,6 +682,8 @@ export function AppearanceTab() {
       onConversationDensityChange={setConversationDensity}
       genuiEnabled={genuiEnabled}
       onGenuiEnabledChange={setGenuiEnabled}
+      foldFinishedWork={foldFinishedWork}
+      onFoldFinishedWorkChange={setFoldFinishedWork}
     />
   );
 }

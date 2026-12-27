@@ -1,3 +1,5 @@
+import { isSessionAttachmentRef } from '@kortix/sdk';
+
 /**
  * Attachment tile logic — a port of the pure parts of apps/web
  * `features/session/attachment-tile.tsx` and `planAttachmentGrid` in
@@ -44,8 +46,9 @@ export function planAttachmentGrid<T>(items: readonly T[], expanded: boolean): A
  */
 export function resolveAttachmentSource(
   src: string | undefined,
-): { uri: string } | { path: string } | null {
+): { uri: string } | { path: string } | { attachmentRef: string } | null {
   if (!src) return null;
+  if (isSessionAttachmentRef(src)) return { attachmentRef: src };
   if (/^(data|https?):/i.test(src)) return { uri: src };
   if (/^file:\/\//i.test(src)) return { path: src.replace(/^file:\/\//i, '') };
   return { path: src };
@@ -61,7 +64,7 @@ export function resolveAttachmentSource(
 export function localOrResolvedSource(
   localUri: string | undefined,
   src: string | undefined,
-): { uri: string } | { path: string } | null {
+): { uri: string } | { path: string } | { attachmentRef: string } | null {
   if (localUri) return { uri: localUri };
   return resolveAttachmentSource(src);
 }

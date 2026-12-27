@@ -36,7 +36,7 @@ export function ResultCard({ result, width }: { result: KortixToolResult; width:
   return (
     <box flexDirection="column">
       <text wrapMode="none">
-        <span fg={bad ? theme.danger : card.status === 'needs_you' ? theme.brand : theme.dim}>{`${GLYPH[card.status]} `}</span>
+        <span fg={bad ? theme.faint : card.status === 'needs_you' ? theme.brand : theme.dim}>{`${GLYPH[card.status]} `}</span>
         <span fg={theme.fg}>{clip(printable(card.title), inner - 2)}</span>
         <span fg={theme.dim}>{card.subtitle ? ` · ${clip(printable(card.subtitle), Math.max(inner - card.title.length - 6, 8))}` : ''}</span>
       </text>

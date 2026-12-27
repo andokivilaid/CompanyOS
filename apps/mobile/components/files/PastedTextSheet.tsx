@@ -13,13 +13,21 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useColorScheme } from 'nativewind';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { TextPreview } from '@/components/files/FilePreviewRenderers';
 import { FilePreviewBottomInsetContext } from '@/components/files/file-preview-webview';
 import { CopyContentButton, KortixBottomSheetModal } from '@/components/kortix/sheet';
 import { THEME } from '@/lib/utils/theme';
 import { usePastedTextStore } from '@/stores/pasted-text-store';
 
 const SNAP_POINTS = ['100%'];
+
+// The preview renderers pull in markdown, Mermaid and math. This sheet is
+// mounted at app start, so they load on its first open instead. Metro's
+// `require` is synchronous and cached: no Suspense, no fallback flash.
+function TextPreviewBody({ content }: { content: string }) {
+  const { TextPreview } =
+    require('@/components/files/FilePreviewRenderers') as typeof import('@/components/files/FilePreviewRenderers');
+  return <TextPreview content={content} />;
+}
 
 export function PastedTextSheet() {
   const text = usePastedTextStore((s) => s.text);
@@ -49,7 +57,7 @@ export function PastedTextSheet() {
       onDismiss={close}>
       {text !== null ? (
         <FilePreviewBottomInsetContext.Provider value={insets.bottom}>
-          <TextPreview content={text} />
+          <TextPreviewBody content={text} />
         </FilePreviewBottomInsetContext.Provider>
       ) : null}
     </KortixBottomSheetModal>

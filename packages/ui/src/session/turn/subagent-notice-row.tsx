@@ -2,7 +2,7 @@
 
 import { useProjectSession } from '@kortix/sdk/react';
 import { workflowResultMarkdown } from '../tool/tools/workflow-result-text';
-import { useState } from 'react';
+import { createContext, useContext, useState } from 'react';
 import { useTranslations } from '../../i18n';
 import { agentDisplayName } from '../../internal/components/agent-mark';
 import { useSessionIds } from '../../providers/session-ids';
@@ -33,12 +33,18 @@ const ONLY_DONE = /^(done|finished|completed?|all done|ok(ay)?)[.!]*$/i;
 /** A sandbox path in a one-line summary reads as its file name: `/workspace/out/review.md` → `review.md`. */
 const SANDBOX_PATH = /\/workspace\/(?:[\w.-]+\/)*([\w.-]+)/g;
 
+/** This session's agents by session id → the handle their parent gave them, from the list the
+ *  chat already reads (`useSessionChildren`). A report names its agent from its first frame: read
+ *  only from its own session row, it said "My Kortix" until that row loaded, then the handle. */
+export const AgentHandlesContext = createContext<ReadonlyMap<string, string>>(new Map());
+
 /** Who the notice is from: the handle its parent gave it, else the kind of agent, else the task. */
 function useNoticeName(notice: SubagentNotice): { name: string; face: string } {
   const t = useTranslations('multiAgent.notice');
   const ids = useSessionIds();
-  const child = useProjectSession(ids.projectId, notice.sessionId, { enabled: !!ids.projectId });
-  const handle = child.data?.agent_handle?.trim() || notice.handle;
+  const known = useContext(AgentHandlesContext).get(notice.sessionId);
+  const child = useProjectSession(ids.projectId, notice.sessionId, { enabled: !!ids.projectId && !known });
+  const handle = known || child.data?.agent_handle?.trim() || notice.handle;
   const name = (handle || (notice.agent ? agentDisplayName(notice.agent) : '') || notice.title || t('fallbackName')).replace(WORKFLOW_SUFFIX, '');
   return { name, face: handle || notice.agent || 'general' };
 }

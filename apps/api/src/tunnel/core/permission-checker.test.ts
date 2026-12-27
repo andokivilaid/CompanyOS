@@ -21,6 +21,21 @@ describe('tunnel permission scope enforcement', () => {
     ).toBe(true);
   });
 
+  test('a pathless request (the computer link) needs an operation grant, not a path', () => {
+    const pairing = { operations: ['read', 'list'] as const };
+    // Every file operation names a path: without one the grant cannot be checked.
+    expect(validateScopeForOperation('filesystem', { ...pairing, operations: [...pairing.operations] }, 'read', {}).allowed).toBe(false);
+    // The link names none: the computer checks each path it serves against the same grant.
+    expect(
+      validateScopeForOperation('filesystem', { operations: ['read', 'list'] }, 'read', {}, { pathless: true }).allowed,
+    ).toBe(true);
+    expect(
+      validateScopeForOperation('filesystem', { paths: ['/home/ada/Projects'], operations: ['read'] }, 'read', {}, { pathless: true }).allowed,
+    ).toBe(true);
+    // A grant that cannot read refuses the link too.
+    expect(validateScopeForOperation('filesystem', { operations: ['write'] }, 'read', {}, { pathless: true }).allowed).toBe(false);
+  });
+
   test('handles Windows path boundaries on a non-Windows API host', () => {
     expect(
       validateScopeForOperation(

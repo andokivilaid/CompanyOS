@@ -3,7 +3,7 @@
  *
  * A project can hold Slack two ways at once: the platform-owned channel
  * connector (`kortix_slack`, materialized from the Slack install) and a managed
- * Slack profile the user added through the catalogue (Composio/Pipedream, whose
+ * Slack profile the user added through the catalogue (Composio, whose
  * add flow generates a `slack-<random>` slug). Both named "Slack", the
  * dashboard and the agent catalog showed the duplicate. `hideSupersededSlack`
  * must collapse them to the channel entry by APP identity (`config.app`), not

@@ -37,12 +37,10 @@ export interface GoalsViewProps {
   busyMessage?: string | null;
   /** The detail for the goal whose pane is open. */
   detail: GoalDetail | null;
-  /** Printed under the empty state. */
-  emptyHint?: string;
   onOpenDetails(goalId: string | null): void;
   onOpenSession(sessionId: string): void;
-  /** Enter on the new-goal input, with the outcome text. */
-  onCreate(outcome: string): void;
+  /** Enter on the new-goal input, with the outcome text. Absent: the screen offers no creation. */
+  onCreate?(outcome: string): void;
   onReply(goalId: string, text: string): void;
   /** `reason` is empty when the person typed none. */
   onStop(goalId: string, reason: string): void;
@@ -107,7 +105,6 @@ export function GoalsView({
   errorMessage,
   busyMessage = null,
   detail,
-  emptyHint,
   onOpenDetails,
   onOpenSession,
   onCreate,
@@ -171,7 +168,7 @@ export function GoalsView({
         if (!value && mode !== 'stop') return;
         if (mode === 'new') {
           setMode('browse');
-          onCreate(value);
+          onCreate?.(value);
         } else if (detail) {
           setMode('detail');
           if (mode === 'reply') onReply(detail.id, value);
@@ -226,7 +223,7 @@ export function GoalsView({
     if (matchesGoalsBinding(key, 'goals.first')) return moveTo(0);
     if (matchesGoalsBinding(key, 'goals.last')) return moveTo(rows.length - 1);
     if (matchesGoalsBinding(key, 'goals.refresh')) return onRefresh();
-    if (matchesGoalsBinding(key, 'goals.new')) return startInput('new');
+    if (onCreate && matchesGoalsBinding(key, 'goals.new')) return startInput('new');
     if (matchesGoalsBinding(key, 'goals.open')) {
       if (!current) return;
       setMode('detail');
@@ -306,7 +303,7 @@ export function GoalsView({
   );
   const start = windowStart(cursorLine, lines.length, room);
   const visible = lines.slice(start, start + room);
-  const hints = ['Enter open', 'n new goal', 'o web', 'r refresh', 'Esc back'].join(' · ');
+  const hints = ['Enter open', ...(onCreate ? ['n new goal'] : []), 'o web', 'r refresh', 'Esc back'].join(' · ');
 
   return (
     <box flexDirection="column" width={width}>
@@ -353,7 +350,7 @@ export function GoalsView({
             A goal is an outcome plus a definition of done. An agent works it until a verifier
             confirms it.
           </text>
-          {emptyHint ? <text fg={theme.dim}>{`  ${emptyHint}`}</text> : null}
+          {onCreate ? <text fg={theme.dim}>{'  n  start a goal'}</text> : null}
         </box>
       ) : null}
       {errorMessage ? (

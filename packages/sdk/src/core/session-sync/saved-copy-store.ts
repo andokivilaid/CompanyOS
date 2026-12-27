@@ -72,36 +72,37 @@ const DEFAULT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const DEFAULT_NAMESPACE = 'kortix.saved-copy';
 
 /**
- * The v1 transcript window an SDK before the session-log major kept under `<namespace>:`.
- * Never painted: a read deletes it, and `write`, `remove` and `clear` delete it too, so a
- * device frees the space without a migration.
- */
-const RETIRED_V1_COPY: CopyCodec<never> = {
-  paintable: (_value): _value is never => false,
-  fit: () => null,
-  capturedAt: () => 0,
-};
-
-/**
  * The device's store of saved session-log pages, under `<namespace>.log`. It also deletes the
- * v1 copies an older SDK kept under `<namespace>` (`RETIRED_V1_COPY`).
+ * v1 copies an older SDK kept under `<namespace>`.
  */
 export function createSavedCopyStore(options: SavedCopyStoreOptions): SavedCopyStore {
   const namespace = options.namespace ?? DEFAULT_NAMESPACE;
   const pages = createCopyStore({ ...options, namespace: `${namespace}.log` }, SESSION_LOG_COPY);
-  const retired = createCopyStore({ ...options, namespace }, RETIRED_V1_COPY);
+  // The v1 transcript window an SDK before the session-log major kept under `<namespace>:`.
+  // Never painted; write, remove and clear reclaim its space without a migration.
+  const prefix = `${namespace}:${options.userId}:`;
+  const retired = createSavedCopyIndex({
+    storage: options.storage, prefix,
+    maxSessions: options.maxSessions ?? DEFAULT_MAX_SESSIONS,
+    maxBytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
+    now: options.now ?? (() => Date.now()),
+  });
+  const clearRetired = () => retired.enqueue(async () => {
+    for (const entry of await retired.loadIndex()) await retired.safeRemove(`${prefix}${entry.s}`);
+    await retired.safeRemove(retired.indexKey);
+  });
   return {
     keyFor: pages.keyFor,
     read: pages.read,
     write: async (projectId, sessionId, page) => {
       await pages.write(projectId, sessionId, page);
-      await retired.remove(projectId, sessionId);
+      await retired.forgetScope(`${projectId}/${sessionId}`);
     },
     remove: async (projectId, sessionId) => {
-      await Promise.all([pages.remove(projectId, sessionId), retired.remove(projectId, sessionId)]);
+      await Promise.all([pages.remove(projectId, sessionId), retired.forgetScope(`${projectId}/${sessionId}`)]);
     },
     clear: async () => {
-      await Promise.all([pages.clear(), retired.clear()]);
+      await Promise.all([pages.clear(), clearRetired()]);
     },
   };
 }
@@ -170,13 +171,10 @@ function createCopyStore<T>(options: SavedCopyStoreOptions, codec: CopyCodec<T>)
       const stored: StoredCopy<T> = { v: VERSION, user: userId, at: now(), e: envelope };
       const text = codec.fit(stored, maxEnvelopeBytes);
       if (text === null) return forgetScope(scope);
-      const captured = codec.capturedAt(envelope);
       return enqueue(async () => {
         const entries = await loadIndex();
-        const existing = entries.find((entry) => entry.s === scope);
-        if (existing && captured > 0 && existing.c > captured) return;
         const others = entries.filter((entry) => entry.s !== scope);
-        const entry: IndexEntry = { s: scope, b: text.length, u: now(), c: captured };
+        const entry: IndexEntry = { s: scope, b: text.length, u: now(), c: 0 };
         let kept = await evict([...others, entry], scope);
         const key = keyFor(projectId, sessionId);
         try {

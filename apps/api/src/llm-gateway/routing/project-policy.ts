@@ -49,6 +49,41 @@ const generationConfig = z
     `at most ${PROJECT_ROUTING_MAX_GENERATION_CONFIG_MODELS} models may have a configured generation config`,
   );
 
+/** Every model once, and never the chain's own primary. */
+function validateChain(
+  ctx: z.RefinementCtx,
+  primary: string | null,
+  models: string[],
+  path: (string | number)[],
+): void {
+  const seen = new Set<string>();
+  for (let index = 0; index < models.length; index += 1) {
+    const model = models[index]!;
+    if (seen.has(model)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [...path, index],
+        message: `duplicate fallback model "${model}"`,
+      });
+    }
+    if (primary === model) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [...path, index],
+        message: `model "${primary}" cannot fall back to itself`,
+      });
+    }
+    seen.add(model);
+  }
+}
+
+/**
+ * One agent's own chain. It names no primary: the agent's model is chosen
+ * elsewhere, and the gateway skips a fallback equal to the routed model.
+ */
+export const agentFallbackInputSchema = fallback.superRefine((chain, ctx) =>
+  validateChain(ctx, null, chain.models, ["models"]));
+
 export const projectRoutingPolicyInputSchema = z
   .object({
     defaultModel: modelId.nullable(),
@@ -61,34 +96,8 @@ export const projectRoutingPolicyInputSchema = z
     modelGenerationConfig: generationConfig.default({}),
   })
   .superRefine((policy, ctx) => {
-    const validateChain = (
-      primary: string | null,
-      models: string[],
-      path: (string | number)[],
-    ) => {
-      const seen = new Set<string>();
-      for (let index = 0; index < models.length; index += 1) {
-        const model = models[index]!;
-        if (seen.has(model)) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [...path, index],
-            message: `duplicate fallback model "${model}"`,
-          });
-        }
-        if (primary === model) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [...path, index],
-            message: `model "${primary}" cannot fall back to itself`,
-          });
-        }
-        seen.add(model);
-      }
-    };
-
     if (policy.defaultFallback) {
-      validateChain(policy.defaultModel, policy.defaultFallback.models, [
+      validateChain(ctx, policy.defaultModel, policy.defaultFallback.models, [
         "defaultFallback",
         "models",
       ]);
@@ -104,7 +113,7 @@ export const projectRoutingPolicyInputSchema = z
         });
       }
       ruleOwners.add(item.model);
-      validateChain(item.model, item.fallbackModels, [
+      validateChain(ctx, item.model, item.fallbackModels, [
         "rules",
         index,
         "fallbackModels",

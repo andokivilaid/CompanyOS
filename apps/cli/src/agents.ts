@@ -2,6 +2,8 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync,
 import { dirname, relative, resolve } from 'node:path';
 import { AGENTS_DIR, SKILLS_DIR } from '@kortix/manifest-schema/layout';
 
+import { insideFolder } from './inside-folder.ts';
+
 export type CodingAgent = 'claude' | 'codex' | 'pi' | 'cursor';
 
 export const SUPPORTED_AGENTS: readonly CodingAgent[] = [
@@ -92,8 +94,23 @@ export function wireCodingAgents(input: WireAgentsInput): WireAgentsResult {
   const registered = Object.entries(input.skills ?? {}).filter(([, path]) => isDir(path));
   const perSkill = !isDir(SKILLS_DIR) && registered.length > 0;
 
+  // A committed link (`.claude` → a folder of the machine) never leads a write out of the repository (inside-folder.ts).
+  const inRepo = (abs: string) => {
+    try {
+      insideFolder(input.repoRoot, abs);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const OUT = 'a link leads it out of the repository';
   const link = (path: string, target: string) => {
     const abs = resolve(input.repoRoot, path);
+    // The link itself is replaced, never followed: only its folder must be in the repository.
+    if (!inRepo(dirname(abs))) {
+      skipped.push(`${path} (${OUT})`);
+      return;
+    }
     try {
       mkdirSync(dirname(abs), { recursive: true });
     } catch (err) {
@@ -119,7 +136,7 @@ export function wireCodingAgents(input: WireAgentsInput): WireAgentsResult {
       const source = entry.target.replace(/^\.\.\//, '');
       if (source === SKILLS_DIR && perSkill) {
         // A dangling `skills` link from an earlier run would swallow the per-skill links.
-        dropDangling(resolve(input.repoRoot, entry.path));
+        if (inRepo(dirname(resolve(input.repoRoot, entry.path)))) dropDangling(resolve(input.repoRoot, entry.path));
         for (const [name, path] of registered) {
           link(`${entry.path}/${name}`, relative(resolve(input.repoRoot, entry.path), resolve(input.repoRoot, path)));
         }
@@ -127,7 +144,7 @@ export function wireCodingAgents(input: WireAgentsInput): WireAgentsResult {
         link(entry.path, entry.target);
       } else {
         // In a repository that already exists, a link to a folder it does not have would dangle: remove an old one.
-        dropDangling(resolve(input.repoRoot, entry.path));
+        if (inRepo(dirname(resolve(input.repoRoot, entry.path)))) dropDangling(resolve(input.repoRoot, entry.path));
       }
     }
     if (agent === 'codex' || agent === 'pi' || agent === 'cursor') wantAgentsMd = true;
@@ -138,8 +155,9 @@ export function wireCodingAgents(input: WireAgentsInput): WireAgentsResult {
     const abs = resolve(input.repoRoot, 'AGENTS.md');
     const current = existsSync(abs) && !lstatSync(abs).isDirectory() ? readFileSync(abs, 'utf8') : null;
     if (current !== null && input.keepAgentsMd && current !== AGENTS_POINTER) {
-      // The file is the person's: never replace it. One marked section, written once.
-      if (current.includes(SECTION_START)) skipped.push('AGENTS.md');
+      // The file is the person's: never replace it. One marked section, written once, and never through a link out.
+      if (!inRepo(abs)) skipped.push(`AGENTS.md (${OUT})`);
+      else if (current.includes(SECTION_START)) skipped.push('AGENTS.md');
       else {
         appendFileSync(abs, `${current.endsWith('\n') ? '' : '\n'}\n${AGENTS_SECTION}`, 'utf8');
         written.push('AGENTS.md (Kortix section added, the rest kept)');

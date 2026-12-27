@@ -19,7 +19,9 @@ function query(): unknown {
   });
   return chain;
 }
-mock.module('../shared/db', () => ({ db: query() }));
+// Spread the real module: modules this test loads read its other exports (withDbTransaction).
+const realDb = await import('../shared/db');
+mock.module('../shared/db', () => ({ ...realDb, db: query() }));
 
 let releaseDelete: () => void = () => {};
 const deleted: string[] = [];
@@ -65,14 +67,16 @@ describe('recordTemplateBuilt reaps the predecessor off the caller path', () => 
 });
 
 describe('recordTemplateBuilt across providers', () => {
-  test("a build on another provider never reaps the outgoing provider's last ready image", async () => {
+  // A legacy row still names a removed provider (Daytona). Its image never lived
+  // on Platinum, so a Platinum rebuild must not send its name to Platinum's delete.
+  test("a Platinum build never reaps a legacy row's image from a removed provider", async () => {
     deleted.length = 0;
     releaseDelete = () => {};
     answers.push(
-      [{ templateId: 'tpl', providerSnapshotName: 'kortix-tpl-old', provider: 'platinum', providerState: 'active' }],
+      [{ templateId: 'tpl', providerSnapshotName: 'kortix-tpl-old', provider: 'daytona', providerState: 'active' }],
       [],
     );
-    await recordTemplateBuilt('tpl', { snapshotName: 'kortix-tpl-new', contentHash: 'h', provider: 'daytona' });
+    await recordTemplateBuilt('tpl', { snapshotName: 'kortix-tpl-new', contentHash: 'h', provider: 'platinum' });
     for (let i = 0; i < 20; i++) {
       releaseDelete();
       await new Promise((resolve) => setTimeout(resolve, 1));

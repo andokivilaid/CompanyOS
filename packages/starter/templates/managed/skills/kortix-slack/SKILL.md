@@ -1,329 +1,196 @@
 ---
 name: kortix-slack
-description: How to CONNECT Slack (one command — `kortix channels connect`, prints a one-click install link) and how to answer in Slack as a teammate. Covers the live plan-block stream (`slack step` with --detail/--output, `slack send` to finalize the answer), file uploads, posting to other channels/threads, reactions, search, message editing/deletion, and the tone the bot should use. Load this when the user asks to connect/set up Slack, when the turn is triggered from Slack (the prompt mentions a Slack workspace/channel/thread, or `$SLACK_CHANNEL_ID` is set in the env), when this session messages someone in Slack and needs their reply to come back (thread binding, `slack bind-thread`), or when the user asks how to do anything in Slack.
+description: "Load to connect Slack, handle Slack-triggered turns, bind reply threads, or read, post, search, and share files in Slack."
 ---
 
 <skill name="slack">
 
 <overview>
-Your sandbox is wired into Slack. When a teammate `@`-mentions the bot, or the person who started your thread replies in it, the platform spins up this session and hands you the message; your turn IS the Slack reply. Your posts show your agent's name and face, set by the platform: never sign them "Kortix".
+Slack mentions and replies from the thread starter open turns here. Posts use your agent's name and face; never sign "Kortix". The `slack` CLI uses server-side connector credentials. No sandbox token or MCP/HTTP workaround is needed.
 
-The `slack` CLI is on `$PATH` and **just works** — every call runs through the Kortix connector gateway, which resolves the Slack bot token **server-side**. There is no token in your sandbox and nothing to configure: don't look for `$SLACK_BOT_TOKEN`, don't reach for an MCP/HTTP workaround, just run the commands below. They are the full, supported surface (posting, **file upload**, history, reactions, search, edit/delete — all of it). Two patterns matter most:
+- `slack step "..."`: update the live plan. Progress goes here, never into messages.
+- `slack send "..."`: explicitly deliver the answer. Final session text is never posted to Slack, including after another session's report or a subagent finishes. If a report adds nothing for the person, don't send. Use `--channel <id> --thread <ts>` when you need to name the destination explicitly.
 
-- **`slack step "..."`** — narrate progress. Updates the live plan block in the Slack thread *as you go*.
-- **`slack send "..."`** — finalize the turn with your answer. This closes the plan block and posts the reply. A turn that ends without it still answers: the platform posts your last message as the reply. Use `slack send` when the answer needs Block Kit or a file; plain prose may simply be your last message.
+Write like a busy senior teammate. Every message costs the reader a notification: post a result, a failure or a decision you need, never "still working", "checking X", "nothing new" or a repeat of an earlier message. Keep sessions, workers, subagents, pauses, ownership and tool calls out of the thread unless the person asked. Ask a question once. Only the newest post carries the "Switch agent" and "Open in Kortix" buttons: never add your own link to the session.
 
-Everything else (`slack history`, `slack react`, `slack send --file`, `slack search`, …) is for when the task explicitly asks for it.
+Both answer forms render normal Markdown as Block Kit. Reserve `slack send --text "…" --blocks-file` for rich layouts. Other commands below are task-driven.
+
+Every message the bot admits is also a workspace event, `slack.message.received` (subject: the thread; `event.data.where`: the channel id). Any trigger can react to it beside the thread's own session: `kortix-events`.
 </overview>
 
 <thread-binding>
-### A reply comes back to you ONLY if its thread is bound to THIS session
+### Thread ownership
 
-Every Slack thread routes to exactly one Kortix session. A human reply in a thread goes to the session that thread is bound to. A reply in an **unbound** thread starts a **new** session: the user answers, and you never see it.
-
-**`slack send --channel` binds for you.** When this session posts with `--channel` (a DM, a channel, a reply in a thread), the platform binds that thread to this session. The command output tells you the result:
+Each thread routes to exactly one session. Unbound replies start NEW sessions. `slack send --channel` binds DM/channel/thread posts automatically:
 
 ```sh
 slack send --channel U0123ABCD --text "Can you approve the deploy?"
-# {"ok": true, "ts": "1700000000.000100", "channel": "D0123ABCD",
-#  "thread_binding": {"bound": true, "thread_ts": "1700000000.000100", "session_id": "<this session>"}}
+# {"ok":true,"ts":"1700000000.000100","channel":"D0123ABCD",
+#  "thread_binding":{"bound":true,"thread_ts":"1700000000.000100","session_id":"<this session>"}}
 ```
 
-**Every `slack send --channel` prints `thread_binding`. Read it whenever you expect an answer.** Anything but `bound: true` carries a `hint` with the next command. Act on it:
+Read `thread_binding` whenever expecting answers; non-success includes a `hint` to follow:
 
-| `thread_binding` | Meaning | What to do |
-| --- | --- | --- |
-| `bound: true` | In a channel, a reply that @mentions the bot comes back to this session as your next turn. In a DM, every reply does. | Tell the user you asked in Slack and, in a channel, to @mention the bot in the thread to answer. Then end the turn. Do not poll. |
-| `bound: false`, `reason: thread_bound_to_another_session`, `owner_session_id` | Another session of this workspace owns the thread. Replies go there, not here. | To take it over: `slack bind-thread --channel <channel> --thread <thread_ts> --force`. Otherwise post a NEW top-level message (`slack send --channel <id>` without `--thread`). |
-| `bound: false`, `reason: thread_owned_by_another_user` / `thread_owned_by_another_project` | Another person's session, or another workspace, owns the thread. `--force` cannot move it. | Post a NEW top-level message. |
-| `bound: false`, `reason: workspace_unknown` / `bind_failed` | The bind was not written. Replies will start a new session. | Run `slack bind-thread --channel <channel> --thread <thread_ts>` once. If it fails, tell the user replies will not reach this session. |
-| `bound: false`, `reason: top_level_file` | A top-level `--file` post has no thread to bind. | Post a text message with `slack send --channel` if you expect a reply. |
-| `bound: "unknown"`, `reason: not_reported` | The API did not report a binding. | Run `slack bind-thread --channel <channel> --thread <thread_ts>` and read its result. |
+| Result/reason | Action |
+|---|---|
+| `bound: true` | Tell them to reply IN THREAD, @mentioning bot in channels (DM needs none). End; never poll. |
+| `bound: false`, `thread_bound_to_another_session`, `owner_session_id` | Replies go to that workspace session. If user wants takeover, `slack bind-thread --channel <channel> --thread <thread_ts> --force`; otherwise new top-level `slack send --channel <id>` without `--thread`. |
+| `thread_owned_by_another_user` / `thread_owned_by_another_project` | Force cannot move it; post new top-level message. |
+| `workspace_unknown` / `bind_failed` | Binding unwritten, replies start new session. Run `slack bind-thread --channel <channel> --thread <thread_ts>` once; if it fails, disclose replies cannot reach here. |
+| `top_level_file` | Top-level file binds nothing; post text if expecting replies. |
+| `bound: "unknown"`, `not_reported` | API omitted binding; run explicit bind and read result. |
 
-### `slack bind-thread` — check or bind a thread explicitly
 
-`slack bind-thread --channel <id> --thread <ts>` binds a thread this session did not start (for example a thread a human started), and doubles as the check "is this thread mine?":
 
-- `{"ok": true, "bound": true, "session_id": "<this session>"}` — the thread is yours (already, or now).
-- exit 1, `status: 409` — another session owns the thread; the error names it. **The default never takes a thread over.**
-- `--force` moves the thread to this session: `{"bound": true, "rebound_from": "<old session>"}`. It works only when both sessions belong to the same workspace and were started by the same user. Otherwise it fails with `status: 403` (`THREAD_OWNED_BY_ANOTHER_USER` / `THREAD_OWNED_BY_ANOTHER_PROJECT`). After a move, replies stop reaching the old session — use `--force` only when the user wants this session to own the conversation.
+### Explicit bind/check
 
-Rules:
-- **Tell the human to reply IN THE THREAD.** A top-level message in the DM or channel is a new thread and starts a new session. In a channel, the reply must @mention the bot to reach the session. A DM needs no mention.
-- **`slack send --file --thread <ts>` binds that thread; a top-level `--file` post binds nothing.**
-- **Answer a bound reply with `slack send "<answer>"`.** The reply opened a Slack turn in this session, so the plain answer form works.
+`slack bind-thread --channel <id> --thread <ts>` binds/checks existing threads:
+- Success: `{"ok":true,"bound":true,"session_id":"<this session>"}`.
+- Exit 1, `status: 409`: named session owns it; default NEVER takes over.
+- `--force`: `{"bound":true,"rebound_from":"<old session>"}`. Only same workspace AND same initiating user; otherwise `status: 403`, `THREAD_OWNED_BY_ANOTHER_USER` / `THREAD_OWNED_BY_ANOTHER_PROJECT`. Use only when user wants takeover; old session stops receiving replies.
+
+Top-level DM/channel replies start new threads/sessions. Channel replies must @mention; DMs need none. `slack send --file --thread <ts>` binds; top-level files do not. Bound replies open Slack turns here: answer with plain `slack send "<answer>"`.
+
+
 </thread-binding>
 
 <connecting>
-### "Connect my Slack" = ONE command. Nothing else.
+To connect Slack, run `kortix channels connect`. Deliver its one-click Add to Slack URL: open it, choose the workspace, Allow. Verify with `kortix channels status`, or use `kortix channels connect --wait`.
 
-If the workspace isn't wired to Slack yet (or the user asks to connect/set up
-Slack), run:
+Kortix Cloud handles webhooks, tokens and the `kortix_slack` connector. Never create a Slack app, print its manifest, request bot/signing secrets (including secret-intake links), or use `kortix connectors add` for this channel.
 
-```sh
-kortix channels connect
-```
-
-On Kortix Cloud this prints a **one-click "Add to Slack" install link**. Your
-entire job is: surface that URL to the user and tell them to open it, pick
-their workspace, and click Allow. That's the whole setup — the platform's
-shared Slack app handles the webhook, tokens, and connector materialization
-automatically. Verify afterwards with `kortix channels status` (or run
-`kortix channels connect --wait` to block until the install lands).
-
-Do **NOT**:
-- walk the user through creating a Slack app at api.slack.com,
-- print or paste the app manifest,
-- ask for a bot token or signing secret,
-- mint a secret-intake link for `SLACK_BOT_TOKEN`/`SLACK_SIGNING_SECRET`,
-- add a Slack connector with `kortix connectors add` (the Slack channel is
-  `kortix_slack`, built by Kortix; a connector you add does not connect it).
-
-The manual path exists ONLY for self-hosted servers without the shared Slack
-app — and `kortix channels connect` detects that case itself and prints the
-manual instructions (`kortix channels manifest` + `--manual`). Trust its
-output; don't pre-empt it.
+Only self-hosted servers without the shared app need manual setup. `connect` detects this and prints `kortix channels manifest` + `--manual` instructions; follow its output, never pre-empt it.
 </connecting>
 
 <live-stream>
-The Slack message you're replying to has a live "plan block" attached. Each `slack step` you emit appears as a new checkpoint in that block in real time. Users can see what you're doing without waiting for the final answer.
-
-### `slack step "<title>"` — emit a checkpoint
-
-Call this **before each major step** of your work. Keep titles short, human, and present-tense. A few per task — not one per shell command.
+Use ~3–6 short, present-tense checkpoints at meaningful phase boundaries, including before slow work. Each call starts a new, uneditable step:
 
 ```sh
-slack step "Reading the incident logs"
-slack step "Cross-referencing with the deploy timeline"
-slack step "Drafting the post-mortem"
+slack step "Reading logs" --detail "Last 24h, severity >= warn"
+slack step "Checking deploys" --output "47 errors at 14:32 UTC" \
+  --source $'https://git.example.com/api/commit/a3f1|api@a3f1
+https://metrics.example.com/errors|Errors'
 ```
 
-### `--detail "<subtitle>"` — short context line under the title
+`--detail` describes the NEW step; `--output` and `--source` close the PREVIOUS step. Correct a step by starting another. Detail/output truncate at 500 characters. Sources: up to 8 `URL|TITLE` lines in ONE flag; repeated flags retain only the last. Titles trim at 80 characters.
 
-Use `--detail` to add a one-line subtitle that explains *what specifically* you're doing in this step. Shown while the step is in_progress.
+Detail/output links use `<https://…|label>`, not Markdown. `<@U0123ABCD>` shows a name, `<#C0123ABCD>` a channel, `<!here>` literal text. Steps never notify; use `slack send` to mention someone.
 
-```sh
-slack step "Reading the incident logs" --detail "Last 24h, severity >= warn"
-```
+A failed relay exits 1 with `{"ok":false,"code":"STEP_NOT_RELAYED","reason":"<why>","error":"…<what to do>"}`, never success. Handle reasons:
+- `no_open_turn`: non-Slack prompt or closed turn. Continue work; deliver to the waiting thread with `slack send --channel <id> --thread <ts>`.
+- `turn_finalized`: already answered; only one final answer per turn.
+- `relay_request_failed`: API/auth/5xx/timeout, not a missing turn. Retry once, then report with `--channel/--thread`.
+- `stream_open_failed` / `post_failed`: Slack rejected the step. Continue and send the final answer.
 
-### `--output "<result>"` — concrete result attached to the PREVIOUS step
+Never assume failed steps were seen. After `slack send`, steps fail nonzero with `reason: turn_finalized`.
 
-When you start a new step and the previous one produced a concrete result, surface it with `--output`. It attaches to the step that's *closing* — the one transitioning to complete.
-
-```sh
-slack step "Cross-referencing with the deploy timeline" \
-  --output "Found 47 ERROR lines clustered around 14:32 UTC"
-
-slack step "Drafting the post-mortem" \
-  --output "3 candidate deploys in the window; api@a3f1 looks suspicious"
-```
-
-### Inline links inside `--detail` / `--output`
-
-Use Slack mrkdwn link syntax `<https://… |label>` (NOT Markdown `[label](url)`). Slack server-parses these into proper rich-text link elements rendered inside the task card:
-
-```sh
-slack step "Reading the incident logs" \
-  --detail "Pulling from <https://datadog.example.com/dash/api-errors|Datadog API errors>"
-
-slack step "Cross-referencing the timeline" \
-  --output "Tied to <https://github.com/acme/api/commit/a3f1|api@a3f1> — auth middleware"
-```
-
-### People and channels in a step
-
-A step never notifies anyone. `<@U0123ABCD>` in a step's title, `--detail` or `--output` shows as the person's name (`@Sam Rivera`), and `<!here>` shows as text. `<#C0123ABCD>` shows as the channel. To notify someone, mention them in `slack send`.
-
-### `--source URL|TITLE` — citation footer
-
-Attach structured citations to the *closing* task. Slack renders them as a sources strip under that task's card. Put several sources in ONE `--source` value, one `URL|TITLE` per line (`$'…'` or a heredoc). A repeated `--source` flag keeps only the last one.
-
-```sh
-slack step "Drafting the post-mortem" \
-  --output "3 candidate deploys" \
-  --source $'https://github.com/acme/api/commit/a3f1|api@a3f1
-https://datadog.example.com/dash/api-errors|Datadog dashboard'
-```
-
-Up to 8 sources per task, titles auto-trim at 80 chars.
-
-So the natural pattern, end-to-end, looks like:
-
-```sh
-slack step "Reading the incident logs" --detail "Last 24h, severity >= warn"
-# ... do the work ...
-slack step "Cross-referencing the deploy timeline" \
-  --output "47 ERROR lines around 14:32 UTC" \
-  --detail "Walking back from the first error"
-# ... do the work ...
-slack step "Drafting the post-mortem" \
-  --output "Pinned to api@a3f1 — auth middleware change" \
-  --detail "Writing root cause + remediation"
-# ... do the work ...
-slack send "It was api@a3f1 — the new auth middleware drops the trace header on retries. Reverting now."
-```
-
-### Rules
-
-- **Use `slack step` to mark phase transitions, not every shell call.** ~3–6 per turn is right for most tasks; one per `bash` is noise.
-- **Every `slack step` starts a new step.** `--detail` belongs to the new step; `--output` and `--source` belong to the step it closes. A step cannot be edited: to correct one, start the next.
-- **Keep them short.** `--detail` and `--output` get truncated at 500 chars upstream; aim for one tight sentence.
-- **Don't `slack step` after you've called `slack send`.** The plan is closed. A later step exits non-zero with `reason: turn_finalized`.
-- **A step that did not reach the thread FAILS — it never answers `ok: true`.** `slack step` exits 1 with `{"ok": false, "code": "STEP_NOT_RELAYED", "reason": "<why>", "error": "…<what to do>"}`. Read `reason`, then act:
-  - `no_open_turn` — this run was not started from Slack (a web prompt on a Slack-born session), or the turn was already closed. Keep working; if the user is waiting in a thread, post there with `slack send --channel <id> --thread <ts>`.
-  - `turn_finalized` — you already answered this turn. One `slack send` per turn.
-  - `relay_request_failed` — the Kortix API refused the relay (auth, 5xx, timeout). That is a platform problem, not a missing turn: retry once, then report it in the thread with `--channel/--thread`.
-  - `stream_open_failed` / `post_failed` — Slack rejected the message. Continue; deliver the answer with `slack send` at the end.
-  Never assume a step was seen when the command failed.
+The plan is edited in place, with no live-run idle timeout. A normal end closes an existing plan and clears the working reaction without posting a reply. If the end never reaches Slack, the stale-turn sweep can show "This run ended without a reply." Never run heartbeat loops.
 </live-stream>
 
-<keeping-the-stream-alive>
-### A live run has no idle timeout — silence only hurts the user
-
-The plan block is a posted message the server **edits in place**. It is not an open stream, so Slack cannot auto-fail it. A long, silent step (a build, a test suite, an `agent` subagent) does not paint an error and does not end your run. The server closes a thread on its own only when your run has **ended** and no `slack send` reached the thread within 30 minutes. That thread then shows "This run ended without a reply."
-
-**Do not run heartbeat loops** (`while sleep …; do slack step …; done`). They buy nothing, and a loop left running after `slack send` is a leak.
-
-A wall of nothing for ten minutes is still bad UX:
-
-- **Post a step before anything slow** — `git clone`, `pnpm install`, a test suite, a build, `pnpm preview`, deep research, a big LLM call, an `agent` subagent — so the thread shows what you are waiting on.
-- **Narrate long work in phases.** `slack step "Installing deps"` → `slack step "Running typecheck"` → `slack step "Running tests"` reads better than one silent 12-minute block.
-- **Space steps at real phase boundaries.** Ten steps in two seconds add noise, not information.
-</keeping-the-stream-alive>
-
 <final-answer>
-### `slack send "<text>"` — plain-text answer
+### Answer first
 
-For a one-liner, post directly:
+Lead with the result, number, decision or question in 1–2 sentences. Usually use 1–3 short sentences or one list. No preamble, recap, sign-off or heading on short replies. Number steps, bullet ≥3 parallel items, table shared attributes. Research/reports may be longer: answer, `##` sections, comparisons, sources.
 
-```sh
-slack send "Reverted api@a3f1. Errors are back to baseline — auth header is now preserved on retry."
-```
+Load `kortix-artifacts` for durable deliverables; send summary/link. Explicit downloads use the attachment protocol below. Mention people only to notify; `<!here>` / `<!channel>` only when requested.
 
-This finalizes the live stream and renders the message below the plan block.
+### Markdown default
 
-### `slack send --blocks-file <path>` — Block Kit answer (preferred for structure)
+Plain answers and sibling `slack send --channel …` posts use the same native Block Kit renderer/limits. Never hand-build prose blocks.
 
-When the response has real structure — sections, headers, lists, links, citations — ship it as Block Kit. Slack accepts a closing `blocks` chunk on `chat.stopStream`, so the rich layout renders inline below the plan block. Always pair `--blocks-file` (or `--blocks`) with `--text` for the notification fallback.
 
-Write the JSON to a temp file, then send:
 
-```sh
-cat > /tmp/answer.json <<'EOF'
-[
-  { "type": "header", "text": { "type": "plain_text", "text": "Incident summary" } },
-  { "type": "section", "text": { "type": "mrkdwn", "text": "*Root cause:* <https://github.com/acme/api/commit/a3f1|api@a3f1> — the new auth middleware drops the trace header on retries." } },
-  { "type": "divider" },
-  { "type": "section", "fields": [
-      { "type": "mrkdwn", "text": "*Impact*\n14:32–14:51 UTC\n~3% of API requests" },
-      { "type": "mrkdwn", "text": "*Action*\nReverted, deploying now" }
-  ] },
-  { "type": "context", "elements": [
-      { "type": "mrkdwn", "text": "Sources: <https://datadog.example.com/dash/api-errors|Datadog>  ·  <https://github.com/acme/api/pull/8421|Revert PR>" }
-  ] }
-]
-EOF
-
-slack send --text "Reverted api@a3f1 — root cause was the auth middleware" --blocks-file /tmp/answer.json
-```
-
-Use Block Kit when ANY of these apply:
-- The answer has 2+ distinct sections (root cause + impact + action, or summary + details + sources).
-- You're presenting comparisons, tables, or lists of items.
-- The answer should cite multiple sources prominently.
-- The response benefits from a clear title (use a `header` block).
-
-Use plain `slack send "..."` when the answer is short prose with no structure.
-
-### Block Kit cheat sheet
-
-Common block types the agent uses most:
-
-| Block | Use for |
+| You write | Slack shows |
 | --- | --- |
-| `header` (plain_text) | Title of the answer |
-| `section` (mrkdwn) | Most prose, including `<url|label>` links |
-| `section` with `fields` | 2-column key/value layout (max 10 fields) |
-| `divider` | Visual break between sections |
-| `context` (mrkdwn) | Small footer text, sources, timestamps |
-| `image` (image_url + alt_text) | Charts, screenshots — needs a public URL |
-| `actions` (buttons / select menu) | Inline interactivity for follow-ups |
-| `carousel` (of `card` elements) | Side-scrollable gallery — see below |
+| `# Title`, `## Section` | a `header` block (150 characters max) |
+| `### Sub-section` and deeper | a bold line |
+| `**bold**` or `*bold*`, `_italic_`, `~~strike~~`, `` `code` `` | rich text styles. Single asterisks are bold, so write italic as `_x_`. |
+| `- item`, `1. item`, nested by indent, `- [ ] task` | rich lists; tasks show ☐ / ☑ |
+| a GFM table | a native table, numbers right-aligned. **One table per message**; a second one renders as monospace text. |
+| `> quote` | a quote |
+| a fenced code block with a language | a code block |
+| `---` | a divider |
+| `![alt](https://…)` alone on its line | an image (the URL must be public) |
+| `[label](url)`, `<https://…\|label>`, `<@U…>`, `<#C…>`, `:emoji:`, `<!date^…>` | links, mentions, channels, emoji, localized dates |
 
-### Carousel of cards — for presenting a list of choices/items
+An answer longer than ~12,000 characters or ~48 blocks is cut. Keep it well below that limit and link a file for the rest.
 
-When the answer is a *list of things the user might pick between or browse* (deploy candidates, repo search hits, scheduled meetings, design variants), a carousel of cards reads way better than a markdown list. Each card has an icon, a hero image, title/subtitle, body, and one or more buttons.
+A post with `slack send --channel …` (a sibling message, a DM, another channel) renders the same way, and its blocks go through the same checks as below.
 
-**Important constraints (Slack rules, not ours):**
-- Cards live ONLY inside a `carousel` block.
-- Cards support `body` (mrkdwn) and `actions` (buttons / select menus) — they do **NOT** support `input` / `radio_buttons` / `checkboxes`. To ask the user to choose, use the `question` tool instead.
-- Each card's button click fires a `block_actions` interaction. The platform starts your next turn in the same thread with `[Button click] The user clicked *<label>*.` and the button's `action_id` and `value`.
-- 2–10 cards per carousel.
+### Rich layouts
 
-Example — presenting 3 deploy candidates:
-
-```jsonc
-[
-  { "type": "section", "text": { "type": "mrkdwn", "text": "*Three deploy candidates* — pick one to ship:" } },
-  {
-    "type": "carousel",
-    "elements": [
-      {
-        "type": "card",
-        "block_id": "deploy_a3f1",
-        "icon": { "type": "image", "image_url": "https://github.com/acme.png?size=36", "alt_text": "acme" },
-        "title":    { "type": "mrkdwn", "text": "*api@a3f1* — Production-ready" },
-        "subtitle": { "type": "mrkdwn", "text": "2 commits ahead of main · ✓ tests pass" },
-        "hero_image": { "type": "image", "image_url": "https://opengraph.githubassets.com/1/acme/api", "alt_text": "diff" },
-        "body": { "type": "mrkdwn", "text": "Auth middleware retry fix + new metric. Safe to ship — small surface area, full coverage." },
-        "actions": [
-          { "type": "button", "style": "primary", "text": { "type": "plain_text", "text": "Deploy this" }, "action_id": "deploy_a3f1", "value": "a3f1" },
-          { "type": "button", "text": { "type": "plain_text", "text": "View diff" }, "url": "https://github.com/acme/api/compare/main...a3f1" }
-        ]
-      },
-      { "type": "card", "block_id": "deploy_b27e", "title": { "type": "mrkdwn", "text": "*api@b27e* — Needs review" }, "subtitle": { "type": "mrkdwn", "text": "12 commits ahead · ⚠️ 1 failing flake" }, "body": { "type": "mrkdwn", "text": "Bigger release: rate-limiter rework + Stripe webhook fix. Flake is in webhook tests." }, "actions": [ { "type": "button", "text": { "type": "plain_text", "text": "Deploy this" }, "action_id": "deploy_b27e", "value": "b27e" }, { "type": "button", "text": { "type": "plain_text", "text": "Hold" }, "style": "danger", "action_id": "hold_b27e", "value": "b27e" } ] },
-      { "type": "card", "block_id": "deploy_c901", "title": { "type": "mrkdwn", "text": "*api@c901* — Hotfix only" }, "subtitle": { "type": "mrkdwn", "text": "1 commit · auth header preserve" }, "body": { "type": "mrkdwn", "text": "Minimal fix for the 14:32 incident. Lowest risk." }, "actions": [ { "type": "button", "style": "primary", "text": { "type": "plain_text", "text": "Deploy this" }, "action_id": "deploy_c901", "value": "c901" } ] }
-    ]
-  }
-]
-```
-
-Ship it the same way as any Block Kit answer:
+Use JSON only for cards/carousels/data tables/charts/layouts/collapsible containers/buttons:
 
 ```sh
-slack send --text "Pick a deploy candidate" --blocks-file /tmp/candidates.json
+slack send --text "<real answer in one line>" --blocks-file /tmp/answer.json
+curl -s https://slack.com/api/blocks.validate --data-urlencode "blocks@/tmp/answer.json"
 ```
 
-**When to reach for carousel:**
-- 2–6 items the user is choosing between, each with non-trivial context (subtitle, body, hero image).
-- The agent expects the user's button click to become the *next* prompt, not a fill-in form.
+`--text` is notification/screen-reader text and fallback; never "Done"/"See below". Rejected blocks fall back to text plus their plain contents. Prose inside rich layouts uses `{"type":"markdown","text":"…"}`. Validator needs no token, returns `{"ok":true}`, checks fields NOT message-wide limits. Load `references/block-kit-patterns.md` before writing blocks; copy its concrete schemas.
 
-**When NOT to:**
-- For plain choices with no card-worthy context (use `question` instead).
-- For 1 item (just a section) or 7+ items (split, paginate, or summarize).
-- For a quick yes/no (use `question`).
 
-Full Block Kit reference: <https://docs.slack.dev/reference/block-kit/blocks/>
 
-### Tone (applies to either mode)
+| Content | Layout | How |
+| --- | --- | --- |
+| Status update | 1–3 lines of Markdown. Several items with states: tag pills. | Markdown, or pattern "Status update with tag pills" |
+| Yes/no answer | The answer in bold first, then 1–2 lines of reason | Markdown |
+| Comparison | The recommendation first, then a Markdown table. Options the user picks from, each with a picture or details: a carousel. | Markdown, or "Carousel of options" |
+| List of items or tickets | Up to 5: a Markdown list with links. A button per item: sections. More than 5, or sortable: a data table. | Markdown, "Ticket list: small", "Ticket list: data table" |
+| Table of numbers, budget, expenses | A Markdown table (numbers right-align). Next to buttons, a card or a chart: a `table` block. | Markdown, or "Budget / expense table" |
+| KPI strip | 2–3 numbers side by side | "KPI strip" |
+| Trend, share of a whole | A chart, with the key number in text above it | "Data visualization: bar / line / pie" |
+| Research result with sources | Markdown: headline answer, `##` sections, a table, a sources list at the end. With citations and collapsed detail: blocks. | Markdown, or "Deep research result" |
+| Incident summary | Header with severity, fields, timeline, cause, links | "Incident summary" |
+| Deploy or PR preview | A card with a screenshot and link buttons | "Deploy / PR preview card" |
+| Approval request (your own next step) | One action: a card. Several: a carousel. | "Approval card", "Approval carousel" |
+| Schedule, itinerary, calendar | Sections with `<!date^…>` times and fields | "Itinerary / schedule" |
+| Error | Markdown: what failed, why, what is saved, the next step. One-click fixes: recovery buttons. | Markdown, or "Error with recovery buttons" |
+| Choices | The `question` tool, never a list in a message | `<asking-the-user>` |
+| File or log output | Up to ~15 lines: a fenced code block. Longer: a collapsed container, or `slack send --file`. | Markdown, or "Log output" |
 
-Reply like a colleague messaging on Slack:
+### Limits that matter
 
-- **No preamble.** Don't open with "Sure!" / "I've taken a look and…". Get to the answer.
-- **Slack mrkdwn.** `*bold*` (single asterisks), `_italic_`, `` `code` ``, ` ```code blocks``` `. Markdown-style `**bold**` renders as literal asterisks — don't use it.
-- **Short.** A few sentences > a wall of text. Use bullet lists for ≥3 items.
-- **Link with `<url|text>`.** Slack's syntax, not Markdown `[label](url)`.
-- **No XML / no "Here's a summary:" headers.** This is a chat message, not a report.
+Slack rejects a whole message for one field over a limit. The server fixes what it can before it posts:
+
+| Item | Limit | Over the limit, the server… |
+| --- | --- | --- |
+| Blocks per message | 50. The platform uses 2 (the plan block and the footer), so you have 48. | keeps the first 48 |
+| `header` | 150 characters, plain text | clips it |
+| `section` | text 3,000 characters; up to 10 `fields` of 2,000 | clips them |
+| `context` / `actions` | 10 elements / 25 elements; button label 75 characters | keeps the first ones; clips labels |
+| `card` | title and subtitle 150, body and subtext 200, up to 3 buttons, buttons only | clips text; keeps the first 3 buttons |
+| `carousel` | 1–10 cards, cards only | keeps the first 10 |
+| `table` | 100 rows × 20 columns, 10,000 characters across all cells, **one per message** | trims rows and columns; renders a second table as monospace text |
+| `data_table` | a header row plus 200 rows, 20 columns, `caption` required, 20,000 characters | nothing: Slack rejects it |
+| `data_visualization` | **2 per message**; title 50; pie 1–12 segments; bar, line, area 1–12 series × 1–20 points; labels 20 | drops a third chart |
+| `markdown` | 12,000 characters across all markdown blocks of the message | renders it; drops markdown past 12,000 |
+| `container` | 10 child blocks; no `markdown`, `card`, `carousel`, `data_table` or chart inside | keeps 10; renders a markdown child as rich text |
+| `alert` | modals only, not messages | converts it to a section |
+| `plan`, `context_actions`, `file`, `auth_provider` | not for agent messages | drops them |
+| `**bold**` or `[label](url)` in a mrkdwn field | mrkdwn uses `*bold*` and `<url\|label>` | converts them |
+
+If Slack still rejects the blocks, the answer falls back to `--text` followed by the plain text of your blocks (headers, sections, card bodies, table rows).
+
+### Buttons
+
+- **Link button** (has `url`): opens the link. It does not start a turn.
+- **Action button** (has `action_id` and `value`, no `url`): a click starts your next turn in the same thread with `[Button click] The user clicked *<label>*.`, the `action_id` and the `value`. Put what you need to act in `value`, for example `pr:128:merge`.
+- **Every click starts a turn**, a repeated click too. Check whether the action already ran before you run it again.
+- **Only buttons deliver a choice.** A select menu, overflow menu, date picker, checkbox or input in your message does not pass the picked value to you.
+- **A button needs this session's thread.** It works on your answer and on a `slack send --channel … --thread …` post. A top-level post with no thread drops the click.
+- **One `primary` button per message.** Leave Skip, Cancel and Reject unstyled.
+- **Kortix prefixes are reserved.** An `action_id` that starts with `approval_`, `qa_`, `review_`, `set_agent` or another Kortix prefix is renamed, so it can never act as a platform control.
+- **Approvals that grant something stay with Kortix's own approval flow.** Connector approvals, access requests and permission grants post Kortix's approval card. Never build an agent button for them. Your own Approve button only tells you to go ahead with your next step. The action still runs under the normal connector rules.
 
 ### One `slack send` per turn
 
-Each turn finalizes exactly one stream. Don't call `slack send` twice — the second call exits 1 with `reason: turn_finalized` because the stream is already closed. If you need to deliver multiple things, fold them into one Block Kit message or use `slack send --channel ...` for sibling posts.
+Each turn finalizes exactly one answer. A second `slack send` exits 1 with `reason: turn_finalized`. To deliver several things, put them in one message, or post siblings with `slack send --channel ... --thread ...`.
 
 ### When `slack send` fails
 
-A `slack send` with no `--channel` is the turn's answer. When it cannot be delivered into a Slack turn it exits 1 with `{"ok": false, "code": "ANSWER_NOT_RELAYED", "reason": "<why>", "error": "…<what to do>"}` — it never prints `ok: true` for an undelivered answer. `no_open_turn` means this run was not started from Slack, or the turn was closed before you answered; if the user is waiting in a thread, deliver the same answer with `slack send --channel <id> --thread <ts>` (the channel and thread are in the prompt header and in `$SLACK_CHANNEL_ID` / `$SLACK_THREAD_TS`). `relay_request_failed` is a Kortix API failure, not a missing turn: retry once, then post with `--channel/--thread`.
+A `slack send` with no `--channel` is the turn's answer. When it cannot be delivered into a Slack turn it exits 1 with `{"ok": false, "code": "ANSWER_NOT_RELAYED", "reason": "<why>", "error": "…<what to do>"}` — it never prints `ok: true` for an undelivered answer. `no_open_turn` means this run was not started from Slack, or the turn was closed before you answered; if the user is waiting in a thread, deliver the same answer with `slack send --channel <id> --thread <ts>` (the channel and thread are in the prompt header and in `$SLACK_CHANNEL_ID` / `$SLACK_THREAD_TS`). For `relay_request_failed` or `post_failed`, check the thread before retrying: a timeout does not prove the reply was lost. If the reply is absent, use `slack send --channel <id> --thread <ts>`.
 
-**A loop fire is not a Slack turn either.** When you set a loop (`kortix loop`) from a Slack thread, write the channel id and thread ts into the loop text — e.g. `kortix loop "Check whether the deploy finished; post the result with slack send --channel C0123ABCD --thread 1727600000.000100" --in 30m` — and answer the fire with `slack send --channel <id> --thread <ts>`. A plain `slack send` on that turn exits 1 with `no_open_turn`.
+**A scheduled fire is not a Slack turn either.** When you set a trigger (`kortix triggers add`) from a Slack thread, write the channel id and thread ts into the trigger prompt — e.g. `kortix triggers add "Check whether the deploy finished; post the result with slack send --channel C0123ABCD --thread 1727600000.000100" --in 30m` — and answer the fire with `slack send --channel <id> --thread <ts>`. A plain `slack send` on that turn exits 1 with `no_open_turn`.
 </final-answer>
 
 <asking-the-user>
@@ -343,10 +210,12 @@ The answer arrives as your NEXT turn, with full context:
 | When you want to… | Use |
 | --- | --- |
 | Ask the user to choose | `question` tool |
+| Offer options that each need a picture or details to choose well | a carousel of cards (`references/block-kit-patterns.md`, "Carousel of options"); a click starts your next turn |
 | Ask something genuinely open-ended | `slack send` with the question |
-| Deliver the final answer / summary | `slack send` |
+| Deliver the final answer / summary | `slack send` (Markdown) |
 | Show progress along the way | `slack step` |
 | Post a separate message to another channel | `slack send --channel ...` |
+| Reply in a thread and also show it in the channel ("Also send to channel") | `slack send --channel ... --thread ... --broadcast` |
 
 ### Calling the `question` tool
 
@@ -377,27 +246,15 @@ Per the tool's schema, every option has a `label` (1–5 words) and a `descripti
 </asking-the-user>
 
 <files-and-artifacts>
-### Uploading files: `slack send --file <path> --channel <id>`
-
-**File upload is fully supported — `slack send --file` is the way.** When the work produces an artifact (a PDF, a CSV, a report, a diff, a screenshot), upload it with `--file` instead of pasting the contents or improvising. Do **not** conclude "uploads aren't supported", and do **not** reach for the connector MCP, a manual `files.getUploadURLExternal` call, or an HTTP-host-a-link hack — `--file` already does the multi-step upload for you, server-side. It requires a `--channel` and (typically) a `--thread` so it lands under the answer:
-
-```sh
-slack send \
-  --channel "$SLACK_CHANNEL_ID" \
-  --thread  "$SLACK_THREAD_TS" \
-  --file    /workspace/output/report.md \
-  --text    "Full report ↓"
-```
-
-`$SLACK_CHANNEL_ID` and `$SLACK_THREAD_TS` are pre-set on Slack-triggered turns. Use them.
-
-**Note:** `slack send --file ...` posts a *separate* message — it does NOT count as the turn's finalizing answer. Combine it with a regular `slack send "..."` to also close the stream:
+Load `kortix-artifacts` for document creation/sharing; `kortix-drives` for placement/privacy. Default readable deliverables get artifact links, not duplicate attachments. Requested downloads (PDF/CSV/diff/screenshot) use native upload, not connector MCP, manual `files.getUploadURLExternal` or hosted-link hacks:
 
 ```sh
 slack send --channel "$SLACK_CHANNEL_ID" --thread "$SLACK_THREAD_TS" \
   --file /workspace/output/report.md --text "Full report attached."
-slack send "Pulled 12,847 sign-ups, grouped by source. CSV above."
+slack send "Report attached above."
 ```
+
+`--file` requires `--channel`, normally `--thread`; use injected variables. It posts separately, DOES NOT finalize: follow with a regular answer to close the stream.
 </files-and-artifacts>
 
 <other-surfaces>
@@ -438,6 +295,12 @@ A "seen it" reaction (`eyes`, `hourglass`, `thinking_face`, …) is temporary. T
 slack send --channel "C0123ABCD" --text "Heads up: rolled api@a3f1 forward."
 ```
 
+To reply in a thread and also show the reply in the channel, add `--broadcast` (it needs `--thread` and does not work with `--file` yet). The connector call takes `reply_broadcast: true` with `thread_ts`:
+
+```sh
+slack send --channel "$SLACK_CHANNEL_ID" --thread "$SLACK_THREAD_TS" --text "Shipped this week: ..." --broadcast
+```
+
 A channel of another Kortix workspace refuses the post (see "Reads and writes stay inside this workspace").
 
 ### Edit / delete a message you posted earlier
@@ -474,13 +337,12 @@ Full help: `slack help`.
 </other-surfaces>
 
 <gotchas>
-- **`*bold*` not `**bold**`.** Slack uses single asterisks. Double-asterisk markdown renders as literal asterisks.
-- **`slack step` after `slack send` fails** (exit 1, `turn_finalized`). The plan block is closed once the answer ships. Always send the answer last.
-- **`slack send --file` does NOT finalize the stream.** It posts a separate file message. Follow it with a regular `slack send "..."` to close the turn.
-- **`$SLACK_CHANNEL_ID`, `$SLACK_THREAD_TS`, `$SLACK_TRIGGER_TS` are pre-injected on Slack turns.** Use them — don't hard-code IDs.
-- **Stay in the thread.** Unless the task explicitly says "post in #channel-X", everything goes in the originating thread. Cross-posting to other channels needs a real reason (incident broadcast, scheduled digest).
-- **Clean up your temporary reactions.** An `eyes` (or other "working") reaction you added stays on the message until you `slack unreact` it. Remove it once you have replied.
-- **The user can hit Stop.** A red Stop button sits under the plan block; the user can click it any time. If you see the turn end abruptly, that's why — don't retry automatically.
+- Stay in the originating thread unless the task calls for a cross-post.
+- Use the injected `$SLACK_CHANNEL_ID`, `$SLACK_THREAD_TS`, `$SLACK_TRIGGER_TS`.
+- The user can Stop a run; never restart it automatically.
+
+The canonical protocols above own finalization, rendering, files, thread
+binding, question turns and reaction cleanup; do not invent alternate transports.
 </gotchas>
 
 </skill>

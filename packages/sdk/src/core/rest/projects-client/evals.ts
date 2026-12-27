@@ -132,6 +132,11 @@ export interface WorkspaceEvalJob {
   commit: string | null;
   ref: string | null;
   config: WorkspaceEvalJobConfig;
+  /**
+   * True when `config` leaves out what is in a config file that is not shared
+   * with the caller: a field left out reads as its default.
+   */
+  config_withheld?: boolean;
   stats: WorkspaceEvalJobStats;
   rerun_of: string | null;
   /** The job's folder in Files. */

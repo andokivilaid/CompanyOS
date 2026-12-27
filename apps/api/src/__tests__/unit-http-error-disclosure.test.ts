@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { HTTPException } from 'hono/http-exception';
 
@@ -10,6 +10,7 @@ mock.module('../lib/sentry', () => ({
 mock.module('../middleware/audit', () => ({
   auditApiRequest: async (_context: unknown, next: () => Promise<void>) => next(),
 }));
+const { logger } = await import('../lib/logger');
 const { installHttpErrors } = await import('../http-errors');
 const { installHttpMiddleware } = await import('../http-middleware');
 
@@ -41,6 +42,22 @@ test('a typed JSON 5xx body the thrower built keeps its code', async () => {
   const response = await app.request('/typed');
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual(body);
+});
+
+test('the log line of a refusal names the code of its cause; the answer stays as the thrower built it', async () => {
+  const error = spyOn(logger, 'error').mockImplementation(() => {});
+  try {
+    const app = new OpenAPIHono();
+    installHttpErrors(app);
+    app.get('/storage', () => {
+      throw new HTTPException(503, { message: 'File storage is unavailable', cause: { code: 'volume_busy' } });
+    });
+    const response = await app.request('/storage');
+    expect(await response.json()).toEqual({ error: true, message: 'Internal server error', status: 503 });
+    expect(error.mock.calls.map((call) => call[1])).toEqual([expect.objectContaining({ status: 503, code: 'volume_busy' })]);
+  } finally {
+    error.mockRestore();
+  }
 });
 
 test('malformed JSON is a 400 and unknown deep paths return safe envelopes', async () => {

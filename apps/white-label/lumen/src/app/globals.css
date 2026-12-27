@@ -142,7 +142,7 @@
    checked the quote. Unlayered on purpose: it must override the Markdown
    link's utility classes. */
 .lumen-cites a[href*="/cite?"] {
-  @apply mx-0.5 inline-flex h-[1.1rem] min-w-[1.1rem] cursor-pointer items-center justify-center rounded-sm border border-border bg-paper px-1 align-[0.12em] font-mono text-[10.5px] font-medium text-foreground no-underline transition-colors hover:border-brand/50 hover:bg-brand hover:text-brand-foreground;
+  @apply mx-0.5 inline-flex h-[1.1rem] min-w-[1.1rem] cursor-pointer items-center justify-center rounded-md border border-border bg-paper px-1 align-[0.12em] font-mono text-[10.5px] font-medium text-foreground no-underline transition-colors hover:border-brand/50 hover:bg-brand hover:text-brand-foreground;
 }
 .lumen-cites a[href*="/cite?"][data-cite-status="verified"] {
   @apply border-verified/30;

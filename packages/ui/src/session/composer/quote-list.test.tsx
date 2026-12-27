@@ -59,7 +59,7 @@ describe('QuoteList — the reply quotes card above the composer', () => {
   test('copies the queue card chrome: bordered card, header row, scrolling list', () => {
     const markup = render({ quotes });
     expect(markup).toContain(
-      'class="bg-background border-border flex w-full flex-col rounded-lg border p-1"',
+      'class="bg-background border-border flex w-full flex-col rounded-xl border p-1"',
     );
     expect(markup).toContain('class="flex items-center gap-2 py-0.5 pr-1 pl-2"');
     expect(markup).toContain('max-h-40 overflow-y-auto');

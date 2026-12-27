@@ -36,8 +36,7 @@ export async function generateMetadata(): Promise<Metadata> {
  * `Error:` (a POST to an unknown path answered 500).
  */
 const NotFound = async () => {
-  const locale = await getLocale();
-  const messages = await getMessages();
+  const [locale, messages] = await Promise.all([getLocale(), getMessages()]);
   return (
     <html lang={locale} translate="no" suppressHydrationWarning>
       <body className="notranslate text-foreground bg-background flex min-h-dvh w-full scroll-smooth flex-col font-sans font-medium tracking-normal antialiased">

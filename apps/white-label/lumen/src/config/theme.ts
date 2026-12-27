@@ -14,7 +14,7 @@ import type { KortixTheme } from '@kortix/ui/theme';
  *
  * Shape: 4px on rectangles (cards, inputs, media), 999px on every pill
  * (marketing CTAs, chips, tabs), 10–12px on app windows. `--radius` 6px gives
- * rounded-md 4px, rounded-xl 10px, rounded-2xl 12px. Flat: no shadow except a
+ * rounded-lg 4px, rounded-2xl 10px, rounded-3xl 12px. Flat: no shadow except a
  * floating composer or popover.
  *
  * Contrast (WCAG): body ink on white 18.4, grey #6B6964 on white 5.6, white

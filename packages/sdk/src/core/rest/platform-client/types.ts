@@ -22,10 +22,26 @@ export const SANDBOX_PORTS = {
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 /**
- * Platinum is the reference provider. Daytona is a legacy fallback whose
- * removal is scheduled. E2B is the local-dev / opt-in cloud provider.
+ * The sandbox provider. Platinum is the reference; E2B is the local-dev /
+ * opt-in provider. `'daytona'` stays in the union because historical rows and
+ * older APIs can still carry it.
  */
-export type SandboxProviderName = 'platinum' | 'daytona' | 'e2b';
+export type SandboxProviderName =
+  | 'platinum'
+  /** Local-dev / opt-in: selectable only where the API enables it (`ALLOWED_SANDBOX_PROVIDERS`). */
+  | 'e2b'
+  /**
+   * Experimental (feature flag `managed_pi`): the session's runtime is a
+   * Platinum Managed PI session, not a sandbox. Its runtime routes answer the
+   * same contract.
+   */
+  | 'managed_pi'
+  /**
+   * @deprecated Daytona was removed (2026-12-06). The API refuses it as an
+   * input and returns it only on historical rows. Use `'platinum'`. Kept
+   * permanently.
+   */
+  | 'daytona';
 export type ServerTypeOption = string;
 
 export interface SandboxCreateProgress {
@@ -65,4 +81,5 @@ export interface SandboxInfo {
 export interface ProvidersInfo {
   providers: SandboxProviderName[];
   default: SandboxProviderName;
+  capabilities?: Partial<Record<SandboxProviderName, { async: boolean; events: boolean; polling: boolean }>>;
 }

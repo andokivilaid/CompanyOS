@@ -58,6 +58,30 @@ verify_enabled = true
 enable_signup = true
 enable_confirmations = false
 
+# Every auth email links to the web app's /auth/email-link page, which spends
+# the token only on its button's POST: mail scanners open every link first
+# (apps/web/src/lib/auth/email-link.ts). templates_test.go pins every file.
+# Deployed environments send through the API's send-email hook instead.
+[auth.email.template.confirmation]
+subject = "Confirm your email address"
+content_path = "./supabase/templates/confirmation.html"
+
+[auth.email.template.magic_link]
+subject = "Your Kortix sign-in link"
+content_path = "./supabase/templates/magic_link.html"
+
+[auth.email.template.recovery]
+subject = "Reset your Kortix password"
+content_path = "./supabase/templates/recovery.html"
+
+[auth.email.template.invite]
+subject = "You have been invited to Kortix"
+content_path = "./supabase/templates/invite.html"
+
+[auth.email.template.email_change]
+subject = "Confirm your new email address"
+content_path = "./supabase/templates/email_change.html"
+
 # GitHub OAuth — "Sign in with GitHub" on /auth, and NOTHING else.
 #
 # It deliberately does NOT back linking a GitHub App installation to an

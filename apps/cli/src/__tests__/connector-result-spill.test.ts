@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -17,7 +18,6 @@ import { jsonShape } from '../connector-gateway/result-spill';
  */
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const PROJECT_ID = 'proj-test-1234';
 
 /** A Linear-style GraphQL page: 400 issues ≈ 90 KB pretty-printed. */
@@ -110,7 +110,7 @@ describe('real processes against a stub gateway', () => {
 
   async function run(cmd: string[], stdin?: string) {
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI_ENTRY, ...cmd],
+      cmd: [...cliCommand, ...cmd],
       cwd: CLI_ROOT,
       env: env(),
       stdin: stdin === undefined ? 'ignore' : new TextEncoder().encode(stdin),

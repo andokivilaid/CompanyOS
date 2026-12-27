@@ -7,12 +7,12 @@
  * every assertion is on the CLI's exit code, stdout and stderr.
  */
 
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT = '00000000-0000-4000-a000-000000000311';
 const SESSION = '7a01e9ef-0000-4000-a000-000000000511';
 const SHORT = '7a01e9ef';
@@ -165,7 +165,7 @@ async function runCli(args: string[]): Promise<{ code: number; stdout: string; s
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdin: 'ignore',

@@ -15,9 +15,12 @@
  *     may run the agent can therefore use the value through it; running an
  *     agent is itself gated (`agent` object grants, closed by default).
  *   - its PERSON, the session's `on_behalf_of` human, and only while the
- *     session is `private`. A shared session, a trigger, cron, a webhook, an
- *     email or Telegram message, a foreign prompt (which clears
- *     `on_behalf_of`) — none of them has a person.
+ *     session is `private` and no other person reaches it
+ *     ({@link sessionReachedByOthers}: a Space another person sees, a
+ *     starter that is not private, the reach mark, a Bot's chat). A shared
+ *     session, a trigger, cron, a webhook, an email or Telegram message, a
+ *     foreign prompt (which clears `on_behalf_of`), a session in a team
+ *     Space, a Bot's chat — none of them has a person.
  *
  * No session: the acting principal is both subjects (a person's id never
  * matches an agent grant, and an agent's never matches a user grant). No actor
@@ -52,13 +55,67 @@ interface AudienceGrant {
   principalId: string;
 }
 
+/** What a value's existing grants are, for the audience one write asks for. */
+export type SecretAudienceRelation =
+  /** The existing grants are exactly the audience asked for. */
+  | 'same'
+  /** Anyone in the project may use it (no grant, or a project grant). */
+  | 'open'
+  /** It is kept to someone other than the person asking. */
+  | 'narrowed';
+
+/**
+ * Compare a value's existing grants with the audience a write asks for.
+ * `requesterId` null = everyone in the project; a non-null id = only that
+ * person. Pure: a link may replace a shared value only when it keeps the same
+ * people, so one person's value never reaches another person's sessions and a
+ * private value never turns shared.
+ */
+export function secretAudienceRelation(
+  grants: readonly AudienceGrant[] | undefined,
+  requesterId: string | null,
+): SecretAudienceRelation {
+  const rows = grants ?? [];
+  const open = rows.length === 0 || rows.some((grant) => grant.principalType === 'project');
+  if (requesterId === null) return open ? 'same' : 'narrowed';
+  if (open) return 'open';
+  return rows.every(
+    (grant) =>
+      (grant.principalType === 'user' || grant.principalType === 'member') &&
+      grant.principalId === requesterId,
+  )
+    ? 'same'
+    : 'narrowed';
+}
+
+/** {@link secretAudienceRelation} for the stored grants of one value of a project. */
+export async function secretAudienceRelationOf(
+  projectId: string,
+  secretId: string,
+  requesterId: string | null,
+): Promise<SecretAudienceRelation> {
+  const { loadObjectGrants } = await import('../../iam/authorize');
+  return secretAudienceRelation((await loadObjectGrants(projectId, 'secret')).get(secretId), requesterId);
+}
+
+/** Whether a value's stored grants equal the audience a write asks for. */
+export async function secretAudienceIs(
+  projectId: string,
+  secretId: string,
+  requesterId: string | null,
+): Promise<boolean> {
+  return (await secretAudienceRelationOf(projectId, secretId, requesterId)) === 'same';
+}
+
 /** One value's grants, resolved for one subject. Pure. */
 export function secretReachOf(
   grants: readonly AudienceGrant[] | undefined,
-  subject: { personId: string | null; groupIds: ReadonlySet<string>; agentId: string | null },
+  subject: { personId: string | null; groupIds: ReadonlySet<string>; agentId: string | null; personIsManager?: boolean },
 ): SecretReach | 'out' {
   if (!grants || grants.length === 0) return 'open';
   if (grants.some((grant) => grant.principalType === 'project')) return 'open';
+  // An owner or admin holds `*`: as a person (never through an agent) they reach every shared value.
+  if (subject.personId && subject.personIsManager) return 'person';
   if (
     subject.personId &&
     grants.some(
@@ -100,7 +157,33 @@ export async function secretAudienceSubject(input: {
     }),
     sessionAgentId(input.sessionId),
   ]);
+  if (personId && (await sessionReachedByOthers(input.sessionId))) return { personId: null, agentId };
   return { personId, agentId };
+}
+
+/**
+ * Whether a person other than the session's creator reaches session
+ * `sessionId`, or did once, or may at any time: the reach mark, a Space
+ * another person sees, a starter that is not private or is reached
+ * (drives/session-reach.ts `REACHED_BY_OTHERS`, the rule that keeps a
+ * person's folders out of such a session), or a Bot's chat (`IN_A_BOT_CHAT`:
+ * shared with the Bot's members at any time). Such a session has no person
+ * for its secrets: a value only its person may use never enters it, and the
+ * relay never spends one there. A read failure answers yes.
+ */
+export async function sessionReachedByOthers(sessionId: string): Promise<boolean> {
+  try {
+    const { IN_A_BOT_CHAT, REACHED_BY_OTHERS } = await import('../../drives/session-reach');
+    const result = await db.execute(sql`
+      select (s.reached_by_others_at is not null or ${REACHED_BY_OTHERS} or ${IN_A_BOT_CHAT}) as "reached"
+        from kortix.project_sessions s
+       where s.session_id = ${sessionId}
+       limit 1`);
+    const [row] = rowsOf<{ reached: boolean }>(result);
+    return row?.reached === true;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -147,16 +230,20 @@ export async function loadSecretReach(input: {
     accountId && input.subject.personId
       ? await iamAuthorize.resolvePrincipal({ type: 'user', id: input.subject.personId }, accountId)
       : null;
-  const subject = { ...input.subject, groupIds: new Set(record?.groupIds ?? []) };
+  const personIsManager = record?.kind === 'member' && iamAuthorize.isImplicitManager(record.accountRoleKey ?? null);
+  const subject = { ...input.subject, groupIds: new Set(record?.groupIds ?? []), personIsManager };
   return (secretId) => secretReachOf(grants.get(secretId), subject);
 }
 
 /**
- * The narrowed values that entered this session's sandbox as PLAINTEXT through
- * its person — the ones another viewer could read if the session were shared.
- * Values reached through the agent stay reachable after a share by design, and
- * handle-delivered values (egress, broker) are re-checked per request, so
- * neither is listed. Sharing the session is refused while this is non-empty.
+ * The values that entered this session's sandbox as PLAINTEXT through its
+ * person — the ones another viewer could read if the session were shared: a
+ * value narrowed to them, their own value of a secret
+ * (`PUT …/secrets/:name/personal`), and their own secrets added on top of the
+ * agent's grant (AD97). Values reached through the agent stay reachable after
+ * a share by design, and handle-delivered values (egress, broker) are
+ * re-checked per request, so neither is listed. Sharing the session is
+ * refused while this is non-empty.
  */
 export async function sessionPersonOnlyPlaintextSecrets(input: {
   accountId: string;
@@ -164,7 +251,14 @@ export async function sessionPersonOnlyPlaintextSecrets(input: {
   sessionId: string;
 }): Promise<string[]> {
   const { loadObjectGrants } = await import('../../iam/authorize');
-  if ((await loadObjectGrants(input.projectId, 'secret')).size === 0) return [];
+  // No narrowed value, no own value and no allowlist: nothing can be theirs alone.
+  if (
+    (await loadObjectGrants(input.projectId, 'secret')).size === 0 &&
+    !(await sessionNamesSecrets(input.sessionId)) &&
+    !(await projectHasOwnValues(input.projectId))
+  ) {
+    return [];
+  }
   const subject = await secretAudienceSubject(input);
   if (!subject.personId) return [];
   const { listSessionDeliveredSecretRows } = await import('./network-secret-boundary');
@@ -173,6 +267,87 @@ export async function sessionPersonOnlyPlaintextSecrets(input: {
     .filter((row) => row.audience === 'person' && (row.strategy ?? 'runtime') === 'runtime')
     .map((row) => row.identifier)
     .sort();
+}
+
+/** The rows of a raw `db.execute` result (an array, or `{ rows }` under a stubbed driver). */
+function rowsOf<T>(result: unknown): T[] {
+  return ((result as { rows?: T[] }).rows ?? result) as T[];
+}
+
+/** Whether a person keeps an active value of their own of a secret of the project. */
+async function projectHasOwnValues(projectId: string): Promise<boolean> {
+  const result = await db.execute(
+    sql`select 1 from kortix.project_secrets where project_id = ${projectId} and owner_user_id is not null and active limit 1`,
+  );
+  return rowsOf<unknown>(result).length > 0;
+}
+
+/** Whether the session's `secrets_allowlist` names at least one identifier. */
+async function sessionNamesSecrets(sessionId: string): Promise<boolean> {
+  const result = await db.execute(
+    sql`select 1 from kortix.project_sessions where session_id = ${sessionId} and jsonb_typeof(secrets_allowlist) = 'array' and jsonb_array_length(secrets_allowlist) > 0 limit 1`,
+  );
+  return rowsOf<unknown>(result).length > 0;
+}
+
+/**
+ * The first private session of `scope` (drives/session-reach.ts
+ * `reachScopeCte`: a session and the sessions it started, or a Space's
+ * sessions and theirs) that holds values only its person may read
+ * ({@link sessionPersonOnlyPlaintextSecrets}), with those values; null when
+ * none. A write that lets another person reach the scope is refused while
+ * one does, as sharing the session is (`PERSONAL_SECRET_REQUIRES_PRIVATE_SESSION`).
+ */
+export async function sessionHoldingPersonOnlySecretsIn(input: {
+  accountId: string;
+  projectId: string;
+  scope: import('../../drives/session-reach').ReachScope;
+}): Promise<PersonOnlySecretsHeld | null> {
+  const { reachScopeCte } = await import('../../drives/session-reach');
+  const result = await db.execute(sql`
+    ${reachScopeCte(input.scope)}
+    select s.session_id as "sessionId", s.created_by as "createdBy"
+      from kortix.project_sessions s
+     where s.session_id in (select session_id from reached) and s.visibility = 'private'`);
+  for (const { sessionId, createdBy } of rowsOf<{ sessionId: string; createdBy: string | null }>(result)) {
+    const secrets = await sessionPersonOnlyPlaintextSecrets({ accountId: input.accountId, projectId: input.projectId, sessionId });
+    if (secrets.length > 0) return { sessionId, createdBy: createdBy ?? null, secrets };
+  }
+  return null;
+}
+
+/** A session that holds values only its person may use, and those values. */
+export interface PersonOnlySecretsHeld {
+  sessionId: string;
+  /** Who created the session: the only caller its id and secret names go to. */
+  createdBy: string | null;
+  secrets: string[];
+}
+
+/**
+ * The 409 body of a write refused because `held` names a session holding
+ * values only its person may use. The session and the names of the values go
+ * only to the person who created that session: anyone else gets the refusal
+ * alone, as the read gates hide another person's private session from them.
+ * `changed`: the session whose sharing the write changes; absent for a Space.
+ */
+export function personalSecretRefusal(held: PersonOnlySecretsHeld, callerId: string | null, changed?: string) {
+  const code = 'PERSONAL_SECRET_REQUIRES_PRIVATE_SESSION' as const;
+  const where = changed === undefined ? 'A space others see' : 'Sharing it';
+  if (!held.createdBy || held.createdBy !== callerId) {
+    return {
+      error: `A session this change would let others reach holds secrets only its owner may use. ${where} would let others read them.`,
+      code,
+    };
+  }
+  const one = held.secrets.length === 1;
+  const holder = changed === undefined ? 'A session here' : held.sessionId === changed ? 'This session' : 'A session this session started';
+  return {
+    error: `${holder} holds ${held.secrets.join(', ')}, shared only with you. ${where} would let others read ${one ? 'it' : 'them'}. Remove ${one ? 'it' : 'them'} from that session, or start a new session to share.`,
+    code,
+    session_id: held.sessionId,
+    secrets: held.secrets,
+  };
 }
 
 export interface SecretAudiencePrincipal {

@@ -1,17 +1,33 @@
 'use client';
 
-import { useFeatureFlag } from '@kortix/sdk/react';
 import { isDesktop } from '@kortix/ui/internal/lib/desktop';
+import { useUserPreferencesStore } from '@kortix/ui/internal/stores/user-preferences-store';
+import { usePathname } from 'next/navigation';
 import { Component, type ReactNode } from 'react';
+import { EMPTY_PROJECT_TABS, useDesktopTabsStore } from './desktop-tabs-store';
+import { stripVisible } from './tab-route';
 
 /**
  * Whether this project's window draws the tab strip: the desktop shell, with
- * the project's `desktop_tabs` flag on. Fail-closed: while the project row
- * loads, or when it errors, the title bar is the one it was before tabs.
+ * the person's Tabs preference on (Settings > Preferences, on by default since
+ * the `desktop_tabs` flag graduated on 2026-12-15). Off, the title bar is the
+ * one it was before tabs, and the saved tabs stay for when it is on again.
  */
-export function useDesktopTabsEnabled(projectId: string): boolean {
-  const flag = useFeatureFlag(projectId, 'desktop_tabs');
-  return isDesktop() && flag.enabled;
+export function useDesktopTabsEnabled(): boolean {
+  const preferred = useUserPreferencesStore((s) => s.preferences.desktopTabs !== false);
+  return isDesktop() && preferred;
+}
+
+/**
+ * Whether the strip shows, for the shell: the same synchronous rule the strip
+ * uses (`stripVisible`), from the store and the current path, so the shell's
+ * title-band layout and the strip switch in the same render without pulling
+ * `DesktopTabStrip` (and `Reorder` from `motion/react`) into web bundles.
+ */
+export function useDesktopTabsVisible(projectId: string): boolean {
+  const path = usePathname() ?? '';
+  const tabs = useDesktopTabsStore((s) => s.byProject[projectId]?.tabs ?? EMPTY_PROJECT_TABS.tabs);
+  return stripVisible(tabs, path, projectId);
 }
 
 /**

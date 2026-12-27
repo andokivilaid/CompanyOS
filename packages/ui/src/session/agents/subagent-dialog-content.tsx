@@ -4,6 +4,7 @@ import { stopProjectSession, type ProjectSession } from '@kortix/sdk';
 import { qk, useNow, useProjectSession, usePromptAttachments } from '@kortix/sdk/react';
 import { ArrowSquareOutIcon, SquareIcon, XIcon } from '@phosphor-icons/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
 
 
 import { useTranslations } from '../../i18n';
@@ -22,6 +23,7 @@ import { errorToast, successToast } from '../../primitives/toast';
 import { UiLink } from '../../providers/ui-provider';
 import { useSessionIds } from '../../providers/session-ids';
 import { appendMentionRefs } from '../../internal/lib/project-preamble';
+import { ProjectScope } from '../../internal/project-scope';
 import { SessionChatInput } from '../composer/session-chat-input';
 import { agentRowOf, isActive, shortElapsed, type AgentRow } from './agent-model';
 import { AgentChip, AgentFailure } from './agent-surface';
@@ -69,7 +71,7 @@ function bodyKind(row: ReturnType<typeof useProjectSession>, projectId: string |
 }
 
 /** One child session, read live: its row, its state words, Stop. The dialog and the pane share it. */
-function useSubagent(projectId: string | undefined, sessionId: string, title: string | undefined, enabled: boolean) {
+export function useSubagent(projectId: string | undefined, sessionId: string, title: string | undefined, enabled: boolean) {
   const t = useTranslations('multiAgent.subagent');
   const tStrip = useTranslations('multiAgent.strip');
   const row = useProjectSession(projectId, sessionId, { enabled: enabled && !!projectId });
@@ -97,10 +99,10 @@ function useSubagent(projectId: string | undefined, sessionId: string, title: st
   return { row, kind, agent, name, working, stateText, stop, refreshRow };
 }
 
-type Subagent = ReturnType<typeof useSubagent>;
+export type Subagent = ReturnType<typeof useSubagent>;
 
 /** Open page and Stop: the header actions both surfaces carry. */
-function SubagentActions({
+export function SubagentActions({
   sub,
   projectId,
   sessionId,
@@ -151,7 +153,7 @@ function SubagentActions({
   );
 }
 
-function CloseAction({ onClose }: { onClose: () => void }) {
+export function CloseAction({ onClose }: { onClose: () => void }) {
   const t = useTranslations('multiAgent.subagent');
   return (
     <Button type="button" variant="secondary" size="icon" aria-label={t('close')} onClick={onClose}>
@@ -161,15 +163,15 @@ function CloseAction({ onClose }: { onClose: () => void }) {
 }
 
 /** The transcript, the legacy chat, an error or a skeleton, by `bodyKind`. */
-function SubagentBody({ sub, projectId, sessionId, density }: { sub: Subagent; projectId: string | undefined; sessionId: string; density?: 'compact' }) {
+export function SubagentBody({ sub, projectId, sessionId, density, showPending }: { sub: Subagent; projectId: string | undefined; sessionId: string; density?: 'compact'; showPending?: boolean }) {
   if (sub.kind === 'peek' && projectId) {
-    return <SessionPeek projectId={projectId} sessionId={sessionId} working={sub.working} onActivity={sub.refreshRow} density={density} />;
+    return <SessionPeek projectId={projectId} sessionId={sessionId} working={sub.working} onActivity={sub.refreshRow} density={density} showPending={showPending} />;
   }
   if (sub.kind === 'legacy') return <LegacySubagentChat sessionId={sessionId} />;
   if (sub.kind === 'error') return <SessionPeekRowError onRetry={() => void sub.row.refetch()} />;
   return (
     <div className="mx-auto w-full max-w-3xl space-y-4 px-7 pt-6" aria-busy="true">
-      <Skeleton className="ml-auto h-9 w-2/5 rounded-xl" />
+      <Skeleton className="ml-auto h-9 w-2/5 rounded-2xl" />
       <Skeleton className="h-4 w-4/5" />
       <Skeleton className="h-4 w-3/5" />
     </div>
@@ -291,11 +293,11 @@ export function SubagentPanel({ sessionId, title, handle, projectId: projectIdPr
         {leading}
         {/* The face and the name are one target: hover fills it, and it opens the details
             (state with its time, then the task). No status icon in the bar. */}
-        <HoverCard openDelay={300} closeDelay={100}>
+        <HoverCard>
           <HoverCardTrigger asChild>
             <div
               tabIndex={0}
-              className="hover:bg-secondary focus-visible:ring-ring duration-fast -ml-1.5 flex h-8 min-w-0 cursor-default items-center gap-2 rounded-md px-1.5 transition-colors outline-none focus-visible:ring-2"
+              className="hover:bg-secondary focus-visible:ring-ring duration-fast -ml-1.5 flex h-8 min-w-0 cursor-default items-center gap-2 rounded-lg px-1.5 transition-colors outline-none focus-visible:ring-2"
             >
               <h2 data-agent-state={sub.agent?.state} className="flex min-w-0">
                 <AgentChip handle={face} name={name} plain className="max-w-none" />
@@ -341,7 +343,7 @@ function SessionPeekRowError({ onRetry }: { onRetry: () => void }) {
         size="sm"
         title={t('loadFailed')}
         action={
-          <Button variant="outline" size="sm" onClick={onRetry}>
+          <Button variant="outline" onClick={onRetry}>
             {t('retry')}
           </Button>
         }
@@ -355,10 +357,12 @@ function SessionPeekRowError({ onRetry }: { onRetry: () => void }) {
  * and Enter sends it to the agent as a steer. Attached images show as chips
  * above the text until the message is sent.
  */
-function SubagentMessageBox({
+export function SubagentMessageBox({
   projectId,
   sessionId,
   name,
+  placeholder,
+  about,
   onSent,
   className,
   autoFocus = true,
@@ -366,6 +370,10 @@ function SubagentMessageBox({
   projectId: string;
   sessionId: string;
   name: string;
+  /** Default: "Message {name}". */
+  placeholder?: string;
+  /** A hidden note for the agent, added after the words: what the person looks at while they write. */
+  about?: string;
   onSent: () => void;
   className?: string;
   /** The dialog types at once; the panel beside the chat leaves the focus in the chat. */
@@ -374,40 +382,49 @@ function SubagentMessageBox({
   const t = useTranslations('multiAgent.subagent');
   const uploads = usePromptAttachments(projectId);
   const send = useSteerSession(projectId);
+  // A half-typed message is still there after the person looked at something else. Its own scope: the session's page keeps its draft.
+  const draftScope = useMemo(() => ({ kind: 'session' as const, sessionId: `side:${sessionId}` }), [sessionId]);
   // The main composer in its one-row `inline` mode: the same @ menu, paste and
   // attachments, growing into the card when the text wraps. A message steers
-  // the sub-agent through the API's prompt route.
+  // the sub-agent through the API's prompt route. Its scope is the sub-agent's,
+  // so the @ menu offers the sub-agent's files.
   return (
     <div data-testid="subagent-dialog-message" className={cn('shrink-0 px-4 pb-4', className)}>
-      <SessionChatInput
-        inline
-        hideAgentPicker
-        projectId={projectId}
-        sessionId={sessionId}
-        promptAttachments={uploads}
-        placeholder={t('messagePlaceholder', { name })}
-        // Static: the composer's rotating tips (⌘K, / commands) are for the main chat.
-        hint={t('messagePlaceholder', { name })}
-        autoFocus={autoFocus && finePointer()}
-        isSending={send.isPending}
-        clearOnSend
-        cardClassName="rounded-lg"
-        underbarPlacement="inline"
-        slashMenuPlacement="above"
-        onSend={async (text, _files, mentions, attachments) => {
-          const message = appendMentionRefs(text.trim(), mentions);
-          try {
-            const files = attachments ? await attachments.whenReady() : [];
-            await send.mutateAsync({ sessionId, text: message, files });
-            attachments?.release();
-            successToast(t('sent'));
-            onSent();
-          } catch (error) {
-            errorToast(t('sendFailed'), { description: error instanceof Error ? error.message : undefined });
-            throw error;
-          }
-        }}
-      />
+      <ProjectScope projectId={projectId} sessionId={sessionId} embedded>
+        <SessionChatInput
+          inline
+          hideAgentPicker
+          projectId={projectId}
+          sessionId={sessionId}
+          draftScope={draftScope}
+          promptAttachments={uploads}
+          placeholder={placeholder ?? t('messagePlaceholder', { name })}
+          // Static: the composer's rotating tips (⌘K, / commands) are for the main chat.
+          hint={placeholder ?? t('messagePlaceholder', { name })}
+          autoFocus={autoFocus && finePointer()}
+          typeAhead={autoFocus}
+          isSending={send.isPending}
+          clearOnSend
+          cardClassName="rounded-xl"
+          underbarPlacement="inline"
+          slashMenuPlacement="above"
+          onSend={async (text, _files, mentions, attachments) => {
+            const words = appendMentionRefs(text.trim(), mentions);
+            const message = about ? `${words}\n\n${about}` : words;
+            try {
+              const files = attachments ? await attachments.whenReady() : [];
+              await send.mutateAsync({ sessionId, text: message, files });
+              attachments?.release();
+              // With its transcript above, the message itself says it was sent.
+              if (!about) successToast(t('sent'));
+              onSent();
+            } catch (error) {
+              errorToast(t('sendFailed'), { description: error instanceof Error ? error.message : undefined });
+              throw error;
+            }
+          }}
+        />
+      </ProjectScope>
     </div>
   );
 }

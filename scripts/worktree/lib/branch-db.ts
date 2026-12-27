@@ -61,6 +61,8 @@ create or replace trigger kortix_wt_push_session after insert or update or delet
 `;
 
 const BRANCH_SQL = `
+-- Every start installs this in every branch database; two at once failed with "tuple concurrently updated".
+select pg_advisory_xact_lock(hashtext('kortix_wt'));
 create schema if not exists kortix_wt;
 create or replace procedure kortix_wt.apply_rows(tbl text, op text, rows jsonb) language plpgsql as $$
 declare cols text; sets text;

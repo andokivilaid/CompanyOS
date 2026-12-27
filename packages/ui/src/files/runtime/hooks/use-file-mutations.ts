@@ -1,9 +1,11 @@
 'use client';
 
 import type { FileNode } from '../../../internal/files/types';
-import { binaryBlobKeys, useRuntimeStore } from '@kortix/sdk/react';
-import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query';
+import { binaryBlobKeys } from '@kortix/sdk/react';
+import { type QueryClient, useMutation, type UseMutationOptions, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
 import { clearMissingFileReadsUnder } from '../../../internal/files/file-read-retry';
+import { type DriveFilesScope, useCurrentFilesScope } from '../../../internal/files/session-drive-files';
 import {
   copyFile,
   createFile,
@@ -17,6 +19,7 @@ import {
 import { fileContentKeys } from './use-file-content';
 import { fileListKeys } from './use-file-list';
 import { gitStatusKeys } from './use-git-status';
+import { useFilesScope } from './use-files-scope';
 
 // ---------------------------------------------------------------------------
 // Written paths
@@ -62,6 +65,32 @@ function settleWrittenPaths(
   }
 }
 
+/** A write's arguments, with the session open when the person acted (`owner`) and its file cache scope (`scope`). */
+type Owned<T> = T & { owner: DriveFilesScope | null; scope: string };
+
+/**
+ * `useMutation` whose write, and the cache it settles, belong to the session
+ * the explorer showed when the person acted: `mutate` and `mutateAsync` carry
+ * the session of the render they come from. Resolved later, a switch to
+ * another session moved the write to that session's same-named file: during
+ * TanStack's lifecycle awaits (Rename's `onMutate` awaits a listing cancel),
+ * or between the items of a paste or an upload started before the switch.
+ */
+function useOwnedMutation<TData, TVars>(options: UseMutationOptions<TData, Error, Owned<TVars>, unknown>) {
+  const owner = useCurrentFilesScope();
+  const scope = useFilesScope();
+  const mutation = useMutation(options);
+  const { mutate, mutateAsync } = mutation;
+  return {
+    ...mutation,
+    mutate: useCallback((vars: TVars, opts?: Parameters<typeof mutate>[1]) => mutate({ ...vars, owner, scope }, opts), [mutate, owner, scope]),
+    mutateAsync: useCallback(
+      (vars: TVars, opts?: Parameters<typeof mutateAsync>[1]) => mutateAsync({ ...vars, owner, scope }, opts),
+      [mutateAsync, owner, scope],
+    ),
+  };
+}
+
 const joinUploadPath = (targetPath: string | undefined, name: string) =>
   targetPath ? `${targetPath.replace(/\/+$/, '')}/${name}` : name;
 
@@ -71,17 +100,16 @@ const joinUploadPath = (targetPath: string | undefined, name: string) =>
 
 export function useFileUpload() {
   const queryClient = useQueryClient();
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
 
-  return useMutation<UploadResult[], Error, { file: File | Blob; targetPath?: string }>({
-    mutationFn: ({ file, targetPath }) => uploadFile(file, targetPath),
-    onSuccess: (results, { file, targetPath }) => {
+  return useOwnedMutation<UploadResult[], { file: File | Blob; targetPath?: string }>({
+    mutationFn: ({ file, targetPath, owner }) => uploadFile(file, targetPath, undefined, undefined, owner),
+    onSuccess: (results, { file, targetPath, scope }) => {
       // The requested path, plus the one the daemon reports (it suffixes a
       // name that is taken).
       const name = (file as Partial<File>).name;
       const written = (results ?? []).map((r) => r.path).filter(Boolean);
       if (name) written.push(joinUploadPath(targetPath, name));
-      settleWrittenPaths(queryClient, serverUrl, written);
+      settleWrittenPaths(queryClient, scope, written);
       queryClient.invalidateQueries({ queryKey: fileListKeys.all });
       queryClient.invalidateQueries({ queryKey: gitStatusKeys.all });
     },
@@ -95,8 +123,8 @@ export function useFileUpload() {
 export function useFileDelete() {
   const queryClient = useQueryClient();
 
-  return useMutation<boolean, Error, { filePath: string }>({
-    mutationFn: ({ filePath }) => deleteFile(filePath),
+  return useOwnedMutation<boolean, { filePath: string }>({
+    mutationFn: ({ filePath, owner }) => deleteFile(filePath, owner),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: fileListKeys.all });
       queryClient.invalidateQueries({ queryKey: fileContentKeys.all });
@@ -111,13 +139,12 @@ export function useFileDelete() {
 
 export function useFileMkdir() {
   const queryClient = useQueryClient();
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
 
-  return useMutation<boolean, Error, { dirPath: string }>({
-    mutationFn: ({ dirPath }) => mkdirFile(dirPath),
-    onSuccess: (_ok, { dirPath }) => {
+  return useOwnedMutation<boolean, { dirPath: string }>({
+    mutationFn: ({ dirPath, owner }) => mkdirFile(dirPath, owner),
+    onSuccess: (_ok, { dirPath, scope }) => {
       // A new folder holds no file yet: clear the marks, read nothing now.
-      settleWrittenPaths(queryClient, serverUrl, [dirPath], { refetchContent: false });
+      settleWrittenPaths(queryClient, scope, [dirPath], { refetchContent: false });
       queryClient.invalidateQueries({ queryKey: fileListKeys.all });
       queryClient.invalidateQueries({ queryKey: gitStatusKeys.all });
     },
@@ -130,15 +157,14 @@ export function useFileMkdir() {
 
 export function useFileRename() {
   const queryClient = useQueryClient();
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
 
-  return useMutation<boolean, Error, { from: string; to: string }>({
-    mutationFn: ({ from, to }) => renameFile(from, to),
-    onMutate: async ({ from, to }) => {
+  return useOwnedMutation<boolean, { from: string; to: string }>({
+    mutationFn: ({ from, to, owner }) => renameFile(from, to, owner),
+    onMutate: async ({ from, to, scope }) => {
       // Optimistically update the file list cache for the parent directory
       const parentPath = from.substring(0, from.lastIndexOf('/')) || '/workspace';
       const newName = to.split('/').pop() || '';
-      const queryKey = fileListKeys.dir(serverUrl, parentPath);
+      const queryKey = fileListKeys.dir(scope, parentPath);
 
       // Cancel any in-flight queries for this dir
       await queryClient.cancelQueries({ queryKey });
@@ -172,10 +198,10 @@ export function useFileRename() {
         queryClient.setQueryData(ctx.queryKey, ctx.previousData);
       }
     },
-    onSuccess: (_ok, { to }) => {
+    onSuccess: (_ok, { to, scope }) => {
       // The target, and everything a moved folder carried, now exists. Its
       // previews (images, PDFs) re-read; other open previews do not.
-      settleWrittenPaths(queryClient, serverUrl, [to]);
+      settleWrittenPaths(queryClient, scope, [to]);
     },
     onSettled: () => {
       // Always refetch to ensure consistency with server
@@ -192,12 +218,11 @@ export function useFileRename() {
 
 export function useFileCreate() {
   const queryClient = useQueryClient();
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
 
-  return useMutation<UploadResult[], Error, { filePath: string }>({
-    mutationFn: ({ filePath }) => createFile(filePath),
-    onSuccess: (results, { filePath }) => {
-      settleWrittenPaths(queryClient, serverUrl, [filePath, ...(results ?? []).map((r) => r.path).filter(Boolean)]);
+  return useOwnedMutation<UploadResult[], { filePath: string }>({
+    mutationFn: ({ filePath, owner }) => createFile(filePath, owner),
+    onSuccess: (results, { filePath, scope }) => {
+      settleWrittenPaths(queryClient, scope, [filePath, ...(results ?? []).map((r) => r.path).filter(Boolean)]);
       queryClient.invalidateQueries({ queryKey: fileListKeys.all });
       queryClient.invalidateQueries({ queryKey: gitStatusKeys.all });
     },
@@ -210,12 +235,11 @@ export function useFileCreate() {
 
 export function useFileCopy() {
   const queryClient = useQueryClient();
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
 
-  return useMutation<UploadResult[], Error, { sourcePath: string; destPath: string }>({
-    mutationFn: ({ sourcePath, destPath }) => copyFile(sourcePath, destPath),
-    onSuccess: (results, { destPath }) => {
-      settleWrittenPaths(queryClient, serverUrl, [destPath, ...(results ?? []).map((r) => r.path).filter(Boolean)]);
+  return useOwnedMutation<UploadResult[], { sourcePath: string; destPath: string }>({
+    mutationFn: ({ sourcePath, destPath, owner }) => copyFile(sourcePath, destPath, owner),
+    onSuccess: (results, { destPath, scope }) => {
+      settleWrittenPaths(queryClient, scope, [destPath, ...(results ?? []).map((r) => r.path).filter(Boolean)]);
       queryClient.invalidateQueries({ queryKey: fileListKeys.all });
       queryClient.invalidateQueries({ queryKey: gitStatusKeys.all });
     },

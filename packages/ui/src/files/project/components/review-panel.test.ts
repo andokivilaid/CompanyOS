@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
+import { createTranslator, defaultUiMessages } from '../../../i18n';
 import { groupByDate } from './review-panel';
 
 const DAY = 86_400_000;
@@ -11,6 +12,7 @@ const DAY = 86_400_000;
  * generic function now, so the buckets are worth pinning once.
  */
 const ts = (item: { ts: number }) => item.ts;
+const label = createTranslator({ locale: 'en', messages: defaultUiMessages, namespace: 'sidebar.filter.section' });
 
 /** Noon today — so a "one day earlier" item cannot land back on today
  *  whatever the wall clock says when this runs. */
@@ -23,14 +25,14 @@ function noonToday() {
 describe('groupByDate', () => {
   test('keeps input order within a bucket', () => {
     const noon = noonToday();
-    const [group] = groupByDate([{ ts: noon }, { ts: noon - 1_000 }, { ts: noon - 2_000 }], ts);
+    const [group] = groupByDate([{ ts: noon }, { ts: noon - 1_000 }, { ts: noon - 2_000 }], ts, 'en', label);
     expect(group.label).toBe('Today');
     expect(group.items.map((i) => i.ts)).toEqual([noon, noon - 1_000, noon - 2_000]);
   });
 
   test('buckets today separately from earlier days', () => {
     const noon = noonToday();
-    const groups = groupByDate([{ ts: noon }, { ts: noon - DAY }], ts);
+    const groups = groupByDate([{ ts: noon }, { ts: noon - DAY }], ts, 'en', label);
     expect(groups[0].label).toBe('Today');
     expect(groups).toHaveLength(2);
     expect(groups[1].label).not.toBe('Today');
@@ -39,7 +41,7 @@ describe('groupByDate', () => {
   test('falls back to a "Month Year" label well outside this week', () => {
     const old = new Date();
     old.setMonth(old.getMonth() - 3);
-    const [group] = groupByDate([{ ts: old.getTime() }], ts);
+    const [group] = groupByDate([{ ts: old.getTime() }], ts, 'en', label);
     expect(group.label).toMatch(/\d{4}/);
     expect(['Today', 'Yesterday', 'This week']).not.toContain(group.label);
   });
@@ -48,13 +50,13 @@ describe('groupByDate', () => {
     const noon = noonToday();
     const old = new Date();
     old.setMonth(old.getMonth() - 3);
-    const groups = groupByDate([{ ts: noon }, { ts: old.getTime() }, { ts: noon - 60_000 }], ts);
+    const groups = groupByDate([{ ts: noon }, { ts: old.getTime() }, { ts: noon - 60_000 }], ts, 'en', label);
     expect(groups[0].label).toBe('Today');
     expect(groups[0].items).toHaveLength(2);
     expect(groups).toHaveLength(2);
   });
 
   test('an empty list produces no groups', () => {
-    expect(groupByDate([], ts)).toEqual([]);
+    expect(groupByDate([], ts, 'en', label)).toEqual([]);
   });
 });

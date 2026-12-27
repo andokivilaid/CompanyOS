@@ -8,6 +8,7 @@ let getToken: () => Promise<string | null> = async () => 'initial';
 mock.module('@/contexts/SandboxContext', () => ({ useSandboxContext: () => ({ sandboxUrl }) }));
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const { useSandboxImage } = await import('./use-sandbox-image');
+const { SessionFileScope } = await import('../SessionFileScope');
 let value: ReturnType<typeof useSandboxImage>;
 let root: ReactTestRenderer | undefined;
 let requests: RequestInit[] = [];
@@ -114,4 +115,26 @@ test('disabled images do not probe', async () => {
   await mount('disabled', false);
   expect(value.phase).toBe('probing');
   expect(requests).toHaveLength(0);
+});
+
+
+test('the same image path in another session probes its own volume without a runtime', async () => {
+  const paths: string[] = [];
+  configureKortix({ backendUrl: 'https://image.example/v1', getToken: async () => 'synthetic', fetch: async (url, init) => {
+    paths.push(new URL(String(url)).pathname);
+    expect(paths.at(-1)).toContain('/workspace-volume');
+    if (init?.method === 'HEAD') return new Response(null, { headers: { 'content-length': '2' } });
+    return Response.json({ mount: '/workspace', box: 'stopped' });
+  } });
+  const view = (sessionId: string) => React.createElement(SessionFileScope, {
+    projectId: 'project', sessionId, userId: 'user', children: React.createElement(Probe, { path: '/workspace/result.png' }),
+  });
+  await act(async () => { root = create(view('session-a')); });
+  expect(value.source?.uri).toContain('/sessions/session-a/workspace-volume/files/content');
+  await act(async () => root?.update(view('session-b')));
+  expect(value.source?.uri).toContain('/sessions/session-b/workspace-volume/files/content');
+  expect(paths).toEqual(['session-a', 'session-b'].flatMap((id) => [
+    `/v1/workspaces/project/sessions/${id}/workspace-volume`,
+    `/v1/workspaces/project/sessions/${id}/workspace-volume/files/content`,
+  ]));
 });

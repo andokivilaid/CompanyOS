@@ -15,7 +15,8 @@ name: Promote to Production
 # the staging merge. Merging into prod stays a person's call.
 #
 # A run that merged into staging and then failed (build, deploy, /health) is
-# resumable: re-run it, or dispatch again with the same ref. The plan step finds
+# resumable: re-run it. A re-run promotes the dev commit of its dispatch, even
+# when dev moved since; a new dispatch reads dev again. The plan step finds
 # the merged promote/dev-<sha10> PR, and when its merge is still the staging
 # tip it skips the merge and resumes at the build (skipped when the three
 # staging manifests already passed) with the same 8-read /health proof.
@@ -123,6 +124,13 @@ jobs:
           git fetch --no-tags origin dev staging prod
           REF="${INPUT_REF:-dev}"
           SHA="$(git rev-parse --verify --quiet "origin/$REF^{commit}" || git rev-parse --verify "$REF^{commit}")"
+          # Pin ref=dev to the dispatch commit. A re-run keeps github.sha, so it
+          # resumes the promotion its first attempt merged. Reading origin/dev
+          # again made a re-run promote a newer dev HEAD instead (2026-12-09).
+          if [ "$REF" = dev ] && [ "$GITHUB_REF" = refs/heads/dev ] && [ "$SHA" != "$GITHUB_SHA" ]; then
+            echo "plan: dev is at ${SHA:0:10} now; this run promotes its dispatch commit ${GITHUB_SHA:0:10} (attempt $GITHUB_RUN_ATTEMPT)"
+            SHA="$GITHUB_SHA"
+          fi
           STAGING="$(git rev-parse origin/staging)"
           echo "plan: ref=$REF sha=$SHA staging=$STAGING dry_run=$DRY_RUN"
           if [ "$REF" = staging ] || grep -qx "$SHA" < <(git rev-list --first-parent origin/staging); then

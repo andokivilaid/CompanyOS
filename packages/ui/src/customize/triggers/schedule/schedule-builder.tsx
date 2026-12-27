@@ -337,7 +337,7 @@ export function ScheduleBuilder({
             }
             disabled={disabled}
           >
-            <SelectTrigger className="h-9 w-full">
+            <SelectTrigger className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -364,7 +364,7 @@ export function ScheduleBuilder({
                 if (hasPastRunAt) warningToast(tI18nComplete.raw('textabf586cc6ecb'));
               }}
               aria-invalid={hasPastRunAt}
-              className="h-9 w-full sm:w-auto"
+              className="w-full sm:w-auto"
               disabled={disabled}
             />
           </ScheduleField>
@@ -377,7 +377,7 @@ export function ScheduleBuilder({
                   onValueChange={(value) => update({ interval: Number(value) })}
                   disabled={disabled}
                 >
-                  <SelectTrigger className="h-9 w-full">
+                  <SelectTrigger className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -401,7 +401,7 @@ export function ScheduleBuilder({
                   onValueChange={(value) => update({ monthDay: Number(value) })}
                   disabled={disabled}
                 >
-                  <SelectTrigger className="h-9 w-full">
+                  <SelectTrigger className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -431,7 +431,7 @@ export function ScheduleBuilder({
                         onValueChange={(value) => update({ hour: Number(value) })}
                         disabled={disabled}
                       >
-                        <SelectTrigger className="h-9 w-18 tabular-nums">
+                        <SelectTrigger className="w-18 tabular-nums">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -450,7 +450,7 @@ export function ScheduleBuilder({
                     onValueChange={(value) => update({ minute: Number(value) })}
                     disabled={disabled}
                   >
-                    <SelectTrigger className="h-9 w-18 tabular-nums">
+                    <SelectTrigger className="w-18 tabular-nums">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -479,7 +479,6 @@ export function ScheduleBuilder({
                 key={value}
                 type="button"
                 variant={selected ? 'secondary' : 'outline'}
-                size="sm"
                 aria-pressed={selected}
                 onClick={() => toggleWeekday(value)}
                 disabled={disabled}
@@ -506,8 +505,7 @@ export function ScheduleBuilder({
         <div className="space-y-2">
           <Button
             type="button"
-            variant="text"
-            size="xs"
+            variant="link"
             onClick={() => setShowCron((visible) => !visible)}
             disabled={disabled}
             className="text-muted-foreground hover:text-foreground -ml-1 transition-transform active:scale-[0.96]"
@@ -535,7 +533,7 @@ export function ScheduleBuilder({
                 onChange={(event) => onRawCronEdit(event.target.value)}
                 onBlur={validateRawCron}
                 aria-invalid={Boolean(cronError)}
-                className="h-9 font-mono text-sm"
+                className="font-mono text-sm"
                 placeholder="0 0 9 * * *"
                 disabled={disabled}
               />

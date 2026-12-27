@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // Black-box reproduction of KRTX-1705: the real `kortix` process, two real
 // HTTP APIs — the deployment the platform injected into the sandbox, and the
@@ -15,7 +16,6 @@ import { join, resolve } from 'node:path';
 // a machine with a stored login where a script merely exports KORTIX_TOKEN
 // must keep acting as the injected identity (env-over-stored is the default).
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 
 const SESSION_USER = { user_id: 'user_session', email: 'agent@example.test' };
 const OWN_USER = { user_id: 'user_own', email: 'owner@self.example' };
@@ -89,7 +89,7 @@ function childEnv(withSession: boolean, extra: Record<string, string> = {}) {
 
 async function runCli(args: string[], env: Record<string, string>) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdout: 'pipe',

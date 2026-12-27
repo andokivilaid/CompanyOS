@@ -12,7 +12,7 @@ import { Fragment, Suspense, useState, type ReactNode } from 'react';
 
 import { TERMS_LAST_UPDATED, TERMS_OF_SERVICE } from './terms-of-service';
 
-const LEGAL_LAST_UPDATED = 'November 23, 2026';
+const LEGAL_LAST_UPDATED = 'December 17, 2026';
 
 type LegalTab = 'imprint' | 'terms' | 'privacy';
 
@@ -195,6 +195,7 @@ const PRIVACY_TITLES = {
   'information-sharing': 'Who we share it with',
   'google-user-data': 'Google user data',
   'chrome-extension': 'Kortix in Chrome',
+  'text-messages': 'Text messages',
   'international-transfers': 'International transfers',
   retention: 'How long we keep it',
   'information-protection': 'How we protect it',
@@ -301,8 +302,11 @@ function PrivacyPolicy() {
           We use cookies that the Services need to work, such as the sign-in session. We use
           PostHog, hosted in the European Union, for product analytics on our website and in the
           Services: which pages and features are used, and which campaign brought a visitor to us.
-          PostHog stores an identifier in your browser only after you accept analytics in the cookie
-          banner. It receives a random account identifier, never your name or email address, and
+          In the European Economic Area, the United Kingdom and Switzerland, PostHog stores an
+          identifier in your browser only after you accept analytics in the cookie banner. In other
+          countries our website shows no cookie banner, and PostHog stores the identifier when you
+          visit. When you create an account, we save with it the website or campaign that brought
+          you to us, unless you rejected analytics. It receives a random account identifier, never your name or email address, and
           never your prompts, messages, files or other project content. PostHog also records a share
           of visits as session replays: which pages you open, where you click and how far you scroll.
           When you are signed in, and on sign-in pages, a replay hides everything you type, image
@@ -310,10 +314,41 @@ function PrivacyPolicy() {
           button and menu names. It shows how you use a page, not what you or your workspace wrote.
           We use replays to find the places where the product is hard to use, and PostHog deletes
           them after 30 days. If you reject analytics in the cookie banner, we do not record your
-          visits. On our marketing website we also use Vercel Analytics and, through Google Tag
-          Manager, advertising and measurement tags. A cookie banner asks for your consent before we
-          set non-essential cookies where the law requires consent, and you can change your choice
-          there at any time. We do not load advertising tags on signed-in pages of the Services.
+          visits. Our mobile apps send PostHog which screens you open, when the app opens and when
+          you sign in, with the same random account identifier. The apps keep no analytics
+          identifier on your device and record no session replays. On our marketing website we also use Vercel Analytics and, through Google Tag
+          Manager, advertising and measurement tags. In the European Economic Area, the United Kingdom
+          and Switzerland, a cookie banner asks for your consent before we set non-essential cookies,
+          and you can change your choice there at any time. We do not load advertising tags on signed-in pages of the Services.
+        </P>
+        <P>
+          On our marketing website we also use RB2B, a service of Retention.com in the United
+          States, to learn which companies visit us. For a visitor in the United States, RB2B can
+          also tell us a business profile: name, job title, company and LinkedIn profile, matched
+          from RB2B&apos;s own data. RB2B receives your IP address, the address and title of the
+          page you open, the page that sent you there and the identifiers in its cookies. In the
+          European Economic Area, the United Kingdom and Switzerland it loads only after you accept
+          advertising cookies in the cookie banner; in other countries it loads when you visit. It never loads on signed-in pages
+          of the Services. You can also opt out with RB2B at{' '}
+          <a
+            href="https://app.retention.com/optout"
+            className={LINK}
+            target="_blank"
+            rel="noreferrer"
+          >
+            app.retention.com/optout
+          </a>
+          .
+        </P>
+        <P>
+          On our marketing website we also use Leadfeeder, a service of Dealfront in the European
+          Union, to learn which companies visit us. Leadfeeder tells us the company behind a visit,
+          matched from its IP address, never who you are. It receives your IP address, the address
+          and title of the page you open, the page that sent you there and the identifier in its
+          cookie. It follows the same rules as RB2B: in the European Economic Area, the United
+          Kingdom and Switzerland it loads only after you accept advertising cookies in the cookie
+          banner; in other countries it loads when you visit. It never loads on signed-in pages of
+          the Services.
         </P>
       </Section>
 
@@ -534,9 +569,39 @@ function PrivacyPolicy() {
         </P>
       </Section>
 
+      <Section id="text-messages" title={PRIVACY_TITLES['text-messages']}>
+        <P>
+          A workspace can give its agents a phone number. People who text or call that number, and
+          people the agent texts or calls, exchange messages and calls with the workspace&apos;s agent.
+          Our carrier delivers them.
+        </P>
+        <Clause lead="Consent">
+          <P>
+            A person opts in by texting or calling the number first. The agent then replies inside
+            that conversation. Message frequency varies with the conversation. Message and data rates
+            may apply. Reply STOP to stop receiving texts and HELP for help; the carrier confirms
+            either one.
+          </P>
+        </Clause>
+        <Clause lead="What we keep">
+          <P>
+            The phone numbers, the texts, call recordings and transcripts, and delivery status, in
+            the workspace, for as long as the workspace keeps them.
+          </P>
+        </Clause>
+        <Clause lead="What we never share">
+          <P>
+            No mobile information will be shared with third parties or affiliates for marketing or
+            promotional purposes. Text messaging originator opt-in data and consent will not be
+            shared with any third parties, excluding aggregators and providers of the text message
+            services.
+          </P>
+        </Clause>
+      </Section>
+
       <Section id="international-transfers" title={PRIVACY_TITLES['international-transfers']}>
         <P>
-          We host the Services mainly in the United Kingdom and the European Union. We and our
+          We host the Services mainly in the European Union (Germany). We and our
           service providers also process personal information in the United States and other
           countries. When we transfer personal information from the European Economic Area, the
           United Kingdom, or Switzerland to a country without an adequacy decision, we use the

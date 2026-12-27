@@ -10,6 +10,7 @@ import type { AttachedFile } from './session-chat-input';
 import { isFirstPromptRow } from './queue-projection';
 import type { AttachmentUploadStatus } from '../turn/user-message';
 import { promptFileParts, sentAttachmentsOf } from './uploaded-file-refs';
+import { useUploadWait } from './use-upload-wait';
 import {
   firstPromptAttachments,
   type SentAttachment,
@@ -27,7 +28,7 @@ import {
   usePendingFilesStore,
 } from './stores/session-composer-handoff-store';
 import { useTranslations } from '../../i18n';
-import type { SessionPromptOverrides, SessionPromptPart } from '@kortix/sdk';
+import { isAbortError, startReplyTiming, type SessionPromptOverrides, type SessionPromptPart } from '@kortix/sdk';
 import {
   mintSessionWireMessageId,
   readStartStash,
@@ -147,14 +148,17 @@ interface SendEnv {
   setSubmission: Dispatch<SetStateAction<LocalSubmission | null>>;
   setExtraSends: Dispatch<SetStateAction<ExtraSend[]>>;
   firstSendInFlight: RefObject<boolean>;
+  setFirstSending: Dispatch<SetStateAction<boolean>>;
   mountedRef: RefObject<boolean>;
+  whenReady: ReturnType<typeof useUploadWait>['whenReady'];
 }
 
 function paintSend(send: SendRequest, env: SendEnv): void {
-  const { sessionId, text, files, options, placement, clientMessageId, first, detached } = send;
-  const { setSubmission, setExtraSends, firstSendInFlight } = env;
+  const { sessionId, text, files, options, placement, clientMessageId, first } = send;
+  const { setExtraSends, firstSendInFlight, setFirstSending } = env;
   if (first) {
     firstSendInFlight.current = true;
+    setFirstSending(true);
     // Hand the PICKS to the real chat through the stash (it seeds the
     // per-session model/agent stores from them). The prompt itself is a
     // durable inbox row.
@@ -164,10 +168,6 @@ function paintSend(send: SendRequest, env: SendEnv): void {
       model: options.model ?? null,
       variant: options.variant ?? null,
     });
-    if (detached) {
-      playSound('send');
-      setSubmission({ text, files: files ?? [] });
-    }
   } else {
     playSound('send');
     setExtraSends((prev) => [
@@ -204,15 +204,20 @@ function buildPost(
   const { enqueue } = env;
   const post = async (attachmentParts: SessionPromptPart[]) => {
     const parts = [{ type: 'text' as const, text }, ...promptFileParts(files, attachmentParts)];
+    const requestAtMs = Date.now();
+    // Once the server holds the prompt, time its reply from the Enter key.
+    const timeReply = (messageId: string) =>
+      startReplyTiming({ projectId, sessionId, messageId, enterAtMs: sentAtMs, requestAtMs });
     if (first) {
-      await startSessionWithPrompt(projectId, sessionId, {
+      const created = await startSessionWithPrompt(projectId, sessionId, {
         parts,
         overrides,
         clientSentAtMs: sentAtMs,
       });
+      timeReply(created.message_id);
       return;
     }
-    await enqueue({
+    const created = await enqueue({
       clientMessageId,
       messageId,
       clientSentAtMs: sentAtMs,
@@ -221,6 +226,7 @@ function buildPost(
       placement,
       overrides,
     });
+    timeReply(created.message_id);
   };
   return post;
 }
@@ -232,25 +238,9 @@ function deliverDetached(
   post: (attachmentParts: SessionPromptPart[]) => Promise<void>,
   attachments: AttachmentSubmission,
 ): void {
-  const { sessionId, text, files, first, clientMessageId } = send;
-  const { onSubmit, mountedRef, setExtraSends, tComposerAttachments } = env;
+  const { sessionId, clientMessageId } = send;
+  const { mountedRef, setExtraSends, tComposerAttachments } = env;
   const describe = (error: unknown) => sentFailureMessage(error, tComposerAttachments);
-  if (first) {
-    // The first prompt's status lives in the first-prompt preview, which
-    // SessionChat also draws, so it survives the crossfade.
-    onSubmit?.();
-    void postWhenUploaded(
-      sessionId,
-      attachments,
-      post,
-      (uploadStatus) =>
-        useFirstPromptPreviewStore
-          .getState()
-          .setFirstPromptPreview(sessionId, text, files ?? [], uploadStatus),
-      describe,
-    );
-    return;
-  }
   void postWhenUploaded(
     sessionId,
     attachments,
@@ -270,34 +260,51 @@ function deliverDetached(
 }
 
 /** The delivery chain: this send POSTs once every earlier send of the
- *  session has settled. A refusal gives the draft back to the composer that
- *  sent it; an accepted extra send hands its row to the inbox. */
+ *  session has settled and its uploads are ready. A refusal gives the draft
+ *  back to the composer that sent it; an accepted extra send hands its row to
+ *  the inbox. */
 async function deliverInChain(
   send: SendRequest,
   env: SendEnv,
   post: (attachmentParts: SessionPromptPart[]) => Promise<void>,
 ): Promise<void> {
-  const { sessionId, text, files, first, clientMessageId } = send;
-  const { onSubmit, setSubmission, setExtraSends, firstSendInFlight, tI18nHardcoded } = env;
+  const { sessionId, text, files, first, clientMessageId, attachments } = send;
+  const {
+    onSubmit,
+    setSubmission,
+    setExtraSends,
+    firstSendInFlight,
+    setFirstSending,
+    tI18nHardcoded,
+    whenReady,
+  } = env;
   try {
-    await deliverInOrder(sessionId, () => post([]));
+    await deliverInOrder(sessionId, async () => post(await whenReady(attachments)));
   } catch (error) {
     // The server never got it. The composer that sent it is still mounted
     // and restores its own draft: the hero composer for a first send, which
-    // painted nothing, or the docked one, whose bubble is taken back.
-    if (first) firstSendInFlight.current = false;
-    else setExtraSends((prev) => prev.filter((extra) => extra.id !== clientMessageId));
-    errorToast(
-      error instanceof Error
-        ? error.message
-        : tI18nHardcoded.raw('i18nComplete.text8cea8af247c2'),
-    );
+    // painted nothing, or the docked one, whose bubble is taken back. A
+    // failed upload comes back to the tray with its Retry.
+    if (first) {
+      firstSendInFlight.current = false;
+      setFirstSending(false);
+    } else setExtraSends((prev) => prev.filter((extra) => extra.id !== clientMessageId));
+    // Cancel is the person's own act: the draft is back, nothing went wrong.
+    if (!isAbortError(error))
+      errorToast(
+        error instanceof Error
+          ? error.message
+          : tI18nHardcoded.raw('i18nComplete.text8cea8af247c2'),
+      );
     throw error;
   }
+  attachments?.release();
   if (first) {
     // Only now does the page mount the real chat: the server holds the prompt.
     playSound('send');
+    useFirstPromptPreviewStore.getState().setFirstPromptPreview(sessionId, text, files ?? []);
     setSubmission({ text, files: files ?? [] });
+    setFirstSending(false);
     onSubmit?.();
   } else {
     // The inbox lists the accepted row from here on.
@@ -429,13 +436,14 @@ function planSend({
   // is an inbox row carrying its placement, drawn as a transcript bubble or
   // a waiting row above the composer until the row lists it.
   //
-  // One exception: a first send that is not detached (no uploads, nothing
-  // earlier still delivering) paints after its POST. The hero composer that
-  // sent it stays mounted until then, so a refusal leaves the draft, mention
-  // chips included, in that composer. A prefill carries text only.
+  // One exception: the first send is never detached. It paints after its
+  // POST, which waits for its uploads: until the server holds it nothing else
+  // does, so the hero composer that sent it keeps the draft, mention chips
+  // and files included, and a refusal or a failed upload leaves it there. A
+  // prefill carries text only.
   const first = !submitted && !firstSendInFlight.current;
   // Read before this send joins the session's delivery chain.
-  const detached = !!attachments && deliversDetached(sessionId, attachments);
+  const detached = !first && !!attachments && deliversDetached(sessionId, attachments);
   const clientMessageId = randomUUID();
   const messageId = mintSessionWireMessageId(sessionId, clientMessageId);
   const placement = options.placement ?? 'transcript';
@@ -463,7 +471,7 @@ function planSend({
 
 /** The send state that outlives renders: the held-send guard, the tab's own
  *  first send, the extra sends painted while the box boots and the one-flight
- *  first-send latch. */
+ *  first-send latch, with its rendered twin. */
 function useSendMemory(): {
   mountedRef: RefObject<boolean>;
   submission: LocalSubmission | null;
@@ -471,6 +479,8 @@ function useSendMemory(): {
   extraSends: ExtraSend[];
   setExtraSends: Dispatch<SetStateAction<ExtraSend[]>>;
   firstSendInFlight: RefObject<boolean>;
+  firstSending: boolean;
+  setFirstSending: Dispatch<SetStateAction<boolean>>;
 } {
   // A held send outlives this shell: the crossfade unmounts it while an upload can still fail.
   const mountedRef = useRef(true);
@@ -500,7 +510,17 @@ function useSendMemory(): {
     }>
   >([]);
   const firstSendInFlight = useRef(false);
-  return { mountedRef, submission, setSubmission, extraSends, setExtraSends, firstSendInFlight };
+  const [firstSending, setFirstSending] = useState(false);
+  return {
+    mountedRef,
+    submission,
+    setSubmission,
+    extraSends,
+    setExtraSends,
+    firstSendInFlight,
+    firstSending,
+    setFirstSending,
+  };
 }
 
 interface UseInstantSessionSendProps {
@@ -508,14 +528,18 @@ interface UseInstantSessionSendProps {
   sessionId: string;
   /** The shell's client-snapshot signal; it gates the start-stash read. */
   hydrated: boolean;
-  /** Fired once the first send is durable, or kept on screen by a held send, so the
-   *  page can mount the real chat and crossfade it in. */
+  /** Fired once the first send is durable, so the page can mount the real chat
+   *  and crossfade it in. */
   onSubmit?: () => void;
   promptInbox: UseSessionPromptsResult;
 }
 
 interface UseInstantSessionSendResult {
   submitted: string | null;
+  /** The first send waits for its uploads and its POST: its composer holds the draft, locked. */
+  firstSending: boolean;
+  /** Set while the first send waits for its uploads: gives the draft back to the composer. */
+  cancelSend: (() => void) | undefined;
   effectiveSubmission: FirstPromptSubmission | null;
   extraSends: ExtraSend[];
   handleSend: (
@@ -546,8 +570,17 @@ export function useInstantSessionSend(
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const tComposerAttachments = useTranslations('hardcodedUi.composerAttachments');
   const tThreads = useTranslations('threads');
-  const { submission, setSubmission, extraSends, setExtraSends, firstSendInFlight, mountedRef } =
-    useSendMemory();
+  const {
+    submission,
+    setSubmission,
+    extraSends,
+    setExtraSends,
+    firstSendInFlight,
+    firstSending,
+    setFirstSending,
+    mountedRef,
+  } = useSendMemory();
+  const { whenReady, cancelSend } = useUploadWait();
   const { submitted, effectiveSubmission } = useFirstPromptSources({
     sessionId,
     hydrated,
@@ -581,14 +614,16 @@ export function useInstantSessionSend(
         setSubmission,
         setExtraSends,
         firstSendInFlight,
+        setFirstSending,
         mountedRef,
+        whenReady,
       };
       // A new session's first prompt has no row on screen to say it waits: say it once.
       if (send.first && !onlineManager.isOnline()) infoToast(tThreads('notSentYet'));
       paintSend(send, env);
       const post = buildPost(send, env);
       const { detached } = send;
-      // A painted send with uploads, or one behind an earlier send of this
+      // A painted follow-up with uploads, or one behind an earlier send of this
       // session, is never taken back, and it never holds the composer: it POSTs
       // from its place in the chain, detached, so the next Send paints at once.
       // A failure marks the message failed, with Retry.
@@ -610,7 +645,9 @@ export function useInstantSessionSend(
       setSubmission,
       setExtraSends,
       firstSendInFlight,
+      setFirstSending,
       mountedRef,
+      whenReady,
     ],
   );
 
@@ -622,5 +659,5 @@ export function useInstantSessionSend(
     [setExtraSends],
   );
 
-  return { submitted, effectiveSubmission, extraSends, handleSend, forgetExtraSend };
+  return { submitted, firstSending, cancelSend, effectiveSubmission, extraSends, handleSend, forgetExtraSend };
 }

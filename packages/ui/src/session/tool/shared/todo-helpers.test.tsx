@@ -132,6 +132,6 @@ describe('TodoStatusIcon — one silhouette, four meanings', () => {
   test('the running state is the spinner component, not a hand-rolled one', () => {
     // The design system allows exactly one spinner. `variant="ring"` is that
     // component wearing this geometry.
-    expect(render('in_progress')).toContain('animate-spinner-dash');
+    expect(render('in_progress')).toContain('animate-spinner-orbit');
   });
 });

@@ -3,12 +3,12 @@
  * fake API on a real port. 2026-11-10: the onboarding run had no way to wait
  * for a template image; sessions booted the platform default meanwhile.
  */
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT_ID = '00000000-0000-4000-a000-000000000777';
 const ACCOUNT_ID = '00000000-0000-4000-a000-000000000888';
 const BASE = `/v1/workspaces/${PROJECT_ID}`;
@@ -43,7 +43,7 @@ async function runCli(args: string[]) {
     FORCE_COLOR: '0',
   };
   for (const key of ['KORTIX_API_URL', 'KORTIX_TOKEN', 'KORTIX_CLI_TOKEN', 'KORTIX_PROJECT_ID']) delete env[key];
-  const child = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn({ cmd: [...cliCommand, ...args], cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
   const [code, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),

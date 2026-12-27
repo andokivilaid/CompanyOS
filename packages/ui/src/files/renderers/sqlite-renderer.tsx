@@ -29,12 +29,13 @@ import { Input } from '../../primitives/input';
 import Loading from '../../primitives/loading';
 import { errorToast, successToast } from '../../primitives/toast';
 import { readRuntimeFileWithRetry } from '../../internal/files/runtime-file-read';
+import { currentFilesScope } from '../../internal/files/session-drive-files';
+import { volumeBlobVersion } from '../../internal/files/session-workspace-volume';
 import { cn } from '../../lib/utils';
 import {
   CalendarIcon as Calendar,
   CheckIcon as Check,
   CodeSimpleIcon as Code2,
-  CopyIcon as Copy,
   DatabaseIcon as Database,
   EyeIcon as Eye,
   FileMagnifyingGlassIcon as FileQuestion,
@@ -69,6 +70,7 @@ import { AgGridReact } from 'ag-grid-react';
 import { useIsDark } from '../../hooks/use-is-dark';
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download } from '../../internal/icons/download';
+import { Copy } from '../../icons';
 
 // Register AG Grid modules once
 ModuleRegistry.registerModules([AllCommunityModule]);
@@ -113,15 +115,18 @@ interface SqliteRendererProps {
   bytes?: Blob | null;
   /** Save through that source instead of writing into the sandbox. */
   onSave?: (file: File) => Promise<unknown>;
+  /** Whether the database in memory holds unsaved edits; false again once it unmounts. */
+  onUnsavedChange?: (unsaved: boolean) => void;
 }
 
-async function readDatabaseBytes(filePath: string, bytes: Blob | null | undefined, signal?: AbortSignal): Promise<Blob> {
+/** The database's bytes, and the version they were read at when the session's Workspace Volume served them. */
+async function readDatabaseBytes(filePath: string, bytes: Blob | null | undefined, signal?: AbortSignal): Promise<{ blob: Blob; revision?: string }> {
   if (bytes) {
     if (!bytes.size) throw new Error('Empty database file');
-    return bytes;
+    return { blob: bytes };
   }
   const { readFileAsBlob } = await import('../../internal/files/runtime-files');
-  return readRuntimeFileWithRetry(
+  const blob = await readRuntimeFileWithRetry(
     filePath,
     async () => {
       const blob = await readFileAsBlob(filePath);
@@ -131,6 +136,7 @@ async function readDatabaseBytes(filePath: string, bytes: Blob | null | undefine
     undefined,
     signal,
   );
+  return { blob, revision: volumeBlobVersion(blob) };
 }
 
 interface TableInfo {
@@ -257,6 +263,7 @@ export function SqliteRenderer({
   readOnly = false,
   bytes,
   onSave,
+  onUnsavedChange,
 }: SqliteRendererProps) {
   const tHardcodedUi = useTranslations('hardcodedUi');
   // State
@@ -274,7 +281,7 @@ export function SqliteRenderer({
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
-  // Bumped by the error-state Retry button. It re-runs the init effect below,
+  // Bumped by the error-state Retry button and by Discard. It re-runs the init effect below,
   // which is all "retry" ever meant — the button used to reload the document.
   const [reloadKey, setReloadKey] = useState(0);
   const [expandedCell, setExpandedCell] = useState<{
@@ -284,8 +291,15 @@ export function SqliteRenderer({
   } | null>(null);
   const [expandedEditValue, setExpandedEditValue] = useState('');
 
+  useEffect(() => {
+    onUnsavedChange?.(hasUnsavedChanges);
+    return () => onUnsavedChange?.(false);
+  }, [hasUnsavedChanges, onUnsavedChange]);
+
   // Refs
   const dbRef = useRef<InstanceType<typeof import('sql.js').Database> | null>(null);
+  /** The version the database in memory was read at: the condition of its Save, moved by each Save that names one. */
+  const revisionRef = useRef<string | undefined>(undefined);
   const gridApiRef = useRef<AgGridReact | null>(null);
 
   // AG Grid theme
@@ -317,7 +331,7 @@ export function SqliteRenderer({
       setError(null);
 
       try {
-        const blob = await readDatabaseBytes(filePath, bytes, abortController.signal);
+        const { blob, revision } = await readDatabaseBytes(filePath, bytes, abortController.signal);
         const arrayBuffer = await blob.arrayBuffer();
 
         if (cancelled) return;
@@ -334,6 +348,7 @@ export function SqliteRenderer({
 
         const db = new SQL.Database(new Uint8Array(arrayBuffer));
         dbRef.current = db;
+        revisionRef.current = revision;
 
         // Extract tables and views
         const tableInfos = readTableMetadata(db);
@@ -640,6 +655,8 @@ export function SqliteRenderer({
   const handleSave = useCallback(async () => {
     const db = dbRef.current;
     if (readOnly || !db) return;
+    // The session open at the click: the import below awaits, and the page can switch session meanwhile.
+    const owner = currentFilesScope();
 
     setIsSaving(true);
     try {
@@ -649,9 +666,13 @@ export function SqliteRenderer({
       if (onSave) {
         await onSave(file);
       } else {
-        const parentPath = filePath.substring(0, filePath.lastIndexOf('/'));
-        const { uploadFile } = await import('../../internal/files/runtime-files');
-        await uploadFile(file, parentPath || undefined);
+        // Over the file itself, never a suffixed copy: on the version it was read at, so through the volume (the
+        // computer stopped since) a newer file is refused; through the box while it runs, as the box's file.
+        const { saveFile } = await import('../../internal/files/runtime-files');
+        const saved = await saveFile(filePath, file, revisionRef.current, { overwriteOnBox: true, owner });
+        // A write through the box names no version: read the saved file again for the next Save's condition.
+        if (saved.revision) revisionRef.current = saved.revision;
+        else setReloadKey((k) => k + 1);
       }
       setHasUnsavedChanges(false);
       successToast(tHardcodedUi.raw('i18nComplete.text68b444f414fa'));
@@ -667,48 +688,14 @@ export function SqliteRenderer({
   }, [filePath, fileName, readOnly, tHardcodedUi, onSave]);
 
   // ── Discard changes (reload from disk) ────────────────────────────────
+  // The init effect reloads: from the bytes the viewer shows once the edits are dropped (a newer file, if one
+  // arrived meanwhile), and an init it supersedes is cancelled, its database closed.
   const handleDiscard = useCallback(() => {
-    if (dbRef.current) {
-      try {
-        dbRef.current.close();
-      } catch {
-        /* ignore */
-      }
-      dbRef.current = null;
-    }
     setHasUnsavedChanges(false);
     setDataVersion(0);
-    setTables([]);
-    setSelectedTable(null);
-    setIsLoading(true);
-    setError(null);
-    // Re-trigger the init effect by forcing a state change
-    // (The effect depends on filePath which hasn't changed,
-    //  so we use a key trick — but since we can't change key from inside,
-    //  we just re-run init inline)
-    (async () => {
-      try {
-        const blob = await readDatabaseBytes(filePath, bytes);
-        const arrayBuffer = await blob.arrayBuffer();
-        if (!arrayBuffer.byteLength) throw new Error('Empty file');
-
-        const initSqlJs = (await import('sql.js')).default;
-        const SQL = await initSqlJs({ locateFile: () => '/sql-wasm.wasm' });
-        const db = new SQL.Database(new Uint8Array(arrayBuffer));
-        dbRef.current = db;
-        refreshTableMeta();
-
-        const firstTable = tables[0]?.name;
-        if (firstTable) setSelectedTable(firstTable);
-        setDataVersion((v) => v + 1);
-        setIsLoading(false);
-        successToast(tHardcodedUi.raw('i18nComplete.text4daace56d920'));
-      } catch (e: unknown) {
-        setError((e as Error)?.message || 'Reload failed');
-        setIsLoading(false);
-      }
-    })();
-  }, [filePath, bytes, refreshTableMeta, tables, tHardcodedUi]);
+    setReloadKey((k) => k + 1);
+    successToast(tHardcodedUi.raw('i18nComplete.text4daace56d920'));
+  }, [tHardcodedUi]);
 
   // ── Filtered tables ───────────────────────────────────────────────────
   const filteredTables = useMemo(() => {
@@ -853,7 +840,7 @@ export function SqliteRenderer({
           </div>
           <button
             onClick={() => setReloadKey((key) => key + 1)}
-            className="hover:bg-muted inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs transition-colors"
+            className="hover:bg-muted inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs transition-colors"
           >
             <RefreshCw className="h-3 w-3" />
             {tHardcodedUi.raw('i18nComplete.text942087cc2d41')}
@@ -927,8 +914,7 @@ export function SqliteRenderer({
           {hasUnsavedChanges && (
             <>
               <Button
-                variant="muted"
-                size="toolbar"
+                variant="secondary"
                 onClick={handleDiscard}
                 title={tHardcodedUi.raw(
                   'componentsFileRenderersSqliteRenderer.line806JsxAttrTitleDiscardChanges',
@@ -939,7 +925,6 @@ export function SqliteRenderer({
               </Button>
               <Button
                 variant="default"
-                size="toolbar"
                 onClick={handleSave}
                 disabled={isSaving}
                 title={tHardcodedUi.raw(
@@ -953,12 +938,12 @@ export function SqliteRenderer({
           )}
 
           {/* View mode toggle */}
-          <div className="bg-muted/60 ml-1 flex items-center rounded-md p-0.5">
+          <div className="bg-muted/60 ml-1 flex items-center rounded-lg p-0.5">
             {(['data', 'schema', 'query'] as const).map((mode) => (
               <button
                 key={mode}
                 className={cn(
-                  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm px-2 text-xs transition-colors',
+                  'inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-xs transition-colors',
                   viewMode === mode
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground',
@@ -1072,7 +1057,7 @@ export function SqliteRenderer({
                   {isEditable && (
                     <>
                       <button
-                        className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors"
+                        className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors"
                         onClick={handleAddRow}
                         title={tHardcodedUi.raw(
                           'componentsFileRenderersSqliteRenderer.line941JsxAttrTitleInsertRow',
@@ -1081,7 +1066,7 @@ export function SqliteRenderer({
                         <Plus className="h-3.5 w-3.5" />
                       </button>
                       <button
-                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors"
+                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors"
                         onClick={handleDeleteSelected}
                         title={tHardcodedUi.raw(
                           'componentsFileRenderersSqliteRenderer.line948JsxAttrTitleDeleteSelectedRows',
@@ -1119,7 +1104,7 @@ export function SqliteRenderer({
                   </div>
 
                   <button
-                    className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors"
+                    className="text-muted-foreground hover:text-foreground hover:bg-muted inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors"
                     onClick={handleExportCsv}
                     title={tHardcodedUi.raw(
                       'componentsFileRenderersSqliteRenderer.line979JsxAttrTitleExportAsCsv',
@@ -1210,7 +1195,7 @@ export function SqliteRenderer({
                       'componentsFileRenderersSqliteRenderer.line1054JsxTextCreateStatement',
                     )}
                   </h3>
-                  <Button variant="muted" size="xs" onClick={handleCopySchema}>
+                  <Button variant="secondary" onClick={handleCopySchema}>
                     {copied ? (
                       <Check className="text-kortix-green h-3 w-3" />
                     ) : (
@@ -1219,7 +1204,7 @@ export function SqliteRenderer({
                     {copied ? 'Copied' : 'Copy'}
                   </Button>
                 </div>
-                <pre className="bg-muted/50 text-muted-foreground overflow-x-auto rounded-md border p-4 font-mono text-xs whitespace-pre-wrap select-text">
+                <pre className="bg-muted/50 text-muted-foreground overflow-x-auto rounded-lg border p-4 font-mono text-xs whitespace-pre-wrap select-text">
                   {selectedTableInfo.sql || tHardcodedUi.raw('i18nComplete.text86dcb7f9e791')}
                 </pre>
               </div>
@@ -1230,7 +1215,7 @@ export function SqliteRenderer({
                   {tHardcodedUi.raw('componentsFileRenderersSqliteRenderer.line1077JsxTextColumns')}
                   {selectedTableInfo.columns.length})
                 </h3>
-                <div className="overflow-hidden rounded-md border">
+                <div className="overflow-hidden rounded-lg border">
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="bg-muted/50 border-b">
@@ -1367,7 +1352,7 @@ export function SqliteRenderer({
                     </span>
                     <button
                       className={cn(
-                        'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-xs transition-colors',
+                        'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs transition-colors',
                         sqlQuery.trim()
                           ? 'bg-primary text-primary-foreground hover:bg-primary/90'
                           : 'bg-muted text-muted-foreground cursor-not-allowed',
@@ -1390,7 +1375,7 @@ export function SqliteRenderer({
                   onKeyDown={handleQueryKeyDown}
                   placeholder={`SELECT * FROM "${selectedTable || 'table_name'}" LIMIT 100`}
                   className={cn(
-                    'bg-muted/30 h-24 w-full cursor-text rounded-md border px-3 py-2 font-mono text-xs',
+                    'bg-muted/30 h-24 w-full cursor-text rounded-lg border px-3 py-2 font-mono text-xs',
                     'focus:ring-ring resize-none focus:ring-1 focus:outline-none',
                     'placeholder:text-muted-foreground',
                   )}
@@ -1473,7 +1458,7 @@ export function SqliteRenderer({
             else e.stopPropagation();
           }}
         >
-          <div className="bg-background border-border/60 flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-md border shadow-xl">
+          <div className="bg-background border-border flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border shadow-md">
             {/* Header */}
             <div className="flex items-center justify-between border-b px-4 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
@@ -1486,12 +1471,12 @@ export function SqliteRenderer({
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 {isEditable && expandedEditValue !== expandedCell.value && (
-                  <Button variant="default" size="toolbar" onClick={handleExpandedSave}>
+                  <Button variant="default" onClick={handleExpandedSave}>
                     <Check className="h-3 w-3" />
                     {tHardcodedUi.raw('i18nComplete.text31e392d1c037')}
                   </Button>
                 )}
-                <Button onClick={() => setExpandedCell(null)} variant="ghost" size="icon-sm">
+                <Button onClick={() => setExpandedCell(null)} variant="ghost" size="icon">
                   <X className="h-3.5 w-3.5" />
                 </Button>
               </div>

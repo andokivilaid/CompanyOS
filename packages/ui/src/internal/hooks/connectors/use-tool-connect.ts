@@ -1,6 +1,8 @@
 'use client';
 
 import {
+  listConnections,
+  revokeConnection,
   type ConnectorConnectResult,
   type ConnectorFinalizeResult,
   type connectorConnect,
@@ -14,7 +16,7 @@ import {
 export interface ToolConnectInput {
   appSlug: string;
   appName: string;
-  provider?: 'composio' | 'pipedream';
+  provider: 'composio';
   connectorName: string;
   connectorSlug: string;
 }
@@ -27,6 +29,7 @@ export function buildToolConnectorDraft(input: ToolConnectInput) {
 }
 
 export interface ToolConnectDeps {
+  list: typeof listConnections;
   connectProject: typeof connectorConnect;
   finalizeProject: typeof connectorFinalize;
 }
@@ -37,7 +40,7 @@ export interface ToolConnectDeps {
  *
  * Adding a tool here is a project act — everyone who may use the connector gets
  * the account. Personal accounts are added afterwards, per person, from the
- * connector's Accounts tab ("Add my own", `usePipedreamConnectMember`); they are
+ * connector's Accounts tab ("Add my own", `useConnectMemberAccount`); they are
  * no longer an exclusive alternative that has to be chosen up front.
  *
  * `owner: 'project'` is NOT optional decoration. Both connector-scoped routes
@@ -56,7 +59,7 @@ export interface ToolConnectDeps {
  * finalize selects the row by owner scope, so finalizing a `project`
  * authorization without the owner polls the caller's own member connection and
  * never reports the shared account active. Same shape and same reasoning as
- * `projectConnectSteps` in `use-pipedream-connect-project.ts`.
+ * `projectConnectSteps` in `use-connect-project-account.ts`.
  */
 export function toolConnectSteps(
   projectId: string,
@@ -65,11 +68,18 @@ export function toolConnectSteps(
 ): {
   start: () => Promise<ConnectorConnectResult>;
   finalize: () => Promise<ConnectorFinalizeResult>;
+  abandon: () => Promise<void>;
 } {
   let connectionId: string | null = null;
+  let authorizedBefore: ReadonlySet<string> = new Set();
 
   return {
+    abandon: async () => {
+      if (connectionId && !authorizedBefore.has(connectionId)) await revokeConnection(projectId, connectionId, { pendingOnly: true });
+    },
     start: async () => {
+      const { connections } = await deps.list(projectId);
+      authorizedBefore = new Set(connections.filter((row) => row.authorized !== false).map((row) => row.connection_id));
       const result = await deps.connectProject(projectId, slug, { owner: 'project' });
       connectionId = result.connectionId ?? null;
       return result;

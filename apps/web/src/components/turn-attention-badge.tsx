@@ -4,7 +4,7 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useMemo } from 'react';
 
 import { useTranslations } from '@/i18n/use-translations';
-import { setDesktopBadgeCount } from '@kortix/ui/internal/lib/desktop';
+import { isDesktop, setDesktopBadgeCount } from '@kortix/ui/internal/lib/desktop';
 import {
   createTurnCompleteGate,
   onTurnComplete,
@@ -198,7 +198,9 @@ export function TurnAttentionBadge() {
   }, [unseen.length]);
 
   // Paint (or restore) the favicon badge on empty↔non-empty transitions.
+  // Skip inside the desktop app: the Electron window has no browser tab favicon.
   useEffect(() => {
+    if (isDesktop()) return;
     if (!hasUnseen) {
       restoreFavicon();
       return;

@@ -56,7 +56,7 @@ export type { SandboxTemplateView } from './template-prebuilds';
 export { resolveTemplateBySlug as resolveTemplate };
 export { listSnapshotBuilds, reconcileStaleBuilds, buildLogProviderCandidates, shouldReconcileProviderState, recentlyBuiltStrict } from './builder-log';
 export type { ProjectSnapshotBuildSummary } from './builder-log';
-export { MY_KORTIX_RUNTIME_SPEC, ensureMyKortixSandboxImage, myKortixSnapshotName, reapSupersededMyKortixSnapshots, settleMyKortixImageBuilds } from './runtime-images';
+export { MY_KORTIX_RUNTIME_SPEC, ensureMyKortixSandboxImage, forgetReadyMyKortixImages, myKortixSnapshotName, reapSupersededMyKortixSnapshots, settleMyKortixImageBuilds } from './runtime-images';
 export { kickPreBuild, kickRoutedPreBuild, templateBuildProviders, kickProjectTemplatePrebuilds, reconcileProjectTemplates } from './template-prebuilds';
 export type { TemplateReconcileProvider, TemplateReconcileResult } from './template-prebuilds';
 
@@ -180,6 +180,8 @@ export async function ensureSessionImage(
     budgetMs?: number;
     /** Injected in tests. */
     lastBooted?: typeof lastBootedImage;
+    /** Injected in tests; historical session records do not prove provider readiness. */
+    fallbackState?: SandboxProviderAdapter['getSnapshotState'];
     /** Injected in tests. */
     resolve?: typeof ensureSandboxImage;
   } = {},
@@ -211,6 +213,7 @@ export async function ensureSessionImage(
   ]).finally(() => clearTimeout(timer));
   if (first !== OVER_BUDGET) return first;
 
+  if (opts.verifyProvider) return resolution;
   const provider = opts.provider ?? 'platinum';
   const fallback = await (opts.lastBooted ?? lastBootedImage)(project.projectId, opts.slug, provider).catch(() => null);
   const context = {
@@ -220,7 +223,9 @@ export async function ensureSessionImage(
     waitingOn: current.state,
     elapsedMs: Date.now() - started,
   };
-  if (!fallback) {
+  const fallbackState = opts.fallbackState ?? ((name: string) => getSandboxProvider(provider).getSnapshotState(name));
+  const active = fallback && await fallbackState(fallback.snapshotName).then((state) => state === 'active').catch(() => false);
+  if (!active) {
     // Only past the budget: a project's first image build is not a slow step.
     if (!BUILD_WAIT_STATES.has(current.state)) {
       logger.warn('[snapshots] image resolution over budget; no earlier boot to fall back to', context);
@@ -351,7 +356,7 @@ export async function ensureSandboxImage(
     /**
      * The provider the SESSION will run on (its sandbox provider). Build there,
      * not on the template row's last-built provider — otherwise a template built
-     * on one provider (e.g. Daytona) makes a session on another (e.g. Platinum)
+     * on one provider makes a session on another
      * reuse a snapshot that doesn't exist there → 404 on create. Defaults to the
      * row's provider for non-session callers (pre-build/manual/background).
      */
@@ -366,6 +371,8 @@ export async function ensureSandboxImage(
     publish?: boolean;
     /** Internal: this call already waited once for another replica's build. */
     peerBuildAwaited?: boolean;
+    /** Recovery after a definitive missing-image create: do not trust recorded readiness. */
+    verifyProvider?: boolean;
     /** Each step a caller may be waiting on (`SessionStartImageState`), as it begins. */
     onStep?: (step: ImageStep) => void;
     /** How long each internal step took, for the caller's timeline. */
@@ -387,12 +394,13 @@ export async function ensureSandboxImage(
 
   // Trust-the-row fast path. If the template row already recorded THIS exact
   // snapshot (same content hash + name) as active, boot straight off it without
-  // a provider round-trip. Daytona's `snapshot.get` is a public-internet call
+  // a provider round-trip. A provider's image read is a public-internet call
   // that spikes to many seconds under load, and it runs on every warm boot —
   // pure dead time when our own row already knows the answer. The auto-heal in
   // session-sandbox.ts (rebuild + retry once on "snapshot not found") covers the
   // rare race where the snapshot was dropped on the provider underneath us.
   if (
+    !opts.verifyProvider &&
     template.provider === buildProvider &&
     template.providerState === 'active' &&
     template.contentHash === identity.contentHash &&
@@ -538,7 +546,7 @@ export async function ensureSandboxImage(
   // A burst of triggers for the same snapshot identity — e.g. a project-create
   // pre-build, the first session boot, and a background rebuild all landing
   // within the same build window — must produce exactly ONE provider build and
-  // ONE build-log row. `daytona.snapshot.create` calls racing under the same
+  // ONE build-log row. Provider create calls racing under the same
   // name conflict, and duplicate rows are what left two "Building" entries
   // orphaned in the UI. We dedupe in-process by (provider, snapshot name); the
   // cross-process case is deduped above by provider truth + settlement polling.
@@ -695,9 +703,8 @@ async function runInlineBuild(
       containerRuntime: template.containerRuntime,
       // Built where its sessions boot, so they never wait for a copy.
       region: identity.region,
-      // Cold-only, unified with Daytona: Platinum builds a cold rootfs template
-      // and cold-boots it (entrypoint re-runs → the runtime re-inits) on spawn
-      // AND on resume — the SAME path Daytona takes, no provider divergence.
+      // Cold-only: Platinum builds a cold rootfs template and cold-boots it
+      // (entrypoint re-runs → the runtime re-inits) on spawn AND on resume.
       // Stateful/warm capture used to resume opencode mid-state off a CH memory
       // snapshot, which intermittently wedged it (virtio-net RX stall after
       // restore → /global/event + /pty hang while /kortix/health still

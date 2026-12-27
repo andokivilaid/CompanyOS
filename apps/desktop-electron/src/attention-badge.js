@@ -18,6 +18,20 @@ function dotBitmap() {
   return pixels;
 }
 
+let cachedDotBitmap = null;
+const cachedDotImages = new WeakMap();
+
+/** Build and cache the 16×16 dot NativeImage once per nativeImage implementation. */
+function dotImage(nativeImage) {
+  let image = cachedDotImages.get(nativeImage);
+  if (!image) {
+    cachedDotBitmap ||= dotBitmap();
+    image = nativeImage.createFromBitmap(cachedDotBitmap, { width: DOT_SIZE, height: DOT_SIZE });
+    cachedDotImages.set(nativeImage, image);
+  }
+  return image;
+}
+
 /**
  * macOS and Linux show the number (`app.setBadgeCount`: the Dock tile, the
  * Unity launcher). Windows has no count API, so it gets an overlay dot with the
@@ -34,7 +48,7 @@ function setAttentionBadge({ app, window, nativeImage, platform }, count) {
     window.setOverlayIcon(null, '');
     return;
   }
-  const dot = nativeImage.createFromBitmap(dotBitmap(), { width: DOT_SIZE, height: DOT_SIZE });
+  const dot = dotImage(nativeImage);
   window.setOverlayIcon(dot, `${count} finished session${count === 1 ? '' : 's'} you have not seen`);
 }
 

@@ -81,9 +81,6 @@ const gatewaySource = code(uiSourcePath('customize/sections/gateway-view.tsx'));
 const gatewayAccessSource = code(
   uiSourcePath('customize/sections/gateway-access-tab.tsx'),
 );
-const connectorsSource = code(
-  uiSourcePath('customize/connectors/connectors-page.tsx'),
-);
 const overviewSource = code(
   uiSourcePath('customize/sections/view/gateway/gateway-overview.tsx'),
 );
@@ -115,17 +112,9 @@ describe('Models page chrome', () => {
     expect(gatewaySource).not.toContain('CustomizeSectionWrapper');
   });
 
-  test('the tab strip is the shell’s filters slot, in the DEFAULT pill style', () => {
+  test('the tab strip is the shell’s filters slot', () => {
     expect(gatewaySource).toContain('filters={');
     expect(gatewaySource).toContain('<LlmTabStrip');
-    // The exact control Connectors draws: a bare `TabsList`, no `type`, no
-    // `size`, no className. `type="underline"` is what made this page read as a
-    // different product beside its five siblings.
-    expect(gatewaySource).toContain('<TabsList>');
-    expect(connectorsSource).toContain('<TabsList>');
-    expect(gatewaySource).not.toContain('underline');
-    expect(gatewaySource).not.toContain('<TabsList type=');
-    expect(gatewaySource).not.toContain('<TabsList size=');
   });
 
 

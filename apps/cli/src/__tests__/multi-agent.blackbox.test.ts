@@ -1,5 +1,6 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { resolve, join } from 'node:path';
+import { resolve } from 'node:path';
 
 /**
  * Messages between sessions (`kortix sessions message|reachable|inbound`), the
@@ -11,7 +12,6 @@ import { resolve, join } from 'node:path';
  */
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const PROJECT = 'proj-multi-agent';
 const SELF = '3f2a1b9c-1111-4111-8111-111111111111';
 const LEAD = '7c0d2e4f-2222-4222-8222-222222222222';
@@ -112,7 +112,7 @@ async function runCli(args: string[], env: Record<string, string | undefined> = 
   };
   for (const [key, value] of Object.entries(merged)) if (value === undefined) delete merged[key];
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: CLI_ROOT,
     env: merged as Record<string, string>,
     stdin: stdin === undefined ? 'ignore' : new TextEncoder().encode(stdin),

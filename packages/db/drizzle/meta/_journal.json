@@ -1828,6 +1828,538 @@
       "when": 1795115180233,
       "tag": "20261119190620_app_deployment_source",
       "breakpoints": true
+    },
+    {
+      "idx": 261,
+      "version": "7",
+      "when": 1795471712298,
+      "tag": "20261123220832_artifact_folder_lookup_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 262,
+      "version": "7",
+      "when": 1795476260836,
+      "tag": "20261123232420_artifact_folder_parent",
+      "breakpoints": true
+    },
+    {
+      "idx": 263,
+      "version": "7",
+      "when": 1795537323724,
+      "tag": "20261124162203_secret_consumer_browser",
+      "breakpoints": true
+    },
+    {
+      "idx": 264,
+      "version": "7",
+      "when": 1795695593900,
+      "tag": "20261126121953_project_space_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 265,
+      "version": "7",
+      "when": 1795787123038,
+      "tag": "20261127134523_humanoid_identity_and_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 266,
+      "version": "7",
+      "when": 1795810806994,
+      "tag": "20261127202006_humanoid_tables_drop",
+      "breakpoints": true
+    },
+    {
+      "idx": 267,
+      "version": "7",
+      "when": 1795852211747,
+      "tag": "20261128075011_artifact_kind",
+      "breakpoints": true
+    },
+    {
+      "idx": 268,
+      "version": "7",
+      "when": 1795863825527,
+      "tag": "20261128110345_session_group_instructions",
+      "breakpoints": true
+    },
+    {
+      "idx": 269,
+      "version": "7",
+      "when": 1795867876066,
+      "tag": "20261128121116_session_group_memory_auto_update",
+      "breakpoints": true
+    },
+    {
+      "idx": 270,
+      "version": "7",
+      "when": 1795869804149,
+      "tag": "20261128124324_session_group_memory_update_lease",
+      "breakpoints": true
+    },
+    {
+      "idx": 271,
+      "version": "7",
+      "when": 1795960580779,
+      "tag": "20261129135620_session_message_reactions",
+      "breakpoints": true
+    },
+    {
+      "idx": 272,
+      "version": "7",
+      "when": 1796148294140,
+      "tag": "20261201180454_chat_delivery_health",
+      "breakpoints": true
+    },
+    {
+      "idx": 273,
+      "version": "7",
+      "when": 1796214427000,
+      "tag": "20261202122707_trigger_pause_exempt",
+      "breakpoints": true
+    },
+    {
+      "idx": 274,
+      "version": "7",
+      "when": 1796228937696,
+      "tag": "20261202162857_config_volumes",
+      "breakpoints": true
+    },
+    {
+      "idx": 275,
+      "version": "7",
+      "when": 1796242050501,
+      "tag": "20261202200730_dpa_agreements",
+      "breakpoints": true
+    },
+    {
+      "idx": 276,
+      "version": "7",
+      "when": 1796243511101,
+      "tag": "20261202205151_account_data_boundary",
+      "breakpoints": true
+    },
+    {
+      "idx": 277,
+      "version": "7",
+      "when": 1796261612552,
+      "tag": "20261203013332_account_secret_pause_and_usage_limit",
+      "breakpoints": true
+    },
+    {
+      "idx": 278,
+      "version": "7",
+      "when": 1796265434949,
+      "tag": "20261203023714_config_compiled_and_version_paths",
+      "breakpoints": true
+    },
+    {
+      "idx": 279,
+      "version": "7",
+      "when": 1796265711348,
+      "tag": "20261203024151_events_core_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 280,
+      "version": "7",
+      "when": 1796266573020,
+      "tag": "20261203025613_dpa_agreements_drop",
+      "breakpoints": true
+    },
+    {
+      "idx": 281,
+      "version": "7",
+      "when": 1796267748665,
+      "tag": "20261203031548_gateway_budget_agent_group_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 282,
+      "version": "7",
+      "when": 1796306394974,
+      "tag": "20261203135953_phone_channel",
+      "breakpoints": true
+    },
+    {
+      "idx": 283,
+      "version": "7",
+      "when": 1796306395974,
+      "tag": "20261203135954_phone_usage_charges",
+      "breakpoints": true
+    },
+    {
+      "idx": 284,
+      "version": "7",
+      "when": 1796307413814,
+      "tag": "20261203141653_bots",
+      "breakpoints": true
+    },
+    {
+      "idx": 285,
+      "version": "7",
+      "when": 1796322247604,
+      "tag": "20261203182407_phone_call_media_host",
+      "breakpoints": true
+    },
+    {
+      "idx": 286,
+      "version": "7",
+      "when": 1796324678352,
+      "tag": "20261203190438_app_gallery_folder",
+      "breakpoints": true
+    },
+    {
+      "idx": 287,
+      "version": "7",
+      "when": 1796347468916,
+      "tag": "20261204012428_change_request_revert",
+      "breakpoints": true
+    },
+    {
+      "idx": 288,
+      "version": "7",
+      "when": 1796353488690,
+      "tag": "20261204030448_change_request_revert_pending",
+      "breakpoints": true
+    },
+    {
+      "idx": 289,
+      "version": "7",
+      "when": 1796370937756,
+      "tag": "20261204075537_change_request_revert_pending_list",
+      "breakpoints": true
+    },
+    {
+      "idx": 290,
+      "version": "7",
+      "when": 1796437657902,
+      "tag": "20261205022737_app_domains",
+      "breakpoints": true
+    },
+    {
+      "idx": 291,
+      "version": "7",
+      "when": 1796439116900,
+      "tag": "20261205025156_app_domain_edge_budgets",
+      "breakpoints": true
+    },
+    {
+      "idx": 292,
+      "version": "7",
+      "when": 1796441377616,
+      "tag": "20261205032937_app_domain_edge_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 293,
+      "version": "7",
+      "when": 1796445482754,
+      "tag": "20261205043802_edge_certificate_budget",
+      "breakpoints": true
+    },
+    {
+      "idx": 294,
+      "version": "7",
+      "when": 1796469933758,
+      "tag": "20261205112533_browser_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 295,
+      "version": "7",
+      "when": 1796472936430,
+      "tag": "20261205121536_browser_account_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 296,
+      "version": "7",
+      "when": 1796480275059,
+      "tag": "20261205141755_browser_account_proxy_credentials",
+      "breakpoints": true
+    },
+    {
+      "idx": 297,
+      "version": "7",
+      "when": 1796482374740,
+      "tag": "20261205145254_app_icons",
+      "breakpoints": true
+    },
+    {
+      "idx": 298,
+      "version": "7",
+      "when": 1796487646403,
+      "tag": "20261205162037_connector_app_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 299,
+      "version": "7",
+      "when": 1796489252266,
+      "tag": "20261205164720_session_browser_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 300,
+      "version": "7",
+      "when": 1796581780468,
+      "tag": "20261206182940_sandbox_provider_default_platinum",
+      "breakpoints": true
+    },
+    {
+      "idx": 301,
+      "version": "7",
+      "when": 1796631311151,
+      "tag": "20261207081511_artifact_file_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 302,
+      "version": "7",
+      "when": 1796643485000,
+      "tag": "20261207113805_config_git_exports",
+      "breakpoints": true
+    },
+    {
+      "idx": 303,
+      "version": "7",
+      "when": 1796643486000,
+      "tag": "20261207113806_held_config_changes",
+      "breakpoints": true
+    },
+    {
+      "idx": 304,
+      "version": "7",
+      "when": 1796643487000,
+      "tag": "20261207113807_config_git_export_pause",
+      "breakpoints": true
+    },
+    {
+      "idx": 305,
+      "version": "7",
+      "when": 1796650159000,
+      "tag": "20261207132919_bot_imessage",
+      "breakpoints": true
+    },
+    {
+      "idx": 306,
+      "version": "7",
+      "when": 1796650160000,
+      "tag": "20261207132920_bot_run_steps",
+      "breakpoints": true
+    },
+    {
+      "idx": 307,
+      "version": "7",
+      "when": 1796661853271,
+      "tag": "20261207164413_session_timings",
+      "breakpoints": true
+    },
+    {
+      "idx": 308,
+      "version": "7",
+      "when": 1796669554000,
+      "tag": "20261207185234_session_reached_by_others",
+      "breakpoints": true
+    },
+    {
+      "idx": 309,
+      "version": "7",
+      "when": 1796674358694,
+      "tag": "20261207201238_agent_connector_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 310,
+      "version": "7",
+      "when": 1796895810801,
+      "tag": "20261210094330_agent_bots",
+      "breakpoints": true
+    },
+    {
+      "idx": 311,
+      "version": "7",
+      "when": 1796996370241,
+      "tag": "20261211141344_password_changes",
+      "breakpoints": true
+    },
+    {
+      "idx": 312,
+      "version": "7",
+      "when": 1797004885000,
+      "tag": "20261211160125_artifact_edit_user_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 313,
+      "version": "7",
+      "when": 1797008126968,
+      "tag": "20261211165526_tunnel_setup_token_last_used",
+      "breakpoints": true
+    },
+    {
+      "idx": 314,
+      "version": "7",
+      "when": 1797010374851,
+      "tag": "20261211173255_agent_chat_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 315,
+      "version": "7",
+      "when": 1797019654665,
+      "tag": "20261211200734_artifact_canvas_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 316,
+      "version": "7",
+      "when": 1797027410758,
+      "tag": "20261211221650_sandbox_provider_add_managed_pi",
+      "breakpoints": true
+    },
+    {
+      "idx": 317,
+      "version": "7",
+      "when": 1797127351589,
+      "tag": "20261213020231_access_grant_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 318,
+      "version": "7",
+      "when": 1797162696405,
+      "tag": "20261213115136_agent_file_defaults",
+      "breakpoints": true
+    },
+    {
+      "idx": 319,
+      "version": "7",
+      "when": 1797258557978,
+      "tag": "20261214142935277_session_turns_ended_time",
+      "breakpoints": true
+    },
+    {
+      "idx": 320,
+      "version": "7",
+      "when": 1797267980771,
+      "tag": "20261214170620_agent_chat_threads",
+      "breakpoints": true
+    },
+    {
+      "idx": 321,
+      "version": "7",
+      "when": 1797319484028,
+      "tag": "20261215072444_review_waiting_notification_kind",
+      "breakpoints": true
+    },
+    {
+      "idx": 322,
+      "version": "7",
+      "when": 1797341344320,
+      "tag": "20261215143100_board_channels",
+      "breakpoints": true
+    },
+    {
+      "idx": 323,
+      "version": "7",
+      "when": 1797345706424,
+      "tag": "20261215144146_agent_chat_message_artifacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 324,
+      "version": "7",
+      "when": 1797445177330,
+      "tag": "20261216181937_agent_file_defaults_all",
+      "breakpoints": true
+    },
+    {
+      "idx": 325,
+      "version": "7",
+      "when": 1797527042048,
+      "tag": "20261217170402_signup_trial_reminders",
+      "breakpoints": true
+    },
+    {
+      "idx": 326,
+      "version": "7",
+      "when": 1797630569062,
+      "tag": "20261218214929_drive_path_leases",
+      "breakpoints": true
+    },
+    {
+      "idx": 327,
+      "version": "7",
+      "when": 1797691834402,
+      "tag": "20261219145034_repo_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 328,
+      "version": "7",
+      "when": 1797837220087,
+      "tag": "20261221071340_agent_review_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 329,
+      "version": "7",
+      "when": 1797853272085,
+      "tag": "20261221114112_agent_profile_tabs",
+      "breakpoints": true
+    },
+    {
+      "idx": 330,
+      "version": "7",
+      "when": 1798041478444,
+      "tag": "20261223155758_agent_fallback_chains",
+      "breakpoints": true
+    },
+    {
+      "idx": 331,
+      "version": "7",
+      "when": 1798045843064,
+      "tag": "20261223171043_one_tree_switches",
+      "breakpoints": true
+    },
+    {
+      "idx": 332,
+      "version": "7",
+      "when": 1798049606860,
+      "tag": "20261223181326_one_tree_switch_undoing",
+      "breakpoints": true
+    },
+    {
+      "idx": 333,
+      "version": "7",
+      "when": 1798124782269,
+      "tag": "20261224150622_agent_list_layouts",
+      "breakpoints": true
+    },
+    {
+      "idx": 334,
+      "version": "7",
+      "when": 1798140642089,
+      "tag": "20261224193042_artifact_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 335,
+      "version": "7",
+      "when": 1798190385540,
+      "tag": "20261225091945_review_snoozes",
+      "breakpoints": true
+    },
+    {
+      "idx": 336,
+      "version": "7",
+      "when": 1798253581067,
+      "tag": "20261226025301_session_question_surface",
+      "breakpoints": true
     }
   ]
 }

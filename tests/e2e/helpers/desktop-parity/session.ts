@@ -1,5 +1,7 @@
 import { expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { runDatabaseSql } from "../database";
 import { installBrowserSessionDirect } from "../session-auth";
 import { expectSettingsLayout } from "../settings-layout";
 import { dismissOnboarding, selectAccountForUi } from "../ui";
@@ -13,10 +15,14 @@ import {
   chooseAppearanceTheme,
   expectSeparateRows,
   test,
+  settingsBackRow,
+  settingsNavigation,
+  WORKSPACE_SWITCHER,
 } from "./fixture";
 import { defineFrameParity } from "./frame";
 import { defineQueueParity } from "./queue";
 import { defineShellParity } from "./shell";
+import { defineSessionChildrenParity } from './session-children.spec';
 
 /**
  * The 27 desktop parity journeys for one runtime: `web` (a browser user agent)
@@ -34,6 +40,7 @@ export function defineDesktopParity(runtime: "web" | "desktop"): void {
         (desktop ? " KortixDesktop/0.1.0" : ""),
     });
     defineSessionParity(desktop);
+    defineSessionChildrenParity();
     defineQueueParity();
     defineShellParity();
     defineFrameParity(desktop);
@@ -67,40 +74,51 @@ function defineSessionParity(desktop: boolean): void {
         );
         await selectAccountForUi(page, accounts[0].account_id);
         await dismissOnboarding(page);
-        // Mod+, is bound by `SettingsPanel`, which `ProjectShell` mounts only
-        // after auth hydrates (until then the shell renders an empty div). A
-        // keystroke sent before that has no listener. The local stack hydrates
-        // before `dismissOnboarding` returns; a deployed origin does not, so
-        // this step failed 4 of 4 attempts on staging and on the #7579 preview
-        // while passing locally. Wait for the shell's own sidebar, then press
-        // until the effect has bound — the dialog must still come from Mod+,.
-        await expect(
-          page.getByRole("button", { name: "Switch workspace", exact: true }),
-        ).toBeVisible({ timeout: 60_000 });
-        const settings = page.getByRole("dialog");
+        // Mod+, is bound only after auth hydrates (until then the shell renders
+        // an empty div). A keystroke sent before that has no listener. The local
+        // stack hydrates before `dismissOnboarding` returns; a deployed origin
+        // does not, so this step failed 4 of 4 attempts on staging. Wait for the
+        // shell's own sidebar, then press until the effect has bound: the page
+        // must still come from Mod+,.
+        await expect(page.getByRole("button", { name: WORKSPACE_SWITCHER })).toBeVisible({ timeout: 60_000 });
+        const settingsUrl = new RegExp(`/workspaces/${project.id}/settings/account$`);
         await expect(async () => {
           await page.keyboard.press("Meta+,");
-          await expect(settings).toBeVisible({ timeout: 2_000 });
-        }).toPass({ timeout: 45_000 });
-        const settingsRow = settings.locator(".kx-overlay-sidebar-titlebar");
-        const settingsBack = settingsRow.getByRole("button", { name: /Back to app/i });
-        await expect(settingsBack).toBeVisible();
-        expect(
-          await settingsRow.evaluate((row) => getComputedStyle(row).justifyContent),
-        ).toBe(desktop ? "flex-end" : "flex-start");
-        if (!desktop) {
-          const rowBox = (await settingsRow.boundingBox())!;
-          const backBox = (await settingsBack.boundingBox())!;
-          expect(backBox.x - rowBox.x).toBeLessThan(24);
+          await expect(page).toHaveURL(settingsUrl, { timeout: 5_000 });
+        }).toPass({ timeout: 60_000 });
+        // One settings page, not a dialog over the workspace.
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        const settingsBack = settingsBackRow(page);
+        await expect(settingsBack).toBeVisible({ timeout: 30_000 });
+        const titlebarRow = page.locator(".kx-project-sidebar-titlebar");
+        await expect(titlebarRow).toBeVisible();
+        const rowBox = (await titlebarRow.boundingBox())!;
+        const backBox = (await settingsBack.boundingBox())!;
+        expect(backBox.x - rowBox.x, "Back starts at the sidebar's left edge").toBeLessThan(24);
+        if (desktop) {
+          // The window's toolbar holds the band's right end; Back starts under it.
+          const toggleBox = (await titlebarRow.getByRole("button", { name: "Collapse sidebar", exact: true }).boundingBox())!;
+          const forwardBox = (await titlebarRow.getByRole("button", { name: "Forward", exact: true }).boundingBox())!;
+          expect(toggleBox.x, "the toolbar clears the native window controls").toBeGreaterThanOrEqual(62);
+          expect(
+            rowBox.x + rowBox.width - (forwardBox.x + forwardBox.width),
+            "the toolbar ends at the sidebar's right edge",
+          ).toBeLessThan(24);
+          expect(backBox.y, "Back clears the native window controls").toBeGreaterThanOrEqual(40);
+        } else {
+          expect(backBox.y + backBox.height, "Back shares the sidebar's title row").toBeLessThanOrEqual(
+            rowBox.y + rowBox.height + 1,
+          );
         }
         await settingsBack.click();
+        await expect(page).toHaveURL(new RegExp(`/workspaces/${project.id}$`), { timeout: 30_000 });
 
         await page.goto(
           `${baseURL}/workspaces/${project.id}?accountId=${accounts[0].account_id}`,
         );
         // Workspaces: the account hub is no longer a modal. An old
         // `?accountId=` link opens the workspace's settings page in the shell.
-        await expect(page).toHaveURL(new RegExp(`/workspaces/${project.id}/admin`), {
+        await expect(page).toHaveURL(new RegExp(`/workspaces/${project.id}/settings`), {
           timeout: 30_000,
         });
         await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -164,7 +182,7 @@ function defineSessionParity(desktop: boolean): void {
         name: "Desktop settings layout",
       });
       try {
-        const general = `${baseURL}/workspaces/${project.id}/admin/general`;
+        const general = `${baseURL}/workspaces/${project.id}/settings/general`;
         await installBrowserSessionDirect(page, session, general, authOptions);
         await selectAccountForUi(page, accounts[0].account_id);
         await page.goto(general);
@@ -214,6 +232,48 @@ function defineSessionParity(desktop: boolean): void {
       }
     });
 
+    test("the default sidebar opens Review in one click, with what waits on you", async ({
+      page,
+      baseURL,
+      desktopApp,
+    }) => {
+      // Change requests were one tap away in the mobile drawer and had no
+      // sidebar row on web and desktop with `chat` off (2026-11).
+      test.setTimeout(180_000);
+      await resize(page, desktopApp, 1440, 900);
+      const databaseUrl = desktopDatabaseUrl();
+      await pinMacPlatform(page);
+      const { session, user, accounts, project, dispose } = await provisionDesktopScene({
+        databaseUrl,
+        emailPrefix: "e2e-desktop-review",
+        name: "Desktop review row",
+      });
+      const crId = randomUUID();
+      try {
+        await runDatabaseSql(
+          `INSERT INTO kortix.change_requests
+             (cr_id, account_id, project_id, number, title, base_ref, head_ref, created_by)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'Desktop parity change', 'main', 'e2e-desktop-review', $4::uuid)`,
+          [crId, accounts[0].account_id, project.id, user.id],
+          databaseUrl,
+        );
+        await installBrowserSessionDirect(page, session, `${baseURL}/workspaces/${project.id}`, authOptions);
+        await selectAccountForUi(page, accounts[0].account_id);
+        await page.goto(`${baseURL}/workspaces/${project.id}`);
+        await dismissOnboarding(page);
+        const review = page.getByRole("link", { name: /^Review/ });
+        await expect(review).toHaveCount(1, { timeout: 60_000 });
+        await expect(review).toHaveText(/^Review\s*1$/, { timeout: 60_000 });
+        await review.click();
+        await expect(page).toHaveURL(new RegExp(`/workspaces/${project.id}/review`));
+        await expect(review).toHaveAttribute("data-active", "true");
+        await expect(page.getByRole("heading", { level: 1, name: "Desktop parity change", exact: true })).toBeVisible({ timeout: 60_000 });
+      } finally {
+        await runDatabaseSql("DELETE FROM kortix.change_requests WHERE cr_id = $1::uuid", [crId], databaseUrl).catch(() => {});
+        await dispose();
+      }
+    });
+
     test("sidebar, settings, agents and connectors remain aligned and clickable", async ({
       page,
       baseURL,
@@ -253,67 +313,62 @@ function defineSessionParity(desktop: boolean): void {
             "true",
           );
 
-        const switcher = page.getByRole("button", {
-          name: "Switch workspace",
-          exact: true,
-        });
+        const switcher = page.getByRole("button", { name: WORKSPACE_SWITCHER });
         await expect(switcher).toBeVisible();
-        // The project shell navigates and owns the band's corner, so the
-        // window's Back (root layout) steps aside on every project view.
+        // The project shell owns the band's corner: on the desktop shell the
+        // sidebar toggle, Back and Forward share the traffic-light row, and
+        // no second window Back floats over the page. The web draws none.
+        const windowBack = page.getByRole("button", { name: "Back", exact: true });
+        await expect(windowBack).toHaveCount(desktop ? 1 : 0);
+        const box = (await switcher.boundingBox())!;
+        expect(box.x, "workspace selector is on screen").toBeGreaterThanOrEqual(0);
+        if (desktop) {
+          for (const name of ["Collapse sidebar", "Back", "Forward"]) {
+            const control = page.getByRole("button", { name, exact: true });
+            await expect(control).toHaveCount(1);
+            const controlBox = (await control.boundingBox())!;
+            expect(controlBox.x, `${name} clears the native window controls`).toBeGreaterThanOrEqual(62);
+            expect(controlBox.y + controlBox.height, `${name} shares the traffic-light row`).toBeLessThanOrEqual(40);
+          }
+          // The workspace selector sits in the sidebar footer, clear of the
+          // window's controls and of its bottom edge.
+          expect(box.y, "workspace selector clears the title-bar row").toBeGreaterThan(40);
+          expect(box.y + box.height, "workspace selector is not clipped").toBeLessThanOrEqual(
+            await page.evaluate(() => window.innerHeight),
+          );
+        }
+        // The promo card (its dots carry the slide titles) shows on phones
+        // only, so no page in a desktop-size window draws it.
         await expect(
-          page.getByRole("button", { name: "Back", exact: true }),
+          page.getByRole("button", { name: "Get the desktop app", exact: true }),
         ).toHaveCount(0);
-        const box = await switcher.boundingBox();
-        expect(
-          box!.x,
-          "workspace selector must clear native window controls",
-        ).toBeGreaterThanOrEqual(desktop ? 62 : 0);
-        if (desktop) {
-          expect(box!.y, "workspace selector shares the traffic-light row").toBeLessThan(40);
-        }
-        // The desktop app is a slide of the sidebar's promo card (its dot
-        // carries the slide title), never inside the desktop app (it is the
-        // download).
-        const desktopSlide = page.getByRole("button", { name: "Get the desktop app", exact: true });
-        if (desktop) await expect(desktopSlide).toHaveCount(0);
-        else await expect(desktopSlide.first()).toBeVisible();
         await switcher.click();
-        await page.getByRole("menuitem", { name: /^Settings/ }).click();
-        const dialog = page.getByRole("dialog");
-        await expect(
-          dialog.getByRole("button", { name: "Back to app" }),
-        ).toBeVisible();
-        const backBox = (await dialog
-          .getByRole("button", { name: "Back to app" })
-          .boundingBox())!;
+        await page.getByRole("menuitem", { name: /^Preferences/ }).click();
+        await expect(page).toHaveURL(/\/settings\/account$/);
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        const settingsNav = settingsNavigation(page);
+        const settingsBack = settingsBackRow(page);
+        await expect(settingsBack).toBeVisible();
         if (desktop) {
-          expect(backBox.y, "Back to app shares the traffic-light row").toBeLessThan(40);
-          expect(backBox.x, "Back to app clears the native window controls").toBeGreaterThanOrEqual(62);
+          const backBox = (await settingsBack.boundingBox())!;
+          expect(backBox.y, "Back clears the traffic-light row").toBeGreaterThanOrEqual(40);
         }
-        await expectSeparateRows(
-          dialog.locator(
-            '[role="tablist"][aria-orientation="vertical"] [role="tab"]',
-          ),
-        );
-        for (const name of [
-          "Security",
-          "Appearance",
-          "Notifications",
-          "Language & shortcuts",
-          // Personal access keys moved to Workspace settings › API keys.
-          "Profile",
-        ]) {
-          const tab = dialog.getByRole("tab", { name, exact: true });
-          await tab.click();
-          await expect(tab).toHaveAttribute("aria-selected", "true");
-          await expect(dialog.getByRole("tabpanel")).toBeVisible();
-          await expect(dialog.getByRole("tabpanel")).toContainText(/\S/);
+        await expectSeparateRows(settingsNav.getByRole("link"));
+        for (const [name, section] of [
+          ["Notifications", "notifications"],
+          ["Connect", "connect"],
+          ["API keys", "keys"],
+          ["Account", "account"],
+          ["Appearance", "appearance"],
+        ] as const) {
+          const row = settingsNav.getByRole("link", { name, exact: true });
+          await row.click();
+          await expect(page).toHaveURL(new RegExp(`/settings/${section}$`));
+          await expect(row).toHaveAttribute("aria-current", "page");
+          await expect(page.locator("main h1")).toHaveText(name, { timeout: 60_000 });
         }
-        await dialog
-          .getByRole("tab", { name: "Appearance", exact: true })
-          .click();
-        for (const theme of ["Light", "Dark", "System"]) {
-          await chooseAppearanceTheme(page, dialog, theme);
+        for (const theme of ["Light", "Dark", "System"] as const) {
+          await chooseAppearanceTheme(page, theme);
           const expectedTheme =
             theme === "System"
               ? (await page.evaluate(
@@ -334,11 +389,7 @@ function defineSessionParity(desktop: boolean): void {
               )
               .toBe(theme.toLowerCase());
           }
-          await expectSeparateRows(
-            dialog.locator(
-              '[role="tablist"][aria-orientation="vertical"] [role="tab"]',
-            ),
-          );
+          await expectSeparateRows(settingsNav.getByRole("link"));
           // Cold dev routes can load the mono font after the dialog appears.
           // Finish font loading within the journey deadline before capture.
           await page.evaluate(async () => {
@@ -349,19 +400,22 @@ function defineSessionParity(desktop: boolean): void {
             scale: "css",
           });
         }
-        await dialog.getByRole("button", { name: "Back to app" }).click();
+        await settingsBack.click();
+        await expect(page).toHaveURL(new RegExp(`/workspaces/${project.id}$`));
+        // The gear, last in the sidebar footer, opens the one settings page.
         await page
-          .getByRole("link", { name: "Customize", exact: true })
+          .locator('[data-sidebar="footer"]')
+          .getByRole("link", { name: "Settings", exact: true })
           .click();
-        await expect(page).toHaveURL(/\/customize\/agents/);
-        // By href, not by a /Kortix/i name: before the agent list renders, the
-        // last link matching that name can be the Skills tab, and the click
-        // lands on /customize/skills.
+        await expect(page).toHaveURL(/\/settings\/general/);
+        await settingsNav.getByRole("link", { name: "Agents", exact: true }).click();
+        await expect(page).toHaveURL(/\/settings\/agents$/);
+        // By href, not by name: the agent the project's manifest declares.
         await page
-          .locator('a[href$="/customize/agents/kortix"]')
+          .locator('a[href$="/settings/agents/worker"], a[href$="/settings/agents/kortix"]')
           .first()
           .click();
-        await expect(page).toHaveURL(/\/customize\/agents\/kortix/);
+        await expect(page).toHaveURL(/\/settings\/agents\/(?:worker|kortix)/);
         // The agent page's left rail: General, Access and Runtime rows.
         // By test id: the Triggers row's name carries its count.
         for (const key of ["basics", "skills", "connectors", "model", "triggers", "overview"]) {
@@ -375,14 +429,15 @@ function defineSessionParity(desktop: boolean): void {
           path: test.info().outputPath("agent-sections.png"),
           scale: "css",
         });
-        // The capability bar's tab, not the agent editor's "Connectors"
-        // section tab of the same name, which does not change the route.
-        const connectors = page
-          .locator(".kx-titlebar-tabs")
-          .getByRole("tab", { name: "Connectors", exact: true });
+        // The settings nav's row, not the agent page's "Connectors" row of
+        // the same name, which does not change the route.
+        const connectors = settingsNav.getByRole("link", {
+          name: "Connectors",
+          exact: true,
+        });
         const isConnectorList = (response: import("@playwright/test").Response) =>
           new URL(response.url()).pathname ===
-            `/v1/connectors/projects/${project!.id}/connectors` &&
+            `/v1/connectors/workspaces/${project!.id}/connectors` &&
           response.request().method() === "GET";
         // The page just mounted fetches its connectors too. Let that request
         // finish before the reload: one that starts in the few ms between
@@ -393,7 +448,7 @@ function defineSessionParity(desktop: boolean): void {
           .waitForResponse(isConnectorList, { timeout: 10_000 })
           .catch(() => undefined);
         await connectors.click();
-        await expect(page).toHaveURL(/\/customize\/connectors/);
+        await expect(page).toHaveURL(/\/settings\/connectors/);
         await mountedFetch;
         // A fresh document must also load real data, independent of the agent
         // editor's cached connector query. Do not accept a Next.js page GET.
@@ -404,7 +459,7 @@ function defineSessionParity(desktop: boolean): void {
         // Read the body in a route handler: a response object loses its body
         // when the document navigates, and a start-time filter still lets one
         // through (gates 37548429782 and 37953042131).
-        const listPath = `/v1/connectors/projects/${project!.id}/connectors`;
+        const listPath = `/v1/connectors/workspaces/${project!.id}/connectors`;
         const reloadedLists: Array<{ status: number; body: unknown }> = [];
         let reloaded = false;
         const captureList = async (route: import("@playwright/test").Route) => {
@@ -426,11 +481,11 @@ function defineSessionParity(desktop: boolean): void {
           connectors: expect.any(Array),
         });
         await expect(
-          page.getByRole("tab", { name: "Connected", exact: true }),
+          page.getByRole("tab", { name: "Connectors", exact: true }),
         ).toBeVisible();
-        await page.getByRole("tab", { name: "Connected", exact: true }).click();
+        await page.getByRole("tab", { name: "Connectors", exact: true }).click();
         await expect(
-          page.getByRole("tab", { name: "Connected", exact: true }),
+          page.getByRole("tab", { name: "Connectors", exact: true }),
         ).toHaveAttribute("aria-selected", "true");
         await page.screenshot({
           path: test.info().outputPath("desktop-connectors.png"),
@@ -481,11 +536,14 @@ function defineSessionParity(desktop: boolean): void {
         });
         await page.keyboard.press("Escape");
         await expect(switcher).toBeHidden();
-        const settingsTab = page
-          .locator(".kx-titlebar-tabs")
-          .getByRole("tab", { name: "Settings", exact: true });
+        // Below the sidebar's breakpoint the page shows its strip of sections.
+        const settingsTab = settingsNav.getByRole("tab", {
+          name: "General",
+          exact: true,
+        });
         await settingsTab.click();
-        await expect(page).toHaveURL(/\/customize\/settings/);
+        await expect(page).toHaveURL(/\/settings\/general/);
+        await expect(settingsTab).toHaveAttribute("aria-selected", "true");
         await expect(settingsTab).toBeInViewport();
         await page.screenshot({
           path: test.info().outputPath("desktop-narrow-settings.png"),
@@ -616,30 +674,30 @@ function defineSessionParity(desktop: boolean): void {
             changeLabel: "Change Kortix Instance…",
             hasDevPresets: false,
           });
+          // Settings reopens on the section opened last: Language, on Appearance.
+          await page.goto(`${baseURL}/workspaces/${project.id}`);
+          await expect(page.getByRole("textbox", { name: "Message input" })).toBeVisible({ timeout: 60_000 });
           await clickNativeMenu("kx-app-settings");
-          await expect(page.getByRole("dialog")).toBeVisible();
-          await page
-            .getByRole("dialog")
-            .getByRole("button", { name: "Back to app" })
-            .click();
+          await expect(page).toHaveURL(/\/settings\/(account|appearance)(?:#.*)?$/);
+          await expect(page.getByRole("dialog")).toHaveCount(0);
           await page
             .getByRole("button", { name: "Open sidebar", exact: true })
             .click();
           await expect(switcher).toBeInViewport();
           await switcher.click();
           await expect(
-            page.getByRole("menuitem", { name: /^Settings/ }),
+            page.getByRole("menuitem", { name: /^Preferences/ }),
           ).toBeVisible();
           await page.keyboard.press("Escape");
           // Full document navigation also stays in the explicitly configured
           // frontend. SPA routing alone does not exercise Electron's gate.
           await page.evaluate(
             (url) => window.location.assign(url),
-            `${baseURL}/workspaces/${project.id}/customize/connectors`,
+            `${baseURL}/workspaces/${project.id}/settings/connectors`,
           );
-          await expect(page).toHaveURL(/\/customize\/connectors/);
+          await expect(page).toHaveURL(/\/settings\/connectors/);
           await expect(
-            page.getByRole("tab", { name: "Connected", exact: true }),
+            page.getByRole("tab", { name: "Connectors", exact: true }),
           ).toBeVisible();
           const denied = await desktopApp.evaluate(
             async ({ BrowserWindow }, options) => {
@@ -672,8 +730,8 @@ function defineSessionParity(desktop: boolean): void {
           expect(denied).toContain("Unauthorized IPC sender");
 
           await resize(page, desktopApp, 720, 480);
-          await page.goto(`${baseURL}/workspaces/${project.id}/settings/repositories`);
-          const changeRepository = page.getByRole('button', { name: 'Change', exact: true });
+          await page.goto(`${baseURL}/workspaces/${project.id}/settings/git`);
+          const changeRepository = page.getByRole('button', { name: 'Connect', exact: true });
           await expect(changeRepository).toBeVisible();
           await changeRepository.click();
           const repositoryDialog = page.getByRole('dialog', { name: 'Change repository' });
@@ -702,7 +760,7 @@ function defineSessionParity(desktop: boolean): void {
         );
         pooledResource = { accountId, secretId: key.secret_id };
         await resize(page, desktopApp, 720, 480);
-        await page.goto(`${baseURL}/workspaces/${project.id}/customize/models`);
+        await page.goto(`${baseURL}/workspaces/${project.id}/settings/models`);
         // Since #9801 a provider's keys open in its sheet; below 48rem it covers the list.
         await page.locator('[data-provider-row="anthropic"]').click();
         const providerKeys = page.getByRole('region', { name: 'Anthropic API keys' });
@@ -712,10 +770,17 @@ function defineSessionParity(desktop: boolean): void {
           await welcome.getByRole('button', { name: 'Dismiss' }).click();
         }
         await providerKeys.getByRole('button', { name: 'Actions for Desktop pooled key' }).click();
-        await expect(page.getByRole('menuitem', { name: 'Manage access' })).toBeVisible();
+        // Below 768px a menu is a bottom drawer of rows (#14211); its last row is not clipped.
+        const keyActions = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Delete key', exact: true }) }).last();
+        await expect(keyActions.getByRole('button', { name: 'Manage access', exact: true })).toBeVisible();
+        const lastAction = keyActions.getByRole('button', { name: 'Delete key', exact: true });
+        await expect
+          .poll(() => lastAction.evaluate((row) => row.getBoundingClientRect().bottom <= window.innerHeight))
+          .toBe(true);
         await page.keyboard.press('Escape');
+        await expect(lastAction).toBeHidden();
         await page.goto(`${baseURL}/workspaces/${project.id}`);
-        await page.getByRole('button', { name: 'Session overrides' }).click();
+        await page.getByRole('button', { name: 'What this chat can reach' }).click();
         await page.getByRole('button', { name: /Provider keys/ }).click();
         await expect(page.getByRole('checkbox', { name: 'Desktop pooled key' })).toBeVisible();
       } finally {

@@ -43,18 +43,21 @@ import {
   type ShareSubject,
 } from '../../connectors/share';
 import { db } from '../../shared/db';
+import { projectFeatureFlagEnabled } from '../../feature-flags/for-project';
 import { qualifiedColumn } from '../../shared/sql-qualified-column';
 import { hasAccountSessionOversight } from '../../iam/session-oversight';
 import { sharedGroupIdsWhileOn } from './session-group-viewer';
 
-import { accountGroupMembers, projectSessionGrants, projectSessions, projectSpaces, sessionSandboxes } from '@kortix/db';
+import { accountGroupMembers, projectSessionGrants, projectSessions, projectSpaces, serviceAccounts, sessionSandboxes } from '@kortix/db';
 import { and, desc, eq, getTableColumns, gte, inArray, isNull, lt, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { SessionStartedByFilter } from './session-initiator';
 import { hiddenSpaceIds } from '../../shared/space-access';
+import { foreignDmSpaceIds, myKortixPersonId } from './my-kortix-person';
 import { resolveSessionOwnerIdentities, viewerManagerStanding } from './access';
 import { SESSION_DELETE_ROWS_DAYS } from '../session-log-purge';
 import { RUNNING_SANDBOX_STATUSES } from '../session-turn-ledger';
+import { AGENT_CHAT_SESSION_LABEL } from './agent-bots/session-label';
 import {
   SESSION_PAGE_DEFAULT_LIMIT,
   SESSION_PAGE_MAX_LIMIT,
@@ -96,6 +99,11 @@ export interface SessionListFilter {
   q?: string | null;
   /** The session carries every one of these labels (exact match). */
   labels?: string[] | null;
+  /**
+   * Only the thread workers of the agent chats. Set by `loadProjectSessionInventory` when the
+   * caller asks for the label `agent-chat` on the root list with `kortix_v2_ux` on; never by a route.
+   */
+  agentChat?: boolean;
   /** Only sessions filed into this space (`chat`). */
   spaceId?: string | null;
   /** Only sessions filed into this group, or (`'none'`) in no group (`session_groups`). */
@@ -148,14 +156,19 @@ function searchMatchSql(t: SessionTable, q: string): SQL {
   const agentByName = agentKey
     ? sql`or regexp_replace(lower(${t.agentName}), '[-_[:space:]]+', ' ', 'g') like ${likePattern(agentKey)}`
     : sql``;
+  // `metadata` holds a session's whole context, often tens of kilobytes stored
+  // out of line, and every `metadata->>'key'` reads and unpacks all of it. So
+  // the columns go first, and one `jsonb_to_record` reads the keys together: a
+  // search visits every session of the workspace, on one pool connection. The
+  // path is the guard for a value that is not an object, still in one read.
   return sql`(
-    ${t.metadata}->>'custom_name' ilike ${pattern}
-    or ${t.metadata}->>'name' ilike ${pattern}
-    or ${t.metadata}->>'first_prompt' ilike ${pattern}
-    or ${t.initiatorId} ilike ${pattern}
+    ${t.initiatorId} ilike ${pattern}
     or ${t.agentName} ilike ${pattern}
     ${agentByName}
-    or ${t.metadata}->>'source' ilike ${pattern}
+    or ${t.sessionId} ilike ${pattern}
+    or ${t.branchName} ilike ${pattern}
+    or ${t.runtimeSessionId} ilike ${pattern}
+    or exists (select 1 from jsonb_array_elements_text(${t.labels}) as l(label) where l.label ilike ${pattern})
     or exists (
       select 1 from auth.users as owner_users
        where owner_users.id = ${t.createdBy}
@@ -163,14 +176,19 @@ function searchMatchSql(t: SessionTable, q: string): SQL {
               or owner_users.raw_user_meta_data->>'full_name' ilike ${pattern}
               or owner_users.raw_user_meta_data->>'name' ilike ${pattern})
     )
-    or ${t.sessionId} ilike ${`${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`}
-    or exists (select 1 from jsonb_array_elements_text(${t.labels}) as l(label) where l.label ilike ${pattern})
     or exists (
-      select 1 from jsonb_array_elements(
-        case when jsonb_typeof(${t.metadata}->'runtime_sessions') = 'array'
-             then ${t.metadata}->'runtime_sessions' else '[]'::jsonb end
-      ) as oc(entry)
-      where oc.entry->>'title' ilike ${pattern}
+      select 1 from jsonb_to_record(jsonb_path_query_first(${t.metadata}, 'strict $ ? (@.type() == "object")'))
+        as m(custom_name text, name text, first_prompt text, source text, runtime_sessions jsonb)
+       where m.custom_name ilike ${pattern}
+          or m.name ilike ${pattern}
+          or m.first_prompt ilike ${pattern}
+          or m.source ilike ${pattern}
+          or exists (
+            select 1 from jsonb_array_elements(
+              case when jsonb_typeof(m.runtime_sessions) = 'array' then m.runtime_sessions else '[]'::jsonb end
+            ) as oc(entry)
+            where oc.entry->>'title' ilike ${pattern}
+          )
     )
   )`;
 }
@@ -213,11 +231,27 @@ function liveTurnSql(t: SessionTable): SQL {
   )`;
 }
 
-function sessionListFilterSql(filter: SessionListFilter, viewerId: string): SQL | undefined {
+function sessionListFilterSql(filter: SessionListFilter, viewerId: string, kortixBot = false): SQL | undefined {
   const t = projectSessions;
   const conditions: (SQL | undefined)[] = [];
   if (filter.parent === 'root') conditions.push(isNull(t.parentSessionId));
-  else if (filter.parent) conditions.push(eq(t.parentSessionId, filter.parent));
+  // A Bot's chat is one conversation on the Bot's page, not a list of sessions: its
+  // sessions (one per generation, `bot_runs.trigger = 'chat'`) stay out of the
+  // top-level list. Opened by id ("View work") they still load.
+  // `agentChat` asks for the opposite: only the thread workers of the agent chats (the Agents
+  // panel's Sessions). It matches by the run, so a worker made before the label lists too.
+  if (filter.agentChat) {
+    conditions.push(sql`exists (select 1 from kortix.agent_chat_runs as agent_chat_run where agent_chat_run.session_id = ${t.sessionId} and agent_chat_run.trigger = 'thread')`);
+  } else if (filter.parent === 'root' && !filter.spaceId) {
+    conditions.push(sql`not exists (select 1 from kortix.bot_runs as bot_chat_run where bot_chat_run.session_id = ${t.sessionId} and bot_chat_run.trigger = 'chat')`);
+    // The same for a v1 agent chat (agent-bots/): every thread's worker and the sessions from before threads (`trigger` `thread` or `chat`).
+    // Only while `kortix_v2_ux` is on: with the flag off the Bots page is gone, so the chats list again.
+    if (kortixBot) {
+      conditions.push(sql`not exists (select 1 from kortix.agent_chat_runs as agent_chat_run where agent_chat_run.session_id = ${t.sessionId} and agent_chat_run.trigger in ('chat', 'thread'))`);
+      conditions.push(sql`not exists (select 1 from kortix.agent_chats as agent_chat where agent_chat.current_session_id = ${t.sessionId})`);
+    }
+  }
+  if (filter.parent && filter.parent !== 'root') conditions.push(eq(t.parentSessionId, filter.parent));
   if (filter.startedBy) conditions.push(startedBySql(filter.startedBy, viewerId));
   if (filter.spaceId) conditions.push(eq(t.spaceId, filter.spaceId));
   if (filter.group === 'none') conditions.push(isNull(t.groupId));
@@ -270,6 +304,14 @@ const triggerCreatedSql = sql`(jsonb_typeof(${projectSessions.metadata} -> 'sour
   and ${projectSessions.metadata} ->> 'trigger_kind' = 'git'
   and jsonb_typeof(${projectSessions.metadata} -> 'trigger_slug') = 'string'
   and ${projectSessions.metadata} ->> 'trigger_slug' <> '')`;
+/**
+ * No person owns the row: `created_by` is empty or names a service account of
+ * the row's account. The SQL twin of `sessionOwnerIsMachine`.
+ */
+const machineOwnedSql = sql`(${qualifiedColumn(projectSessions.createdBy)} is null or exists (
+  select 1 from ${serviceAccounts} as owner_sa
+   where owner_sa.service_account_id = ${qualifiedColumn(projectSessions.createdBy)}
+     and owner_sa.account_id = ${qualifiedColumn(projectSessions.accountId)}))`;
 
 /** Who reads the list, with the verdicts the page needs before its first row. */
 export interface SessionListViewer {
@@ -278,11 +320,20 @@ export interface SessionListViewer {
   viewerId: string;
   boundCredentialSessionId: string | null;
   agentPrincipal: boolean;
+  canListSessions?: boolean;
   canManageProject: boolean;
   /** `hasAccountSessionOversight`. Applied to the `project` scope only. */
   accountSessionOversight: boolean;
+  /**
+   * A My Kortix token whose person has manager standing
+   * (`my-kortix-person.ts`): it lists the trigger runs its person lists, when
+   * no person owns them and they are not in another member's DM. Absent: false.
+   */
+  myKortixTriggerRuns?: boolean;
   /** Recently deleted: `SessionListFilter.deleted`. */
   deleted?: boolean;
+  /** Content read authorization keeps tombstones; session lists never opt in. */
+  allowDeleted?: boolean;
   /** The private channels the viewer may not see (`hiddenSpaceIds`). REQUIRED: their sessions never list. */
   hiddenSpaceIds: ReadonlySet<string>;
   /**
@@ -333,9 +384,7 @@ export function sessionListViewerSql(viewer: SessionListViewer): SQL {
       sql`(${t.metadata} ? 'deletedAt') is true
         and ${t.metadata} ->> 'deletedAt' > ${restorableSinceIso()}
         ${viewer.canManageProject ? sql`` : sql`and ${t.createdBy} = ${viewer.viewerId}`}`
-    : viewer.scope === 'visible'
-      ? liveSessionSql
-      : undefined;
+    : viewer.allowDeleted ? undefined : liveSessionSql;
   // A session-bound credential reaches its own session and the ones it spawned.
   const own = bound === null
     ? undefined
@@ -374,6 +423,13 @@ export function sessionListViewerSql(viewer: SessionListViewer): SQL {
             bound === null && viewer.canManageProject
               ? sql`(${t.initiatorType} = 'trigger' or ${triggerCreatedSql})`
               : undefined,
+            // My Kortix lists them with its person's standing, when no person owns them.
+            bound !== null && viewer.myKortixTriggerRuns
+              ? sql`((${t.initiatorType} = 'trigger' or ${triggerCreatedSql}) and ${machineOwnedSql}
+                  and not exists (select 1 from ${projectSpaces} as mk_dm
+                     where mk_dm.space_id = ${qualifiedColumn(t.spaceId)} and mk_dm.kind = 'dm'
+                       and mk_dm.dm_user_id is distinct from ${viewer.viewerId}::uuid))`
+              : undefined,
             byRules,
           ),
         );
@@ -388,11 +444,7 @@ export function sessionListViewerSql(viewer: SessionListViewer): SQL {
     : canAccess === undefined
       ? undefined
       : and(spaceVisible, canAccess);
-  // The `project` scope has no tombstone rule: it lists soft-deleted rows too,
-  // so it never detoasts `metadata` (~6 KB a row) for one. The `visible` scope
-  // keeps the AND, which the partial index `idx_project_sessions_project_live`
-  // and the keyset pages need.
-  return and(tombstone, access) ?? sql`true`;
+  return and(tombstone, viewer.canListSessions && !viewer.deleted ? undefined : access) ?? sql`true`;
 }
 
 /** JS twin of `searchMatchSql`, for `search_match: self | child`. `ownerText`
@@ -405,7 +457,7 @@ export function sessionRowMatchesSearch(row: ProjectSessionRow, q: string, owner
   const agentKey = agentSearchKey(q);
   if (agentKey && typeof row.agentName === 'string' && agentSearchKey(row.agentName).includes(agentKey)) return true;
   if (ownerText.some(hit)) return true;
-  if (row.sessionId.toLowerCase().startsWith(needle)) return true;
+  if (hit(row.sessionId) || hit(row.branchName) || hit(row.runtimeSessionId)) return true;
   if ((row.labels ?? []).some(hit)) return true;
   const snapshot = Array.isArray(meta.runtime_sessions) ? meta.runtime_sessions : [];
   return snapshot.some((entry) => hit((entry as Record<string, unknown> | null)?.title));
@@ -454,6 +506,7 @@ function sessionCursorScope(input: SessionInventoryInput, filter: SessionListFil
             filter.startedBy ?? null,
             filter.q ?? null,
             ...(filter.labels?.length ? [[...filter.labels].sort()] : []),
+            ...(filter.agentChat ? [{ agentChat: true }] : []),
             ...(filter.view ? [{ view: filter.view }] : []),
             ...(filter.deleted ? [{ deleted: true }] : []),
             ...(filter.spaceId ? [{ space: filter.spaceId }] : []),
@@ -486,6 +539,8 @@ async function foldSessionRows(
     hiddenSpaceIds: ReadonlySet<string>;
     readerPrincipal: TriggerReaderPrincipal;
     sharedGroupIds: ReadonlySet<string>;
+    myKortixTriggerRuns: boolean;
+    myKortixForeignDms: ReadonlySet<string>;
   },
 ) {
   const { input, canManageProject, subject, accountSessionOversight, grantsBySession, ownerIdentities, runtimeStatusBySession, userStates } = ctx;
@@ -544,10 +599,14 @@ async function foldSessionRows(
     boundCredentialSessionId: input.boundCredentialSessionId,
     accountSessionOversight,
     agentPrincipal: input.agentPrincipal === true,
+    canListSessions: input.canListSessions,
     deleted: input.filter?.deleted === true,
     hiddenSpaceIds: ctx.hiddenSpaceIds,
     sharedGroupIds: ctx.sharedGroupIds,
     parentGroupIds,
+    myKortixTriggerRuns: ctx.myKortixTriggerRuns,
+    myKortixForeignDms: ctx.myKortixForeignDms,
+    machineOwnerIds: new Set([...rowOwners].flatMap(([ownerId, owner]) => (owner.type === 'service_account' ? [ownerId] : []))),
   });
 }
 
@@ -671,6 +730,8 @@ export async function loadProjectSessionInventory(input: {
   boundCredentialSessionId: string | null;
   /** The caller is an agent session under the agent-principal model (spec §2). */
   agentPrincipal?: boolean;
+  /** Already authorized by the list route; never forwarded to content gates. */
+  canListSessions?: boolean;
   probeManageCapability: () => Promise<boolean>;
   /** Max VISIBLE items to return. Clamped to `SESSION_PAGE_MAX_LIMIT`. */
   limit?: number;
@@ -680,9 +741,19 @@ export async function loadProjectSessionInventory(input: {
   orderByActivity?: boolean;
   filter?: SessionListFilter;
 }): Promise<ProjectSessionInventory> {
-  const readerPrincipal = await triggerReaderPrincipal(input.actor, input.projectId, input.boundCredentialSessionId);
-  const filter = input.filter ?? {};
-  const filterSql = sessionListFilterSql(filter, input.userId);
+  const asked = input.filter ?? {};
+  // The v1 Bot chat predicates apply only while `kortix_v2_ux` is on: one read, only for the root list.
+  const [readerPrincipal, kortixBot] = await Promise.all([
+    triggerReaderPrincipal(input.actor, input.projectId, input.boundCredentialSessionId),
+    asked.parent === 'root' && !asked.spaceId ? projectFeatureFlagEnabled(input.projectId, 'kortix_v2_ux') : Promise.resolve(false),
+  ]);
+  // The label `agent-chat` on that list means "the agent chats' thread workers": it becomes the
+  // `agentChat` filter and leaves the labels, so every later label check sees one meaning.
+  const agentChat = kortixBot && asked.labels?.includes(AGENT_CHAT_SESSION_LABEL) === true;
+  const filter: SessionListFilter = agentChat
+    ? { ...asked, agentChat: true, labels: (asked.labels ?? []).filter((label) => label !== AGENT_CHAT_SESSION_LABEL) }
+    : asked;
+  const filterSql = sessionListFilterSql(filter, input.userId, kortixBot);
   // A cursor is sealed to (project, viewer): it carries the scan position, which
   // can name a row this viewer may not see. See `encodeSessionCursor`.
   const cursorScope = sessionCursorScope(input, filter);
@@ -785,19 +856,32 @@ export async function loadProjectSessionInventory(input: {
   // The private channels this viewer may not see: the page WHERE and the fold both drop their sessions.
   const hiddenRead = hiddenSpaceIds(input.projectId, input.userId, input.boundCredentialSessionId);
   hiddenRead.catch(() => undefined);
+  // A My Kortix token lists the trigger runs its person lists (`my-kortix-person.ts`):
+  // the same manager probe, evaluated as the person. Every other bound token: false.
+  const myKortixTriggerRunsRead = (input.boundCredentialSessionId !== null
+    ? myKortixPersonId(input.actor, input.boundCredentialSessionId)
+    : Promise.resolve(null)
+  ).then((person) => (person === input.userId ? input.probeManageCapability() : false));
+  myKortixTriggerRunsRead.catch(() => undefined);
+  const myKortixForeignDmsRead = myKortixTriggerRunsRead.then((on) =>
+    on ? foreignDmSpaceIds(input.projectId, input.userId) : new Set<string>(),
+  );
+  myKortixForeignDmsRead.catch(() => undefined);
   // The Spaces this viewer sees: the page WHERE and the fold both list their sessions. An agent principal never widens.
   const sharedRead = input.agentPrincipal === true ? Promise.resolve(new Set<string>()) : sharedGroupIdsWhileOn(input.projectId, input.userId);
   sharedRead.catch(() => undefined);
   const sharedGroupIds = await sharedRead;
-  const viewerSql = (canManageProject: boolean, accountSessionOversight: boolean, hidden: ReadonlySet<string>) =>
+  const viewerSql = (canManageProject: boolean, accountSessionOversight: boolean, hidden: ReadonlySet<string>, myKortixTriggerRuns: boolean) =>
     sessionListViewerSql({
       scope: input.scope,
       readerPrincipal,
       viewerId: input.userId,
       boundCredentialSessionId: input.boundCredentialSessionId,
       agentPrincipal: input.agentPrincipal === true,
+      canListSessions: input.canListSessions,
       canManageProject,
       accountSessionOversight,
+      myKortixTriggerRuns,
       deleted: filter.deleted === true,
       hiddenSpaceIds: hidden,
       sharedGroupIds,
@@ -806,8 +890,8 @@ export async function loadProjectSessionInventory(input: {
   // the first chunk starts once both are in. It does not wait for the share
   // subject: the WHERE reads the viewer's groups itself, and the subject feeds
   // only the fold that re-checks each row.
-  const firstChunkRead = Promise.all([standingRead, oversightRead, hiddenRead]).then(([allowed, oversight, hidden]) =>
-    managerInventory && !allowed ? [] : readChunk(cursor, viewerSql(allowed, oversight, hidden)),
+  const firstChunkRead = Promise.all([standingRead, oversightRead, hiddenRead, myKortixTriggerRunsRead]).then(([allowed, oversight, hidden, myKortix]) =>
+    managerInventory && !allowed && !input.canListSessions ? [] : readChunk(cursor, viewerSql(allowed, oversight, hidden, myKortix)),
   );
   // Both are awaited after the caller reads. A rejection surfaces there, in
   // the original order, and must not be unhandled before.
@@ -818,7 +902,7 @@ export async function loadProjectSessionInventory(input: {
     standingRead,
   ]);
 
-  if (managerInventory && !canManageProject) {
+  if (managerInventory && !canManageProject && !input.canListSessions) {
     return {
       authorized: false,
       items: [],
@@ -837,7 +921,9 @@ export async function loadProjectSessionInventory(input: {
 
   const accountSessionOversight = await oversightRead;
   const hidden = await hiddenRead;
-  const pageSql = viewerSql(canManageProject, accountSessionOversight, hidden);
+  const myKortixTriggerRuns = await myKortixTriggerRunsRead;
+  const myKortixForeignDms = await myKortixForeignDmsRead;
+  const pageSql = viewerSql(canManageProject, accountSessionOversight, hidden, myKortixTriggerRuns);
 
   const items: SessionInventoryItem[] = [];
   const scannedRows: ProjectSessionRow[] = [];
@@ -866,6 +952,8 @@ export async function loadProjectSessionInventory(input: {
       hiddenSpaceIds: hidden,
       readerPrincipal,
       sharedGroupIds,
+      myKortixTriggerRuns,
+      myKortixForeignDms,
     });
 
   for (let pass = 0; pass < MAX_CHUNKS && items.length < limit; pass += 1) {
@@ -877,12 +965,46 @@ export async function loadProjectSessionInventory(input: {
     }
 
     const selected = await foldRows(chunk);
+    // Root filtering may match a child. Check that child's content authority,
+    // not only the root's: an accessible root can have private children.
+    const labelParents = new Set<string>();
+    const searchParents = new Set<string>();
+    if ((filter.labels?.length || filter.q) && filter.parent === 'root') {
+      const children = await db.select().from(projectSessions).where(and(
+        eq(projectSessions.projectId, input.projectId),
+        eq(projectSessions.accountId, input.accountId),
+        inArray(projectSessions.parentSessionId, chunk.map((row) => row.sessionId)),
+        or(
+          filter.labels?.length ? sql`${projectSessions.labels} @> ${JSON.stringify(filter.labels)}::jsonb` : undefined,
+          filter.q ? searchMatchSql(projectSessions, filter.q) : undefined,
+        ),
+        liveSessionSql,
+      ));
+      for (const child of (await foldRows(children)).items) {
+        if (!child.canAccess || !child.row.parentSessionId) continue;
+        if (filter.labels?.length && filter.labels.every((label) => child.row.labels?.includes(label))) {
+          labelParents.add(child.row.parentSessionId);
+        }
+        const owner = child.row.createdBy ? ownerIdentities.get(child.row.createdBy) : null;
+        if (filter.q && sessionRowMatchesSearch(child.row, filter.q, [owner?.email, owner?.name].filter((value): value is string => Boolean(value)))) {
+          searchParents.add(child.row.parentSessionId);
+        }
+      }
+    }
 
     let pageFull = false;
     for (const item of selected.items) {
       // A manager's inventory lists sessions it may not open, with the title
       // redacted. Search must not match on that hidden title.
-      if (filter.q && !item.canAccess) continue;
+      if ((filter.q || filter.labels?.length) && !item.canAccess) continue;
+      if (filter.labels?.length &&
+          !filter.labels.every((label) => item.row.labels?.includes(label)) &&
+          !labelParents.has(item.row.sessionId)) continue;
+      if (filter.q) {
+        const owner = item.row.createdBy ? ownerIdentities.get(item.row.createdBy) : null;
+        if (!sessionRowMatchesSearch(item.row, filter.q, [owner?.email, owner?.name].filter((value): value is string => Boolean(value))) &&
+            !searchParents.has(item.row.sessionId)) continue;
+      }
       // Stop exactly at the page boundary, and remember the row we stopped on
       // so the next page resumes from it rather than re-serving it.
       if (items.length >= limit) {
@@ -891,7 +1013,6 @@ export async function loadProjectSessionInventory(input: {
       }
       items.push(item);
       scannedRows.push(item.row);
-      nextCursor = cursorForRow({ updatedAt: rowSortAt(item.row), updatedAtIso: rowSortIso(item.row), sessionId: item.row.sessionId }, cursorScope);
     }
 
     // Did the page fill before we reached the end of this chunk? Then the rows
@@ -900,7 +1021,11 @@ export async function loadProjectSessionInventory(input: {
     // last row advances the cursor past it — and only then can a short chunk
     // mean the list is over. Marking `exhausted` on a chunk we stopped inside
     // would drop its tail permanently.
-    if (pageFull) break;
+    if (pageFull) {
+      const last = items[items.length - 1]!.row;
+      nextCursor = cursorForRow({ updatedAt: rowSortAt(last), updatedAtIso: rowSortIso(last), sessionId: last.sessionId }, cursorScope);
+      break;
+    }
     const lastChunkRow = chunk[chunk.length - 1]!;
     nextCursor = cursorForRow({ updatedAt: rowSortAt(lastChunkRow), updatedAtIso: rowSortIso(lastChunkRow), sessionId: lastChunkRow.sessionId }, cursorScope);
     cursor = { updatedAt: rowSortAt(lastChunkRow), updatedAtIso: rowSortIso(lastChunkRow), sessionId: lastChunkRow.sessionId };

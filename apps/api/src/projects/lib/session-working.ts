@@ -11,6 +11,8 @@
  *     the runtime reported that turn ended (`kortix.turn` on the daemon
  *     stream, after the turn started). The ledger closes ~1.7 s after the
  *     runtime idles (the relay POST); the runtime's own frame ends it at once.
+ *     While every live turn is still `delivering` (a box that boots with its
+ *     first prompt, a POST in flight) no model runs yet: `pending_delivery`.
  *  2. With no live turn, a prompt on its way to the runtime (queued,
  *     delivering, or waiting on anything but a person) is working with
  *     `pending_delivery`: the composer must not offer Send for it.
@@ -50,7 +52,12 @@ export function deriveSessionWorking(
   if (live.length > 0) {
     // `turns` is newest first (`readSessionTurnState`).
     const newest = live[0]!;
-    return { state: 'working', since: newest.started_at, turn_token: newest.turn_token, pending_delivery: false };
+    return {
+      state: 'working',
+      since: newest.started_at,
+      turn_token: newest.turn_token,
+      pending_delivery: live.every((candidate) => candidate.state === 'delivering'),
+    };
   }
   const pending = prompts.filter(isLivePrompt);
   if (pending.length > 0) {

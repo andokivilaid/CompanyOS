@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { RuntimeFrame } from '@/harness/pi/transcript'
-import { PARKED, PermissionBroker } from '@/harness/pi/interactions'
+import { PermissionBroker } from '@/harness/pi/interactions'
 
 /**
  * A permission ask is registered before apps/api answers its relay, as a question is. A Stop,
@@ -14,7 +14,7 @@ function held() {
 }
 
 describe('pi permission ask relay', () => {
-  test('parkAll during the relay parks the ask: the call resolves PARKED and nothing is asked on the wire', async () => {
+  test('parkAll during the relay parks the ask: the call parks and nothing is asked on the wire', async () => {
     const frames: RuntimeFrame[] = []
     const gate = held()
     const broker = new PermissionBroker('ses_test', '/workspace', (frame) => frames.push(frame), { bash: 'ask' } as never, gate.relay as never)
@@ -24,7 +24,7 @@ describe('pi permission ask relay', () => {
     expect(broker.parkAll()).toBe(1)
     gate.answer({ liveWaitMs: 60_000 })
 
-    expect(await reply).toBe(PARKED)
+    expect(await reply).toEqual({ parked: true })
     expect(broker.list()).toEqual([])
     expect(frames.map((frame) => frame.type)).toEqual([])
   })
@@ -43,7 +43,7 @@ describe('pi permission ask relay', () => {
     expect(frames.map((frame) => frame.type)).toEqual(['permission.asked'])
 
     expect(broker.parkAll()).toBe(1)
-    expect(await reply).toBe(PARKED)
+    expect(await reply).toEqual({ parked: true })
     expect(frames.map((frame) => frame.type)).toEqual(['permission.asked', 'permission.parked'])
   })
 

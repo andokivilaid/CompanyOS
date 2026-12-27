@@ -2,11 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import messages from '../../../../apps/web/translations/en.json';
+import { useTranslations } from '../i18n';
 import { SidebarProvider } from '../primitives/sidebar';
 import { IntlTestProvider as NextIntlClientProvider } from '../test-utils/intl';
 import {
   ProjectRepositoryDisconnectedAlertView,
   RepositoryDisconnectedBanner,
+  gitAccessFailureText,
   repositoryDisconnectOf,
 } from './repository-disconnected';
 
@@ -46,6 +48,31 @@ describe('repositoryDisconnectOf', () => {
   });
 });
 
+describe('gitAccessFailureText', () => {
+  function Text(props: { connection: Parameters<typeof gitAccessFailureText>[0] }) {
+    return <p>{gitAccessFailureText(props.connection, useTranslations('repositoryDisconnected'))}</p>;
+  }
+  const acme = { repo_owner: 'acme', repo_name: 'app' };
+
+  test('names the repository and the cause', () => {
+    const html = render(<Text connection={{ ...acme, managed: false }} />);
+    expect(html).toContain('Kortix cannot access acme/app.');
+    expect(html).toContain('expired or been revoked');
+  });
+
+  test('a repository Kortix hosts never sends the person to fix a credential they do not have', () => {
+    const html = render(<Text connection={{ ...acme, managed: true }} />);
+    expect(html).toContain('contact support');
+    expect(html).not.toContain('revoked');
+    expect(html).not.toContain('acme');
+  });
+
+  test('says nothing of its own without a repository to name', () => {
+    expect(render(<Text connection={null} />)).toContain('<p></p>');
+    expect(render(<Text connection={{ ...acme, repo_name: null }} />)).toContain('<p></p>');
+  });
+});
+
 describe('RepositoryDisconnectedBanner', () => {
   test('names the cause, who fixes it, and offers Reconnect GitHub', () => {
     const html = render(
@@ -80,6 +107,6 @@ describe('ProjectRepositoryDisconnectedAlertView', () => {
     expect(html).toContain('GitHub disconnected');
     expect(html).toContain('Reconnect GitHub');
     expect(html).toContain('Open Git settings');
-    expect(html).toContain('/workspaces/p1/admin/git');
+    expect(html).toContain('/workspaces/p1/settings/git');
   });
 });

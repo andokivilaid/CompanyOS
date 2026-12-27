@@ -71,7 +71,8 @@ export function shouldAttemptRemoval(input: {
 }
 
 function isAllowedProvider(provider: string): boolean {
-  return (config.ALLOWED_SANDBOX_PROVIDERS as readonly string[]).includes(provider);
+  // `managed_pi` is removed whenever Managed PI is configured, kill switch included.
+  return config.canRemoveOnProvider(provider);
 }
 
 /** Write `metadata` on the archived row; `pendingOnly` also requires the removal stamp to be present. */

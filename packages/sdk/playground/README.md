@@ -44,12 +44,11 @@ Stack must be up (`pnpm dev` from the repo root; `curl localhost:8008/v1/health`
 | 24 | `triggers/24-triggers.ts` | trigger list (cron/event automations) | no |
 | 26 | `audit/26-audit.ts` | account audit log + SIEM webhooks | no |
 | 27 | `session-extras/27-session-lifecycle.ts` | get/health/transcript/audit/shares/previews + previewUrl/proxyUrl + file search/status | **yes** |
-| 28 | `channels/28-email-and-meet.ts` | email installation/mode, meet voices | no |
 | 29 | `github/29-github.ts` | GitHub App installations + repositories (reports the no-installation 409 gate) | no |
 | 30 | `sessions/30-session-crud.ts` | `generateSessionId` client-id create → get → rename → stop → delete → verify gone | no |
 | 31 | `session-extras/31-files-deep.ts` | files create/readBlob/copy/rename/findText round-trip in a temp dir | **yes** |
 | 32 | `env/32-personal-secrets.ts` | personal secret setPersonal → list → removePersonal | no |
-| 33 | `projects/33-models-and-search.ts` | llmCatalog, modelDefaults.get, repo search, file history, single commit, pipedream apps | no |
+| 33 | `projects/33-models-and-search.ts` | llmCatalog, modelDefaults.get, repo search, file history, single commit, app catalogue | no |
 | 34 | `server/34-server-scoped.ts` | `@kortix/sdk/server`: createScopedKortix + runWithKortix (incl. concurrent runs) | no |
 | 35 | `session-extras/35-shares.ts` | session public-share create→list→revoke + sandboxShares.list (known local 502) | **yes** |
 

@@ -1,13 +1,16 @@
 import type { AdminConnector, Connection, ProjectSecret } from '@kortix/sdk';
 import { qk } from '@kortix/sdk/react';
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, test } from 'bun:test';
+import { createElement } from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import {
   createSessionScopeCatalogSources,
   loadSessionScopeCatalog,
   sessionScopeCatalogQueryKey,
   sessionScopeQueryKey,
+  useSessionScope,
 } from './use-session-scope';
 
 const secret = (identifier: string): ProjectSecret => ({
@@ -27,7 +30,7 @@ const secret = (identifier: string): ProjectSecret => ({
 const connector = (slug: string): AdminConnector => ({
   slug,
   name: slug,
-  provider: 'pipedream',
+  provider: 'composio',
   status: 'active',
   credentialMode: 'shared',
   authorizationStrategy: 'project',
@@ -277,5 +280,58 @@ describe('project-home makes no request it knows will 403', () => {
     // (both false) and again with the real answer.
     expect(scopeSrc).toContain('catalogPermitsResolved');
     expect(scopeSrc).toContain('enabled: Boolean(projectId) && catalogPermitsResolved');
+  });
+});
+
+describe('useSessionScope and the query cache (KRTX-5779)', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  /** Mounts the hook in `client`; `seen` gets each render's `isCatalogLoading`. */
+  async function mountScope(client: QueryClient, input: Parameters<typeof useSessionScope>[0], seen: boolean[] = []) {
+    function Probe() {
+      seen.push(useSessionScope(input).isCatalogLoading);
+      return null;
+    }
+    let tree: ReactTestRenderer | null = null;
+    await act(async () => {
+      tree = create(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    });
+    return async () => act(async () => tree?.unmount());
+  }
+
+  test('a cache event reads one entry: it never scans every cached query', async () => {
+    const client = new QueryClient();
+    const cache = client.getQueryCache();
+    let scans = 0;
+    const findAll = cache.findAll.bind(cache);
+    cache.findAll = (filters) => {
+      scans += 1;
+      return findAll(filters);
+    };
+    const unmount = await mountScope(client, { projectId: undefined, sessionId: undefined, agentName: undefined });
+    scans = 0;
+    // A session switch adds and removes hundreds of observers and queries: each is a cache event.
+    await act(async () => {
+      for (let i = 0; i < 100; i += 1) client.setQueryData(['synthetic', i], i);
+    });
+    expect(scans).toBe(0);
+    await unmount();
+    client.clear();
+  });
+
+  test('the project config read settling still ends the catalog wait', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // The project read starts while the chat mounts, then fails: the wait must end with it.
+    let fail: (error: Error) => void = () => {};
+    void client.prefetchQuery({
+      queryKey: qk.project.detail('project-1'),
+      queryFn: () => new Promise<never>((_, reject) => (fail = reject)),
+    });
+    const loading: boolean[] = [];
+    const unmount = await mountScope(client, { projectId: 'project-1', sessionId: undefined, agentName: 'agent-1' }, loading);
+    expect(loading.at(-1)).toBe(true);
+    await act(async () => fail(new Error('synthetic project read failure')));
+    expect(loading.at(-1)).toBe(false);
+    await unmount();
+    client.clear();
   });
 });

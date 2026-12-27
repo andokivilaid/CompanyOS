@@ -148,6 +148,31 @@ describe('resolveBranchAheadState — the empty-CR guard', () => {
     expect(result.after).toBe(true);
   });
 
+  test('a second push to a branch that is already ahead reports the new tip, not the warm mirror’s', () => {
+    const { source, project } = makeFixture();
+    commitOnSessionBranch(source, 'first.txt');
+    // One process, warm mirror with the first push: a push that another API
+    // process proxied is not broadcast, so only a forced head read sees it.
+    const result = JSON.parse(
+      bunEval(`
+        const { execFileSync } = await import('node:child_process');
+        const { resolveBranchAheadState } = await import(${JSON.stringify(mergeModuleUrl())});
+        const project = ${JSON.stringify(project)};
+        const before = await resolveBranchAheadState(project, 'main', 'session-branch');
+        const run = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+        await (await import('node:fs/promises')).writeFile(${JSON.stringify(join(source, 'second.txt'))}, 'second\\n');
+        run(['add', 'second.txt'], ${JSON.stringify(source)});
+        run(['commit', '-m', 'second push'], ${JSON.stringify(source)});
+        run(['push', '--quiet', 'origin', 'session-branch'], ${JSON.stringify(source)});
+        const pushed = run(['rev-parse', 'HEAD'], ${JSON.stringify(source)}).trim();
+        const after = await resolveBranchAheadState(project, 'main', 'session-branch');
+        process.stdout.write(JSON.stringify({ before: before.headSha, after: after.headSha, pushed }));
+      `),
+    );
+    expect(result.after).not.toBe(result.before);
+    expect(result.after).toBe(result.pushed);
+  });
+
   test('a branch created AFTER the mirror warmed is resolved after one forced re-fetch', () => {
     const { source, project } = makeFixture();
     git(['push', '--quiet', 'origin', '--delete', 'session-branch'], source);

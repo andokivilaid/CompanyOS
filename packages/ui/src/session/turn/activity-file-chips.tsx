@@ -30,7 +30,7 @@ import { parseReadOutput } from '@kortix/sdk';
 import { useOcFileOpen } from '../../internal/files/use-oc-file-open';
 import { cn } from '../../lib/utils';
 import { fileIconFor, getFilename, getFileType, getTypeLabel } from '../../internal/lib/utils/file-utils';
-import { useFilePreviewStore } from '../../internal/stores/file-preview-store';
+import { useFilePreview } from '../../internal/stores/file-preview-store';
 import type { ToolCallBlock } from '@kortix/sdk';
 import { memo } from 'react';
 import { normalizeActivityToolName } from '@kortix/sdk';
@@ -117,11 +117,11 @@ function isInFlight(call: ToolCallBlock): boolean {
  * exactly like the user's do — including the 0.97 press, because two press
  * depths on one screen is what that shared constant exists to prevent.
  *
- * The icon plate carries no border and no `rounded-md`. The chip is already a
+ * The icon plate carries no border and no `rounded-lg`. The chip is already a
  * rounded, bordered box and the plate sits 8px inside it, so a second hairline
  * at the same radius is the nested rounding the design system bans outright,
  * and it reads as a one-off card rather than as an attachment. Tint alone draws
- * it, at the design system's `rounded-sm` plate / `size-9` box / `size-5` glyph
+ * it, at the design system's `rounded-md` plate / `size-9` box / `size-5` glyph
  * proportions. The tint is `bg-muted` at full strength and not `bg-muted/50`
  * because the chip's own hover IS `bg-muted/50` — a plate at that value would
  * disappear under the pointer.
@@ -150,10 +150,10 @@ function FileChipImpl({ path, onOpen }: { path: string; onOpen: (path: string) =
         className={cn(
           // No shadow: this chip sits in the transcript flow, and in-flow
           // surfaces in this system are flat with a border.
-          'border-border bg-background hover:bg-muted/50 focus-visible:ring-ring/50 flex max-w-full cursor-pointer items-center gap-3 rounded-md border p-1.5 py-1 pr-3 transition-[color,background-color,border-color,scale] focus-visible:ring-2 focus-visible:outline-none active:scale-[0.97]',
+          'border-border bg-background hover:bg-muted/50 focus-visible:ring-ring/50 flex max-w-full cursor-pointer items-center gap-3 rounded-lg border p-1.5 py-1 pr-3 transition-[color,background-color,border-color,scale] focus-visible:ring-2 focus-visible:outline-none active:scale-[0.97]',
         )}
       >
-        <span className="bg-muted flex size-9 flex-none items-center justify-center rounded-sm">
+        <span className="bg-muted flex size-9 flex-none items-center justify-center rounded-md">
           <Icon className="text-muted-foreground size-5" />
         </span>
         <span className="flex min-w-0 flex-col text-left">
@@ -205,7 +205,7 @@ function ActivityFileChipStepImpl({
   bare?: boolean;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const openPreview = useFilePreviewStore((s) => s.openPreview);
+  const { openPreview } = useFilePreview();
   // Called before every early return below — hook order is not negotiable.
   // This is the same door `read-tool.tsx` uses, and it reads the SHARED query
   // cache rather than issuing its own request; a chip row also replaces the N
@@ -284,8 +284,9 @@ function ActivityFileChipStepImpl({
   // the row could say WHICH — and the reader then has to open it to find out.
   // Only when the run is a clean single chip: a fallback in the run means the
   // path on the label would not be the path that failed.
+  const namesFile = count === 1 && paths.length === 1;
   const object =
-    count === 1 && paths.length === 1
+    namesFile
       ? toDisplayPath(paths[0])
       : `${count} ${count === 1 ? 'file' : 'files'}`;
   const verb = status === 'running' ? family.running : family.verb;
@@ -344,8 +345,11 @@ function ActivityFileChipStepImpl({
           ) : (
             // Verb, path and verdict as separate text nodes: a masked session
             // replay keeps the verb and hides the path (apps/web replay-labels.ts).
+            // One file: muted verb, then the path in ink, the part the reader scans for. A count
+            // ("Read 3 files") stays one title, like every group row.
             <span className="min-w-0 truncate font-medium">
-              {verb} {object}
+              {namesFile ? <span className="text-muted-foreground font-normal">{verb}</span> : verb}{' '}
+              {namesFile ? <span className="text-foreground">{object}</span> : object}
               {failed}
             </span>
           )
@@ -386,9 +390,7 @@ function ActivityFileChipStepImpl({
 }
 
 /**
- * A chip is a path and a click. Both are stable — `openPreview` is a zustand
- * action, which zustand guarantees is the same function for the store's life —
- * so a settled chip never re-renders, however often the burst above it does.
+ * A chip re-renders only when its path or session-scoped opener changes.
  */
 const FileChip = memo(FileChipImpl);
 FileChip.displayName = 'FileChip';

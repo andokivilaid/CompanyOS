@@ -19,7 +19,9 @@
  *
  * Denials follow spec §4: `403 { code, action }`.
  */
+import { createPublicKey, verify } from 'node:crypto';
 import { flow } from '../core/flow';
+import { waitFor } from '../core/poll';
 import type { FlowContext, Principal, TeamFixture } from '../core/types';
 import { CliSandbox } from '../fixtures/cli';
 import {
@@ -27,6 +29,7 @@ import {
   type AgentSession,
   assertDenial,
   git,
+  insertSession,
   rawRequest,
 } from '../fixtures/agent-principals';
 import { serveFixtureRepoLocally } from '../fixtures/local-git';
@@ -38,6 +41,8 @@ interface AgentDecl {
   connectors?: Grant;
   apps?: Grant;
   secrets?: Grant;
+  subagents?: Grant;
+  skills?: Grant;
 }
 
 /** A kortix.yaml. `kortix` stays declared with no grant (deny by default). */
@@ -163,6 +168,22 @@ flow(
         r.status(200).body().has('$.valid', true);
         const issues = r.json<{ issues: Issue[] }>().issues.filter((i) => i.path.startsWith('agents.modern.kortix_permissions'));
         if (issues.length) throw new Error(`canonical key produced issues: ${JSON.stringify(issues)}`);
+      });
+
+      await ctx.step('group wildcard validates, persists resolved leaves and grants only its group through HTTP', async () => {
+        const grouped = manifest({ modern: { kortix_permissions: ['workspace.file.*'] } });
+        (await validate(grouped)).status(200).body().has('$.valid', true);
+        (await validate(manifest({ modern: { kortix_permissions: ['workspace.files.*'] } }))).status(200).body().has('$.valid', false);
+        await world.writeManifest(grouped);
+        const groupedRun = await world.mintAgentSession({ agent: 'modern', launcher: ctx.P.OWNER });
+        if (JSON.stringify(groupedRun.grant?.permissions) !== JSON.stringify(['project.file.read', 'project.file.write'])) {
+          throw new Error('group grant did not persist the file permission leaves');
+        }
+        (await filesOf(groupedRun, world.projectId)).status(200);
+        assertDenial(await secretsOf(groupedRun, world.projectId), 'agent_scope_insufficient', 'project.secret.read');
+        sandbox.writeFile('kortix.yaml', grouped);
+        const result = await sandbox.run(['validate', '--json', '--no-dockerfile-lint']);
+        if (result.exitCode !== 0) throw new Error(`group CLI validation failed: ${result.all.slice(0, 600)}`);
       });
 
       await ctx.step('kortix_cli is deprecated: valid, one warning at agents.legacy.kortix_cli with fix agent-kortix-cli; a write that sets it against a different kortix_permissions answers 400', async () => {
@@ -339,11 +360,11 @@ flow(
         });
       });
 
-      await ctx.step('the admin removes the binding; files returns to 200', async () => {
-        const r = await ctx.client.as(admin).del('/v1/accounts/:accountId/iam/assignments/:assignmentId', {
-          params: { accountId: team.id, assignmentId },
-        });
-        r.status([200, 204]);
+      await ctx.step('an agent with no role reaches every agent action, so the admin (who lacks some) cannot remove its only binding → 403 grant_exceeds_own_access; the owner removes it; files returns to 200', async () => {
+        const unbind = (by: Principal) =>
+          ctx.client.as(by).del('/v1/accounts/:accountId/iam/assignments/:assignmentId', { params: { accountId: team.id, assignmentId } });
+        (await unbind(admin)).status(403).body().has('$.code', 'grant_exceeds_own_access');
+        (await unbind(ctx.P.OWNER)).status([200, 204]);
         await eventually('ceiling removal', async () => {
           const files = await filesOf(run, project.id);
           return { ok: files.statusCode === 200, detail: `${files.statusCode} ${files.text().slice(0, 200)}` };
@@ -414,11 +435,12 @@ flow(
         if (role !== 'manager') throw new Error(`member role is ${role}, expected manager`);
       });
 
-      await ctx.step('`all` includes project.members.manage: root demotes the member back (2xx); read-back says `member`', async () => {
+      await ctx.step('`all` with no rule: changing a role administers the workspace, so it asks by default → 202, held; read-back still `manager`', async () => {
         const r = await setRole(root, 'member');
-        if (r.statusCode < 200 || r.statusCode >= 300) throw new Error(`root demote: ${r.statusCode} ${r.text().slice(0, 400)}`);
+        if (r.statusCode !== 202) throw new Error(`root demote: ${r.statusCode} ${r.text().slice(0, 400)}`);
+        if (r.json<{ status?: string }>().status !== 'pending_approval') throw new Error(`root demote: ${r.text().slice(0, 400)}`);
         const role = await memberRole();
-        if (role !== 'member' && role !== 'user') throw new Error(`member role is ${role}, expected member`);
+        if (role !== 'manager') throw new Error(`member role is ${role}, expected manager`);
       });
 
       await ctx.step('HUMAN_ONLY (minting credentials): `all` cannot mint a project token (403 agent_human_only_action)', async () => {
@@ -426,9 +448,9 @@ flow(
         assertDenial(r, 'agent_human_only_action', 'project.credentials.issue');
       });
 
-      await ctx.step('HUMAN_ONLY (moving money): `all` cannot delete the workspace (403 agent_human_only_action); it stays active', async () => {
+      await ctx.step('always ask: `all` deleting the workspace → 202, held for a person; it stays active', async () => {
         const r = await root.client.del('/v1/workspaces/:projectId', { params: { projectId: project.id } });
-        assertDenial(r, 'agent_human_only_action', 'project.delete');
+        r.status(202).body().has('$.status', 'pending_approval').has('$.operation', 'workspaces.delete');
         const read = await world.owner.get('/v1/workspaces/:projectId', { params: { projectId: project.id } });
         read.status(200).body().has('$.status', 'active');
       });
@@ -451,14 +473,19 @@ flow(
       'GET /v1/accounts/:accountId/iam/agent-identities',
       'GET /v1/connectors/workspaces/:projectId/catalog',
       'GET /v1/workspaces/:projectId/triggers',
+      'POST /v1/workspaces/:projectId/triggers',
+      'POST /v1/accounts/:accountId/iam/roles',
+      'POST /v1/accounts/:accountId/iam/policies',
       'POST /v1/workspaces/:projectId/triggers/:slug/fire',
+      'POST /v1/workspaces/:projectId/events',
+      'GET /v1/workspaces/:projectId/events/:eventId',
       'POST /v1/accounts/:accountId/iam/assignments',
       'GET /v1/workspaces/:projectId/files',
       'GET /v1/workspaces/:projectId/sessions',
     ],
   },
   async (ctx) => {
-    const { team, project, world } = await governedWorld(ctx);
+    const { team, project, world } = await governedWorld(ctx, { enterprise: true });
     const member = await projectMember(team, project.id);
     const admin = await team.addMember('admin');
     const nightly: AgentDecl = { kortix_permissions: ['project.file.read', 'project.session.read'] };
@@ -472,7 +499,9 @@ flow(
         // most every 60 s, so a second manifest commit could be read stale.
         await world.writeManifest(manifest(
           { nightly },
-          `triggers:\n  - slug: agp-nightly\n    type: cron\n    cron: "0 9 * * *"\n    prompt: summarize open work\n    agent: nightly\n    session_mode: pinned\n    session_id: ${pinnedSessionId}\n`,
+          `triggers:\n  - slug: agp-nightly\n    type: cron\n    cron: "0 9 * * *"\n    prompt: summarize open work\n    agent: nightly\n    session_mode: pinned\n    session_id: ${pinnedSessionId}\n` +
+            // An event handler that prompts the same pinned run: an emit starts its agent, `nightly`, never the declared `default`.
+            `  - slug: agp-nightly-events\n    on: { event: "agp.check.*" }\n    run: { prompt: "handle the check", session: pinned, session_id: ${pinnedSessionId} }\n`,
         ));
         run = await world.mintAgentSession({ agent: 'nightly', launcher: null, sessionId: pinnedSessionId });
         const r = await world.owner.get('/v1/workspaces/:projectId/triggers', { params: { projectId: project.id } });
@@ -501,6 +530,34 @@ flow(
         if (rows.length) throw new Error(`a denied fire queued ${rows.length} command(s)`);
       });
 
+      const pinTrigger = (slug: string) =>
+        ctx.client.as(member).post('/v1/workspaces/:projectId/triggers',
+          { slug, name: slug, type: 'cron', cron: '0 10 * * *', prompt_template: 'pinned check', session_mode: 'pinned', session_id: run.sessionId },
+          { params: { projectId: project.id } });
+
+      await ctx.step("a member who may create triggers but not run nightly pins one to the nightly run → 403: the pinned session's agent is asked", async () => {
+        // The member role reads and fires triggers; a custom role adds create, never an agent grant.
+        const role = (await world.owner.post('/v1/accounts/:accountId/iam/roles',
+          { key: 'trigger_author', name: 'trigger_author', resourceType: 'project', actions: ['project.trigger.create', 'project.file.write'] },
+          { params: { accountId: world.accountId } })).status(201).json<{ role_id: string }>();
+        (await world.owner.post('/v1/accounts/:accountId/iam/policies',
+          { principalType: 'member', principalId: member.userId, roleId: role.role_id, scopeType: 'project', scopeId: project.id },
+          { params: { accountId: world.accountId } })).status(201);
+        // A session every member may read (Strix's case: pinning to a teammate's readable session).
+        await world.db.query("UPDATE kortix.project_sessions SET visibility = 'project' WHERE session_id = $1", [run.sessionId]);
+        assertDenial(await pinTrigger('agp-pin-denied'), 'no_agent_access');
+      });
+
+      await ctx.step("a member without run(nightly) emits an event the pinned handler hears → the run is skipped: the pinned session's agent is asked", async () => {
+        const r = await ctx.client.as(member).post('/v1/workspaces/:projectId/events', { type: 'agp.check.sent', data: { n: 1 } }, { params: { projectId: project.id } });
+        r.status(201);
+        const [emitted] = r.json<{ events: Array<{ id: string }> }>().events;
+        const detail = (await world.owner.get('/v1/workspaces/:projectId/events/:eventId', { params: { projectId: project.id, eventId: emitted!.id } }))
+          .status(200).json<{ handlers: Array<{ trigger: string; status: string; reason: string | null }> }>();
+        const handler = detail.handlers.find((h) => h.trigger === 'agp-nightly-events');
+        if (handler?.status !== 'skipped' || !handler.reason?.includes('nightly')) throw new Error(`pinned emit: ${JSON.stringify(detail.handlers)}`);
+      });
+
       await ctx.step('with run(member, nightly) the fire is accepted (202) and a prompt is queued for the pinned run', async () => {
         await world.grantRun('nightly', member);
         const r = await fire();
@@ -509,6 +566,10 @@ flow(
         if (rows.length !== 1 || rows[0].source !== 'trigger:manual') {
           throw new Error(`expected one trigger:manual command, got ${JSON.stringify(rows)}`);
         }
+      });
+
+      await ctx.step('with run(nightly) and no grant on the default agent, the member pins a trigger to the nightly run (201)', async () => {
+        (await pinTrigger('agp-pin-allowed')).status(201);
       });
 
       await ctx.step("the trigger run's token has no human: on_behalf_of_user_id is NULL", async () => {
@@ -535,7 +596,7 @@ flow(
   },
 );
 
-// ── AGP-7 — a child session needs run(on_behalf_of, child); no human → same agent only ──
+// ── AGP-7 — a child session needs run(on_behalf_of, child); no human → its own agent, or one a person allowed (`@call`) ──
 flow(
   'AGP-7',
   {
@@ -548,6 +609,7 @@ flow(
       'GET /v1/accounts/:accountId/iam/agent-identities',
       'GET /v1/connectors/workspaces/:projectId/catalog',
       'POST /v1/workspaces/:projectId/sessions',
+      'PUT /v1/connectors/projects/:projectId/connectors/:slug/policies',
     ],
   },
   async (ctx) => {
@@ -555,9 +617,11 @@ flow(
     const member = await projectMember(team, project.id);
     try {
       await world.fund();
-      await ctx.step('commit `coordinator` (may start sessions) and `vault` (secrets); the member may run coordinator only', async () => {
+      const starter = ['project.session.start', 'project.session.read', 'project.agent.read'];
+      await ctx.step('commit `coordinator` (may start sessions; its deprecated `subagents: [worker]` grants nothing), `worker` and `vault` (secrets); the member may run coordinator only', async () => {
         await world.writeManifest(manifest({
-          coordinator: { kortix_permissions: ['project.session.start', 'project.session.read', 'project.agent.read'] },
+          coordinator: { kortix_permissions: starter, subagents: ['worker'] },
+          worker: { kortix_permissions: ['project.session.read'] },
           vault: { kortix_permissions: ['project.secret.read'] },
         }));
         await world.grantRun('coordinator', member);
@@ -593,12 +657,34 @@ flow(
       });
 
       const triggerRun = await world.mintAgentSession({ agent: 'coordinator', launcher: null });
-      await ctx.step('a trigger run of coordinator (no human) spawns `vault` → 403 agent_not_accessible', async () => {
-        assertDenial(await spawn(triggerRun, 'vault'), 'agent_not_accessible');
+      await ctx.step('a trigger run of coordinator (no human, no rule) spawns `vault` → 403 agent_boundary', async () => {
+        assertDenial(await spawn(triggerRun, 'vault'), 'agent_boundary');
         if ((await vaultSessions()) !== 0) throw new Error('a denied spawn created a vault session');
       });
       await ctx.step('a trigger run of coordinator spawns `coordinator` (Y == X) → passes the run gate', async () => {
         passedGate(await spawn(triggerRun, 'coordinator'));
+      });
+
+      // Which agents an unattended run calls is a person's rule on the Kortix connector, never kortix.yaml.
+      await ctx.step("the trigger run's stored grant carries no subagents list, and `worker` (named only in the deprecated key) → 403 agent_boundary", async () => {
+        if (triggerRun.grant && 'subagents' in triggerRun.grant) throw new Error(`the grant still carries subagents: ${JSON.stringify(triggerRun.grant)}`);
+        assertDenial(await spawn(triggerRun, 'worker'), 'agent_boundary');
+      });
+      const kortixRules = async (policies: { match: string; action: string }[]) =>
+        (await world.owner.put('/v1/connectors/projects/:projectId/connectors/:slug/policies', { policies },
+          { params: { projectId: project.id, slug: 'kortix' }, timeoutMs: 60_000 })).status(200);
+      await ctx.step('a person allows `worker` (`@call.worker: always_run` on the Kortix connector) → the trigger run spawns `worker` past the run gate; `vault` stays 403 agent_boundary', async () => {
+        await kortixRules([{ match: '@call.worker', action: 'always_run' }]);
+        passedGate(await spawn(triggerRun, 'worker'));
+        assertDenial(await spawn(triggerRun, 'vault'), 'agent_boundary');
+      });
+      await ctx.step("the member's coordinator run spawns `worker` → 403 agent_not_accessible: a rule never widens what the person may run", async () => {
+        assertDenial(await spawn(humanRun, 'worker'), 'agent_not_accessible');
+      });
+      await ctx.step('`@call: block` on the Kortix connector → the member\'s coordinator run spawns `coordinator` still passes (itself), and `worker` by name still passes for the trigger run (a rule by name decides first)', async () => {
+        await kortixRules([{ match: '@call', action: 'block' }, { match: '@call.worker', action: 'always_run' }]);
+        passedGate(await spawn(humanRun, 'coordinator'));
+        passedGate(await spawn(triggerRun, 'worker'));
       });
     } finally {
       await world.close();
@@ -683,28 +769,17 @@ flow(
         await expectReach(trigger, false, 'trigger session');
       });
 
-      await ctx.step("an admin prompts the private session (202) while its delivery waits; the token still acts for the human", async () => {
-        // Hold delivery: a claimed command keeps the queued prompts away from
-        // a runtime this flow never provisions (same device as SESS-29).
-        await world.db.query(
-          `INSERT INTO kortix.session_lifecycle_commands
-             (command_id, command_type, source, status, project_id, session_id, account_id,
-              actor_user_id, payload, locked_by, locked_until)
-           VALUES (gen_random_uuid(), 'continue_session', 'ui', 'running', $1, $2, $3, $4,
-             '{"text":"hold","clientMessageId":"agp8-hold"}'::jsonb, 'AGP-8', now() + interval '1 hour')`,
-          [project.id, privateRun.sessionId, team.id, human.userId],
-        );
+      await ctx.step("an admin under session oversight cannot prompt the private session (403 session_read_only); the token still acts for the human", async () => {
+        // Oversight reads a private session's chat only: no turn.
         const r = await ctx.client.as(admin).post('/v1/workspaces/:projectId/sessions/:sessionId/prompts', {
           client_message_id: 'agp8-admin',
           message_id: 'msg_0123456789abAgPeIgHtAdMnXy',
           parts: [{ type: 'text', text: 'status please' }],
         }, { params: { projectId: project.id, sessionId: privateRun.sessionId } });
-        r.status([200, 202]);
-        // The session token changes hands when the admin's TURN starts
-        // (SESS-39), not when the prompt is queued behind the human's turn.
+        r.status(403).body().has('$.code', 'session_read_only');
         const onBehalfOf = await world.readOnBehalfOf(privateRun.sessionId);
-        if (onBehalfOf !== human.userId) throw new Error(`on_behalf_of = ${onBehalfOf} while the admin's prompt waits`);
-        await expectReach(privateRun, true, 'private session while the admin prompt waits');
+        if (onBehalfOf !== human.userId) throw new Error(`on_behalf_of = ${onBehalfOf} after the refused admin prompt`);
+        await expectReach(privateRun, true, 'private session after the refused admin prompt');
       });
     } finally {
       await world.db.query('DELETE FROM kortix.connectors WHERE project_id = $1 AND slug = $2', [project.id, slug]).catch(() => {});
@@ -951,6 +1026,8 @@ flow(
       'POST /v1/workspaces/:projectId/secrets',
       'POST /v1/workspaces/:projectId/secrets/:identifier/grant',
       'GET /v1/workspaces/:projectId/agents/:agentName/config',
+      'POST /v1/workspaces/:projectId/approvals/:executionId',
+      'PUT /v1/connectors/projects/:projectId/connectors/:slug/policies',
     ],
   },
   async (ctx) => {
@@ -964,7 +1041,7 @@ flow(
     const pushOnly = { kortix_permissions: ['project.read', 'project.write', 'project.gitops.read', 'project.gitops.push'] };
     const mergeOnly = { kortix_permissions: ['project.read', 'project.write', 'project.gitops.read', 'project.gitops.push', 'project.gitops.merge', 'project.gitops.ref.any'] };
     // Every permission a default-branch push asks for, but not everything a grant can confer.
-    const pushAll = { kortix_permissions: ['project.read', 'project.write', 'project.gitops.read', 'project.gitops.push', 'project.gitops.ref.any', 'project.agent.write', 'project.trigger.create', 'project.trigger.update', 'project.trigger.delete', 'project.customize.write'] };
+    const pushAll = { kortix_permissions: ['project.read', 'project.write', 'project.gitops.read', 'project.gitops.push', 'project.gitops.ref.any', 'project.agent.write', 'project.trigger.read', 'project.trigger.create', 'project.trigger.update', 'project.trigger.delete', 'project.connector.write', 'project.app.write', 'project.skill.write', 'project.command.write', 'project.sandbox.write', 'project.secret.write', 'project.settings.write', 'project.customize.write'] };
     const agents = (courierSecrets: string[]) => ({
       builder: { kortix_permissions: [...base.kortix_permissions] },
       drafter: { kortix_permissions: [...pushOnly.kortix_permissions] },
@@ -978,9 +1055,13 @@ flow(
         await world.localRepoPath();
         await world.writeManifest(manifest(agents([])));
       });
-      const run = await world.mintAgentSession({ agent: 'builder', launcher: ctx.P.OWNER });
+      // Shared with the project: `merger`'s session token reads its requests,
+      // so a merge by `merger` reaches the permission checks.
+      const run = await world.mintAgentSession({ agent: 'builder', launcher: ctx.P.OWNER, visibility: 'project' });
       const drafter = await world.mintAgentSession({ agent: 'drafter', launcher: ctx.P.OWNER });
       const merger = await world.mintAgentSession({ agent: 'merger', launcher: ctx.P.OWNER });
+      // A private session: `merger` may not read its requests.
+      const hidden = await world.mintAgentSession({ agent: 'builder', launcher: ctx.P.OWNER });
       const pusher = await world.mintAgentSession({ agent: 'pusher', launcher: ctx.P.OWNER });
       const keeper = await world.mintAgentSession({ agent: 'keeper', launcher: ctx.P.OWNER });
       // The secret-grant route commits the manifest itself, so it runs while the
@@ -998,16 +1079,28 @@ flow(
         const r = await keeper.client.post(grantPath, { agent: 'keeper' }, { params: { projectId: project.id, identifier: 'AGP_OTHER' } });
         r.status(403).body().has('$.code', 'agent_grant_escalation');
       });
-      await ctx.step('`keeper` granting `courier` AGP_KEEP, which it holds → 200, written', async () => {
+      const kortixRules = async (policies: { match: string; action: string }[]) =>
+        (await world.owner.put('/v1/connectors/projects/:projectId/connectors/:slug/policies', { policies },
+          { params: { projectId: project.id, slug: 'kortix' }, timeoutMs: 60_000 })).status(200);
+      await ctx.step('`keeper` granting `courier` AGP_KEEP configures another agent: refused by default → 403 agent_boundary', async () => {
         const r = await keeper.client.post(grantPath, { agent: 'courier' }, { params: { projectId: project.id, identifier: 'AGP_KEEP' } });
-        r.status(200).body().has('$.agent', 'courier').has('$.already_granted', false);
-        const config = await world.owner.get('/v1/workspaces/:projectId/agents/:agentName/config', { params: { projectId: project.id, agentName: 'courier' } });
-        config.status(200);
-        if (!JSON.stringify(config.json<any>().block?.secrets ?? []).includes('AGP_KEEP')) {
-          throw new Error(`courier's committed grant lacks AGP_KEEP: ${JSON.stringify(config.json<any>().block)}`);
-        }
+        r.status(403).body().has('$.code', 'agent_boundary');
+      });
+      await ctx.step('a person sets `@agents.courier: require_approval` on the Kortix connector; `keeper` granting `courier` AGP_KEEP, which it holds → 202 pending_approval; the owner approves and the grant is written', async () => {
+        await kortixRules([{ match: '@agents.courier', action: 'require_approval' }]);
+        const r = await keeper.client.post(grantPath, { agent: 'courier' }, { params: { projectId: project.id, identifier: 'AGP_KEEP' } });
+        r.status(202).body().has('$.status', 'pending_approval').has('$.operation', 'secrets.grant');
+        const executionId = r.json<{ execution_id: string }>().execution_id;
+        (await world.owner.post('/v1/workspaces/:projectId/approvals/:executionId', { decision: 'approve' }, { params: { projectId: project.id, executionId } })).status([200, 201]);
+        const courierSecrets = async () => {
+          const config = await world.owner.get('/v1/workspaces/:projectId/agents/:agentName/config', { params: { projectId: project.id, agentName: 'courier' } });
+          config.status(200);
+          return JSON.stringify(config.json<any>().block?.secrets ?? []);
+        };
+        await waitFor(courierSecrets, { until: (s) => s.includes('AGP_KEEP'), timeoutMs: 60_000, intervalMs: 1_000, description: "courier's committed grant carries AGP_KEEP" });
         // The route re-serialized kortix.yaml; restore the layout the edits below match.
         await world.writeManifest(manifest(agents(['AGP_KEEP'])));
+        await kortixRules([]);
       });
       server = await serveFixtureRepoLocally(ctx, world.db, project.id, 'AGP-10');
       const remote = `${ctx.env.apiUrl.replace(/\/v1$/, '')}/v1/git/${project.id}`;
@@ -1040,14 +1133,17 @@ flow(
         await agentGit(['pull', '--ff-only', 'origin', 'main']);
       });
 
-      await ctx.step('a CR granting `merger` project.trigger.create, which builder holds: the agent merges it (200); main carries the change', async () => {
+      await ctx.step('a CR granting `merger` project.trigger.create, which builder holds: it configures another agent, so builder\'s merge → 403 agent_boundary and main does not move; the owner merges it (200) and main carries the change', async () => {
         const manifestPath = join(work, 'kortix.yaml');
         const current = await readFile(manifestPath, 'utf8');
         await writeFile(manifestPath, current.replace(/(merger:\n {4}kortix_permissions: \[[^\]]*)\]/, '$1,"project.trigger.create"]'));
         if ((await readFile(manifestPath, 'utf8')) === current) throw new Error('manifest edit did not apply');
         await commitAndPush('agents: let merger create triggers');
         const crId = await openCr('Merger creates triggers');
-        const r = await mergeAs(run.client, crId);
+        const before = await mainSha();
+        (await mergeAs(run.client, crId)).status(403).body().has('$.code', 'agent_boundary').has('$.decision', 'block');
+        if ((await mainSha()) !== before) throw new Error('a refused merge moved main');
+        const r = await mergeAs(world.owner, crId);
         r.status(200).body().has('$.change_request.status', 'merged');
         await agentGit(['pull', '--ff-only', 'origin', 'main']);
         if (!/merger:\n {4}kortix_permissions: \[[^\]]*"project\.trigger\.create"\]/.test(await readFile(manifestPath, 'utf8'))) {
@@ -1066,7 +1162,24 @@ flow(
         if (!(await readFile(manifestPath, 'utf8')).includes('agp-hourly')) throw new Error('main lacks the merged trigger');
       });
       // From here on every CR from builder's branch is refused, so its commits stay unmerged.
-      await ctx.step('an agent grants only what it holds: builder cannot merge a CR making itself `all` → 403 agent_grant_escalation; main unchanged', async () => {
+      await ctx.step('an agent grants only what it holds: builder cannot merge a CR granting itself project.secret.write, which it lacks → 403 agent_grant_escalation; main unchanged', async () => {
+        const manifestPath = join(work, 'kortix.yaml');
+        const current = await readFile(manifestPath, 'utf8');
+        const widened = current.replace(/(builder:\n {4}kortix_permissions: \[[^\]]*)\]/, '$1,"project.secret.write"]');
+        if (widened === current) throw new Error('manifest edit did not apply');
+        await writeFile(manifestPath, widened);
+        await commitAndPush('agents: let builder write secrets');
+        const crId = await openCr('Builder writes secrets');
+        const before = await mainSha();
+        const r = await mergeAs(run.client, crId);
+        r.status(403).body().has('$.code', 'agent_grant_escalation');
+        if ((await mainSha()) !== before) throw new Error('a refused merge moved main');
+        (await world.owner.post(`${crPath}/:crId/close`, {}, { params: { projectId: project.id, crId } })).status(200);
+      });
+      // `all` also gives builder project.config.automerge, which only a merger
+      // who holds it may grant (projects/agents/automerge-grant.ts); that check
+      // runs before the grant ceiling.
+      await ctx.step('builder cannot merge a CR making itself `all`: it would newly hold project.config.automerge → 403 agent_scope_insufficient (project.config.automerge); main unchanged', async () => {
         const manifestPath = join(work, 'kortix.yaml');
         const current = await readFile(manifestPath, 'utf8');
         const widened = current.replace(/builder:\n {4}kortix_permissions: \[[^\]]*\]/, 'builder:\n    kortix_permissions: "all"');
@@ -1075,8 +1188,7 @@ flow(
         await commitAndPush('agents: make builder all');
         const crId = await openCr('Make builder all');
         const before = await mainSha();
-        const r = await mergeAs(run.client, crId);
-        r.status(403).body().has('$.code', 'agent_grant_escalation');
+        assertDenial(await mergeAs(run.client, crId), 'agent_scope_insufficient', 'project.config.automerge');
         if ((await mainSha()) !== before) throw new Error('a refused merge moved main');
         (await world.owner.post(`${crPath}/:crId/close`, {}, { params: { projectId: project.id, crId } })).status(200);
       });
@@ -1102,6 +1214,17 @@ flow(
         const crId = await openCr('Make merger all');
         const before = await mainSha();
         assertDenial(await mergeAs(merger.client, crId), 'agent_scope_insufficient', 'project.agent.write');
+        if ((await mainSha()) !== before) throw new Error('a refused merge moved main');
+        (await world.owner.post(`${crPath}/:crId/close`, {}, { params: { projectId: project.id, crId } })).status(200);
+      });
+      await ctx.step('a request of a private session: `merger`, which may merge but may not read it, gets 404; main unchanged', async () => {
+        const hiddenAuth = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Bearer ${hidden.secret}` };
+        await git(['push', 'origin', `HEAD:refs/heads/${hidden.sessionId}`], { cwd: work, env: hiddenAuth });
+        const opened = await hidden.client.post(crPath, { title: 'Private change', head_ref: hidden.sessionId }, { params: { projectId: project.id } });
+        opened.status(201);
+        const crId = String(opened.json<any>().cr_id);
+        const before = await mainSha();
+        (await mergeAs(merger.client, crId)).status(404).body().has('$.error', 'Change request not found');
         if ((await mainSha()) !== before) throw new Error('a refused merge moved main');
         (await world.owner.post(`${crPath}/:crId/close`, {}, { params: { projectId: project.id, crId } })).status(200);
       });
@@ -1154,6 +1277,7 @@ flow(
       'GET /v1/connectors/workspaces/:projectId/catalog',
       'GET /v1/workspaces/:projectId/files',
       'GET /v1/accounts/:accountId/audit',
+      'PATCH /v1/accounts/:accountId/iam/session-oversight',
       'GET /v1/git/:project/info/refs',
       'POST /v1/git/:project/git-upload-pack',
       'POST /v1/git/:project/git-receive-pack',
@@ -1253,10 +1377,26 @@ flow(
             if (e[key] !== value) throw new Error(`${action}: ${key} = ${JSON.stringify(e[key])}, expected ${value}: ${JSON.stringify(e).slice(0, 800)}`);
           }
         }
+        // The run is the human's private session: without session oversight the owner reads
+        // who did what, never the row's metadata (the refs).
         const push = events.find((row) => row.action === 'git.push')!;
-        const ref = (push.metadata?.refs ?? []).find((r: any) => r.ref === `refs/heads/${run.sessionId}`);
-        if (!ref || ref.kind !== 'create' || ref.new_sha !== pushed || !/^0+$/.test(ref.old_sha)) {
-          throw new Error(`git.push refs do not record the branch create → ${pushed}: ${JSON.stringify(push.metadata).slice(0, 600)}`);
+        if (JSON.stringify(push.metadata) !== '{}') throw new Error(`git.push metadata of a private run is shown without session oversight: ${JSON.stringify(push.metadata).slice(0, 600)}`);
+        const oversight = (enabled: boolean) =>
+          world.owner.patch('/v1/accounts/:accountId/iam/session-oversight', { enabled }, { params: { accountId: team.id } });
+        (await oversight(true)).status(200);
+        try {
+          await eventually('the git.push refs with session oversight on', async () => {
+            const page = await world.owner.get('/v1/accounts/:accountId/audit', {
+              params: { accountId: team.id },
+              query: { project_id: project.id, session_id: run.sessionId, action: 'git.push' },
+            });
+            const row = page.statusCode === 200 ? page.json<{ events: Array<Record<string, any>> }>().events.find((e) => e.action === 'git.push') : undefined;
+            const ref = (row?.metadata?.refs ?? []).find((r: any) => r.ref === `refs/heads/${run.sessionId}`);
+            const ok = !!ref && ref.kind === 'create' && ref.new_sha === pushed && /^0+$/.test(ref.old_sha);
+            return { ok, detail: `git.push refs do not record the branch create → ${pushed}: ${JSON.stringify(row?.metadata ?? null).slice(0, 600)}` };
+          });
+        } finally {
+          (await oversight(false)).status(200);
         }
       });
     } finally {
@@ -1307,8 +1447,13 @@ flow(
         assertDenial(await ctx.client.as(human).get('/v1/workspaces/:projectId/files', { params: { projectId: project.id } }),
           'project_role_insufficient', 'project.file.read');
       });
-      await ctx.step('agent_scope_insufficient: `scoped` reading secrets → 403 {code, action: project.secret.read}', async () => {
-        assertDenial(await secretsOf(scoped, project.id), 'agent_scope_insufficient', 'project.secret.read');
+      await ctx.step('agent_scope_insufficient: `scoped` reading secrets → 403 {code, action: project.secret.read} with the ask for that permission', async () => {
+        const refused = await secretsOf(scoped, project.id);
+        assertDenial(refused, 'agent_scope_insufficient', 'project.secret.read');
+        refused.body()
+          .has('$.request_access.resource_type', 'permission')
+          .has('$.request_access.resource_id', 'project.secret.read')
+          .has('$.ask', 'kortix access ask permission project.secret.read --reason "<why>"');
       });
       await ctx.step('agent_ceiling_insufficient: `capped` reading files under a `member` ceiling → 403 {code, action}', async () => {
         await eventually('ceiling denial', async () => {
@@ -1324,10 +1469,10 @@ flow(
         if (typeof r.json<any>().action !== 'string' || !r.json<any>().action) throw new Error(`no action: ${r.text()}`);
       });
 
-      await ctx.step('real CLI, scope denial: `kortix secrets ls` fails and the hint names agents.scoped.kortix_permissions', async () => {
+      await ctx.step('real CLI, scope denial: `kortix secrets ls` fails and the fix line is the exact ask the server sent', async () => {
         const r = await sandbox.run(['secrets', 'ls'], { env: cliEnv(ctx, scoped, project.id) });
         if (r.exitCode === 0) throw new Error(`secrets ls succeeded: ${r.all.slice(0, 400)}`);
-        if (!r.stderr.includes('agents.scoped.kortix_permissions') || !r.all.includes('workspace.secret.read')) {
+        if (!r.stderr.includes('fix       ask for it: kortix access ask permission project.secret.read --reason "<why>"')) {
           throw new Error(`scope hint missing: ${r.all.slice(0, 800)}`);
         }
       });
@@ -1410,6 +1555,773 @@ flow(
         await staleMirror();
         assertDenial(await fire(decoyRunner), 'agent_not_accessible');
         if ((await queued()) !== 1) throw new Error(`a denied fire queued a prompt: ${await queued()} rows`);
+      });
+    } finally {
+      await world.close();
+    }
+  },
+);
+
+// ── AGP-15 — an agent token reads what it may message, and a refusal names why ──
+// Feedback: `sessions message` reached a sibling session while `sessions info`
+// of the same id answered "not found". One rule now: a session token reads the
+// sessions it may message (the `peer-messages` rule), never owns them, and a
+// refusal of a session its person may see is a 403 that says why.
+flow(
+  'AGP-15',
+  {
+    domain: 'agent-principals',
+    requires: ['database'],
+    timeoutMs: 180_000,
+    routes: [
+      'GET /v1/workspaces/:projectId/sessions/:sessionId',
+      'GET /v1/workspaces/:projectId/sessions/:sessionId/reachable',
+      'POST /v1/workspaces/:projectId/sessions/:sessionId/prompts',
+      'PATCH /v1/accounts/:accountId/iam/session-oversight',
+    ],
+  },
+  async (ctx) => {
+    const { team, project, world } = await governedWorld(ctx);
+    const sandbox = new CliSandbox('agp15');
+    try {
+      await ctx.step('commit `worker` (session read + start) and `reader` (session read only)', async () => {
+        await world.writeManifest(manifest({
+          worker: { kortix_permissions: ['project.session.read', 'project.session.start'] },
+          reader: { kortix_permissions: ['project.session.read'] },
+        }));
+      });
+      const lead = await world.mintAgentSession({ agent: 'worker', launcher: ctx.P.OWNER });
+      const spawned = { spawned_by_session: lead.sessionId };
+      const child = await world.mintAgentSession({ agent: 'worker', launcher: ctx.P.OWNER, metadata: spawned });
+      const sibling = await world.mintAgentSession({ agent: 'worker', launcher: ctx.P.OWNER, metadata: spawned });
+      const readerChild = await world.mintAgentSession({ agent: 'reader', launcher: ctx.P.OWNER, metadata: spawned });
+      const triggerRun = await world.mintAgentSession({ agent: 'worker', launcher: null, metadata: { source: 'trigger:agp-fixture' } });
+      const other = await team.addMember('member');
+      const othersPrivate = await insertSession(world, other.userId!, 'private');
+      const read = (as: AgentSession, sessionId: string) =>
+        as.client.get('/v1/workspaces/:projectId/sessions/:sessionId', { params: { projectId: project.id, sessionId } });
+      const env = (as: AgentSession) => ({ ...cliEnv(ctx, as, project.id), KORTIX_SESSION_ID: as.sessionId });
+
+      await ctx.step('the child reads itself and the lead that started it; the lead reads its child (200)', async () => {
+        (await read(child, child.sessionId)).status(200).body().has('$.session_id', child.sessionId);
+        (await read(child, lead.sessionId)).status(200).body().has('$.session_id', lead.sessionId);
+        (await read(lead, child.sessionId)).status(200).body().has('$.session_id', child.sessionId);
+      });
+      await ctx.step('the child may message its private sibling (reachable, can_receive) and so reads it (200)', async () => {
+        const reach = await child.client.get('/v1/workspaces/:projectId/sessions/:sessionId/reachable',
+          { params: { projectId: project.id, sessionId: child.sessionId }, query: { scope: 'project' } });
+        reach.status(200);
+        const row = reach.json<{ agents: Array<{ session_id: string; can_receive: boolean }> }>().agents
+          .find((a) => a.session_id === sibling.sessionId);
+        if (!row?.can_receive) throw new Error(`sibling not messageable: ${reach.text().slice(0, 400)}`);
+        (await read(child, sibling.sessionId)).status(200).body().has('$.session_id', sibling.sessionId);
+      });
+      await ctx.step("a private trigger run its person reads only with a manager's standing stays closed: 403 naming that standing", async () => {
+        const r = await read(child, triggerRun.sessionId);
+        r.status(403).body().has('$.code', 'session_not_readable_by_agent');
+        if (!r.json<{ error: string }>().error.includes("manager's standing")) throw new Error(`reason: ${r.text().slice(0, 400)}`);
+      });
+      await ctx.step("another end user's backend session of the same person stays 404, though the person may prompt it", async () => {
+        const backend = await insertSession(world, ctx.P.OWNER.userId!, 'private');
+        await world.db.query(`UPDATE kortix.project_sessions SET origin = 'backend' WHERE session_id = $1`, [backend]);
+        (await read(child, backend)).status(404);
+      });
+      await ctx.step('a read is not a prompt: the child prompting its sibling directly answers 403 session_read_only', async () => {
+        const r = await child.client.post('/v1/workspaces/:projectId/sessions/:sessionId/prompts',
+          { client_message_id: `agp15-${sibling.sessionId.slice(0, 8)}`, parts: [{ type: 'text', text: 'Do not run.' }] },
+          { params: { projectId: project.id, sessionId: sibling.sessionId } });
+        r.status(403).body().has('$.code', 'session_read_only');
+      });
+      await ctx.step('`reader` may not message, so it may not read the sibling: 403 session_not_readable_by_agent naming workspace.session.start', async () => {
+        const r = await read(readerChild, sibling.sessionId);
+        r.status(403).body().has('$.code', 'session_not_readable_by_agent');
+        const error = r.json<{ error: string }>().error;
+        if (!error.includes('workspace.session.start') || !error.includes(sibling.sessionId.slice(0, 8))) {
+          throw new Error(`reason missing: ${error}`);
+        }
+        (await read(readerChild, lead.sessionId)).status(200);
+      });
+      await ctx.step("another member's private session, which the person may not see, stays 404", async () => {
+        (await read(child, othersPrivate)).status(404);
+      });
+      await ctx.step("with account session oversight on, the owner opens that session, and the owner's agent token still answers 404", async () => {
+        (await world.owner.patch('/v1/accounts/:accountId/iam/session-oversight', { enabled: true }, { params: { accountId: team.id } }))
+          .status(200).body().has('$.enabled', true);
+        (await world.owner.get('/v1/workspaces/:projectId/sessions/:sessionId', { params: { projectId: project.id, sessionId: othersPrivate } })).status(200);
+        (await read(child, othersPrivate)).status(404);
+        (await world.owner.patch('/v1/accounts/:accountId/iam/session-oversight', { enabled: false }, { params: { accountId: team.id } })).status(200);
+      });
+      await ctx.step('real CLI: `kortix sessions info <sibling>` from the child exits 0 and names the sibling', async () => {
+        const r = await sandbox.run(['sessions', 'info', sibling.sessionId, '--json'], { env: env(child) });
+        if (r.exitCode !== 0) throw new Error(`exit ${r.exitCode}: ${r.all.slice(0, 600)}`);
+        if (!r.stdout.includes(sibling.sessionId)) throw new Error(`stdout: ${r.stdout.slice(0, 600)}`);
+      });
+      await ctx.step('real CLI: the same command from `reader` exits 1 and prints the reason, not "not found"', async () => {
+        const r = await sandbox.run(['sessions', 'info', sibling.sessionId], { env: env(readerChild) });
+        if (r.exitCode !== 1) throw new Error(`exit ${r.exitCode}: ${r.all.slice(0, 600)}`);
+        if (!r.stderr.includes('workspace.session.start') || /not found/i.test(r.stderr)) {
+          throw new Error(`stderr: ${r.stderr.slice(0, 600)}`);
+        }
+      });
+    } finally {
+      sandbox.dispose();
+      await world.close();
+    }
+  },
+);
+
+// ── AGP-16 — a governed agent points the default agent only at a grant it holds ──
+// Every `default` session runs with the default agent's grant. An agent with
+// project.agent.write may move the default only to an agent whose grant it
+// holds itself (the shared grant ceiling, iam/agent-grant-ceiling.ts).
+flow(
+  'AGP-16',
+  {
+    domain: 'agent-principals',
+    requires: ['database'],
+    timeoutMs: 180_000,
+    routes: ['PUT /v1/workspaces/:projectId/default-agent', 'GET /v1/workspaces/:projectId/files/content', 'PUT /v1/connectors/projects/:projectId/connectors/:slug/policies'],
+  },
+  async (ctx) => {
+    const { world } = await governedWorld(ctx);
+    const roster = manifest({
+      worker: { kortix_permissions: ['project.agent.write', 'project.file.read'], connectors: [], secrets: [] },
+      narrow: { kortix_permissions: ['project.agent.write'], connectors: [], secrets: [] },
+      wide: { kortix_permissions: ['project.agent.write', 'project.file.read', 'project.secret.read'], connectors: [], secrets: [] },
+    });
+    const setDefault = (client: AgentSession['client'], agent: string) =>
+      client.put('/v1/workspaces/:projectId/default-agent', { agent }, { params: { projectId: world.projectId } });
+    const committedManifest = async () =>
+      (await world.owner.get('/v1/workspaces/:projectId/files/content', { params: { projectId: world.projectId }, query: { path: 'kortix.yaml' } }))
+        .status(200)
+        .json<{ content: string }>().content;
+    const mirrored = async () =>
+      (await world.db.query("SELECT metadata->>'default_agent' AS agent FROM kortix.projects WHERE project_id = $1", [world.projectId])).rows[0]?.agent ?? null;
+    try {
+      let worker!: AgentSession;
+      await ctx.step('commit agents worker, narrow and wide (wide also holds project.secret.read); a session of worker', async () => {
+        await world.writeManifest(roster);
+        worker = await world.mintAgentSession({ agent: 'worker', launcher: ctx.P.OWNER });
+      });
+
+      await ctx.step('the default agent runs every `default` session: worker moving it configures every agent, refused by default → 403 agent_boundary', async () => {
+        assertDenial(await setDefault(worker.client, 'narrow'), 'agent_boundary');
+      });
+
+      await ctx.step('a person allows `@agents: always_run` on the Kortix connector; worker points the default at wide → 403 agent_grant_escalation naming project.secret.read; kortix.yaml and the mirror unchanged', async () => {
+        (await world.owner.put('/v1/connectors/projects/:projectId/connectors/:slug/policies', { policies: [{ match: '@agents', action: 'always_run' }] },
+          { params: { projectId: world.projectId, slug: 'kortix' }, timeoutMs: 60_000 })).status(200);
+        const before = await committedManifest();
+        const mirrorBefore = await mirrored();
+        assertDenial(await setDefault(worker.client, 'wide'), 'agent_grant_escalation', 'project.secret.read');
+        if ((await committedManifest()) !== before) throw new Error('a refused default-agent change was committed');
+        if ((await mirrored()) !== mirrorBefore) throw new Error(`the default-agent mirror changed to ${await mirrored()}`);
+      });
+
+      await ctx.step('worker points the default at narrow (a grant it holds) → 200, kortix.yaml names narrow', async () => {
+        (await setDefault(worker.client, 'narrow')).status(200).body().has('$.default_agent', 'narrow');
+        if (!/^default_agent: narrow$/m.test(await committedManifest())) throw new Error('kortix.yaml does not name narrow');
+      });
+
+      await ctx.step('the owner (a person) points the default at wide → 200', async () => {
+        (await setDefault(world.owner, 'wide')).status(200).body().has('$.default_agent', 'wide');
+      });
+    } finally {
+      await world.close();
+    }
+  },
+);
+
+// ── AGP-17 — an agent calling an App is its own principal; who asked is a record ──
+flow(
+  'AGP-17',
+  {
+    domain: 'agent-principals',
+    requires: ['database'],
+    timeoutMs: 240_000,
+    routes: [
+      'POST /v1/workspaces/:projectId/apps',
+      'PATCH /v1/workspaces/:projectId/apps/:appId/access',
+      'POST /v1/workspaces/:projectId/apps/:appId/token',
+      'GET /v1/workspaces/:projectId/jwks.json',
+      'DELETE /v1/workspaces/:projectId/apps/:appId',
+      'GET /v1/accounts/:accountId/iam/agent-identities',
+    ],
+  },
+  async (ctx) => {
+    const { team, project, world } = await governedWorld(ctx);
+    const human = await projectMember(team, project.id);
+    const outsider = await projectMember(team, project.id);
+    const params = { projectId: project.id };
+    let appId = '';
+    let jwks: { keys: Array<Record<string, unknown>> } = { keys: [] };
+    const tokenAs = async (client: AgentSession['client']) => {
+      const minted = await client.post('/v1/workspaces/:projectId/apps/:appId/token', {}, { params: { ...params, appId } });
+      minted.status(200);
+      return verifiedAppClaims(minted.json<{ token: string }>().token, jwks);
+    };
+    try {
+      await world.fund();
+      await ctx.step('commit `outreach` [project.app.read], apps: all; the human and the outsider may run it', async () => {
+        await world.writeManifest(manifest({ outreach: { kortix_permissions: ['project.app.read'], apps: 'all' } }));
+        await world.grantRun('outreach', human);
+        await world.grantRun('outreach', outsider);
+      });
+      await ctx.step('the owner creates a Sales App restricted to the human; the project key set is published', async () => {
+        const slug = `agp-sales-${Date.now().toString(36)}`;
+        const created = await world.owner.post('/v1/workspaces/:projectId/apps', { slug, name: slug }, { params });
+        created.status(201);
+        appId = created.json<{ app_id: string }>().app_id;
+        (await world.owner.patch('/v1/workspaces/:projectId/apps/:appId/access', { mode: 'restricted', member_ids: [human.userId] },
+          { params: { ...params, appId } })).status(200);
+        (await world.owner.post('/v1/workspaces/:projectId/apps/:appId/token', {}, { params: { ...params, appId } })).status(200);
+        jwks = (await ctx.client.as(ctx.P.ANON).get('/v1/workspaces/:projectId/jwks.json', { params })).status(200).json();
+      });
+      const serviceAccountId = await world.serviceAccountId('outreach');
+
+      const attended = await world.mintAgentSession({ agent: 'outreach', launcher: human });
+      await ctx.step("the human's `outreach` session: sub = the agent itself, no role; act records the session and the human as on_behalf_of", async () => {
+        const claims = await tokenAs(attended.client);
+        if (claims.sub !== serviceAccountId || claims.role !== undefined || claims.kind !== 'agent') {
+          throw new Error(`attended claims ${JSON.stringify(claims)}`);
+        }
+        const act = claims.act;
+        if (!act || act.sub !== serviceAccountId || act.agent !== 'outreach' || act.session_id !== attended.sessionId || act.on_behalf_of !== human.userId) {
+          throw new Error(`act ${JSON.stringify(act)}, expected outreach, session ${attended.sessionId}, on_behalf_of the human`);
+        }
+        if (claims.session_kind !== undefined) throw new Error('an agent token claims browser provenance');
+      });
+
+      const unattended = await world.mintAgentSession({ agent: 'outreach', launcher: null });
+      await ctx.step('a trigger run of `outreach`: sub = its service account, no role, no groups, act = the agent', async () => {
+        const claims = await tokenAs(unattended.client);
+        if (claims.sub !== serviceAccountId || claims.role !== undefined || (claims.groups ?? []).length !== 0) {
+          throw new Error(`unattended claims ${JSON.stringify(claims)}`);
+        }
+        if (claims.kind !== 'agent' || claims.act?.sub !== serviceAccountId || claims.act?.agent !== 'outreach') {
+          throw new Error(`unattended act ${JSON.stringify(claims)}`);
+        }
+      });
+
+      const outsiderRun = await world.mintAgentSession({ agent: 'outreach', launcher: outsider });
+      await ctx.step("the outsider's session: the agent opens the App by its own grant (apps: all), never as the outsider: sub = the agent, act records the outsider", async () => {
+        const claims = await tokenAs(outsiderRun.client);
+        if (claims.sub !== serviceAccountId || claims.kind !== 'agent' || claims.act?.on_behalf_of !== outsider.userId || claims.role !== undefined) {
+          throw new Error(`outsider-run claims ${JSON.stringify(claims)}`);
+        }
+      });
+
+      await ctx.step("the human's own sign-in: sub = the human, no kind, no act", async () => {
+        const claims = await tokenAs(ctx.client.as(human));
+        if (claims.sub !== human.userId || claims.kind !== undefined || claims.act !== undefined) {
+          throw new Error(`own claims ${JSON.stringify(claims)}`);
+        }
+      });
+    } finally {
+      if (appId) await world.owner.del('/v1/workspaces/:projectId/apps/:appId', { params: { ...params, appId } }).catch(() => {});
+      await world.close();
+    }
+  },
+);
+
+type AppClaims = {
+  sub: string; role?: string; email?: string; groups?: string[]; kind?: string; session_kind?: string;
+  act?: { sub: string; agent?: string; session_id?: string; on_behalf_of?: string };
+};
+
+/** The claims of an App sign-in token, after checking its ES256 signature against the published key set. */
+function verifiedAppClaims(token: string, jwks: { keys: Array<Record<string, unknown>> }): AppClaims {
+  const [h, p, s] = token.split('.');
+  const header = JSON.parse(Buffer.from(h!, 'base64url').toString()) as { kid: string; alg: string };
+  const jwk = jwks.keys.find((key) => key.kid === header.kid);
+  if (header.alg !== 'ES256' || !jwk) throw new Error(`no key ${header.kid} in the published key set`);
+  const ok = verify('sha256', Buffer.from(`${h}.${p}`),
+    { key: createPublicKey({ key: jwk as never, format: 'jwk' }), dsaEncoding: 'ieee-p1363' }, Buffer.from(s!, 'base64url'));
+  if (!ok) throw new Error('the token signature does not verify against the project key set');
+  return JSON.parse(Buffer.from(p!, 'base64url').toString()) as AppClaims;
+}
+
+// ── AGP-18 — an agent without access asks for it; whoever may grant it decides ──
+flow(
+  'AGP-18',
+  {
+    domain: 'agent-principals',
+    requires: ['database'],
+    timeoutMs: 240_000,
+    routes: [
+      'POST /v1/workspaces/:projectId/apps',
+      'PATCH /v1/workspaces/:projectId/apps/:appId/access',
+      'POST /v1/workspaces/:projectId/apps/:appId/token',
+      'POST /v1/workspaces/:projectId/grant-requests',
+      'GET /v1/workspaces/:projectId/grant-requests',
+      'POST /v1/workspaces/:projectId/grant-requests/:requestId/decide',
+      'GET /v1/workspaces/:projectId/asks',
+      'POST /v1/workspaces/:projectId/asks/:askId/answer',
+      'GET /v1/workspaces/:projectId/agents/:agentName/config',
+      'DELETE /v1/workspaces/:projectId/apps/:appId',
+      'GET /v1/accounts/:accountId/iam/agent-identities',
+    ],
+  },
+  async (ctx) => {
+    const { team, project, world } = await governedWorld(ctx);
+    const human = await projectMember(team, project.id);
+    const params = { projectId: project.id };
+    let appId = '';
+    let slug = '';
+    try {
+      await world.fund();
+      await ctx.step('commit `outreach` [project.app.read] with no Apps; the member may run it', async () => {
+        await world.writeManifest(manifest({ outreach: { kortix_permissions: ['project.app.read'] } }));
+        await world.grantRun('outreach', human);
+      });
+      await ctx.step('the owner creates a Sales App restricted to the member', async () => {
+        slug = `agp-req-${Date.now().toString(36)}`;
+        const created = await world.owner.post('/v1/workspaces/:projectId/apps', { slug, name: slug }, { params });
+        created.status(201);
+        appId = created.json<{ app_id: string }>().app_id;
+        (await world.owner.patch('/v1/workspaces/:projectId/apps/:appId/access', { mode: 'restricted', member_ids: [human.userId] },
+          { params: { ...params, appId } })).status(200);
+      });
+
+      const session = await world.mintAgentSession({ agent: 'outreach', launcher: human });
+      let askId = '';
+      let requestId = '';
+      await ctx.step('the agent is refused the App (403 agent_app_not_granted) and the refusal names the request to make', async () => {
+        const refused = await session.client.post('/v1/workspaces/:projectId/apps/:appId/token', {}, { params: { ...params, appId } });
+        refused.status(403).body().has('$.code', 'agent_app_not_granted').has('$.request_access.resource_type', 'app').has('$.request_access.resource_id', slug);
+      });
+      await ctx.step('the agent asks for it (202, open); asking again returns the same request', async () => {
+        const asked = await session.client.post('/v1/workspaces/:projectId/grant-requests',
+          { resource_type: 'app', resource_id: slug, reason: 'Write leads into the Sales App' }, { params });
+        asked.status(202).body().has('$.status', 'open').has('$.requester_type', 'agent').has('$.agent_name', 'outreach');
+        requestId = asked.json<{ request_id: string; ask_id: string }>().request_id;
+        askId = asked.json<{ ask_id: string }>().ask_id;
+        if (askId !== `grant:${requestId}`) throw new Error(`ask id ${askId}`);
+        // The Review link the agent passes on: this workspace's Review page with the ask selected.
+        const reviewUrl = asked.json<{ review_url?: string }>().review_url ?? '';
+        if (!reviewUrl.endsWith(`/workspaces/${project.id}/review?id=${encodeURIComponent(askId)}`)) throw new Error(`review_url ${reviewUrl}`);
+        const again = await session.client.post('/v1/workspaces/:projectId/grant-requests',
+          { resource_type: 'app', resource_id: slug }, { params });
+        again.status(202).body().has('$.request_id', requestId);
+      });
+      await ctx.step('the owner sees it in the asks inbox as kind `grant`', async () => {
+        const asks = await world.owner.get('/v1/workspaces/:projectId/asks', { params });
+        asks.status(200);
+        const found = (asks.json<{ asks: Array<{ id: string; kind: string; grant?: { resource_id: string } }> }>().asks ?? []).find((a) => a.id === askId);
+        if (!found || found.kind !== 'grant' || found.grant?.resource_id !== slug) throw new Error(`asks ${asks.text()}`);
+      });
+      await ctx.step('the agent cannot approve its own request (403 ASK_REQUIRES_HUMAN)', async () => {
+        (await session.client.post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'allow' }, { params: { ...params, requestId } }))
+          .status(403).body().has('$.code', 'ASK_REQUIRES_HUMAN');
+      });
+      await ctx.step('the member may not give an agent an App (no project.agent.write): 403, and the request stays open', async () => {
+        const refused = await ctx.client.as(human).post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'allow' }, { params: { ...params, requestId } });
+        if (refused.statusCode !== 403) throw new Error(`member allow answered ${refused.statusCode}: ${refused.text()}`);
+        const open = await world.owner.get('/v1/workspaces/:projectId/grant-requests', { params });
+        const row = open.json<{ requests: Array<{ request_id: string; status: string }> }>().requests.find((r) => r.request_id === requestId);
+        if (row?.status !== 'open') throw new Error(`after a refused allow: ${JSON.stringify(row)}`);
+      });
+      await ctx.step("the owner allows it through the asks inbox: outreach's YAML lists the App", async () => {
+        const answered = await world.owner.post('/v1/workspaces/:projectId/asks/:askId/answer', { decision: 'allow' }, { params: { ...params, askId } });
+        answered.status(200).body().has('$.decision', 'allow').has('$.outcome', 'granted');
+        const config = await world.owner.get('/v1/workspaces/:projectId/agents/:agentName/config', { params: { ...params, agentName: 'outreach' } });
+        config.status(200);
+        if (!config.text().includes(slug)) throw new Error(`outreach config does not list ${slug}: ${config.text()}`);
+      });
+      await ctx.step("the agent's next session gets into the App: the token names the agent", async () => {
+        // The approval committed kortix.yaml itself: the fixture follows that head.
+        await world.adoptManifestHead();
+        const next = await world.mintAgentSession({ agent: 'outreach', launcher: human });
+        const minted = await next.client.post('/v1/workspaces/:projectId/apps/:appId/token', {}, { params: { ...params, appId } });
+        minted.status(200);
+        const claims = JSON.parse(Buffer.from(minted.json<{ token: string }>().token.split('.')[1]!, 'base64url').toString()) as { sub: string; act?: { agent?: string } };
+        if (claims.sub !== (await world.serviceAccountId('outreach')) || claims.act?.agent !== 'outreach') throw new Error(`claims ${JSON.stringify(claims)}`);
+      });
+      await ctx.step('a request for a permission the owner denies is closed as denied, and nothing is granted', async () => {
+        const asked = await session.client.post('/v1/workspaces/:projectId/grant-requests',
+          { resource_type: 'permission', resource_id: 'project.secret.read', reason: 'read the CRM key' }, { params });
+        asked.status(202);
+        const id = asked.json<{ request_id: string }>().request_id;
+        (await world.owner.post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'deny' }, { params: { ...params, requestId: id } }))
+          .status(200).body().has('$.decision', 'deny');
+        const config = await world.owner.get('/v1/workspaces/:projectId/agents/:agentName/config', { params: { ...params, agentName: 'outreach' } });
+        if (config.text().includes('project.secret.read')) throw new Error('a denied permission was granted');
+        (await world.owner.post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'allow' }, { params: { ...params, requestId: id } }))
+          .status(409).body().has('$.code', 'ALREADY_DECIDED');
+      });
+      await ctx.step('real CLI with the agent\'s session token: `kortix access ask connector crm` exits 0 and prints its Review link; `kortix access asks --json` lists it; the owner denies it', async () => {
+        const sandbox = new CliSandbox('agp18');
+        try {
+          const asked = await sandbox.run(['access', 'ask', 'connector', 'crm', '--reason', 'sync leads', '--json'], { env: cliEnv(ctx, session, project.id) });
+          if (asked.exitCode !== 0) throw new Error(`kortix access ask: exit ${asked.exitCode}: ${asked.all.slice(0, 600)}`);
+          const request = JSON.parse(asked.stdout) as { request_id: string; resource_type: string; agent_name: string };
+          if (request.resource_type !== 'connector' || request.agent_name !== 'outreach') throw new Error(`asked ${asked.stdout}`);
+          const text = await sandbox.run(['access', 'ask', 'connector', 'crm'], { env: cliEnv(ctx, session, project.id) });
+          if (text.exitCode !== 0 || !text.stdout.includes(`review?id=grant%3A${request.request_id}`)) throw new Error(`kortix access ask prints no Review link: ${text.all.slice(0, 600)}`);
+          const listed = await sandbox.run(['access', 'asks', '--json'], { env: cliEnv(ctx, session, project.id) });
+          if (listed.exitCode !== 0 || !listed.stdout.includes(request.request_id)) throw new Error(`kortix access asks: exit ${listed.exitCode}: ${listed.all.slice(0, 600)}`);
+          (await world.owner.post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'deny' }, { params: { ...params, requestId: request.request_id } }))
+            .status(200);
+        } finally {
+          sandbox.dispose?.();
+        }
+      });
+      await ctx.step('a person cannot ask for a workspace permission: 400 (roles come from an admin)', async () => {
+        (await ctx.client.as(human).post('/v1/workspaces/:projectId/grant-requests', { resource_type: 'permission', resource_id: 'project.secret.read' }, { params }))
+          .status(400).body().has('$.code', 'grant_request_unsupported');
+      });
+    } finally {
+      if (appId) await world.owner.del('/v1/workspaces/:projectId/apps/:appId', { params: { ...params, appId } }).catch(() => {});
+      await world.close();
+    }
+  },
+);
+
+// ── AGP-19 — one item onto an agent's list: it only widens, a writer gives it, a Kortix permission only its holder ──
+flow(
+  'AGP-19',
+  {
+    domain: 'agent-principals',
+    requires: ['database'],
+    timeoutMs: 240_000,
+    routes: [
+      'POST /v1/workspaces/:projectId/agents/:agentName/grants',
+      'GET /v1/workspaces/:projectId/agents/:agentName/config',
+      'POST /v1/projects/:projectId/resource-grants',
+    ],
+  },
+  async (ctx) => {
+    const { team, project, world } = await governedWorld(ctx);
+    const human = await projectMember(team, project.id);
+    const params = { projectId: project.id };
+    const slug = `agp-crm-${Date.now().toString(36)}`;
+    const give = (client: AgentSession['client'], agentName: string, body: Record<string, unknown>) =>
+      client.post('/v1/workspaces/:projectId/agents/:agentName/grants', body, { params: { ...params, agentName } });
+    const configOf = async (agentName: string): Promise<string> => {
+      const r = await world.owner.get('/v1/workspaces/:projectId/agents/:agentName/config', { params: { ...params, agentName } });
+      r.status(200);
+      return r.text();
+    };
+    try {
+      await ctx.step('commit `outreach` [project.app.read, project.agent.write] with no Apps; the member may run it', async () => {
+        await world.writeManifest(manifest({ outreach: { kortix_permissions: ['project.app.read', 'project.agent.write'] } }));
+        await world.grantRun('outreach', human);
+        if ((await configOf('outreach')).includes(slug)) throw new Error(`outreach already lists ${slug}`);
+      });
+      await ctx.step("the owner gives outreach one App (200, already_granted: false); outreach's config lists it", async () => {
+        (await give(world.owner, 'outreach', { kind: 'apps', item: slug })).status(200).body()
+          .has('$.ok', true).has('$.agent', 'outreach').has('$.kind', 'apps').has('$.item', slug).has('$.already_granted', false);
+        const config = await configOf('outreach');
+        if (!config.includes(slug)) throw new Error(`outreach config does not list ${slug}: ${config}`);
+      });
+      await ctx.step('the same grant again changes nothing (200, already_granted: true)', async () => {
+        (await give(world.owner, 'outreach', { kind: 'apps', item: slug })).status(200).body().has('$.already_granted', true);
+      });
+      await ctx.step('a member without project.agent.write is refused (403 project_role_insufficient); the config is unchanged', async () => {
+        const other = `${slug}-member`;
+        assertDenial(await give(ctx.client.as(human), 'outreach', { kind: 'apps', item: other }), 'project_role_insufficient', 'project.agent.write');
+        if ((await configOf('outreach')).includes(other)) throw new Error(`a refused grant wrote ${other}`);
+      });
+      await ctx.step('an undeclared agent answers 404 agent_not_found; an unknown kind answers 400 with the `kind` issue', async () => {
+        (await give(world.owner, 'ghost', { kind: 'apps', item: slug })).status(404).body().has('$.code', 'agent_not_found');
+        (await give(world.owner, 'outreach', { kind: 'channels', item: 'bash' })).status(400).body()
+          .has('$.message', 'Validation failed').has('$.issues[0].path[0]', 'kind').has('$.issue_count', 1);
+      });
+
+      // The grant above committed kortix.yaml itself: the session resolves at that head.
+      await world.adoptManifestHead();
+      const session = await world.mintAgentSession({ agent: 'outreach', launcher: human });
+      await ctx.step("outreach's session cannot give itself a Kortix permission it does not hold (403 grant_exceeds_own_access)", async () => {
+        const refused = await give(session.client, 'outreach', { kind: 'kortix_permissions', item: 'project.secret.read' });
+        refused.status(403).body().has('$.code', 'grant_exceeds_own_access').has('$.action', 'project.secret.read');
+        if ((await configOf('outreach')).includes('project.secret.read')) throw new Error('a refused permission was written');
+      });
+      await ctx.step("outreach's session cannot widen another agent's list (403 agent_boundary)", async () => {
+        assertDenial(await give(session.client, 'kortix', { kind: 'apps', item: slug }), 'agent_boundary');
+      });
+    } finally {
+      await world.close();
+    }
+  },
+);
+
+// ── AGP-20 — every resource is requestable; only a person who may grant it sees and decides it ──
+flow(
+  'AGP-20',
+  {
+    domain: 'agent-principals',
+    requires: ['database'],
+    timeoutMs: 240_000,
+    routes: [
+      'POST /v1/workspaces/:projectId/apps',
+      'PATCH /v1/workspaces/:projectId/apps/:appId/access',
+      'GET /v1/workspaces/:projectId/apps/:appId/access',
+      'POST /v1/workspaces/:projectId/grant-requests',
+      'GET /v1/workspaces/:projectId/grant-requests',
+      'POST /v1/workspaces/:projectId/grant-requests/:requestId/decide',
+      'GET /v1/workspaces/:projectId/needs-you',
+      'GET /v1/workspaces/:projectId/access',
+      'GET /v1/workspaces/:projectId/agents/:agentName/config',
+      'POST /v1/workspaces/:projectId/apps/:appId/token',
+      'POST /v1/workspaces/:projectId/agents/:agentName/grants',
+      'DELETE /v1/workspaces/:projectId/apps/:appId',
+    ],
+  },
+  async (ctx) => {
+    const { team, project, world } = await governedWorld(ctx);
+    const asker = await projectMember(team, project.id);
+    const bystander = await projectMember(team, project.id);
+    const params = { projectId: project.id };
+    let appId = '';
+    try {
+      await world.fund();
+      await world.writeManifest(manifest({ outreach: { kortix_permissions: ['project.app.read'], skills: [] } }, 'skills:\n  agp20-skill: skills/agp20-skill\n'));
+      await world.grantRun('outreach', asker);
+      const slug = `agp20-${Date.now().toString(36)}`;
+      await ctx.step('the owner creates an App restricted to another member', async () => {
+        const created = await world.owner.post('/v1/workspaces/:projectId/apps', { slug, name: slug }, { params });
+        created.status(201);
+        appId = created.json<{ app_id: string }>().app_id;
+        (await world.owner.patch('/v1/workspaces/:projectId/apps/:appId/access', { mode: 'restricted', member_ids: [bystander.userId] }, { params: { ...params, appId } })).status(200);
+      });
+
+      let requestId = '';
+      await ctx.step('a member asks for the App (202, open); an App that does not exist → 404 grant_resource_not_found', async () => {
+        const asked = await ctx.client.as(asker).post('/v1/workspaces/:projectId/grant-requests', { resource_type: 'app', resource_id: slug, reason: 'open the pipeline' }, { params });
+        asked.status(202).body().has('$.status', 'open').has('$.requester_type', 'user').has('$.ask_id', null);
+        const request = asked.json<{ request_id: string; review_url?: string }>();
+        requestId = request.request_id;
+        if (!request.review_url?.endsWith(`/workspaces/${project.id}/review?id=request%3A${requestId}`)) throw new Error(`review_url ${request.review_url}`);
+        (await ctx.client.as(asker).post('/v1/workspaces/:projectId/grant-requests', { resource_type: 'app', resource_id: `${slug}-missing` }, { params }))
+          .status(404).body().has('$.code', 'grant_resource_not_found');
+      });
+      await ctx.step('another member neither sees the request nor may deny it (403 grant_decider_not_allowed); it stays open', async () => {
+        const listed = await ctx.client.as(bystander).get('/v1/workspaces/:projectId/grant-requests', { params });
+        listed.status(200);
+        if (listed.text().includes(requestId)) throw new Error('a member who may not decide sees the request');
+        (await ctx.client.as(bystander).post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'deny' }, { params: { ...params, requestId } }))
+          .status(403).body().has('$.code', 'grant_decider_not_allowed');
+        const own = await ctx.client.as(asker).get('/v1/workspaces/:projectId/grant-requests', { params });
+        if (!own.text().includes(requestId)) throw new Error(`the asker does not see their own request: ${own.text()}`);
+      });
+      await ctx.step("with Needs you on (kortix_v2_ux), the owner's list holds the request no session carries, linked to Review", async () => {
+        await world.setFeature('kortix_v2_ux', true);
+        const needs = await world.owner.get('/v1/workspaces/:projectId/needs-you', { params });
+        needs.status(200);
+        const item = needs.json<{ items: Array<{ id: string; kind: string; href: string; session_id: string | null }> }>().items.find((i) => i.id === `ask:grant:${requestId}`);
+        if (!item || item.kind !== 'grant' || item.session_id !== null || !item.href.includes(`/review?id=${encodeURIComponent(`request:${requestId}`)}`)) throw new Error(`needs-you ${needs.text().slice(0, 800)}`);
+        const bystanderNeeds = await ctx.client.as(bystander).get('/v1/workspaces/:projectId/needs-you', { params });
+        if (bystanderNeeds.text().includes(requestId)) throw new Error("a member who may not decide sees it in Needs you");
+      });
+      await ctx.step("the owner allows it: 200 granted, and the App's access list holds the member", async () => {
+        (await world.owner.post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'allow' }, { params: { ...params, requestId } }))
+          .status(200).body().has('$.outcome', 'granted');
+        const access = await world.owner.get('/v1/workspaces/:projectId/apps/:appId/access', { params: { ...params, appId } });
+        access.status(200);
+        if (!access.json<{ member_ids: string[] }>().member_ids.includes(asker.userId!)) throw new Error(`access ${access.text()}`);
+      });
+      await ctx.step('a member asks for the manager role; the owner allows it; the member is a manager', async () => {
+        (await ctx.client.as(asker).post('/v1/workspaces/:projectId/grant-requests', { resource_type: 'role', resource_id: 'owner' }, { params }))
+          .status(400).body().has('$.code', 'grant_request_unsupported');
+        const asked = await ctx.client.as(asker).post('/v1/workspaces/:projectId/grant-requests', { resource_type: 'role', resource_id: 'manager', reason: 'run the team' }, { params });
+        asked.status(202);
+        (await world.owner.post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'allow' }, { params: { ...params, requestId: asked.json<{ request_id: string }>().request_id } }))
+          .status(200).body().has('$.outcome', 'granted');
+        const members = await world.owner.get('/v1/workspaces/:projectId/access', { params });
+        members.status(200);
+        const row = (members.json<{ members?: Array<{ user_id: string; project_role: string }> }>().members ?? []).find((m) => m.user_id === asker.userId);
+        if (row?.project_role !== 'manager') throw new Error(`access ${members.text().slice(0, 800)}`);
+      });
+      const session = await world.mintAgentSession({ agent: 'outreach', launcher: asker });
+      await ctx.step("the agent asks for a skill the workspace does not register → 400 grant_request_invalid; for a registered one, the owner allows it and outreach's config lists it", async () => {
+        (await session.client.post('/v1/workspaces/:projectId/grant-requests', { resource_type: 'skill', resource_id: 'agp20-missing' }, { params }))
+          .status(400).body().has('$.code', 'grant_request_invalid');
+        const asked = await session.client.post('/v1/workspaces/:projectId/grant-requests', { resource_type: 'skill', resource_id: 'agp20-skill', reason: 'write the brief' }, { params });
+        asked.status(202).body().has('$.resource_type', 'skill');
+        const decided = await world.owner.post('/v1/workspaces/:projectId/grant-requests/:requestId/decide', { decision: 'allow' }, { params: { ...params, requestId: asked.json<{ request_id: string }>().request_id } });
+        decided.status(200).body().has('$.outcome', 'granted');
+        const config = await world.owner.get('/v1/workspaces/:projectId/agents/:agentName/config', { params: { ...params, agentName: 'outreach' } });
+        if (!config.text().includes('agp20-skill')) throw new Error(`outreach config does not list the skill: ${config.text()}`);
+      });
+      await ctx.step('the agent builds an App while the member drives it: the agent made it, the member is on its list, and the agent opens it', async () => {
+        await world.writeManifest(manifest({ outreach: { kortix_permissions: ['project.app.read', 'project.app.write', 'project.app.admin'], skills: [] } }, 'skills:\n  agp20-skill: skills/agp20-skill\n'));
+        const builder = await world.mintAgentSession({ agent: 'outreach', launcher: asker });
+        const built = `${slug}-own`;
+        const created = await builder.client.post('/v1/workspaces/:projectId/apps', { slug: built, name: built }, { params });
+        created.status(201);
+        const ownId = created.json<{ app_id: string }>().app_id;
+        try {
+          const access = await world.owner.get('/v1/workspaces/:projectId/apps/:appId/access', { params: { ...params, appId: ownId } });
+          access.status(200).body().has('$.mode', 'restricted');
+          if (JSON.stringify(access.json<{ member_ids: string[] }>().member_ids) !== JSON.stringify([asker.userId])) throw new Error(`access ${access.text()}`);
+          const minted = await builder.client.post('/v1/workspaces/:projectId/apps/:appId/token', {}, { params: { ...params, appId: ownId } });
+          minted.status(200);
+        } finally {
+          await world.owner.del('/v1/workspaces/:projectId/apps/:appId', { params: { ...params, appId: ownId } }).catch(() => {});
+        }
+      });
+      await ctx.step("an App in the agent's grant opens for it but is not its to manage: token 200; its policy, a change and a delete → 404", async () => {
+        (await world.owner.post('/v1/workspaces/:projectId/agents/:agentName/grants', { kind: 'apps', item: slug }, { params: { ...params, agentName: 'outreach' } }))
+          .status(200);
+        await world.adoptManifestHead();
+        const agent = await world.mintAgentSession({ agent: 'outreach', launcher: asker });
+        const app = { params: { ...params, appId } };
+        (await agent.client.post('/v1/workspaces/:projectId/apps/:appId/token', {}, app)).status(200);
+        (await agent.client.get('/v1/workspaces/:projectId/apps/:appId/access', app)).status(404);
+        (await agent.client.patch('/v1/workspaces/:projectId/apps/:appId/access', { mode: 'public' }, app)).status(404);
+        (await agent.client.del('/v1/workspaces/:projectId/apps/:appId', app)).status(404);
+        (await world.owner.get('/v1/workspaces/:projectId/apps/:appId/access', app)).status(200).body().has('$.mode', 'restricted');
+      });
+      await ctx.step('an agent asking for a role or to call another agent → 400 grant_request_unsupported', async () => {
+        for (const resource_type of ['role', 'agent']) {
+          (await session.client.post('/v1/workspaces/:projectId/grant-requests', { resource_type, resource_id: 'manager' }, { params }))
+            .status(400).body().has('$.code', 'grant_request_unsupported');
+        }
+      });
+    } finally {
+      if (appId) await world.owner.del('/v1/workspaces/:projectId/apps/:appId', { params: { ...params, appId } }).catch(() => {});
+      await world.close();
+    }
+  },
+);
+
+// ── AGP-21 — a person asks for a session they may not read; only who may share it sees and decides it ──
+flow(
+  'AGP-21',
+  {
+    domain: 'agent-principals',
+    requires: ['database'],
+    timeoutMs: 180_000,
+    routes: [
+      'GET /v1/workspaces/:projectId/sessions/:sessionId',
+      'GET /v1/sessions/:sessionId',
+      'PUT /v1/workspaces/:projectId/sessions/:sessionId/sharing',
+      'POST /v1/workspaces/:projectId/grant-requests',
+      'GET /v1/workspaces/:projectId/grant-requests',
+      'POST /v1/workspaces/:projectId/grant-requests/:requestId/decide',
+      'GET /v1/notifications',
+    ],
+  },
+  async (ctx) => {
+    const SESSION = '/v1/workspaces/:projectId/sessions/:sessionId';
+    const REQUESTS = '/v1/workspaces/:projectId/grant-requests';
+    const DECIDE = '/v1/workspaces/:projectId/grant-requests/:requestId/decide';
+    const TITLE = 'Synthetic quarterly plan';
+    const { team, project, world } = await governedWorld(ctx);
+    const [sharer, asker, colleague] = [await projectMember(team, project.id), await projectMember(team, project.id), await projectMember(team, project.id)];
+    const as = (who: Principal) => ctx.client.as(who);
+    const params = { projectId: project.id };
+    const ask = (who: Principal, resource_id: string, reason?: string) =>
+      as(who).post(REQUESTS, { resource_type: 'session', resource_id, level: 'read', ...(reason ? { reason } : {}) }, { params });
+    const decide = (who: Principal, requestId: string, decision: 'allow' | 'deny') => as(who).post(DECIDE, { decision }, { params: { ...params, requestId } });
+    const read = (who: Principal, sessionId: string) => as(who).get(SESSION, { params: { ...params, sessionId } });
+    const requestsOf = async (who: Principal) =>
+      (await as(who).get(REQUESTS, { params })).status(200).json<{ requests: Array<{ request_id: string; requester_name?: string | null; resource_name?: string | null }> }>().requests;
+    const noMarker = (label: string, text: string) => {
+      if (text.includes('request_access')) throw new Error(`${label} offers a request: ${text}`);
+    };
+    try {
+      const sessionId = await insertSession(world, sharer.userId!, 'private', { metadata: { name: TITLE } });
+
+      await ctx.step("a member opening a colleague's private session → 404 that names the request and nothing about the session", async () => {
+        const refused = await read(asker, sessionId);
+        refused.status(404).body()
+          .has('$.request_access.resource_type', 'session').has('$.request_access.resource_id', sessionId).has('$.request_access.level', 'read');
+        if (refused.text().includes(TITLE) || refused.text().includes(sharer.userId!)) throw new Error(`the refusal leaks the session: ${refused.text()}`);
+      });
+      await ctx.step("no request is offered for an unknown or a deleted session, one whose person left, one in another member's direct chat, by the id-only lookup, or to a person outside the workspace", async () => {
+        const deleted = await insertSession(world, sharer.userId!, 'private', { metadata: { deletedAt: new Date().toISOString() } });
+        const orphaned = await insertSession(world, crypto.randomUUID(), 'private');
+        const dm = await world.db.query<{ space_id: string }>(
+          `INSERT INTO kortix.project_spaces (account_id, project_id, kind, name, dm_user_id, dm_agent_name, created_by)
+           VALUES ($1, $2, 'dm', 'kortix', $3, 'kortix', $3) RETURNING space_id`,
+          [team.id, project.id, sharer.userId],
+        );
+        const spaceId = dm.rows[0]?.space_id;
+        const thread = await insertSession(world, sharer.userId!, 'private', { spaceId });
+        const dmRun = await insertSession(world, sharer.userId!, 'private', { spaceId, metadata: { source: 'trigger:nightly', trigger_kind: 'git', trigger_slug: 'nightly' } });
+        await world.db.query('UPDATE kortix.project_sessions SET created_by = NULL WHERE session_id = $1', [dmRun]);
+        for (const id of [crypto.randomUUID(), deleted, orphaned, thread, dmRun]) {
+          noMarker('a session no request opens', (await read(asker, id)).status(404).text());
+          (await ask(asker, id)).status(404).body().has('$.code', 'grant_resource_not_found');
+        }
+        noMarker('the lookup by id', (await as(asker).get('/v1/sessions/:sessionId', { params: { sessionId } })).status(404).text());
+        noMarker('a non-member', (await read(ctx.P.NONMEMBER, sessionId)).status([403, 404]).text());
+        (await ask(ctx.P.NONMEMBER, sessionId)).status([403, 404]);
+        (await ask(sharer, sessionId)).status(400).body().has('$.code', 'grant_already_held');
+      });
+
+      let requestId = '';
+      await ctx.step('the member asks (202 open); asking again returns the same request', async () => {
+        const asked = await ask(asker, sessionId, 'I pick this up next week');
+        asked.status(202).body().has('$.status', 'open').has('$.requester_type', 'user');
+        requestId = asked.json<{ request_id: string }>().request_id;
+        (await ask(asker, sessionId)).status(202).body().has('$.request_id', requestId);
+      });
+      await ctx.step('the asker sees their own request without the session title; a colleague and a workspace manager who may not share the session neither see nor decide it', async () => {
+        const own = (await requestsOf(asker)).find((r) => r.request_id === requestId);
+        if (!own || JSON.stringify(own).includes(TITLE)) throw new Error(`own request ${JSON.stringify(own)}`);
+        for (const who of [colleague, ctx.P.OWNER]) {
+          if ((await requestsOf(who)).some((r) => r.request_id === requestId)) throw new Error('a person who may not share the session sees the request');
+          (await decide(who, requestId, 'allow')).status(403).body().has('$.code', 'grant_decider_not_allowed');
+        }
+        (await decide(asker, requestId, 'allow')).status(403);
+        (await read(asker, sessionId)).status(404);
+      });
+      await ctx.step('the session owner is told once, with a link to Review, and reads who asks for which session', async () => {
+        const row = await waitFor(async () => {
+          const inbox = (await as(sharer).get('/v1/notifications', { query: { limit: 50 } })).status(200).json<{ notifications: Array<{ kind: string; session_id: string | null; title: string; body: string; url: string; resolved: boolean }> }>();
+          const rows = inbox.notifications.filter((n) => n.session_id === sessionId);
+          if (rows.length > 1) throw new Error(`told ${rows.length} times`);
+          return rows[0];
+        }, { until: (found) => found !== undefined, timeoutMs: 15_000, intervalMs: 250, description: 'the owner is told' });
+        if (row?.kind !== 'permission' || row.title !== TITLE || row.resolved || !row.body.includes('asks for access') || !row.url.includes('/review')) throw new Error(`notification ${JSON.stringify(row)}`);
+        const seen = (await requestsOf(sharer)).find((r) => r.request_id === requestId);
+        if (seen?.resource_name !== TITLE || !seen.requester_name) throw new Error(`the owner sees ${JSON.stringify(seen)}`);
+      });
+      await ctx.step('the owner denies: the session stays private and the member may ask again', async () => {
+        (await decide(sharer, requestId, 'deny')).status(200).body().has('$.outcome', null);
+        const told = (await as(sharer).get('/v1/notifications', { query: { limit: 50 } })).status(200).json<{ notifications: Array<{ session_id: string | null; resolved: boolean }> }>();
+        if (!told.notifications.every((n) => n.session_id !== sessionId || n.resolved)) throw new Error('a decided request still waits on the owner');
+        (await read(sharer, sessionId)).status(200).body().has('$.visibility', 'private').has('$.sharing.mode', 'private');
+        (await read(asker, sessionId)).status(404);
+        (await decide(sharer, requestId, 'allow')).status(409);
+        const again = await ask(asker, sessionId);
+        again.status(202);
+        const next = again.json<{ request_id: string }>().request_id;
+        if (next === requestId) throw new Error('a denied request was reused');
+        requestId = next;
+      });
+      await ctx.step('the owner allows: the member reads the session, and the people it was shared with keep it', async () => {
+        (await as(sharer).put('/v1/workspaces/:projectId/sessions/:sessionId/sharing', { mode: 'members', memberIds: [colleague.userId] }, { params: { ...params, sessionId } })).status(200);
+        (await decide(sharer, requestId, 'allow')).status(200).body().has('$.outcome', 'granted');
+        (await read(asker, sessionId)).status(200).body().has('$.can_manage_sharing', false);
+        (await read(colleague, sessionId)).status(200);
+        const members = (await read(sharer, sessionId)).status(200).json<{ sharing: { mode: string; memberIds: string[] } }>().sharing;
+        if (members.mode !== 'members' || members.memberIds.length !== 2) throw new Error(`sharing ${JSON.stringify(members)}`);
+      });
+      await ctx.step('a request for a session shared with the workspace since then is granted without narrowing it', async () => {
+        const wide = await insertSession(world, sharer.userId!, 'private');
+        const asked = (await ask(asker, wide)).status(202).json<{ request_id: string }>().request_id;
+        (await as(sharer).put('/v1/workspaces/:projectId/sessions/:sessionId/sharing', { mode: 'project' }, { params: { ...params, sessionId: wide } })).status(200);
+        (await decide(sharer, asked, 'allow')).status(200).body().has('$.outcome', 'granted');
+        (await read(colleague, wide)).status(200).body().has('$.visibility', 'project');
+      });
+      await ctx.step('a trigger run no person owns: the workspace manager sees and allows the request', async () => {
+        const run = await insertSession(world, sharer.userId!, 'private', { metadata: { name: 'Synthetic nightly run', source: 'trigger:nightly', trigger_kind: 'git', trigger_slug: 'nightly' } });
+        await world.db.query('UPDATE kortix.project_sessions SET created_by = NULL WHERE session_id = $1', [run]);
+        const asked = (await ask(asker, run)).status(202).json<{ request_id: string }>().request_id;
+        if ((await requestsOf(colleague)).some((r) => r.request_id === asked)) throw new Error('a member sees the request for a trigger run');
+        (await decide(ctx.P.OWNER, asked, 'allow')).status(200).body().has('$.outcome', 'granted');
+        (await read(asker, run)).status(200).body().has('$.can_manage_sharing', false);
+      });
+      await ctx.step('an agent session may not ask for a session → 400 grant_request_unsupported', async () => {
+        await world.fund();
+        await world.writeManifest(manifest({ outreach: { kortix_permissions: ['project.session.read'], skills: [] } }));
+        await world.grantRun('outreach', asker);
+        const session = await world.mintAgentSession({ agent: 'outreach', launcher: asker });
+        (await session.client.post(REQUESTS, { resource_type: 'session', resource_id: sessionId, level: 'read' }, { params }))
+          .status(400).body().has('$.code', 'grant_request_unsupported');
       });
     } finally {
       await world.close();

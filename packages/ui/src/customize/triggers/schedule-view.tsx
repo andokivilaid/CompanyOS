@@ -26,11 +26,9 @@ import { useTranslations } from '../../i18n';
  * one-line mount as a result: the shell is the route's scroll container.
  */
 
-import { AppLogo } from '../../workspace/projects/onboarding/app-logo';
 import { fireResultToast, triggerToastEntity } from './schedule/trigger-toast';
 import { Alert, AlertActions, AlertDescription, AlertTitle } from '../../primitives/alert';
 import { Button } from '../../primitives/button';
-import { ButtonGroup } from '../../primitives/button-group';
 import { ConfirmDialog } from '../../primitives/confirm-dialog';
 import {
   DropdownMenu,
@@ -46,13 +44,14 @@ import {
   InputGroupSearchInput,
 } from '../../primitives/input-group';
 import Loading from '../../primitives/loading';
-import { Skeleton } from '../../primitives/skeleton';
 import { SplitSheet, SplitSheetMain } from '../../primitives/split-sheet';
 import { Tabs, TabsList, TabsTrigger } from '../../primitives/tabs';
 import { errorToast, successToast } from '../../primitives/toast';
 import { EmptyState } from '../../primitives/empty-state';
 import { ErrorState } from '../../primitives/error-state';
-import { CapabilityPageShell } from '../shared/capability-page-shell';
+import { CapabilityPageShell, useCapabilityShellEmbed } from '../shared/capability-page-shell';
+import { cn } from '../../internal/lib/utils';
+import { useLoadReveal } from '../shared/capability-skeleton';
 import {
   NewEntityMenu,
   RICH_ROW_CLASS,
@@ -74,7 +73,6 @@ import {
 import {
   contract,
   qk,
-  useProjectApps,
   useUnifiedTriggers,
   useProjectTriggerEventApps,
   useFeatureFlags,
@@ -86,11 +84,12 @@ import {
   LightningIcon,
   PauseIcon,
   PlayIcon,
+  PlugIcon,
   PlusIcon,
   MagnifyingGlassIcon as SearchIcon,
 } from '@phosphor-icons/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useUiPathname, useUiRouter, useUiSearchParams } from '../../providers/ui-provider';
+import { UiLink, useUiPathname, useUiRouter, useUiSearchParams } from '../../providers/ui-provider';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useDebounce } from '../../hooks/use-debounce';
@@ -108,7 +107,6 @@ import {
 } from './schedule/schedule-copy';
 import { ScheduleDetailSplitContent } from './schedule/schedule-detail-sheet';
 import { TriggerComposer } from './schedule/trigger-composer';
-import { eventSendingApps } from './schedule/trigger-composer-logic';
 import { useTriggerControls } from './schedule/trigger-controls';
 import {
   TRIGGER_FILTERS,
@@ -121,7 +119,7 @@ import {
   type TriggerSheetTabParam,
   triggersForAgent,
 } from './schedule/trigger-filter';
-import { TriggerList } from './schedule/trigger-list';
+import { TriggerList, TriggerListSkeleton } from './schedule/trigger-list';
 import { RuntimeTriggers, runtimeRowsFor } from './runtime-triggers';
 import { runsInFlight } from './schedule/trigger-runs-logic';
 import { runsOf } from './schedule/trigger-runs-panel';
@@ -135,17 +133,17 @@ import {
 } from './schedule/trigger-selection';
 import { ActionBarDock } from '../../primitives/action-bar';
 import { type BulkVerb, TriggerSelectionBar } from './schedule/trigger-selection-bar';
-import { useEventTitles } from './schedule/use-event-titles';
 import type { ResourceScope } from '../shared/agent-resource-scope';
+import { legacyEventsRedirect, workspaceEventHref } from './events/events-href';
+import { isSimpleSettingsPath } from '../../workspace/admin/simple-settings';
 
 /** Tab label per filter: the three kinds reuse the page's existing words. */
 const FILTER_LABEL_KEY: Record<TriggerFilter, string> = {
   all: 'texta52ace420f21',
+  log: 'text3bb133dd541f',
   cron: 'text221ff19c904c',
   event: 'text0ba357fa63f8',
-  app: 'text4b4847a6fb87',
   webhook: 'text45808d75bf89',
-  change_request: 'text5ffd973e20ed',
 };
 
 /**
@@ -185,9 +183,7 @@ export function TriggerToolbarMenu({
       <DropdownMenuTrigger asChild>
         <Button
           variant="secondary"
-          size="icon-base"
-          // `size-9`: the New trigger button and the search input beside it are `h-9`.
-          className="size-9"
+          size="icon"
           disabled={isPending}
           aria-label={tI18nComplete.raw('textd47d7cb0e4f8')}
         >
@@ -249,6 +245,8 @@ export function useTriggersActivation(projectId: string) {
     mutationFn: (next: boolean) => setProjectTriggersActivation(projectId, next),
     onSuccess: (data, next) => {
       queryClient.setQueryData(qk.project.triggers(projectId), data);
+      // The paused notice under a tool call reads the switch through `useSchedulingState`.
+      void queryClient.invalidateQueries({ queryKey: qk.project.schedulingState(projectId) });
       successToast(
         next ? tI18nComplete.raw('text5f6f23bff165') : tI18nComplete.raw('text5e4efd91b927'),
       );
@@ -326,9 +324,9 @@ export function TriggerActivationMenu({
 function triggerChatPrompt(agentName: string | null): string {
   if (!agentName) return newConfigPrompt('trigger');
   return (
-    `I want to set up a trigger that starts the "${agentName}" agent in this workspace. ` +
-    'Ask me what it should do and on what schedule or event, then create it with the ' +
-    'Kortix CLI and show me the result.'
+    `I want to set up a trigger that starts the "${agentName}" agent in this workspace and ` +
+    '[describe what it should do and when]. Ask me anything that is still unclear, then create it ' +
+    'with the Kortix CLI and show me the result.'
   );
 }
 
@@ -369,19 +367,22 @@ export function ScheduleView({
     ...contract('config'),
     refetchInterval: 10_000,
   });
-
   // Runtime triggers (loops included) list below the kortix.yaml ones (`RuntimeTriggers`).
-  const hasRuntime = runtimeRowsFor(useUnifiedTriggers(projectId).data?.triggers ?? [], agentName).length > 0;
+  const unified = useUnifiedTriggers(projectId);
+  const hasRuntime = runtimeRowsFor(unified.data?.triggers ?? [], agentName).length > 0;
+  // Both lists arrive together: one that lands late would push the other down.
+  const loading = triggersQuery.isLoading || (unified.isLoading && unified.failureCount === 0);
+  const reveal = useLoadReveal(loading);
 
   const [query, setQuery] = useState('');
   // The input shows every keystroke; the list filters 200 ms after the last one.
   const { debouncedValue: debouncedQuery } = useDebounce(query, 200);
   const [createOpen, setCreateOpen] = useState(false);
-  // The empty state's "App event" button opens the form past the type step.
-  const [createKind, setCreateKind] = useState<TriggerKind | null>(null);
+  // The "Apps with events" strip opens the form on a connector event.
+  const [createKind, setCreateKind] = useState<'event' | null>(null);
   // The app picked in the "Apps with events" strip. The composer lists its events and sends no request.
   const [createApp, setCreateApp] = useState<{ app: string; source?: string; provider?: string } | null>(null);
-  const openCreate = (kind: TriggerKind | null = null, app: { app: string; source?: string; provider?: string } | null = null) => {
+  const openCreate = (kind: 'event' | null = null, app: { app: string; source?: string; provider?: string } | null = null) => {
     setCreateKind(kind);
     setCreateApp(app);
     setCreateOpen(true);
@@ -389,21 +390,24 @@ export function ScheduleView({
   const configure = useConfigureThread(projectId);
   const searchParams = useUiSearchParams();
   // `?id=<trigger id>[&tab=runs]` is the open trigger: a link, Back and Forward all open it.
-  // On an agent's page `?tab=` is the agent's tab: the sheet keeps its own tab in `?sheet=`.
-  const sheetTabParam: TriggerSheetTabParam = agentName ? 'sheet' : 'tab';
+  // On an agent's page `?tab=` is the agent's tab, and on a `/settings/<page>` page it is the
+  // page's tab (`?tab=triggers`): the sheet keeps its own tab in `?sheet=` there.
+  // In a panel beside a chat (`toolbar`) the list stays on its page: no link to the Events page.
+  const inPanel = !!useCapabilityShellEmbed()?.toolbar;
+  const sheetTabParam: TriggerSheetTabParam = agentName || inPanel || isSimpleSettingsPath(pathname) ? 'sheet' : 'tab';
   const sheet = readTriggerSheet(searchParams, sheetTabParam);
+  // `?view=events` was the Events tab of this page; the Events page took it over. An old link lands there.
+  const legacyEvents = agentName || inPanel ? null : legacyEventsRedirect(projectId, searchParams?.toString() ?? '');
+  useEffect(() => {
+    if (legacyEvents) router.replace(legacyEvents);
+  }, [legacyEvents, router]);
+  const eventsHref = agentName || inPanel ? null : workspaceEventHref(projectId);
+  const tEvents = useTranslations('workspaceEvents');
   // App events are a beta feature behind the project flag `event_triggers`. Fail
   // closed: until the flag resolves on, nothing that lists, browses or requests events renders.
   const featureFlags = useFeatureFlags(projectId);
   const eventsOn = featureFlags.flags.event_triggers === true;
-  // The App events tab shows once the project has an App that sends events, or an App event trigger.
-  const hasKortixApps = eventSendingApps(useProjectApps(projectId).data).length > 0;
-  const hasAppTriggers = (triggersQuery.data?.triggers ?? []).some((t) => t.type === 'app');
-  const showAppFilter = hasKortixApps || hasAppTriggers;
-  const filters = useMemo(
-    () => TRIGGER_FILTERS.filter((f) => (f !== 'event' || eventsOn) && (f !== 'app' || showAppFilter)),
-    [eventsOn, showAppFilter],
-  );
+  const filters = useMemo(() => TRIGGER_FILTERS.filter((f) => f !== 'event' || eventsOn), [eventsOn]);
   // `?type=cron|event|webhook` is the kind filter; anything else, and `event` while events are off, is all.
   const filter = parseTriggerFilter(searchParams?.get('type'), filters);
   const setFilter = (next: TriggerFilter) => {
@@ -469,7 +473,7 @@ export function ScheduleView({
 
   const isForbidden =
     triggersQuery.isError && /403|forbidden/i.test((triggersQuery.error as Error)?.message ?? '');
-  const showContent = !triggersQuery.isLoading && !isForbidden && !triggersQuery.isError;
+  const showContent = !loading && !isForbidden && !triggersQuery.isError;
 
   // Both kinds, together — the create flow is where a person picks one.
   // `isTriggerKind` also drops `monitor`-type entries: a separate
@@ -487,7 +491,6 @@ export function ScheduleView({
   // The search only renders over a non-empty list; focus it once it does.
   const searchRef = useRef<HTMLInputElement>(null);
   useSlashFocus(searchRef, showContent && triggers.length > 0);
-  const eventNames = useEventTitles(projectId, triggers, eventsOn, eventApps.data?.apps);
   const ofKind = useMemo(() => filterTriggers(triggers, filter), [triggers, filter]);
   const filtered = useMemo(
     () => ofKind.filter((t) => matchesQuery(t, debouncedQuery, tI18nComplete)),
@@ -501,7 +504,7 @@ export function ScheduleView({
             triggers: g.triggers,
             heading: (
               <span className="flex items-center gap-2">
-                <AppLogo src={g.logo} />
+                <PlugIcon className="text-muted-foreground size-4 shrink-0" />
                 <span className="text-foreground text-sm font-medium">{g.name}</span>
                 <span className="text-muted-foreground text-xs tabular-nums">
                   {g.triggers.length}
@@ -620,6 +623,35 @@ export function ScheduleView({
     if (verb === 'delete') setSelectedSlugs(new Set());
     void invalidate();
   };
+  // The kind filter: `All · Schedules · App events · Webhooks`, kept in `?type=`.
+  const triggerKindTabs = showFilter ? (
+              <Tabs
+                value={filter}
+                onValueChange={(next) => setFilter(parseTriggerFilter(next, filters))}
+                className="max-w-full overflow-x-auto"
+              >
+                {/* On one agent's page the kind filter is the only tab bar: the sheet's
+                    underline style. On the Triggers page it sits under the Triggers ·
+                    Events tabs, so it is the quieter filled filter. */}
+                <TabsList
+                  type={agentName ? 'underline' : 'secondary'}
+                  underlineSize="md"
+                  size="sm"
+                  aria-label={tI18nComplete.raw('text51035b5b67dc')}
+                  className={agentName ? 'justify-start gap-5' : 'justify-start'}
+                >
+                  {filters.map((value) => (
+                    <TabsTrigger
+                      key={value}
+                      value={value}
+                      className={agentName ? 'flex-none px-0 text-xs font-medium' : 'text-xs'}
+                    >
+                      {tI18nComplete.raw(FILTER_LABEL_KEY[value])}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+  ) : undefined;
   const parseErrors = triggersQuery.data?.errors ?? [];
   const paused = triggersQuery.data?.triggers_paused ?? false;
   const accountPaused = triggersQuery.data?.account_automations_paused ?? false;
@@ -661,40 +693,12 @@ export function ScheduleView({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   variant="popover"
-                  size="sm"
                 />
                 <InputGroupSearchClear onClick={() => setQuery('')} />
               </InputGroupSearch>
             ) : undefined
           }
-          filters={
-            showFilter ? (
-              <Tabs
-                value={filter}
-                onValueChange={(next) => setFilter(parseTriggerFilter(next, filters))}
-                className="max-w-full overflow-x-auto"
-              >
-                {/* The sheet's tab style (underline), so both tab bars match. */}
-                <TabsList
-                  type="underline"
-                  underlineSize="md"
-                  size="sm"
-                  aria-label={tI18nComplete.raw('text51035b5b67dc')}
-                  className="h-8 justify-start gap-5"
-                >
-                  {filters.map((value) => (
-                    <TabsTrigger
-                      key={value}
-                      value={value}
-                      className="flex-none px-0 text-xs font-medium"
-                    >
-                      {tI18nComplete.raw(FILTER_LABEL_KEY[value])}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-            ) : undefined
-          }
+          filters={triggerKindTabs}
           action={
             /* One right-hand cluster, secondary control first: the project-wide
            pause (its own manager-only probe, NOT this view's `canWrite`), then
@@ -702,8 +706,16 @@ export function ScheduleView({
            Both are hidden until the list has loaded — neither means anything
            on an error or a 403. */
             showContent ? (
-              // Search, then one group: ⋯ and New trigger, both `secondary` at `h-9`, the search input's height.
-              <ButtonGroup>
+              // Search, then Events (what happened and what reacted), then ⋯ and New trigger:
+              // separate buttons 8px apart, as on every other admin page header.
+              <>
+                {/* Beside an open trigger the header is one narrow row: the search keeps the room. */}
+                {eventsHref && !selected ? (
+                  // Default size (h-9): the same height as the search, ⋯ and New trigger.
+                  <Button asChild variant="secondary">
+                    <UiLink href={eventsHref}>{tEvents('tabEvents')}</UiLink>
+                  </Button>
+                ) : null}
                 {triggers.length > 0 || (paused && !agentName) ? (
                   <TriggerActivationMenu
                     projectId={projectId}
@@ -712,19 +724,24 @@ export function ScheduleView({
                   />
                 ) : null}
                 {canWrite ? (
-                  <NewEntityMenu
-                    label={copy.createLabel}
-                    pending={configure.pending}
-                    onChat={() => configure.start(triggerChatPrompt(agentName))}
-                    manual={{ onSelect: () => openCreate() }}
-                    caret={false}
-                  />
+                  <>
+                    <NewEntityMenu
+                      label={copy.createLabel}
+                      pending={configure.pending}
+                      onChat={() => configure.compose(triggerChatPrompt(agentName))}
+                      manual={{ onSelect: () => openCreate() }}
+                      caret={false}
+                      iconOnly={inPanel}
+                    />
+                    {configure.composer}
+                  </>
                 ) : null}
-              </ButtonGroup>
+              </>
             ) : undefined
           }
         >
-          <div className="space-y-4">
+          {/* What replaces the skeleton fades in as one piece: the alerts, the list and the runtime rows. */}
+          <div className={cn('space-y-4', reveal)}>
             {/* The paused STATE, not the control: it stays at the top of the page
             because a project that runs nothing on its own is something a
             reader has to know before they read the list. The control itself
@@ -749,7 +766,6 @@ export function ScheduleView({
                   <AlertActions>
                     <Button
                       variant="outline"
-                      size="sm"
                       disabled={resumeAll.isPending}
                       onClick={() => resumeAll.mutate(false)}
                     >
@@ -761,12 +777,9 @@ export function ScheduleView({
               </Alert>
             )}
 
-            {triggersQuery.isLoading ? (
-              <div className="space-y-1">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: fixed-length placeholder
-                  <Skeleton key={i} className="h-10 rounded-md" />
-                ))}
+            {loading ? (
+              <div aria-busy>
+                <TriggerListSkeleton />
               </div>
             ) : isForbidden ? (
               <Alert variant="warning">
@@ -784,29 +797,9 @@ export function ScheduleView({
                   (triggersQuery.error as Error)?.message ?? tI18nComplete.raw('text0c953ab32c60')
                 }
                 action={
-                  <Button variant="outline" size="sm" onClick={() => triggersQuery.refetch()}>
+                  <Button variant="outline" onClick={() => triggersQuery.refetch()}>
                     {tI18nComplete.raw('textd8b8392e2c54')}
                   </Button>
-                }
-              />
-            ) : filter === 'app' && ofKind.length === 0 ? (
-              // The App events tab can show before the first one exists: say what it is and offer one.
-              <EmptyState
-                size="sm"
-                title={kindCopy.app.emptyTitle}
-                description={kindCopy.app.emptyBody}
-                action={
-                  canWrite ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="gap-1.5"
-                      onClick={() => openCreate('app')}
-                    >
-                      <PlusIcon className="size-4 shrink-0" />
-                      {kindCopy.app.createLabel}
-                    </Button>
-                  ) : undefined
                 }
               />
             ) : filter !== 'all' && ofKind.length === 0 ? (
@@ -825,7 +818,6 @@ export function ScheduleView({
                   canWrite ? (
                     <Button
                       variant="outline"
-                      size="sm"
                       className="gap-1.5"
                       onClick={() => openCreate()}
                     >
@@ -844,7 +836,6 @@ export function ScheduleView({
               <TriggerList
                 triggers={filtered}
                 groups={appGroups}
-                eventNames={eventNames}
                 projectPaused={paused}
                 selectedSlug={selected?.slug ?? null}
                 runningSlug={run.isPending ? (run.variables?.slug ?? null) : liveSlug}
@@ -922,7 +913,7 @@ export function ScheduleView({
               deleteTarget ? (
                 <>
                   <span className="text-foreground font-medium">{triggerName(deleteTarget)}</span> (
-                  {describeWhen(deleteTarget).toLowerCase()}
+                  {describeWhen(deleteTarget)}
                   {tI18nComplete.raw('text33575b279b5e')}
                 </>
               ) : null

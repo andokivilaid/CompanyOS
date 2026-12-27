@@ -16,9 +16,9 @@ import { ConnectorNoticeRow } from './connector-notice-view';
 export const connectorMovesQueryKey = (projectId: string) =>
   ['connector-moves', projectId] as const;
 
-/** The move of a Pipedream or Composio connector, or undefined. */
+/** The move of a Composio connector, or undefined. */
 export function useConnectorMove(projectId: string, connector: AdminConnector) {
-  const enabled = connector.provider === 'pipedream' || connector.provider === 'composio';
+  const enabled = connector.provider === 'composio';
   const moves = useQuery({
     queryKey: connectorMovesQueryKey(projectId),
     queryFn: () => listConnectorMoves(projectId),
@@ -28,13 +28,10 @@ export function useConnectorMove(projectId: string, connector: AdminConnector) {
 }
 
 /**
- * A Pipedream connector: Kortix retires Pipedream.
- * With a Kortix app for it, the row moves the connector there: the person signs
- * in once, and the connector switches when the sign-in completes (it keeps its
- * slug). Without one, it says the connector stays on Pipedream.
- *
- * A Composio connector is a supported way to connect. Its row appears only when
- * the app also has its own MCP server, and offers the switch as an option.
+ * A Composio connector whose app also has its own MCP server. The row offers
+ * the switch as an option: the person signs in once, and the connector
+ * switches when the sign-in completes (it keeps its slug). Composio stays a
+ * supported way to connect, so without an MCP server there is no row.
  */
 export function ConnectorMoveRow({
   projectId,
@@ -72,53 +69,40 @@ export function ConnectorMoveRow({
     },
     onError: (error: Error) => errorToast(error.message),
   });
-  if (!move) return null;
-  const composio = move.provider === 'composio';
-  // A Composio connector with no MCP server of its own: nothing to offer.
-  if (composio && !move.to) return null;
+  // No MCP server of its own: nothing to offer.
+  if (!move?.to) return null;
+  const to = move.to;
 
-  const provider = composio ? 'Composio' : 'Pipedream';
-  // The other accounts hold logins of the old provider, which no Kortix app accepts.
+  // The other accounts hold Composio logins, which the MCP server does not accept.
   const others = Math.max(0, move.accounts - 1);
   const start = () => (others > 0 ? setConfirming(true) : run.mutate());
   return (
     <>
       <ConnectorNoticeRow
-        title={
-          composio && move.to
-            ? t('moveComposioTitle', { app: move.to.name })
-            : move.to
-              ? t('moveTitle', { app: move.to.name, provider })
-              : t('moveNoneTitle', { name: displayName, provider })
-        }
+        title={t('moveComposioTitle', { app: to.name })}
         detail={
           <p className="text-muted-foreground text-xs text-pretty">
-            {composio && move.to
-              ? t('moveComposioBody', { app: move.to.name, slug: connector.slug })
-              : move.to
-                ? t('moveBody', { app: move.to.name, slug: connector.slug, provider })
-                : t('moveNoneBody', { name: displayName, provider })}
+            {t('moveComposioBody', { app: to.name, slug: connector.slug })}
           </p>
         }
       >
-        {move.to && canWrite ? (
+        {canWrite ? (
           <Button
-            size="sm"
-            variant={composio ? 'secondary' : 'default'}
+            variant="secondary"
             className="gap-1.5"
             onClick={start}
             disabled={run.isPending}
           >
             {run.isPending ? <Loading className="size-4 shrink-0" /> : null}
-            {move.signed_in ? t('moveFinishAction') : composio ? t('moveComposioAction') : t('moveAction')}
+            {move.signed_in ? t('moveFinishAction') : t('moveComposioAction')}
           </Button>
         ) : null}
       </ConnectorNoticeRow>
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title={t('moveConfirmTitle', { app: move.to?.name ?? displayName })}
-        description={t('moveConfirmBody', { count: others, provider })}
+        title={t('moveConfirmTitle', { app: to.name })}
+        description={t('moveConfirmBody', { count: others, provider: 'Composio' })}
         confirmLabel={t('moveAction')}
         isPending={run.isPending}
         onConfirm={() => {

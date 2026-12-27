@@ -50,7 +50,7 @@ export function Connectors() {
               return (
                 <div
                   key={domain}
-                  className="border-border bg-popover grid size-16 flex-none place-items-center rounded-2xl border"
+                  className="border-border bg-popover grid size-16 flex-none place-items-center rounded-3xl border"
                   style={rise(f, 8 + d * 5, { dist: 0, scale: 0.86 })}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -83,7 +83,7 @@ export function Connectors() {
             {MODELS.map((m, i) => (
               <div
                 key={m}
-                className="border-border bg-popover grid size-20 place-items-center rounded-2xl border"
+                className="border-border bg-popover grid size-20 place-items-center rounded-3xl border"
                 style={rise(f, 200 + stagger(i, 5), { dist: 24, scale: 0.9 })}
               >
                 <span
@@ -120,7 +120,7 @@ function SlackThread({ f }: { f: number }) {
   return (
     <div className="space-y-5 px-6 py-6">
       <div className="flex items-start gap-3" style={rise(f, 132)}>
-        <span className="bg-muted text-foreground grid size-9 shrink-0 place-items-center rounded-md text-sm font-medium">
+        <span className="bg-muted text-foreground grid size-9 shrink-0 place-items-center rounded-lg text-sm font-medium">
           O
         </span>
         <div>
@@ -239,10 +239,10 @@ export function Triggers() {
                 />
               ) : null}
               <div
-                className="border-border bg-popover flex items-center gap-3 rounded-2xl border px-4 py-3"
+                className="border-border bg-popover flex items-center gap-3 rounded-3xl border px-4 py-3"
                 style={rise(f, node.at, { dist: 16, scale: 0.95 })}
               >
-                <span className="bg-muted text-foreground grid size-9 place-items-center rounded-md">
+                <span className="bg-muted text-foreground grid size-9 place-items-center rounded-lg">
                   {Icon ? <Icon className="size-4" /> : <KortixLogo variant="icon" size={16} />}
                 </span>
                 <span className="space-y-0.5">
@@ -314,7 +314,7 @@ export function OpenSource() {
           return (
             <div
               key={r.label}
-              className="border-border bg-popover flex items-center gap-3 rounded-2xl border px-4 py-3"
+              className="border-border bg-popover flex items-center gap-3 rounded-3xl border px-4 py-3"
               style={rise(f, 210 + i * 30, { dist: 16 })}
             >
               <Icon className="text-foreground size-5" />

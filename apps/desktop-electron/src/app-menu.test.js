@@ -7,6 +7,7 @@ const { buildFrontendMenu } = require('./frontend-menu');
 function template(platform, channel = 'stable') {
   const on = {
     command: mock(() => {}),
+    closeTab: mock(() => {}),
     about: mock(() => {}),
     checkForUpdates: mock(() => {}),
     showQuickEntry: mock(() => {}),
@@ -122,6 +123,10 @@ describe('application menu: macOS', () => {
       '  Show Tab 8',
       '  Show Last Tab',
       'windowMenu',
+      '  minimize',
+      '  zoom',
+      '  -',
+      '  front',
     ]);
   });
 
@@ -136,6 +141,24 @@ describe('application menu: macOS', () => {
     walk(template('darwin').menu);
     walk(template('win32').menu);
     expect(missing).toEqual([]);
+  });
+
+  test('Window has no implicit Close role competing with File’s close shortcuts', () => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      const { menu } = template(platform);
+      expect(menu.at(-1)).toMatchObject({ role: 'windowMenu', submenu: expect.any(Array) });
+      expect(find(menu, (item) => item.role === 'close')).toBeNull();
+      expect(find(menu, (item) => item.id === 'kx-file-close-tab').accelerator).toBe('CommandOrControl+W');
+      expect(find(menu, (item) => item.id === 'kx-file-close-window').accelerator).toBe('CommandOrControl+Shift+W');
+    }
+  });
+
+  test('Close Tab names the focused window, so a popup closes itself and not a tab behind it', () => {
+    const { menu, on } = template('linux');
+    const popup = {};
+    find(menu, (item) => item.id === 'kx-file-close-tab').click({}, popup, {});
+    expect(on.closeTab).toHaveBeenCalledWith(popup);
+    expect(on.command).not.toHaveBeenCalled();
   });
 
   test('the tab items are native accelerators that hand a command to the page', () => {

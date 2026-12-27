@@ -1,14 +1,14 @@
 'use client';
 
 import Link from '@/components/site-link';
-import type { PricingPlan, PricingPlanId } from '@/features/billing/pricing-plans';
+import { SIGNUP_TRIAL_TERMS, type PricingPlan, type PricingPlanId } from '@/features/billing/pricing-plans';
 import { usePricingPlans } from '@/features/billing/use-pricing-plans';
-import { CompareTable } from '@/features/marketing/pricing/compare-table';
-import { useRequestDemo } from '@/features/contact/request-demo-provider';
+import { useWorkingSessionCopy, useWorkingSessionHref } from '@/features/contact/working-session-copy';
 import { useEnglishOnly } from '@/features/marketing/kit/english-only';
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
 import { Band, PageFrame } from '@/features/marketing/kit/page-frame';
 import { WorksWithStrip } from '@/features/marketing/landing-sections/works-with-strip';
+import { CompareTable } from '@/features/marketing/pricing/compare-table';
 import { CreditLadder } from '@/features/marketing/pricing/credit-ladder';
 import { useLocale, useTranslations } from '@/i18n/use-translations';
 import { safeJsonForHtml } from '@/lib/security/safe-json';
@@ -17,25 +17,39 @@ import { useLocalizedUiCatalog } from '@kortix/ui/i18n';
 import {
   agentHoursForCredits,
   COMPUTE_RATES_USD,
+  CREDITS_PLAN_MAX_USD,
+  CREDITS_PLAN_MIN_USD,
   DEFAULT_COMPUTE_CREDITS_PER_HOUR,
+  DEFAULT_COMPUTE_HOURLY_PRICE_USD,
   DEFAULT_COMPUTE_SPEC,
   DEFAULT_TIER_USD,
   formatWholeUsd,
   FREE_MONTHLY_CREDITS,
   MINUTES_PER_CREDIT,
   monthlyCreditsForUsd,
+  PLAN_BONUS_STEPS,
   PLATFORM_FEE_PERCENT,
-  TOP_UP_BONUS_STEPS,
 } from '@kortix/ui/internal/billing/compute-pricing';
 import { SolidCheckIcon } from '@kortix/ui/internal/icons/solid-check-icon';
 import { PlusIcon } from '@phosphor-icons/react';
-import { Fragment, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
-const START_URL = '/auth';
+const START_URL = '/signup';
+
+const NUMBER_FORMATS = new Map<string, Intl.NumberFormat>();
+function getNumberFormat(locale: string): Intl.NumberFormat {
+  let formatter = NUMBER_FORMATS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale);
+    NUMBER_FORMATS.set(locale, formatter);
+  }
+  return formatter;
+}
 
 // Keyed by MARKETING plan id (display-only — see pricing-plans.ts). Never an
 // API tier key.
 const PLAN_CTAS: Record<PricingPlanId, { cta: string; href: string }> = {
+  trial: { cta: 'Sign up', href: START_URL },
   free: { cta: 'Get started', href: START_URL },
   credits: { cta: 'Get started', href: START_URL },
   enterprise: { cta: 'Request demo', href: '/enterprise' },
@@ -45,6 +59,7 @@ const PLAN_CTAS: Record<PricingPlanId, { cta: string; href: string }> = {
 const FAQ_IDS = [
   'free',
   'credit',
+  'computer',
   'amounts',
   'members',
   'rollover',
@@ -53,6 +68,7 @@ const FAQ_IDS = [
   'change',
   'existing',
   'enterprise',
+  'dpa',
 ] as const;
 
 /** The compute rate card rows, in display order. */
@@ -116,7 +132,8 @@ function BandHeading({
 /** One plan column (Accrue): name and note, price, action, a dashed rule, then what it includes. */
 function PlanColumn({ plan, includedLabel }: { plan: PricingPlan; includedLabel: string }) {
   const { cta, href } = useLocalizedUiCatalog(PLAN_CTAS)[plan.id];
-  const openDemo = useRequestDemo();
+  const working = useWorkingSessionCopy();
+  const workingSessionHref = useWorkingSessionHref();
   const [monthlyUsd, setMonthlyUsd] = useState<number>(DEFAULT_TIER_USD);
 
   return (
@@ -149,9 +166,9 @@ function PlanColumn({ plan, includedLabel }: { plan: PricingPlan; includedLabel:
           size="md"
           variant="secondary"
           className="hit-area-y-1 mt-6 w-full"
-          onClick={() => openDemo({ source: 'pricing-enterprise' })}
+          asChild
         >
-          {cta}
+          <Link href={workingSessionHref}>{working('cta')}</Link>
         </MarketingButton>
       ) : (
         <MarketingButton
@@ -206,20 +223,31 @@ export default function PricingPage() {
   // Every number on this page comes from compute-pricing.ts, so the page
   // cannot drift from the billing code.
   const tierCredits = monthlyCreditsForUsd(DEFAULT_TIER_USD);
-  const bonusSmallest = TOP_UP_BONUS_STEPS[TOP_UP_BONUS_STEPS.length - 1];
-  const bonusLargest = TOP_UP_BONUS_STEPS[0];
+  const bonusFirst = PLAN_BONUS_STEPS[PLAN_BONUS_STEPS.length - 1];
+  const bonusTop = PLAN_BONUS_STEPS[0];
+  const numberFormat = getNumberFormat(locale);
+  const count = (credits: number) => numberFormat.format(credits);
   const facts = {
-    freeCredits: new Intl.NumberFormat(locale).format(FREE_MONTHLY_CREDITS),
+    freeCredits: numberFormat.format(FREE_MONTHLY_CREDITS),
+    trialDays: SIGNUP_TRIAL_TERMS.days,
+    trialCredits: numberFormat.format(SIGNUP_TRIAL_TERMS.credits),
     creditsPerHour: DEFAULT_COMPUTE_CREDITS_PER_HOUR,
+    rate: formatRateUsd(DEFAULT_COMPUTE_HOURLY_PRICE_USD, locale),
+    credits: DEFAULT_COMPUTE_CREDITS_PER_HOUR,
+    concurrent: formatRateUsd(DEFAULT_COMPUTE_HOURLY_PRICE_USD * 3, locale),
     minutes: MINUTES_PER_CREDIT,
     spec: DEFAULT_COMPUTE_SPEC,
     fee: PLATFORM_FEE_PERCENT,
     tierUsd: formatWholeUsd(DEFAULT_TIER_USD, locale),
-    hours: new Intl.NumberFormat(locale).format(agentHoursForCredits(tierCredits)),
-    smallestBonus: bonusSmallest.percent,
-    smallestBonusUsd: formatWholeUsd(bonusSmallest.minUsd, locale),
-    largestBonus: bonusLargest.percent,
-    largestBonusUsd: formatWholeUsd(bonusLargest.minUsd, locale),
+    hours: numberFormat.format(agentHoursForCredits(tierCredits)),
+    minUsd: formatWholeUsd(CREDITS_PLAN_MIN_USD, locale),
+    minCredits: count(monthlyCreditsForUsd(CREDITS_PLAN_MIN_USD)),
+    maxUsd: formatWholeUsd(CREDITS_PLAN_MAX_USD, locale),
+    maxCredits: count(monthlyCreditsForUsd(CREDITS_PLAN_MAX_USD)),
+    firstBonus: bonusFirst.percent,
+    firstBonusUsd: formatWholeUsd(bonusFirst.minUsd, locale),
+    topBonus: bonusTop.percent,
+    topBonusUsd: formatWholeUsd(bonusTop.minUsd, locale),
     vcpuRate: formatRateUsd(COMPUTE_RATES_USD.vcpuHour, locale),
     memoryRate: formatRateUsd(COMPUTE_RATES_USD.memoryGbHour, locale),
     diskRate: formatRateUsd(COMPUTE_RATES_USD.diskGbMonth, locale),
@@ -267,7 +295,7 @@ export default function PricingPage() {
         <BandHeading
           title={sentence(t('hours.title', facts))}
           titleMuted={sentence(t('hours.rate.value', facts))}
-          description={t('hours.description', facts)}
+          description={t('computer.session')}
         />
         <Band className="grid grid-cols-1 lg:grid-cols-12">
           <dl className="divide-border grid grid-cols-1 divide-y sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:col-span-7">
@@ -382,7 +410,7 @@ export default function PricingPage() {
                 id={item.id}
                 className="group scroll-mt-16 py-6 first:pt-0 last:pb-0"
               >
-                <summary className="text-foreground outline-ring flex w-full cursor-pointer list-none items-start justify-between rounded-sm text-left text-lg select-none focus-visible:outline-2 focus-visible:outline-offset-4 [&::-webkit-details-marker]:hidden">
+                <summary className="text-foreground outline-ring flex w-full cursor-pointer list-none items-start justify-between rounded-md text-left text-lg select-none focus-visible:outline-2 focus-visible:outline-offset-4 [&::-webkit-details-marker]:hidden">
                   <span className="pr-8 text-pretty">{item.question}</span>
                   <PlusIcon
                     aria-hidden

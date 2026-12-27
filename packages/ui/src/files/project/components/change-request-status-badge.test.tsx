@@ -51,4 +51,43 @@ describe('ChangeRequestStatusBadge', () => {
     expect(renderToStaticMarkup(<ChangeRequestStatusBadge cr={cr({ status: 'merged' })} />)).toContain('Applied');
     expect(renderToStaticMarkup(<ChangeRequestStatusBadge cr={cr({ status: 'open' })} />)).toBe('');
   });
+
+  // Config Volume P1.8: the cards read `merge_mode`, `auto_merge` and `revert`.
+  test('a request auto-merge merged reads "Merged automatically"', () => {
+    const html = renderToStaticMarkup(<ChangeRequestStatusBadge cr={cr({ status: 'merged', merge_mode: 'auto' })} />);
+    expect(html).toContain('Merged automatically');
+    expect(html).not.toContain('Applied');
+  });
+
+  test('a reverted request reads "Reverted", not merged', () => {
+    const html = renderToStaticMarkup(
+      <ChangeRequestStatusBadge
+        cr={cr({
+          status: 'merged',
+          merge_mode: 'auto',
+          revert: { commit_sha: 'abcdef1234', reverted_by: 'u-1', reverted_at: '2026-12-04T09:00:00.000Z' },
+        })}
+      />,
+    );
+    expect(html).toContain('Reverted');
+    expect(html).not.toContain('Merged automatically');
+  });
+
+  test('an open request a run checks now reads "Checking"; a held one shows no badge', () => {
+    const autoMerge = {
+      code: null,
+      reason: null,
+      agent: 'kortix',
+      head_commit_sha: null,
+      checked_at: '2026-12-04T09:00:00.000Z',
+    };
+    expect(
+      renderToStaticMarkup(<ChangeRequestStatusBadge cr={cr({ status: 'open', auto_merge: { ...autoMerge, status: 'checking' } })} />),
+    ).toContain('Checking');
+    expect(
+      renderToStaticMarkup(
+        <ChangeRequestStatusBadge cr={cr({ status: 'open', auto_merge: { ...autoMerge, status: 'held', reason: 'Needs a person.' } })} />,
+      ),
+    ).toBe('');
+  });
 });

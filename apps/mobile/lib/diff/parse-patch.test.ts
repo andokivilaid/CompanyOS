@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { MAX_DIFF_ROWS, parsePatch, parsePatchFile } from './parse-patch';
+import { DIFF_ROW_BATCH, MAX_DIFF_ROWS, nextShownRows, parsePatch, parsePatchFile, sliceRowsAcrossFiles } from './parse-patch';
 
 function patchOf(files: number, linesPerFile: number): string {
   let out = '';
@@ -56,5 +56,28 @@ describe('parsePatchFile', () => {
   test('a binary file says so', () => {
     const patch = 'diff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ\n';
     expect(parsePatchFile(patch, 'logo.png')).toEqual({ binary: true, rows: [] });
+  });
+});
+
+describe('progressive diff mount', () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ kind: 'ctx' as const, num: i + 1, text: `l${i}` }));
+
+  test('nextShownRows adds one batch and stops at the total', () => {
+    expect(nextShownRows(0, 2000)).toBe(DIFF_ROW_BATCH);
+    expect(nextShownRows(1950, 2000)).toBe(2000);
+    expect(nextShownRows(2000, 2000)).toBe(2000);
+  });
+
+  test('sliceRowsAcrossFiles keeps patch order, cuts one file, leaves out the rest', () => {
+    const files = [{ path: 'a', rows: rows(3) }, { path: 'b', rows: rows(5) }, { path: 'c', rows: rows(2) }];
+    const shown = sliceRowsAcrossFiles(files, 5);
+    expect(shown.map((f) => [f.path, f.rows.length])).toEqual([['a', 3], ['b', 2]]);
+    expect(sliceRowsAcrossFiles(files, 10)).toEqual(files);
+    expect(sliceRowsAcrossFiles(files, 3).map((f) => f.path)).toEqual(['a']);
+  });
+
+  test('files with no rows (binary) pass while the limit lasts', () => {
+    const files = [{ path: 'bin', rows: [] }, { path: 'a', rows: rows(2) }];
+    expect(sliceRowsAcrossFiles(files, 1).map((f) => [f.path, f.rows.length])).toEqual([['bin', 0], ['a', 1]]);
   });
 });

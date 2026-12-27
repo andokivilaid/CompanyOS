@@ -6,8 +6,7 @@
  * fetched.
  *
  * No remote code. The `no-external` build never injects a script from
- * PostHog: not the remote-config `config.js`, not site apps. The one
- * extension we use, surveys, ships in our own bundle. Whoever administers the
+ * PostHog: not the remote-config `config.js`, not site apps. Whoever administers the
  * PostHog project cannot run code on kortix.com (GTM stays off signed-in
  * pages for the same reason).
  *
@@ -38,6 +37,7 @@ import { loadClientCatalog } from '@/i18n/client-catalog';
 import { defaultLocale, type Locale, locales } from '@/i18n/config';
 
 import {
+  adConsentPersonProperty,
   type AnalyticsConsent,
   isPrivatePath,
   maskReplayText,
@@ -45,6 +45,7 @@ import {
   POSTHOG_UI_HOST,
   type PostHogProject,
   posthogProjectForHost,
+  readAdConsent,
   readAnalyticsConsent,
   REPLAY_BLOCK_SELECTOR,
   REPLAY_CONTENT_SELECTOR,
@@ -55,8 +56,7 @@ import {
   scrubEvent,
   shouldRecordSession,
 } from './posthog-config';
-import { SESSION_LABELS } from './replay-labels';
-import { UiTextIndex } from './replay-text';
+import type { UiTextIndex } from './replay-text';
 
 type PostHog = (typeof import('posthog-js/dist/module.no-external'))['default'];
 
@@ -65,13 +65,14 @@ const clientReady = new Promise<PostHog | null>((resolve) => {
   resolveClient = resolve;
 });
 let started = false;
+let running: PostHog | null = null;
 let consent: AnalyticsConsent = 'unknown';
 let project: PostHogProject | null = null;
 /** The signed-in person (`created_at` of the Supabase user), or null. */
 let replayUser: { signedUpAt: string } | null = null;
 let recorder: Promise<unknown> | null = null;
-/** Our interface text in every locale this page rendered. Empty until built: then nothing shows. */
-const uiText = new UiTextIndex();
+/** Our interface text in every locale this page rendered. Until it is built, nothing shows. */
+let uiText: UiTextIndex | undefined;
 const indexedLocales = new Set<Locale>();
 
 /** The locale the page renders now (`I18nProvider` keeps `<html lang>` in sync). */
@@ -83,18 +84,25 @@ function pageLocale(): Locale {
 /**
  * Adds the page's catalog and relative times to `uiText` once per locale, and
  * the session screen's English labels once. The catalog is already loaded for
- * rendering.
+ * rendering. The index itself downloads here: only a masked page asks for it.
  */
 async function indexPageLocale(): Promise<void> {
   const locale = pageLocale();
   if (indexedLocales.has(locale)) return;
-  if (indexedLocales.size === 0) uiText.addCatalog(SESSION_LABELS, 'en');
   indexedLocales.add(locale);
-  uiText.addRelativeTimes(locale);
   try {
+    const [{ UiTextIndex }, { SESSION_LABELS }] = await Promise.all([
+      import('./replay-text'),
+      import('./replay-labels'),
+    ]);
+    if (!uiText) {
+      uiText = new UiTextIndex();
+      uiText.addCatalog(SESSION_LABELS, 'en');
+    }
+    uiText.addRelativeTimes(locale);
     uiText.addCatalog(await loadClientCatalog(locale), locale);
   } catch {
-    // No catalog: that locale's text stays hidden.
+    // No index or no catalog: that locale's text stays hidden.
   }
 }
 
@@ -106,7 +114,7 @@ function revealReplayText(text: string, element: HTMLElement | undefined): strin
   if (element?.closest(REPLAY_CONTENT_SELECTOR)) return maskReplayText(text);
   // A locale switch while recording: index its catalog; its text shows once that finishes.
   if (!indexedLocales.has(pageLocale())) void indexPageLocale();
-  return uiText.reveal(text, maskReplayText);
+  return uiText?.reveal(text, maskReplayText) ?? maskReplayText(text);
 }
 
 /** The signed-in Supabase user the page starts with. */
@@ -120,6 +128,17 @@ export interface PostHogUser {
 export function getPostHog(): Promise<PostHog | null> {
   if (typeof window === 'undefined') return Promise.resolve(null);
   return clientReady;
+}
+
+/**
+ * The first page load PostHog remembers of this browser, or null before it
+ * started. With analytics consent that can be a visit days ago; without it,
+ * only this document (`persistenceFor`).
+ */
+export function firstVisit(): { referrer: string; url: string } | null {
+  const info = running?.get_property('$initial_person_info') as { r?: string; u?: string } | undefined;
+  if (!info?.u) return null;
+  return { referrer: !info.r || info.r === '$direct' ? '' : info.r, url: info.u };
 }
 
 /** Initialize once. `user`: the signed-in Supabase user at page load, if any. */
@@ -147,8 +166,6 @@ async function start(user: PostHogUser | null): Promise<PostHog | null> {
 
   const [{ default: posthog }] = await Promise.all([
     import('posthog-js/dist/module.no-external'),
-    // Registers itself on window.__PosthogExtensions__ before init reads it.
-    import('posthog-js/dist/surveys'),
     // Before the first event and the first snapshot of a masked page, so interface text
     // shows from the start. A public page indexes when the visitor signs in or opens a
     // private page (`setReplayUser`, `syncPostHogPage`).
@@ -199,18 +216,16 @@ async function start(user: PostHogUser | null): Promise<PostHog | null> {
       recordHeaders: false,
       recordBody: false,
     },
-    // Kortix hosts drop bot traffic. A local run keeps it, tagged
-    // `$browser_type: bot`, so a scripted browser can verify events.
-    opt_out_useragent_filter: project.environment === 'local',
+    // Production drops bot traffic. Dev, staging and local runs keep it,
+    // tagged `$browser_type: bot`, so an agent's scripted browser can verify events.
+    opt_out_useragent_filter: project.environment !== 'production',
     disable_external_dependency_loading: true,
     opt_in_site_apps: false,
     disable_web_experiments: true,
     disable_product_tours: true,
     disable_conversations: true,
-    // The app decides when a survey may pop (`survey-gate.ts`): PostHog's own
-    // loop popped the acquisition survey over the create-first-workspace
-    // landing of a zero-workspace account.
-    disable_surveys_automatic_display: true,
+    // The app asks its own questions (`SignupQuestions`); a PostHog popover never covers a page.
+    disable_surveys: true,
     before_send: (event) => (event ? scrubEvent(event, origin, uiText) : event),
     // Runs inside init, before the first event, so every event carries these.
     loaded: (client) =>
@@ -218,10 +233,16 @@ async function start(user: PostHogUser | null): Promise<PostHog | null> {
         environment,
         platform: isDesktop() ? 'desktop' : 'web',
         app_version: process.env.NEXT_PUBLIC_KORTIX_VERSION || 'unknown',
+        ad_consent: readAdConsent(document.cookie),
       }),
   });
 
   document.addEventListener('cookieyes_consent_update', () => {
+    // The advertising answer can change without the analytics one.
+    posthog.register({ ad_consent: readAdConsent(document.cookie) });
+    // A signed-in person who changes the answer: server events read it from the person.
+    const personAnswer = adConsentPersonProperty(document.cookie);
+    if (replayUser && personAnswer) posthog.setPersonProperties(personAnswer);
     const next = readAnalyticsConsent(document.cookie);
     if (next === consent) return;
     consent = next;
@@ -230,6 +251,7 @@ async function start(user: PostHogUser | null): Promise<PostHog | null> {
     void syncReplay(posthog);
   });
 
+  running = posthog;
   syncPostHogPage(posthog, window.location.pathname);
   // A new session id (30 min idle, reset) decides again.
   posthog.onSessionId(() => void syncReplay(posthog));
@@ -246,6 +268,7 @@ function wantsRecording(posthog: PostHog): boolean {
   if (!project) return false;
   return shouldRecordSession({
     replay: project.replay,
+    environment: project.environment,
     consent,
     tier: replayTier(replayUser?.signedUpAt ?? null, Date.now()),
     sessionId: posthog.get_session_id(),

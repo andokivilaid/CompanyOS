@@ -18,6 +18,8 @@ let control: { saveDisabled?: boolean; disabled?: boolean; onSave: () => Promise
 const poolWrites: Array<{ providerId: string; secretIds: string[] | null }> = [];
 const scopeWrites: unknown[] = [];
 const toasts: string[] = [];
+let flags: Record<string, boolean> = {};
+let ownSecretsAsked: boolean | undefined;
 
 mock.module('./session-overrides-control', () => ({
   SessionOverridesControl: (props: { rows: SessionOverrideRow[]; saveDisabled?: boolean; disabled?: boolean; onSave: () => Promise<boolean> }) => {
@@ -40,7 +42,7 @@ mock.module('../../internal/lib/use-project-can', () => ({
   useProjectCan: () => ({ allowed: secretAllowed, isLoading: secretLoading }),
 }));
 mock.module('../scope/use-session-scope', () => ({
-  useSessionScope: () => ({
+  useSessionScope: (input: { ownSecrets?: boolean }) => (ownSecretsAsked = input.ownSecrets, {
     scope: sessionId && catalogLoaded ? { secrets_allowlist: [], connector_bindings: [] } : undefined,
     catalog: catalogLoaded
       ? { secrets: { status: 'ready', options: [] }, connector_connections: { status: 'unavailable' } }
@@ -50,9 +52,14 @@ mock.module('../scope/use-session-scope', () => ({
     isScopeLoading: Boolean(sessionId) && !catalogLoaded,
   }),
 }));
+mock.module('../../files/drives/file-scope-menu', () => ({
+  useFileScopeText: () => ({ value: (scope: string[] | null) => (scope === null ? 'all' : `paths:${scope.length}`) }),
+}));
 mock.module('@kortix/sdk/react', () => ({
-  useFeatureFlag: () => ({ enabled: false }),
-  useProjectSession: () => ({ data: { can_manage_lifecycle: managesSession } }),
+  useFeatureFlag: (_projectId: string, key: string) => ({ enabled: flags[key] === true }),
+  useProjectSession: () => ({
+    data: { can_manage_lifecycle: managesSession, is_owner: true, visibility: 'private', metadata: { file_scope: { paths: [], from: 'agent_view' } } },
+  }),
   useSessionDrives: () => ({ data: undefined }),
   useSessionProviderSecretPools: () => ({
     data: { pools: [], can_edit: true },
@@ -74,11 +81,11 @@ mock.module('./provider-pool-draft', () => ({
 
 const { SessionOverridesToolbar } = await import('./session-overrides-toolbar');
 
-function render(existing = false) {
+function render(existing = false, filesSlot?: { summary: string; overridden?: boolean; control: null }) {
   sessionId = existing ? 'synthetic-session' : undefined;
   rows = [];
   renderToStaticMarkup(<SessionOverridesToolbar projectId="synthetic-project" sessionId={sessionId}
-    providerSecretPools={selection} sandbox={{ slug: 'standard', provider: 'Automatic' }} />);
+    providerSecretPools={selection} filesSlot={filesSlot} />);
   return rows.map(({ id, summary, overridden }) => ({ id, summary, overridden: Boolean(overridden) }));
 }
 
@@ -88,10 +95,30 @@ test('new session retains ordered row summaries and override flags', () => {
   expect(render()).toEqual([
     { id: 'secrets', summary: 'Unchanged', overridden: false },
     { id: 'provider-keys', summary: 'selectedKeys:2', overridden: true },
-    { id: 'sandbox', summary: 'standard', overridden: false },
   ]);
   selection = {};
   expect(render()[1]).toEqual({ id: 'provider-keys', summary: 'projectDefaultShort', overridden: false });
+});
+
+// A new session's template picker (`sandboxSlot`, project home) is a row of the
+// gear: with `chat_input` off it has no other surface. A started session's
+// read-only sandbox is not.
+test('a sandbox slot is a Sandbox row before the Files row; no slot, no row', () => {
+  secretAllowed = true;
+  selection = {};
+  sessionId = undefined;
+  rows = [];
+  renderToStaticMarkup(<SessionOverridesToolbar projectId="synthetic-project"
+    providerSecretPools={selection}
+    sandboxSlot={{ summary: 'gpu', overridden: true, control: null }}
+    filesSlot={{ summary: 'paths:0', control: null }} />);
+  expect(rows.map(({ id, summary, overridden }) => ({ id, summary, overridden: Boolean(overridden) }))).toEqual([
+    { id: 'secrets', summary: 'Unchanged', overridden: false },
+    { id: 'provider-keys', summary: 'projectDefaultShort', overridden: false },
+    { id: 'sandbox', summary: 'gpu', overridden: true },
+    { id: 'files', summary: 'paths:0', overridden: false },
+  ]);
+  expect(render(true).map((row) => row.id)).not.toContain('sandbox');
 });
 
 // The pools route refuses a viewer who cannot manage the session, so the row
@@ -100,15 +127,15 @@ test('a viewer who cannot manage the session gets no Provider keys row', () => {
   secretAllowed = true;
   selection = {};
   managesSession = false;
-  expect(render(true).map((row) => row.id)).toEqual(['secrets', 'sandbox']);
-  expect(render().map((row) => row.id)).toEqual(['secrets', 'provider-keys', 'sandbox']);
+  expect(render(true).map((row) => row.id)).toEqual(['secrets']);
+  expect(render().map((row) => row.id)).toEqual(['secrets', 'provider-keys']);
   managesSession = true;
 });
 
 test('existing session retains provider loading and failure summaries', () => {
   secretAllowed = true;
   selection = { alpha: ['key-a'] };
-  expect(render(true).map((row) => row.id)).toEqual(['secrets', 'provider-keys', 'sandbox']);
+  expect(render(true).map((row) => row.id)).toEqual(['secrets', 'provider-keys']);
   expect(render(true)[1]).toEqual({ id: 'provider-keys', summary: 'selectedOne:1', overridden: true });
   poolLoading = true;
   expect(render(true)[1]?.summary).toBe('loadingKeys');
@@ -123,9 +150,9 @@ test('existing session retains provider loading and failure summaries', () => {
 test('a viewer without project.secret.read gets no Provider keys row', () => {
   secretAllowed = true;
   secretLoading = false;
-  expect(render().map((row) => row.id)).toEqual(['secrets', 'provider-keys', 'sandbox']);
-  // Both editable rows are gone; the sandbox row is read-only on a new session,
-  // so the toolbar renders nothing at all rather than a gear onto a dead Save.
+  expect(render().map((row) => row.id)).toEqual(['secrets', 'provider-keys']);
+  // Both editable rows are gone, so the toolbar renders nothing at all rather
+  // than a gear onto a dead Save.
   secretAllowed = false;
   expect(render()).toEqual([]);
 });
@@ -136,7 +163,7 @@ test('an existing session whose pool list says can_edit keeps the Provider keys 
   secretAllowed = false;
   secretLoading = false;
   selection = {};
-  expect(render(true).map((row) => row.id)).toEqual(['provider-keys', 'sandbox']);
+  expect(render(true).map((row) => row.id)).toEqual(['provider-keys']);
   secretAllowed = true;
 });
 
@@ -145,7 +172,7 @@ test('an existing session whose pool list says can_edit keeps the Provider keys 
 test('an unresolved project.secret.read probe keeps the Provider keys row', () => {
   secretAllowed = false;
   secretLoading = true;
-  expect(render().map((row) => row.id)).toEqual(['secrets', 'provider-keys', 'sandbox']);
+  expect(render().map((row) => row.id)).toEqual(['secrets', 'provider-keys']);
 });
 
 // The scope catalog (secrets, connectors, connections) can take seconds. It
@@ -185,4 +212,36 @@ test('an existing session saves its provider keys without waiting for the scope'
   render(true);
   expect(control?.saveDisabled).toBe(true);
   catalogLoaded = true;
+});
+
+// AD84 + AD97 (flag `path_access`): the Files row is editable before the
+// session starts, the Provider keys row leaves the menu, and a private session
+// of the viewer's own offers their own secrets.
+test('path_access: Files row before the start, no Provider keys row, own secrets in an own private session', () => {
+  secretAllowed = true;
+  secretLoading = false;
+  managesSession = true;
+  selection = { alpha: ['key-a'] };
+  flags = { path_access: true, drives: true };
+  expect(render(false, { summary: 'paths:0', overridden: false, control: null })).toEqual([
+    { id: 'secrets', summary: 'Unchanged', overridden: false },
+    { id: 'files', summary: 'paths:0', overridden: false },
+  ]);
+  // A session not started yet is offered none of the viewer's own secrets.
+  expect(ownSecretsAsked).toBe(false);
+  const files = rows.find((row) => row.id === 'files')!;
+  expect(files.readOnly).toBeUndefined();
+  expect(files.description).toBe('rowDescription');
+
+  // Started: the Files row is read-only, and the session is the viewer's own private one.
+  expect(render(true).map((row) => row.id)).toEqual(['secrets', 'files']);
+  expect(rows.find((row) => row.id === 'files')!.readOnly).toBe(true);
+  expect(ownSecretsAsked).toBe(true);
+
+  // Flag off: today's menu.
+  flags = { drives: true };
+  expect(render(false).map((row) => row.id)).toEqual(['secrets', 'provider-keys']);
+  expect(ownSecretsAsked).toBe(false);
+  flags = {};
+  selection = {};
 });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
 import type { AALResponse, FactorInfo } from './mfa';
 
@@ -284,5 +284,34 @@ describe('mfaChallengeRequired', () => {
         factors: [],
       }),
     ).toBe(false);
+  });
+});
+
+/**
+ * KRTX-5811: `challengeAndVerify` verifies a TOTP code too, and the security
+ * tab's enrollment hook toasts its error text as is. Only the request boundary
+ * (`fetch` to the server verify route) is stubbed here: the real
+ * `verifyMfaCode` and the real service build the message.
+ */
+describe('challengeAndVerify', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  test('a wrong code rejects with a factor-neutral message that keeps the server reason', async () => {
+    const requests: Array<{ url: string; body: unknown }> = [];
+    globalThis.fetch = Object.assign(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return Response.json({ error: { message: 'Invalid TOTP code entered' } }, { status: 422 });
+      },
+      { preconnect: realFetch.preconnect },
+    );
+
+    await expect(supabaseMFAService.challengeAndVerify({ factor_id: 'f-totp', code: '111111' })).rejects.toThrow(
+      /^Failed to verify the code: Invalid TOTP code entered$/,
+    );
+    expect(requests).toEqual([{ url: '/api/auth/mfa-verify', body: { factorId: 'f-totp', code: '111111' } }]);
   });
 });

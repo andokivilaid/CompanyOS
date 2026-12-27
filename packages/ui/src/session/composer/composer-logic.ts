@@ -342,6 +342,12 @@ export interface ShouldApplyPrefillInput {
    * not a queued write.
    */
   editorReady: boolean;
+  /**
+   * The id this composer last submitted a prefill for, or null. The effect
+   * runs again when a dependency changes identity; a prefill that was sent
+   * must not come back then, as an unsent copy of the message.
+   */
+  submittedPrefillId?: number | null;
 }
 
 /**
@@ -365,9 +371,11 @@ export function shouldApplyPrefill({
   prefillFiles,
   prefillMode,
   editorReady,
+  submittedPrefillId = null,
 }: ShouldApplyPrefillInput): boolean {
   if (!editorReady) return false;
   if (prefillId === undefined) return false;
+  if (prefillId === submittedPrefillId) return false;
   if (!prefillText && !prefillFiles?.length && prefillMode !== 'replace') return false;
   return true;
 }
@@ -472,6 +480,8 @@ export interface ResolveEditorPlaceholderInput {
   lockForApproval: boolean;
   lockForQuestion: boolean;
   questionButtonLabel?: string | null;
+  /** The host's own placeholder while a question is open (clarifying it). */
+  questionPlaceholder?: string | null;
   /** The caller-supplied default placeholder (`SessionChatInputProps.placeholder`). */
   placeholder: string;
 }
@@ -495,10 +505,12 @@ export function resolveEditorPlaceholder({
   lockForApproval,
   lockForQuestion,
   questionButtonLabel,
+  questionPlaceholder,
   placeholder,
 }: ResolveEditorPlaceholderInput): string {
   if (lockForApproval) return 'Approve or deny the action above to continue…';
   if (lockForQuestion) {
+    if (questionPlaceholder) return questionPlaceholder;
     return questionButtonLabel ? 'Or type your own answer…' : 'Type your answer…';
   }
   return placeholder;
@@ -586,16 +598,17 @@ export function planDraftSubmission({
 /**
  * Where a pasted string goes: into the editor as typed (`inline`), into a
  * tile (`tile`), or — when the tile would push the inline prompt past
- * `PASTED_INLINE_MAX_BYTES` — out as a `.txt` attachment (`file`).
+ * `maxBytes` — out as a `.txt` attachment (`file`).
  */
 export function classifyPaste(
   text: string,
   typed: string,
   pastes: PastedContent[],
+  maxBytes: number = PASTED_INLINE_MAX_BYTES,
 ): 'inline' | 'tile' | 'file' {
   if (!shouldTilePaste(text)) return 'inline';
   const next = [...pastes, { id: '00000000', text }];
-  return utf8Bytes(serializePromptWithPastes(typed, next)) > PASTED_INLINE_MAX_BYTES
+  return utf8Bytes(serializePromptWithPastes(typed, next)) > maxBytes
     ? 'file'
     : 'tile';
 }

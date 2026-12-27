@@ -31,7 +31,7 @@ export async function requireEntitlement(
   c: Context,
   accountId: string,
   key: keyof TierEntitlements,
-): Promise<Response | null> {
+) {
   if (await accountHasEntitlement(accountId, key)) return null;
   const { plan } = await resolveAccountBilling(accountId);
   return c.json(

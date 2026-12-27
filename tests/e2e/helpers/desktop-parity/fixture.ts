@@ -151,11 +151,20 @@ export const test = browserTest.extend<{ desktopApp: ElectronApplication | null 
     }
   },
   page: async ({ page, desktopApp, baseURL }, use) => {
-    await use(
+    const target =
       desktopApp
         ?.windows()
-        .find((window) => window.url().startsWith(baseURL!)) ?? page,
-    );
+        .find((window) => window.url().startsWith(baseURL!)) ?? page;
+    // A `next dev` server on localhost floats its annotation toolbar over the
+    // composer (`components/dev/agentation-dev.tsx`). No production build has it.
+    await target.addInitScript(() => {
+      const style = document.createElement("style");
+      style.textContent = "[data-agentation-portal] { display: none !important; }";
+      const attach = () => document.head?.append(style);
+      if (document.head) attach();
+      else document.addEventListener("DOMContentLoaded", attach, { once: true });
+    });
+    await use(target);
   },
 });
 
@@ -280,33 +289,47 @@ export async function accountsOf(accessToken: string): Promise<{ account_id: str
   return api<{ account_id: string }[]>(accessToken, "GET", "/accounts");
 }
 
-/** Check rendered geometry: a source-string assertion cannot detect collapsed flex lists. */
-/** Stop and Thinking read one busy value: exactly one row while Stop shows, none otherwise. */
-export async function expectThinkingMatchesStop(page: Page) {
-  const stop = page.getByRole("button", { name: "Stop", exact: true });
-  const rows = page.getByTestId("session-busy-indicator");
-  await expect
-    .poll(async () => {
-      const stopVisible = await stop.isVisible();
-      return (await rows.count()) === (stopVisible ? 1 : 0);
-    })
-    .toBe(true);
+/**
+ * The accessible name of the workspace menu's button. It leads with the open
+ * workspace: "<workspace>. Switch workspace", then the unread count, if any.
+ */
+export const WORKSPACE_SWITCHER = /\. Switch workspace(?:\.|$)/;
+
+/** The settings pages' nav: the drilled sidebar, or the strip of sections below its breakpoint. */
+export function settingsNavigation(page: Page): Locator {
+  return page.getByRole("navigation", { name: "Workspace settings", exact: true });
 }
 
+/** The way out of settings, in the drilled sidebar: back to the page settings opened from. */
+export function settingsBackRow(page: Page): Locator {
+  return page
+    .locator('[data-sidebar="sidebar"]')
+    .getByRole("link", { name: "Back", exact: true });
+}
+
+/** Check rendered geometry: a source-string assertion cannot detect collapsed flex lists. */
+/** A prompt that waits, is held or boots its computer is not thinking, whatever Stop says (KRTX-6060). */
+export async function expectNoThinkingRow(page: Page) {
+  await expect(page.getByText("Thinking", { exact: true })).toHaveCount(0);
+}
+
+/** Kortix's own themes in the picker, by mode; the other rows are third-party palettes. */
+const THEME_LABEL = { Light: "Kortix light", Dark: "Kortix dark", System: "System" } as const;
+
 /**
- * Settings → Appearance picks the mode from the searchable Theme combobox
- * (#9904). Its rows render in a portal outside the settings dialog, so the
- * row is found on the page. The trigger then names the chosen row.
+ * Settings → Appearance picks the theme from the searchable Theme combobox
+ * (#9904). Its rows render in a portal outside the pane, so the row is found
+ * on the page. The trigger then names the chosen row.
  */
 export async function chooseAppearanceTheme(
   page: Page,
-  settings: Locator,
-  theme: string,
+  theme: keyof typeof THEME_LABEL,
 ) {
-  const picker = settings.getByRole("button", { name: "Theme", exact: true });
+  const label = THEME_LABEL[theme];
+  const picker = page.locator("main").getByRole("button", { name: "Theme", exact: true });
   await picker.click();
-  await page.getByRole("option", { name: theme, exact: true }).click();
-  await expect(picker).toContainText(theme);
+  await page.getByRole("option", { name: label, exact: true }).click();
+  await expect(picker).toContainText(label);
 }
 
 export async function expectSeparateRows(rows: Locator) {

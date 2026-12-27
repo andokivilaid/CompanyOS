@@ -54,7 +54,7 @@ test('a copy still running answers false, so a boot serves the last ready image'
   expect(await templateRegionResident('p1', 'platinum', 'kortix-tpl-new', 3_000, { readMetadata: async () => ON, prepare, placement })).toBe(false);
 });
 
-test('home-region projects and other providers never ask Platinum', async () => {
+test('home-region projects and rows on a removed provider never ask Platinum', async () => {
   process.env.KORTIX_PLATINUM_US_REGION = 'us-east';
   const { calls, prepare } = prepareSpy('ready');
   expect(await templateRegionResident('p1', 'platinum', 'kortix-tpl-new', 3_000, { readMetadata: async () => ({ experimental: { volumes: false } }), prepare, placement })).toBe(true);

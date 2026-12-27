@@ -27,7 +27,9 @@ export const KIND_LABELS: Record<NotificationKindName, string> = {
   automation_recovered: 'Trigger recovered',
   capture_device_down: 'Computer not recording',
   capture_device_recovered: 'Computer recording again',
-  mention: 'Mentioned you',
+  channel_failed: 'Channel failing',
+  channel_recovered: 'Channel working again',
+  review_waiting: 'Changes waiting for review',
 };
 
 /** The settings pane that holds the per-kind Push and Email switches. */
@@ -97,6 +99,7 @@ function message(parts: {
  */
 export function renderImmediateNotificationEmail(item: NotificationEmailItem): RenderedEmail | null {
   if (item.kind === 'capture_device_down' || item.kind === 'capture_device_recovered') return renderCaptureEmail(item);
+  if (item.kind === 'channel_failed' || item.kind === 'channel_recovered') return renderChannelEmail(item);
   // Loops are triggers (2026-10-28): every trigger alert opens the Triggers page.
   const cta = { url: absoluteAppUrl(item.url), label: 'Open triggers' };
   // True for the creator, the last editor, a reminder's owner and a project
@@ -124,6 +127,35 @@ export function renderImmediateNotificationEmail(item: NotificationEmailItem): R
     });
   }
   return null;
+}
+
+/**
+ * A channel (an email inbox, a Slack team…) stopped turning its messages into
+ * sessions, or works again. Sent to the workspace's managers and the owner of
+ * a private inbox (channels/core/delivery-health.ts).
+ */
+function renderChannelEmail(item: NotificationEmailItem): RenderedEmail {
+  const cta = { url: absoluteAppUrl(item.url), label: 'Open connectors' };
+  const note = 'You get this email because you manage this workspace or own this inbox.';
+  if (item.kind === 'channel_failed') {
+    return message({
+      subject: `Channel failing: ${item.title}`,
+      title: 'A channel is failing',
+      lead: { strong: item.title, text: 'received a message and could not start or continue its session.' },
+      detail: item.body ? `Error: ${item.body}` : undefined,
+      next: 'Messages to it get no answer until the cause is fixed. Open it to see the last error.',
+      cta,
+      note,
+    });
+  }
+  return message({
+    subject: `Channel working again: ${item.title}`,
+    title: 'A channel works again',
+    lead: { strong: item.title, text: 'delivered a message to its session after a failure.' },
+    next: 'It works again. If it fails again, you get a new alert.',
+    cta,
+    note,
+  });
 }
 
 /** A Kortix Capture computer stopped recording, or records again. Sent to the people who manage Capture. */

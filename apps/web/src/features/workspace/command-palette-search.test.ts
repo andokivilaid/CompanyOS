@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { buildPaletteSearchText } from '@/features/workspace/command-palette';
+import { buildPaletteSearchText, isAppearanceChoice, queryIsGeneric, rankByLabel, rankNamedChoices } from '@/features/workspace/command-palette';
 import {
   type SettingsPaletteParams,
   settingsPaletteGroups,
@@ -243,27 +243,26 @@ describe('only user-visible text is searchable', () => {
 // ============================================================================
 
 describe('queries return the rows they name', () => {
-  test('"member" reaches BOTH rosters and NOT the account switcher', () => {
-    // The reported bug. `nav-accounts` carried `members` in its keyword bag.
-    // The answer used to be `proj-customize` — the project SETTINGS row, back
-    // when its keyword bag was the concatenated vocabulary of thirteen pages.
-    // There are two real rosters and each now owns the word: the workspace one
-    // (the account hub's Access pane, pre-scoped to this workspace) and the
-    // organization one.
+  test('"member" reaches the one Members row and NOT the account switcher', () => {
+    // `nav-accounts` once carried `members` in its keyword bag. Three rows
+    // (Workspace members, Invite members, Workspace · Members) opened the same
+    // Members section; one row stands for them now.
     const result = hits('member');
     expect(result).toContain('nav:proj-members');
-    expect(result).toContain('nav:account-members');
+    expect(result.filter((key) => key.startsWith('nav:') && key.includes('member'))).toEqual([
+      'nav:proj-members',
+    ]);
     expect(result).not.toContain('nav:nav-accounts');
     expect(hits('members')).not.toContain('nav:nav-accounts');
-    // ...and the other row that DOES answer it still does.
-    expect(result).toContain('nav:proj-invite');
+    expect(hits('invite')).toContain('nav:proj-members');
   });
 
-  test('"customize" returns the one row that says it, not seventeen', () => {
+  test('"customize" returns the two rows that say it, not seventeen', () => {
     // 12 settings tabs + 5 navigation rows carried the legacy `project
-    // customize` tail. One row keeps the word: the Customize INDEX — the card
-    // grid that introduces every capability tab.
-    expect(hits('customize').sort()).toEqual(['nav:proj-customize']);
+    // customize` tail. Two rows keep the word: the Customize INDEX — the card
+    // grid that introduces every capability tab — and "Customize Sidebar",
+    // whose label says it.
+    expect(hits('customize').sort()).toEqual(['nav:customize-sidebar', 'nav:proj-customize']);
   });
 
   test('"project" still finds the workspace switcher, by its search keyword only', () => {
@@ -305,11 +304,7 @@ describe('queries return the rows they name', () => {
     // the service account tokens row by their keywords or labels, and "your
     // account" on the profile row. The "Account · X" sections became
     // "Workspace · X" on 2026-11-05.
-    expect(result.sort()).toEqual([
-      'nav:account-members',
-      'nav:account-tokens',
-      'settings:profile',
-    ]);
+    expect(result.sort()).toEqual(['nav:account-tokens', 'settings:profile']);
   });
 
   test('the density submenu door answers the words a user would actually type', () => {
@@ -446,9 +441,9 @@ describe('genuine synonyms still answer', () => {
     ['shell', 'nav:open-session-terminal'],
     ['pty', 'nav:open-session-terminal'],
     ['connectors', 'nav:proj-connectors'],
-    ['pipedream', 'nav:proj-connectors'],
+    ['postman', 'nav:proj-connectors'],
     ['guardrails', 'nav:proj-connectors-policies'],
-    ['teammate', 'nav:proj-invite'],
+    ['teammate', 'nav:proj-members'],
     ['subagents', 'nav:proj-agents'],
     ['abilities', 'nav:proj-skills'],
     ['drive', 'nav:proj-files'],
@@ -499,7 +494,6 @@ describe('genuine synonyms still answer', () => {
     ['change requests', 'nav:review-changes'],
     ['github', 'nav:account-git'],
     ['grants', 'nav:account-access-projects'],
-    ['permissions help', 'nav:account-help'],
   ];
 
   for (const [query, key] of KEPT) {
@@ -543,7 +537,68 @@ describe('subscription usage destinations', () => {
   });
   test('subscription results select the Usage tab and matching provider', () => {
     const items = getItemsForSurface('commandPalette');
-    expect(items.find(item => item.id === 'proj-chatgpt-usage')?.href).toBe('/workspaces/{projectId}/admin/models?tab=providers&provider=openai');
-    expect(items.find(item => item.id === 'proj-claude-usage')?.href).toBe('/workspaces/{projectId}/admin/models?tab=providers&provider=anthropic');
+    expect(items.find(item => item.id === 'proj-chatgpt-usage')?.href).toBe('/workspaces/{projectId}/settings/models?tab=providers&provider=openai');
+    expect(items.find(item => item.id === 'proj-claude-usage')?.href).toBe('/workspaces/{projectId}/settings/models?tab=providers&provider=anthropic');
+  });
+});
+
+describe('opening a theme or wallpaper sub-command palette', () => {
+  test('a generic query opens the full list, a name filters it', () => {
+    for (const query of ['wallp', 'wallpaper', 'theme', 'appearance', 'background']) {
+      expect({ query, generic: queryIsGeneric(query) }).toEqual({ query, generic: true });
+    }
+    for (const query of ['dither', 'tokyo night', 'dark']) {
+      expect({ query, generic: queryIsGeneric(query) }).toEqual({ query, generic: false });
+    }
+  });
+});
+
+describe('a feature row that names the query ranks first', () => {
+  // The palette filters on label + keywords and then ranks by the visible
+  // label, so a row that only lists the word never outranks the row named by it.
+  const firstHit = (query: string) => {
+    const words = query.toLowerCase().split(/\s+/);
+    const matched = getItemsForSurface('commandPalette').filter(
+      (item) =>
+        !isAppearanceChoice(item) &&
+        words.every((w) => buildPaletteSearchText(item).toLowerCase().includes(w)),
+    );
+    return rankByLabel(matched, query)[0]?.id;
+  };
+
+  test.each([
+    ['usage', 'account-usage'],
+    ['git', 'account-git'],
+    ['help', 'support'],
+    ['trigger', 'proj-triggers'],
+    ['secret', 'proj-secrets'],
+    ['member', 'proj-members'],
+    ['invite', 'proj-members'],
+    ['logout', 'logout'],
+    ['workspace', 'nav-projects'],
+  ])('"%s" ranks %s first', (query, id) => {
+    expect(firstHit(query)).toBe(id);
+  });
+});
+
+describe('rankNamedChoices', () => {
+  const rows = [
+    { label: 'Pure Light Theme' },
+    { label: 'Jellybeans Light' },
+    { label: 'Light Theme' },
+    { label: 'Jellybeans' },
+  ];
+  const labels = (q: string) => rankNamedChoices(rows, q).map((r) => r.label);
+
+  test('the label that carries the most query words leads', () => {
+    expect(labels('jelly light')[0]).toBe('Jellybeans Light');
+  });
+
+  test('a label that starts with the query beats one that only contains it', () => {
+    expect(labels('light')[0]).toBe('Light Theme');
+  });
+
+  test('ties fall to the shorter label', () => {
+    expect(labels('jelly').slice(0, 2)).toEqual(['Jellybeans', 'Jellybeans Light']);
   });
 });

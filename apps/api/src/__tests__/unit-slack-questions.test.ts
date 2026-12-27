@@ -63,10 +63,11 @@ mock.module('../channels/install-store', () => ({
 let dbResults: unknown[][] = [];
 function makeChain(): any {
   const chain: any = {};
-  for (const m of ['from', 'where', 'limit', 'values', 'set', 'onConflictDoUpdate', 'returning']) {
+  for (const m of ['from', 'where', 'limit', 'values', 'set', 'onConflictDoUpdate', 'onConflictDoNothing', 'returning']) {
     chain[m] = () => chain;
   }
   chain.then = (resolve: (rows: unknown[]) => unknown) => Promise.resolve(resolve(dbResults.shift() ?? []));
+  chain.catch = () => chain;
   return chain;
 }
 mock.module('../shared/db', () => ({

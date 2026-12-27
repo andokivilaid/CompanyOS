@@ -44,6 +44,7 @@ export const usePresentationViewerStore = create<PresentationViewerState>()(
     }),
     {
       name: 'presentation-viewer-store',
+      enabled: process.env.NODE_ENV === 'development',
     },
   ),
 );

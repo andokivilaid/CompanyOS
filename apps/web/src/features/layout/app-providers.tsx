@@ -54,17 +54,12 @@ function SidebarLeftSlot({ sidebarContent }: { sidebarContent?: React.ReactNode 
           : 'overflow-hidden'
       }
       style={{
-        // Normal mode: the sidebar's absolute width ceiling, so this slot
-        // never constrains it. It used to be a flat 320px, which silently
-        // capped the resizable panel the moment a user dragged past that —
-        // the panel kept rendering at its real width while the in-flow gap
-        // stopped growing, so the content pane overlapped it. A constant, not
-        // `var(--sidebar-width)`: this box transitions its max-width for the
-        // onboarding morph, and tracking the live variable would make that
-        // transition lag every frame of a rail drag.
-        // Onboarding-hide: clamp to 0 so the sidebar slides out with an
-        // animation — CSS needs a concrete start value to transition from.
-        maxWidth: hideSidebar ? 0 : SIDEBAR_MAX_WIDTH_PX,
+        // The in-flow gap includes the optional 3rem icon rail alongside
+        // the resizable panel. Capping it at the panel width alone hides
+        // the page border under the fixed sidebar when dragged wide.
+        // Keep the ceiling constant so onboarding can animate to zero
+        // without the transition lagging behind each resize.
+        maxWidth: hideSidebar ? 0 : `calc(${SIDEBAR_MAX_WIDTH_PX}px + 3rem)`,
         opacity: hideSidebar ? 0 : 1,
       }}
     >

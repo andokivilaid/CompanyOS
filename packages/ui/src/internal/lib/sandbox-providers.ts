@@ -1,4 +1,8 @@
-/** Sandbox provider names, order and labels. Platinum is the reference provider. */
+/**
+ * Sandbox provider names, order and labels. Platinum is the only provider.
+ * Daytona keeps its label: billing rows, session costs and old builds still
+ * name it.
+ */
 
 const PROVIDER_LABEL: Record<string, string> = {
   platinum: 'Platinum',
@@ -6,16 +10,9 @@ const PROVIDER_LABEL: Record<string, string> = {
   e2b: 'E2B',
 };
 
-/** Platinum is the reference provider. Daytona is a legacy fallback with removal scheduled. */
-export function isLegacySandboxProvider(provider: string): boolean {
-  return provider === 'daytona';
-}
-
-/** Sort key: Platinum first, then E2B, legacy providers last. */
+/** Sort key: Platinum first. */
 export function sandboxProviderRank(provider: string): number {
-  if (provider === 'platinum') return 0;
-  if (provider === 'e2b') return 1;
-  return isLegacySandboxProvider(provider) ? 3 : 2;
+  return provider === 'platinum' ? 0 : 1;
 }
 
 export function sortSandboxProviders<T extends string>(providers: readonly T[]): T[] {
@@ -26,7 +23,7 @@ export function formatSandboxProvider(provider: string): string {
   return PROVIDER_LABEL[provider] ?? provider;
 }
 
-/** `Platinum`, `Platinum and Daytona`. */
+/** `Platinum`, `Platinum and Daytona` (a history row). */
 export function formatSandboxProviders(providers: readonly string[]): string {
   const names = sortSandboxProviders(providers).map(formatSandboxProvider);
   if (names.length <= 1) return names[0] ?? '';

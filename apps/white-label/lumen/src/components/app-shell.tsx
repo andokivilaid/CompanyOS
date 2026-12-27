@@ -114,7 +114,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <BrandMark showWordmark={!c} className="text-[17px]" />
         </Link>
         {onToggle && (
-          <Button variant="ghost" size="icon" className="size-7 shrink-0 text-muted-foreground" aria-label={c ? 'Expand sidebar' : 'Collapse sidebar'} onClick={onToggle}>
+          <Button variant="ghost" size="icon" className="shrink-0 text-muted-foreground" aria-label={c ? 'Expand sidebar' : 'Collapse sidebar'} onClick={onToggle}>
             <SidebarSimpleIcon className="size-4" />
           </Button>
         )}
@@ -124,7 +124,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <Button
           asChild
           variant="outline"
-          className={cn('h-8 w-full justify-start gap-2 rounded-md bg-card px-2.5 text-[13px] font-normal shadow-xs', c && 'justify-center px-0')}
+          className={cn('h-8 w-full justify-start gap-2 rounded-lg bg-card px-2.5 text-[13px] font-normal shadow-xs', c && 'justify-center px-0')}
         >
           <Link href="/app" aria-label="New chat">
             <NotePencilIcon className="size-4 shrink-0" />
@@ -141,7 +141,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             setMenu(false);
             setPalette(true);
           }}
-          className={cn('flex h-8 items-center justify-start gap-2.5 rounded-md px-2 text-[13px] font-normal text-muted-foreground hover:text-foreground', c && 'justify-center px-0')}
+          className={cn('flex h-8 items-center justify-start gap-2.5 rounded-lg px-2 text-[13px] font-normal text-muted-foreground hover:text-foreground', c && 'justify-center px-0')}
           aria-label="Search"
         >
           <MagnifyingGlassIcon className="size-4 shrink-0" />
@@ -181,13 +181,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Below md the sidebar is a sheet behind a top bar. */}
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-sidebar-border bg-sidebar px-2 md:hidden">
-        <Button variant="ghost" size="icon" className="size-9" aria-label="Open menu" onClick={() => setMenu(true)}>
+        <Button variant="ghost" size="icon" aria-label="Open menu" onClick={() => setMenu(true)}>
           <ListIcon className="size-5" />
         </Button>
         <Link href="/app" aria-label="Lumen home" className="flex min-w-0 flex-1 items-center">
           <BrandMark className="text-[17px]" />
         </Link>
-        <Button variant="ghost" size="icon" className="size-9" aria-label="Search" onClick={() => setPalette(true)}>
+        <Button variant="ghost" size="icon" aria-label="Search" onClick={() => setPalette(true)}>
           <MagnifyingGlassIcon className="size-5" />
         </Button>
       </header>
@@ -217,7 +217,7 @@ function NavLink({ href, label, icon: Icon, active, collapsed }: {
       aria-current={active ? 'page' : undefined}
       title={collapsed ? label : undefined}
       className={cn(
-        'flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors',
+        'flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px] transition-colors',
         active ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground',
         collapsed && 'justify-center px-0',
       )}
@@ -230,9 +230,9 @@ function NavLink({ href, label, icon: Icon, active, collapsed }: {
 
 export function FirmLogo({ firm, className }: { firm: Pick<Firm, 'logoUrl' | 'name'>; className?: string }) {
   return firm.logoUrl ? (
-    <img src={firm.logoUrl} alt="" className={cn('size-7 shrink-0 rounded-md object-cover', className)} />
+    <img src={firm.logoUrl} alt="" className={cn('size-7 shrink-0 rounded-lg object-cover', className)} />
   ) : (
-    <div className={cn('grid size-7 shrink-0 place-items-center rounded-md bg-navy font-display text-sm text-[#F5F3EF]', className)}>
+    <div className={cn('grid size-7 shrink-0 place-items-center rounded-lg bg-navy font-display text-sm text-[#F5F3EF]', className)}>
       {firm.name.slice(0, 1).toUpperCase()}
     </div>
   );
@@ -278,7 +278,7 @@ function RecentMatters({ firm, path }: { firm: Firm; path: string }) {
                 <Link
                   href={href}
                   className={cn(
-                    'flex h-7 items-center gap-2 rounded-md px-2 text-[13px] transition-colors',
+                    'flex h-7 items-center gap-2 rounded-lg px-2 text-[13px] transition-colors',
                     on ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground',
                   )}
                 >
@@ -290,7 +290,7 @@ function RecentMatters({ firm, path }: { firm: Firm; path: string }) {
           })}
           {matters?.length === 0 && <li className="px-2 py-1 text-[12px] text-muted-foreground">No open matters</li>}
           <li>
-            <Link href="/app/matters/new" className="flex h-7 items-center gap-2 rounded-md px-2 text-[13px] text-muted-foreground hover:text-foreground">
+            <Link href="/app/matters/new" className="flex h-7 items-center gap-2 rounded-lg px-2 text-[13px] text-muted-foreground hover:text-foreground">
               <PlusIcon className="size-4" /> New matter
             </Link>
           </li>
@@ -314,7 +314,7 @@ function UserMenu({ collapsed, firm }: { collapsed: boolean; firm: Firm }) {
           <Button
             variant="ghost"
             type="button"
-            className={cn('flex h-auto w-full items-center justify-start gap-2 rounded-md p-1.5 text-left font-normal transition-colors hover:bg-sidebar-accent/60', collapsed && 'justify-center')}
+            className={cn('flex h-auto w-full items-center justify-start gap-2 rounded-lg p-1.5 text-left font-normal transition-colors hover:bg-sidebar-accent/60', collapsed && 'justify-center')}
             aria-label="Account and firm"
           >
             <FirmLogo firm={firm} className="size-7" />
@@ -392,7 +392,7 @@ function ProvisioningBanner({ firm }: { firm: Firm }) {
         {firm.status === 'failed' ? 'Workspace setup failed.' : 'Setting up your workspace… You can create matters now; the assistant starts when setup finishes.'}
       </span>
       {firm.status === 'failed' && isAdmin(firm.role) && (
-        <Button size="sm" variant="secondary" onClick={() => retry({ firmId: firm._id })}>
+        <Button variant="secondary" onClick={() => retry({ firmId: firm._id })}>
           Try again
         </Button>
       )}

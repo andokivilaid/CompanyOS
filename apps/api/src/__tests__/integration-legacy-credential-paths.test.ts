@@ -57,9 +57,14 @@ let projectId: string;
 const login = (access: string) => JSON.stringify({ openai: { type: 'oauth', access, refresh: `${access}-refresh`, expires: Date.now() + 3_600_000 } });
 
 async function legacy(name: string, value: string, over: Partial<typeof projectSecrets.$inferInsert> = {}): Promise<string> {
+  // Written a second ago. The column default is Postgres now() (microseconds),
+  // and a setup link's mint time is Date.now() (milliseconds): a row written in
+  // the same millisecond as a later mint compared as written after it, so the
+  // link read as already used (409, flaky on Linux CI).
+  const before = new Date(Date.now() - 1_000);
   const [row] = await db.insert(projectSecrets).values({
     projectId, identifier: over.identifier ?? name, name, valueEnc: encryptProjectSecret(projectId, value),
-    strategy: 'broker', consumer: 'llm_gateway', createdBy: OWNER, ...over,
+    strategy: 'broker', consumer: 'llm_gateway', createdBy: OWNER, createdAt: before, updatedAt: before, ...over,
   }).returning({ secretId: projectSecrets.secretId });
   return row!.secretId;
 }
@@ -198,6 +203,20 @@ describe('old write and disconnect routes reach the named store', () => {
     expect(replay.status).toBe(409);
     const after = await resolveGatewayKeyValues({ ...scope(), providerId: 'xai', name: 'XAI_API_KEY', probe: true });
     expect(after).toMatchObject({ store: 'named', keys: [{ value: 'xai-new' }] });
+  });
+
+  test('a provider link for a key the workspace never had writes its named account, never a project secret', async () => {
+    const { token } = mintSetupLink(projectId, { kind: 'secret', fields: [{ name: 'DEEPSEEK_API_KEY' }], scope: 'provider', uid: OWNER, sid: null });
+    const res = await setupLinksPublicApp.request(`/secret/${token}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ values: { DEEPSEEK_API_KEY: 'deepseek-new' } }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, saved: ['DEEPSEEK_API_KEY'] });
+    const keys = await resolveGatewayKeyValues({ ...scope(), providerId: 'deepseek', name: 'DEEPSEEK_API_KEY', probe: true });
+    expect(keys).toMatchObject({ store: 'named', keys: [{ value: 'deepseek-new' }] });
+    const rows = await db.select().from(projectSecrets).where(and(eq(projectSecrets.projectId, projectId), eq(projectSecrets.name, 'DEEPSEEK_API_KEY')));
+    expect(rows).toEqual([]);
   });
 
   test('DELETE /oauth/openai disconnects the named copy the backfill made, and leaves a key a person added', async () => {

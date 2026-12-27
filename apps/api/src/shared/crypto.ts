@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual, randomInt, scryptSync } from 'crypto';
 import { config } from '../config';
+import { masterKeysForReading } from './master-key';
 
 const CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -150,8 +151,7 @@ export function hashSecretKey(secretKey: string): string {
   return `scrypt:v1:${scryptSync(secretKey, secret, 32).toString('hex')}`;
 }
 
-function legacyHashSecretKey(secretKey: string): string {
-  const secret = config.API_KEY_SECRET;
+function legacyHashSecretKey(secretKey: string, secret: string = config.API_KEY_SECRET): string {
   if (!secret) {
     throw new Error('API_KEY_SECRET not configured');
   }
@@ -166,14 +166,39 @@ function legacyHashSecretKey(secretKey: string): string {
 /** Synchronous oracle for `candidateSecretKeyHashesAsync` (token-hash.ts): the
  *  test pins the async path to the stored hash format. */
 export function candidateSecretKeyHashes(secretKey: string): string[] {
-  return [hashSecretKey(secretKey), legacyHashSecretKey(secretKey)];
+  // Current master key first; during a rotation the previous key's pair follows
+  // (shared/master-key.ts), so rows hashed before the rotation still match.
+  const keys = masterKeysForReading();
+  if (keys.length === 0) throw new Error('API_KEY_SECRET not configured');
+  return keys.flatMap((key) => [
+    `scrypt:v1:${scryptSync(secretKey, key, 32).toString('hex')}`,
+    legacyHashSecretKey(secretKey, key),
+  ]);
+}
+
+/**
+ * The scrypt form a stored row may hold: the current master key's, then the
+ * previous key's during a rotation. Synchronous; the request path uses
+ * `scryptHashCandidatesAsync` (token-hash.ts).
+ */
+export function scryptHashCandidates(secretKey: string): string[] {
+  return candidateSecretKeyHashes(secretKey).filter((hash) => hash.startsWith('scrypt:v1:'));
+}
+
+/** True when `storedHash` was made with the current master key (not a previous one). */
+export function secretKeyHashIsCurrent(secretKey: string, storedHash: string): boolean {
+  return verifySecretKeyWith(secretKey, storedHash, config.API_KEY_SECRET);
 }
 
 export function verifySecretKey(secretKey: string, storedHash: string): boolean {
+  return masterKeysForReading().some((key) => verifySecretKeyWith(secretKey, storedHash, key));
+}
+
+function verifySecretKeyWith(secretKey: string, storedHash: string, key: string): boolean {
   try {
     const computedHash = storedHash.startsWith('scrypt:v1:')
-      ? hashSecretKey(secretKey)
-      : legacyHashSecretKey(secretKey);
+      ? `scrypt:v1:${scryptSync(secretKey, key, 32).toString('hex')}`
+      : legacyHashSecretKey(secretKey, key);
 
     const storedBuffer = Buffer.from(storedHash.replace(/^scrypt:v1:/, ''), 'hex');
     const computedBuffer = Buffer.from(computedHash.replace(/^scrypt:v1:/, ''), 'hex');

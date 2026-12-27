@@ -9,13 +9,18 @@
  */
 
 import { changeRequests, connectorCalls, connectorHeldCalls, connectors, projectSessions, reviewItems } from '@kortix/db';
-import { type AnyColumn, type SQL, and, desc, eq, getTableColumns, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { type AnyColumn, type SQL, and, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { enrichPendingCallOnce } from '../connectors/approval-enrich-pending';
 import { approvalNotExpired, isApprovalExpired } from '../connectors/approval-expiry';
 import { captureException } from '../lib/sentry';
 import { db } from '../shared/db';
+import { qualifiedColumn } from '../shared/sql-qualified-column';
 import { type StatusRule, transitionStatus, transitionStatusAll } from '../shared/status-transition';
 import { isUuid } from '../shared/validate';
+import { snoozedBy } from './review-snooze';
+import { humanReviewer } from './review-work';
+import { changeRequestRowsVisible } from './change-requests';
+import { raisedBySessionOf } from './review-item-origin';
 import type { ProjectReadView } from './lib/project-read-view';
 import {
   type ApprovalDecision,
@@ -26,10 +31,13 @@ import {
   CALL_ID_PREFIX,
   CR_REVIEW_STATUS,
   adapterSourceForId,
+  crOutcomeDetail,
+  changeRequestRisk,
   changeRequestToReviewItem,
   connectorCallToReviewItem,
   decidedCallState,
 } from './review-adapters';
+import { RISK_RULES_VERSION } from './change-request-risk';
 import {
   type ApprovalCaller,
   type ApprovalResolvers,
@@ -37,6 +45,7 @@ import {
   approvalTargetOf,
   mayResolveApproval,
 } from './lib/approval-authority';
+import { openChangeRequestsWithOutdatedRisk, riskNeedsCompute, scheduleChangeRequestRisk } from './change-request-risk-compute';
 
 type ReviewItemRow = typeof reviewItems.$inferSelect;
 type ChangeRequestRow = typeof changeRequests.$inferSelect;
@@ -115,12 +124,16 @@ export function serializeReviewItem(row: ReviewItemRow) {
  * bulk endpoints). Answer like a miss instead, the same contract `getInboxItem`
  * keeps for an id that is not a uuid.
  */
-export async function getReviewItemById(reviewItemId: string, projectId: string) {
+export async function getReviewItemById(reviewItemId: string, projectId: string, view?: ReadView, closing?: { userId: string }) {
   if (!isUuid(reviewItemId)) return null;
   const [row] = await db
     .select()
     .from(reviewItems)
-    .where(and(eq(reviewItems.reviewItemId, reviewItemId), eq(reviewItems.projectId, projectId)))
+    .where(and(
+      eq(reviewItems.reviewItemId, reviewItemId),
+      eq(reviewItems.projectId, projectId),
+      view ? reviewRowsVisible(view, closing) : sql`${reviewItems.metadata} -> 'work' is null`,
+    ))
     .limit(1);
   return row ?? null;
 }
@@ -186,12 +199,12 @@ function compareInboxOrder(a: InboxCursor, b: InboxCursor): number {
 }
 
 /** `created_at` as `YYYY-MM-DDTHH:MM:SS.ffffffZ`, the cursor's spelling. */
-const microIso = (column: AnyColumn) =>
+const microIso = (column: AnyColumn | SQL) =>
   sql<string>`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 /** The SQL twin of `SEGMENT_RANK` over one source's status column. */
-function rankSql(column: AnyColumn, statusesFor: (segment: ReviewSegment) => string[]): SQL {
-  return sql`(case when ${inArray(column, statusesFor('needs_you'))} then 0 when ${inArray(column, statusesFor('waiting'))} then 1 else 2 end)`;
+function rankSql(column: AnyColumn | SQL, statusesFor: (segment: ReviewSegment) => string[]): SQL {
+  return sql`(case when ${inArray(sql`${column}`, statusesFor('needs_you'))} then 0 when ${inArray(sql`${column}`, statusesFor('waiting'))} then 1 else 2 end)`;
 }
 
 /** Rows strictly after `after` in the inbox order, for one SQL source. */
@@ -199,7 +212,7 @@ function afterCursorSql(
   after: InboxCursor | null | undefined,
   source: number,
   rank: SQL,
-  at: AnyColumn,
+  at: AnyColumn | SQL,
   id: AnyColumn,
 ): SQL | undefined {
   if (!after) return undefined;
@@ -212,6 +225,13 @@ function afterCursorSql(
         : sql`${id} < ${after.id}::uuid`;
   return sql`(${rank} > ${after.rank} or (${rank} = ${after.rank} and (${at} < ${ts} or (${at} = ${ts} and ${tie}))))`;
 }
+
+/**
+ * The time a row sorts by within its segment: pending rows by when they were
+ * raised, decided rows (Done) by when they were decided, newest first.
+ */
+const nativeSortTime = sql`(case when ${reviewItems.status} in ('needs_you', 'waiting') then ${reviewItems.createdAt} else coalesce(${reviewItems.actedAt}, ${reviewItems.createdAt}) end)`;
+const changeSortTime = sql`(case when ${changeRequests.status} = 'open' then ${changeRequests.createdAt} else coalesce(${changeRequests.mergedAt}, ${changeRequests.closedAt}, ${changeRequests.createdAt}) end)`;
 
 /** The CR statuses whose inbox status falls in `segment` (`CR_REVIEW_STATUS`). */
 export function changeRequestStatusesForSegment(
@@ -228,6 +248,8 @@ export interface InboxQuery {
   kind?: ReviewItemRow['kind'];
   /** Only the items that one session raised (`origin_session_id`). */
   sessionId?: string;
+  /** Only the items whose session runs one of these agents, as stored (`storedAgentNames`). */
+  agents?: readonly string[];
   /** Default `REVIEW_PAGE_DEFAULT_LIMIT`. The route enforces the ceiling. */
   limit?: number;
   after?: InboxCursor | null;
@@ -257,6 +279,13 @@ export interface InboxSources {
     query: InboxQuery & { limit: number },
   ) => Promise<Sortable<ChangeRequestRow>[]>;
   connectorApprovals: () => Promise<PendingConnectorCall[]>;
+  /**
+   * Open change requests, on any page, whose stored rating is missing or
+   * outdated (`openChangeRequestsWithOutdatedRisk`). Each read queues their
+   * computation, so every open change is rated within a few polls, not only
+   * the rows of the loaded page.
+   */
+  outdatedRisk?: () => Promise<string[]>;
 }
 
 /**
@@ -294,10 +323,26 @@ function safeMap<T, R>(label: string, rows: T[], fn: (row: T) => R): R[] {
   return out;
 }
 
+/**
+ * A change request as an inbox item. A missing, outdated or old rating is
+ * queued for computation: the next read shows the new one. The list and the
+ * read by id (the pane's link to a change past the loaded pages) both go
+ * through here, so opening a change never leaves it on "Checking risk…".
+ */
+export function changeRequestInboxItem(
+  row: ChangeRequestRow,
+  scheduleRisk: (crId: string) => void = scheduleChangeRequestRisk,
+): ReturnType<typeof changeRequestToReviewItem> {
+  if (riskNeedsCompute(row)) scheduleRisk(row.crId);
+  return changeRequestToReviewItem(row);
+}
+
 // `can_resolve` + `resolvers` are set on connector calls only.
 type InboxItem = ReturnType<typeof serializeReviewItem> & {
+  origin_session_title?: string | null;
   can_resolve?: boolean;
   resolvers?: ApprovalResolvers | null;
+  snooze?: { until: string | null } | null;
 };
 
 /**
@@ -318,14 +363,18 @@ export async function collectInboxItems(
     /** The caller's resolve verdict for one pending call (`mayResolveApproval`)
      *  and who decides it. Undefined: no verdict, fail closed. */
     connectorCallVerdict?: (row: PendingConnectorCall) => ConnectorCallVerdict | undefined;
+    /** Queues a change request's rating. Tests replace it. */
+    scheduleRisk?: (crId: string) => void;
   } = {},
 ): Promise<{ items: InboxItem[]; nextCursor: string | null }> {
   const limit = opts.limit ?? REVIEW_PAGE_DEFAULT_LIMIT;
   const query = { ...opts, limit };
-  const [nativeRows, crRows, execRows] = await Promise.all([
+  const scheduleRisk = opts.scheduleRisk ?? scheduleChangeRequestRisk;
+  const [nativeRows, crRows, execRows, outdatedRisk] = await Promise.all([
     safeSource('native', () => sources.native(query)),
     safeSource('change_requests', () => sources.changeRequests(query)),
     safeSource('connector_calls', sources.connectorApprovals),
+    sources.outdatedRisk ? safeSource('outdated_risk', sources.outdatedRisk) : Promise.resolve([] as string[]),
   ]);
   const placed = (item: InboxItem, source: number, id: string, row: Sortable<{ createdAt: Date }>) => ({
     item,
@@ -341,8 +390,10 @@ export async function collectInboxItems(
     ...safeMap('native', nativeRows, (row) =>
       placed(serializeReviewItem(row), SOURCE_RANK.native, row.reviewItemId, row),
     ),
+    // A missing or stale rating is computed in the background; this page
+    // shows the stored one and the next poll the new one.
     ...safeMap('change_requests', crRows, (row) =>
-      placed(changeRequestToReviewItem(row), SOURCE_RANK.change_request, row.crId, row),
+      placed(changeRequestInboxItem(row, scheduleRisk), SOURCE_RANK.change_request, row.crId, row),
     ),
     ...safeMap('connector_calls', execRows, (row) =>
       placed(
@@ -353,6 +404,8 @@ export async function collectInboxItems(
       ),
     ),
   ];
+  // After the page's own rows: the open changes past it with an outdated rating.
+  for (const crId of outdatedRisk) scheduleRisk(crId);
   const segmentStatuses = opts.segment ? statusesForSegment(opts.segment) : null;
   const matching = all
     .filter(
@@ -381,6 +434,7 @@ async function pendingConnectorCalls(
   sessionId?: string,
   /** One call by id, expired or decided too: the by-id read reports either. */
   executionId?: string,
+  agents?: readonly string[],
 ): Promise<PendingConnectorCall[]> {
   const rows = await db
     .select({
@@ -416,6 +470,7 @@ async function pendingConnectorCalls(
             )
           : and(eq(connectorCalls.status, 'pending_approval'), approvalNotExpired),
         sessionId ? sql`${connectorCalls.sessionId}::text = ${sessionId}` : undefined,
+        agents ? inArray(projectSessions.agentName, [...agents]) : undefined,
         view.where(sql`${connectorCalls.sessionId}::text`, connectorCalls.actingUserId),
       ),
     );
@@ -434,8 +489,7 @@ async function pendingConnectorCalls(
  * sees: `args_preview` (email bodies, recipients, URLs) only for a human who
  * may resolve the exact call — the broad `project.review.read` leaf may list
  * the row, no more — plus `can_resolve` and the status (Needs you for a
- * resolver, Waiting for everyone else; KRTX-1724). The caller probe runs only
- * when something is pending.
+ * resolver, Waiting for everyone else; KRTX-1724).
  */
 async function connectorCallVerdicts(
   calls: PendingConnectorCall[],
@@ -458,9 +512,118 @@ async function connectorCallVerdicts(
 
 /**
  * The caller's read filter (`projectReadView`): a non-manager reads only the
- * items they created or whose origin session they may open.
+ * items they created or whose origin session they may open. A change request
+ * also needs both its branches visible (`changeRequestRowsVisible`).
  */
-type ReadView = Pick<ProjectReadView, 'where' | 'allows'>;
+type ReadView = Pick<ProjectReadView, 'where' | 'allows' | 'refsWhere' | 'refsVisible'> & { workWhere?: SQL };
+
+/**
+ * Output discussions belong to the session, including when its creator has left a private channel.
+ * `closing` (the act route, with the person who acts): an open output whose session was deleted is
+ * hidden from every list, but it can still be decided. With no session left, its reviewer reads it.
+ */
+export function reviewRowsVisible(view: ReadView, closing?: { userId: string }) {
+  const readsSession = view.where(reviewItems.originSessionId);
+  const session =
+    closing && readsSession
+      ? or(readsSession, and(isNull(reviewItems.originSessionId), sql`${reviewItems.metadata} #>> '{work,reviewer_id}' = ${closing.userId}`))
+      : readsSession;
+  // Pending feedback requires a live destination. Keep completed history intact.
+  // Outer columns render qualified: a bare `"project_id"` binds to `origin` (INC-2026-09-15).
+  const destination = sql`(${qualifiedColumn(reviewItems.status)} not in ('needs_you', 'waiting') or exists (
+    select 1 from ${projectSessions} as origin
+    where origin.session_id = ${qualifiedColumn(reviewItems.originSessionId)}
+      and origin.project_id = ${qualifiedColumn(reviewItems.projectId)}
+      and jsonb_typeof(origin.metadata -> 'deletedAt') is distinct from 'string'
+  ))`;
+  return or(
+    and(sql`${reviewItems.metadata} -> 'work' is not null`, closing ? undefined : destination, session, view.workWhere),
+    and(sql`${reviewItems.metadata} -> 'work' is null`, view.where(reviewItems.originSessionId, reviewItems.createdBy)),
+  );
+}
+
+/** Assignment and the reviewer's own snooze affect the queue and its counts before pagination. Legacy rows retain their status. */
+function statusForReviewer(caller: ApprovalCaller) {
+  return sql<ReviewItemRow['status']>`case
+    when ${reviewItems.status} = 'needs_you' and (${snoozedBy(humanReviewer(caller))}
+      or (${reviewItems.metadata} -> 'work' is not null
+        and ${reviewItems.metadata} #>> '{work,reviewer_id}' is distinct from ${humanReviewer(caller)}::text))
+      then 'waiting' else ${reviewItems.status} end`;
+}
+
+/**
+ * `statusForReviewer(caller) in statuses`, plus the plain status filter it
+ * implies, so the planner keeps idx_review_items_project_status: the CASE only
+ * turns a `needs_you` row into `waiting`.
+ */
+function reviewerStatusIn(status: SQL, statuses: readonly ReviewItemRow['status'][]) {
+  const stored = statuses.includes('waiting') ? [...new Set([...statuses, 'needs_you' as const])] : [...statuses];
+  return and(inArray(reviewItems.status, stored), inArray(status, statuses));
+}
+
+/** Needs you reads at most this many rows per source on each poll. */
+const OPEN_SUMMARY_LIMIT = 500;
+
+/**
+ * Open decisions for Needs you. Only read the fields the feed displays.
+ * A badge poll must never walk pages of file previews or schedule risk jobs.
+ * Use the same assignment, branch and session gates as the full inbox.
+ */
+export async function openReviewSummaries(
+  projectId: string,
+  resolveCaller: () => Promise<ApprovalCaller>,
+  view: ReadView,
+  mayAct: boolean,
+) {
+  const caller = await resolveCaller();
+  const [native, changes, calls] = await Promise.all([
+    mayAct ? db.select({
+      review_item_id: reviewItems.reviewItemId,
+      origin_session_id: reviewItems.originSessionId,
+      title: reviewItems.title,
+      summary: sql<string>`left(${reviewItems.summary}, 300)`,
+      kind: reviewItems.kind,
+      risk: reviewItems.risk,
+      reviewer_id: sql<string | null>`${reviewItems.metadata} #>> '{work,reviewer_id}'`,
+      created: reviewItems.createdAt,
+    }).from(reviewItems).where(and(
+      eq(reviewItems.projectId, projectId),
+      reviewerStatusIn(statusForReviewer(caller), statusesForSegment('needs_you')),
+      reviewRowsVisible(view),
+    )).orderBy(desc(reviewItems.createdAt)).limit(OPEN_SUMMARY_LIMIT) : [],
+    mayAct ? db.select({
+      id: changeRequests.crId,
+      origin_session_id: changeRequests.originSessionId,
+      title: changeRequests.title,
+      description: sql<string | null>`left(${changeRequests.description}, 300)`,
+      status: changeRequests.status,
+      headCommitSha: changeRequests.headCommitSha,
+      // The rating and the agent's summary, without the replies and the notes next to them.
+      metadata: sql<Record<string, unknown>>`jsonb_build_object(
+        'risk', ${changeRequests.metadata} -> 'risk',
+        'risk_override', ${changeRequests.metadata} -> 'risk_override',
+        'outcome', jsonb_build_object('summary', left(${changeRequests.metadata} #>> '{outcome,summary}', 300)))`,
+      created: changeRequests.createdAt,
+    }).from(changeRequests).where(and(
+      eq(changeRequests.projectId, projectId),
+      inArray(changeRequests.status, changeRequestStatusesForSegment('needs_you')),
+      changeRequestRowsVisible(view),
+    )).orderBy(desc(changeRequests.createdAt)).limit(OPEN_SUMMARY_LIMIT) : [],
+    pendingConnectorCalls(projectId, view),
+  ]);
+  const verdict = await connectorCallVerdicts(calls, async () => caller);
+  return [
+    ...native.map(({ created, ...row }) => ({
+      ...row, detail: null, created_at: created.toISOString(), acted_at: null,
+    })),
+    ...changes.map(({ id, description, created, status, headCommitSha, metadata, ...row }) => ({
+      ...row, review_item_id: `cr:${id}`, summary: '', detail: { description, ...crOutcomeDetail(metadata) },
+      risk: changeRequestRisk({ status, headCommitSha, metadata }),
+      created_at: created.toISOString(), acted_at: null,
+    })),
+    ...calls.filter(call => verdict(call)?.canResolve).map(call => connectorCallToReviewItem(call, verdict(call))),
+  ];
+}
 
 /** One page of the project's inbox for the caller (`GET /review/items`). */
 export async function listInboxItems(
@@ -470,62 +633,74 @@ export async function listInboxItems(
   view: ReadView,
 ) {
   const calls = await safeSource('connector_calls', () =>
-    pendingConnectorCalls(projectId, view, query.sessionId),
+    pendingConnectorCalls(projectId, view, query.sessionId, undefined, query.agents),
   );
-  const nativeRank = rankSql(reviewItems.status, statusesForSegment);
+  const caller = await resolveCaller();
+  const status = statusForReviewer(caller);
+  const nativeRank = rankSql(status, statusesForSegment);
   const crRank = rankSql(changeRequests.status, changeRequestStatusesForSegment);
   return collectInboxItems(
     {
       native: (q) =>
         db
-          .select({ ...getTableColumns(reviewItems), sortAt: microIso(reviewItems.createdAt) })
+          .select({ ...getTableColumns(reviewItems), status, sortAt: microIso(nativeSortTime) })
           .from(reviewItems)
           .where(
             and(
               eq(reviewItems.projectId, projectId),
-              q.segment ? inArray(reviewItems.status, statusesForSegment(q.segment)) : undefined,
+              q.segment ? reviewerStatusIn(status, statusesForSegment(q.segment)) : undefined,
               q.kind ? eq(reviewItems.kind, q.kind) : undefined,
               q.sessionId ? eq(reviewItems.originSessionId, q.sessionId) : undefined,
-              view.where(reviewItems.originSessionId, reviewItems.createdBy),
+              // An item with no session keeps the name it was submitted with.
+              q.agents
+                ? or(raisedBySessionOf(reviewItems.originSessionId, q.agents), and(isNull(reviewItems.originSessionId), inArray(reviewItems.agent, [...q.agents])))
+                : undefined,
+              reviewRowsVisible(view),
               afterCursorSql(
                 q.after,
                 SOURCE_RANK.native,
                 nativeRank,
-                reviewItems.createdAt,
+                nativeSortTime,
                 reviewItems.reviewItemId,
               ),
             ),
           )
-          .orderBy(nativeRank, desc(reviewItems.createdAt), desc(reviewItems.reviewItemId))
+          .orderBy(nativeRank, desc(nativeSortTime), desc(reviewItems.reviewItemId))
           .limit(q.limit + 1),
       changeRequests: async (q) => {
         if (q.kind && q.kind !== 'change') return [];
         const statuses = q.segment ? changeRequestStatusesForSegment(q.segment) : null;
         if (statuses?.length === 0) return [];
         return db
-          .select({ ...getTableColumns(changeRequests), sortAt: microIso(changeRequests.createdAt) })
+          .select({ ...getTableColumns(changeRequests), sortAt: microIso(changeSortTime) })
           .from(changeRequests)
           .where(
             and(
               eq(changeRequests.projectId, projectId),
               statuses ? inArray(changeRequests.status, statuses) : undefined,
               q.sessionId ? eq(changeRequests.originSessionId, q.sessionId) : undefined,
-              view.where(changeRequests.originSessionId, changeRequests.createdBy),
+              q.agents ? raisedBySessionOf(changeRequests.originSessionId, q.agents) : undefined,
+              changeRequestRowsVisible(view),
               afterCursorSql(
                 q.after,
                 SOURCE_RANK.change_request,
                 crRank,
-                changeRequests.createdAt,
+                changeSortTime,
                 changeRequests.crId,
               ),
             ),
           )
-          .orderBy(crRank, desc(changeRequests.createdAt), desc(changeRequests.crId))
+          .orderBy(crRank, desc(changeSortTime), desc(changeRequests.crId))
           .limit(q.limit + 1);
       },
       connectorApprovals: async () => calls,
+      outdatedRisk: () =>
+        openChangeRequestsWithOutdatedRisk(projectId, view.where(changeRequests.originSessionId, changeRequests.createdBy)),
     },
-    { ...query, connectorCallVerdict: await connectorCallVerdicts(calls, resolveCaller) },
+    {
+      ...query,
+      connectorCallVerdict: await connectorCallVerdicts(calls, async () => caller),
+    },
   );
 }
 
@@ -555,7 +730,9 @@ export async function getInboxItem(
       .where(and(eq(changeRequests.crId, rawId), eq(changeRequests.projectId, projectId)))
       .limit(1);
     if (!row || !(await view.allows({ sessionId: row.originSessionId, createdBy: row.createdBy }))) return null;
-    return changeRequestToReviewItem(row);
+    // A request reads its branches: one that names a branch the caller may not open is not theirs to read (`readableCr`).
+    if (!(await view.refsVisible(row.baseRef, row.headRef))) return null;
+    return changeRequestInboxItem(row, scheduleChangeRequestRisk);
   }
   if (source === 'call') {
     const [call] = await pendingConnectorCalls(projectId, view, undefined, rawId);
@@ -595,8 +772,8 @@ export async function getInboxItem(
     // Past its window: nobody can decide it any more (connectors/approval-expiry.ts).
     return isApprovalExpired(call) ? { ...item, status: 'expired', can_resolve: false } : item;
   }
-  const row = await getReviewItemById(rawId, projectId);
-  if (!row || !(await view.allows({ sessionId: row.originSessionId, createdBy: row.createdBy }))) return null;
+  const row = await getReviewItemById(rawId, projectId, view);
+  if (!row || !(await view.allows({ sessionId: row.originSessionId, createdBy: row.metadata?.work ? null : row.createdBy }))) return null;
   return serializeReviewItem(row);
 }
 
@@ -607,53 +784,103 @@ export async function getInboxItem(
  * SQL, so the cost does not grow with the inbox history. Pending connector
  * calls take the list's verdict, so a call the caller may not resolve counts
  * nowhere (it is Waiting). An item with no session counts in the total only.
+ * `mayAct` false (no `project.review.act`): native items and change requests
+ * wait on someone else, as Needs you has it, and count in neither.
  * Same fault isolation as the list.
  */
 export async function reviewSummary(
   projectId: string,
   resolveCaller: () => Promise<ApprovalCaller>,
   view: ReadView,
-): Promise<{ needs_you_total: number; needs_you_by_session: Record<string, number> }> {
-  const [nativeCounts, crCounts, calls] = await Promise.all([
-    safeSource('native', () =>
-      db
+  mayAct = true,
+): Promise<{
+  needs_you_total: number;
+  needs_you_by_session: Record<string, number>;
+  segment_totals: { waiting: number; done: number };
+}> {
+  const caller = await resolveCaller();
+  const status = statusForReviewer(caller);
+  const [nativeCounts, crCounts, calls, waiting, done] = await Promise.all([
+    safeSource('native', async () =>
+      !mayAct ? [] : db
         .select({ sessionId: reviewItems.originSessionId, count: sql<number>`count(*)::int` })
         .from(reviewItems)
         .where(
           and(
             eq(reviewItems.projectId, projectId),
-            inArray(reviewItems.status, statusesForSegment('needs_you')),
-            view.where(reviewItems.originSessionId, reviewItems.createdBy),
+            reviewerStatusIn(status, statusesForSegment('needs_you')),
+            reviewRowsVisible(view),
           ),
         )
         .groupBy(reviewItems.originSessionId),
     ),
-    safeSource('change_requests', () =>
-      db
+    safeSource('change_requests', async () =>
+      !mayAct ? [] : db
         .select({ sessionId: changeRequests.originSessionId, count: sql<number>`count(*)::int` })
         .from(changeRequests)
         .where(
           and(
             eq(changeRequests.projectId, projectId),
             inArray(changeRequests.status, changeRequestStatusesForSegment('needs_you')),
-            view.where(changeRequests.originSessionId, changeRequests.createdBy),
+            changeRequestRowsVisible(view),
           ),
         )
         .groupBy(changeRequests.originSessionId),
     ),
     safeSource('connector_calls', () => pendingConnectorCalls(projectId, view)),
+    segmentTotal(projectId, 'waiting', view, status),
+    segmentTotal(projectId, 'done', view, status),
   ]);
-  const verdict = await connectorCallVerdicts(calls, resolveCaller);
-  const callCounts = calls
-    .filter((call) => verdict(call)?.canResolve === true)
-    .map((call) => ({ sessionId: call.sessionId, count: 1 }));
+  const verdict = await connectorCallVerdicts(calls, async () => caller);
+  const resolvable = calls.filter((call) => verdict(call)?.canResolve === true);
+  const callCounts = resolvable.map((call) => ({ sessionId: call.sessionId, count: 1 }));
   let total = 0;
   const bySession: Record<string, number> = {};
   for (const { sessionId, count } of [...nativeCounts, ...crCounts, ...callCounts]) {
     total += count;
     if (sessionId) bySession[sessionId] = (bySession[sessionId] ?? 0) + count;
   }
-  return { needs_you_total: total, needs_you_by_session: bySession };
+  return {
+    needs_you_total: total,
+    needs_you_by_session: bySession,
+    // A pending call the caller may not resolve waits on someone else: Waiting.
+    segment_totals: { waiting: waiting + calls.length - resolvable.length, done },
+  };
+}
+
+/**
+ * How many review items and change requests one segment holds, for the Review
+ * page's view menu (an empty view is not offered). Connector calls that were
+ * decided are not counted: they are not change requests or review items.
+ */
+async function segmentTotal(projectId: string, segment: 'waiting' | 'done', view: ReadView, status: SQL): Promise<number> {
+  const [native, crs] = await Promise.all([
+    safeSource('native', () =>
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(reviewItems)
+        .where(
+          and(
+            eq(reviewItems.projectId, projectId),
+            reviewerStatusIn(status, statusesForSegment(segment)),
+            reviewRowsVisible(view),
+          ),
+        ),
+    ),
+    safeSource('change_requests', () =>
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(changeRequests)
+        .where(
+          and(
+            eq(changeRequests.projectId, projectId),
+            inArray(changeRequests.status, changeRequestStatusesForSegment(segment)),
+            changeRequestRowsVisible(view),
+          ),
+        ),
+    ),
+  ]);
+  return (native[0]?.count ?? 0) + (crs[0]?.count ?? 0);
 }
 
 export interface InsertReviewItemInput {
@@ -717,7 +944,7 @@ export async function applyVerdict(
   if (!isUuid(reviewItemId)) return null;
   const now = new Date();
   const moved = await transitionStatus(reviewItems, reviewItems.status, verdictRule(opts.verdict), {
-    where: and(eq(reviewItems.reviewItemId, reviewItemId), eq(reviewItems.projectId, projectId)),
+    where: and(eq(reviewItems.reviewItemId, reviewItemId), eq(reviewItems.projectId, projectId), sql`${reviewItems.metadata} -> 'work' is null`),
     set: { actedBy: opts.actingUserId, actedAt: now, feedback: opts.feedback ?? null, updatedAt: now },
   });
   return moved.applied ? moved.row : null;
@@ -727,7 +954,7 @@ export async function applyVerdict(
 export async function bulkApplyVerdict(
   reviewItemIds: string[],
   projectId: string,
-  opts: { verdict: ReviewVerdict; actingUserId: string },
+  opts: { verdict: ReviewVerdict; actingUserId: string; view?: ReadView },
 ): Promise<ReviewItemRow[]> {
   // An id that is not a uuid would make the whole batch die on the uuid cast
   // (22P02, KRTX-2442): drop it and apply the verdict to the rest.
@@ -735,20 +962,23 @@ export async function bulkApplyVerdict(
   if (ids.length === 0) return [];
   const now = new Date();
   return transitionStatusAll(reviewItems, reviewItems.status, verdictRule(opts.verdict), {
-    where: and(eq(reviewItems.projectId, projectId), inArray(reviewItems.reviewItemId, ids)),
+    where: and(eq(reviewItems.projectId, projectId), inArray(reviewItems.reviewItemId, ids), opts.view && reviewRowsVisible(opts.view), sql`${reviewItems.metadata} -> 'work' is null`),
     set: { actedBy: opts.actingUserId, actedAt: now, updatedAt: now },
   });
 }
 
-/** The native ids among `ids` that exist in the project (decided or not). */
-async function existingReviewItemIds(ids: string[], projectId: string): Promise<Set<string>> {
+async function missedReviewItems(ids: string[], projectId: string, view?: ReadView) {
   const valid = ids.filter((id) => isUuid(id));
-  if (valid.length === 0) return new Set();
+  if (valid.length === 0) return new Map<string, BulkResultCode>();
   const rows = await db
-    .select({ id: reviewItems.reviewItemId })
+    .select({ id: reviewItems.reviewItemId, work: sql<boolean>`${reviewItems.metadata} -> 'work' is not null` })
     .from(reviewItems)
-    .where(and(eq(reviewItems.projectId, projectId), inArray(reviewItems.reviewItemId, valid)));
-  return new Set(rows.map((row) => row.id));
+    .where(and(
+      eq(reviewItems.projectId, projectId),
+      inArray(reviewItems.reviewItemId, valid),
+      view && reviewRowsVisible(view),
+    ));
+  return new Map<string, BulkResultCode>(rows.map((row) => [row.id, row.work ? 'not_bulk_actionable' : 'already_resolved']));
 }
 
 export const BULK_MAX_IDS = 50;
@@ -784,17 +1014,18 @@ export async function bulkActReview(
     verdict: ReviewVerdict;
     accountId: string;
     caller: ApprovalCaller;
+    view?: ReadView;
     auditSource: string;
     updateStaleCard?: (row: PendingApprovalRow, decision: ApprovalDecision) => Promise<void>;
   },
 ): Promise<{ rows: ReviewItemRow[]; results: BulkResult[] }> {
   const nativeIds = ids.filter((id) => adapterSourceForId(id) === null);
   const rows = nativeIds.length
-    ? await bulkApplyVerdict(nativeIds, projectId, { verdict: opts.verdict, actingUserId: opts.caller.callerUserId })
+    ? await bulkApplyVerdict(nativeIds, projectId, { verdict: opts.verdict, actingUserId: opts.caller.callerUserId, view: opts.view })
     : [];
   const updated = new Set(rows.map((row) => row.reviewItemId));
   const missed = nativeIds.filter((id) => !updated.has(id));
-  const decided = missed.length ? await existingReviewItemIds(missed, projectId) : new Set<string>();
+  const missedCodes = await missedReviewItems(missed, projectId, opts.view);
   const decision: ApprovalDecision | null =
     opts.verdict === 'approve' ? 'approve' : opts.verdict === 'reject' ? 'deny' : null;
   const results: BulkResult[] = [];
@@ -804,7 +1035,7 @@ export async function bulkActReview(
       results.push(
         updated.has(id)
           ? { id, ok: true }
-          : { id, ok: false, code: decided.has(id) ? 'already_resolved' : 'not_found' },
+          : { id, ok: false, code: missedCodes.get(id) ?? 'not_found' },
       );
       continue;
     }
@@ -830,4 +1061,33 @@ export async function bulkActReview(
     results.push(outcome === 'resolved' ? { id, ok: true } : { id, ok: false, code: outcome });
   }
   return { rows, results };
+}
+
+/**
+ * Every open change the caller may read that is low risk and ready to merge
+ * now, on any page: rated low for its current head under the current rules,
+ * ready and unblocked, and no person set it above low for that head. "Low
+ * risk N" and Merge all count from it.
+ */
+export async function lowRiskReadyTotal(projectId: string, view: ReadView): Promise<number> {
+  const risk = sql`${changeRequests.metadata} -> 'risk'`;
+  const override = sql`${changeRequests.metadata} -> 'risk_override'`;
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(changeRequests)
+    .where(
+      and(
+        eq(changeRequests.projectId, projectId),
+        eq(changeRequests.status, 'open'),
+        isNotNull(changeRequests.headCommitSha),
+        sql`${risk} ->> 'level' = 'low'`,
+        sql`${risk} ->> 'ready' = 'true'`,
+        sql`coalesce(jsonb_typeof(${risk} -> 'blocked'), 'null') = 'null'`,
+        sql`${risk} ->> 'head_sha' = ${changeRequests.headCommitSha}`,
+        sql`${risk} ->> 'rules_version' = ${String(RISK_RULES_VERSION)}`,
+        sql`not (coalesce(${override} ->> 'head_sha', '') = ${changeRequests.headCommitSha} and coalesce(${override} ->> 'level', 'low') <> 'low')`,
+        view.where(changeRequests.originSessionId, changeRequests.createdBy),
+      ),
+    );
+  return Number(row?.n ?? 0);
 }

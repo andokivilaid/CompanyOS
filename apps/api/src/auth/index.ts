@@ -10,6 +10,8 @@
 //
 // Logout also revokes at GoTrue so the refresh token cannot revive this session.
 
+import { bodyLimit } from 'hono/body-limit';
+import { removeAvatar, storeAvatar } from './avatar';
 import { createRoute, z } from '@hono/zod-openapi';
 import { and, eq, sql } from 'drizzle-orm';
 import { accountSessionActivity } from '@kortix/db';
@@ -21,6 +23,7 @@ import { makeOpenApiApp, json, errors, auth } from '../openapi';
 import { gotrue } from './gotrue';
 import { readJsonObject } from '../shared/http-body';
 import { bearerToken } from '../shared/bearer-token';
+import { checkUploadType, UPLOAD_SNIFF_BYTES, uploadTypeErrorResponse } from '../shared/upload-type-policy';
 
 export const authRouter = makeOpenApiApp<AppEnv>();
 
@@ -37,6 +40,9 @@ authRouter.openapi(
   createRoute({
     method: 'post',
     path: '/logout',
+    operationId: 'auth.logout',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: 'Server-side logout for the calling session',
     ...auth,
@@ -115,6 +121,9 @@ authRouter.openapi(
   createRoute({
     method: 'get',
     path: '/user',
+    operationId: 'auth.user.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: 'The Supabase user behind the bearer (headless)',
     ...auth,
@@ -171,6 +180,9 @@ authRouter.openapi(
   createRoute({
     method: 'post',
     path: '/mfa/factors',
+    operationId: 'auth.mfa.factors.create',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: 'Enrol a new MFA factor (headless)',
     ...auth,
@@ -184,6 +196,9 @@ authRouter.openapi(
   createRoute({
     method: 'post',
     path: '/mfa/factors/{factorId}/challenge',
+    operationId: 'auth.mfa.factors.challenge',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: 'Start a challenge for an MFA factor (headless)',
     ...auth,
@@ -203,6 +218,9 @@ authRouter.openapi(
   createRoute({
     method: 'post',
     path: '/mfa/factors/{factorId}/verify',
+    operationId: 'auth.mfa.factors.verify',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: 'Verify an MFA challenge (headless)',
     ...auth,
@@ -219,6 +237,9 @@ authRouter.openapi(
   createRoute({
     method: 'delete',
     path: '/mfa/factors/{factorId}',
+    operationId: 'auth.mfa.factors.delete',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: 'Remove an MFA factor (headless)',
     ...auth,
@@ -232,6 +253,9 @@ authRouter.openapi(
   createRoute({
     method: 'patch',
     path: '/user',
+    operationId: 'auth.user.update',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: "Update the signed-in user's profile metadata (headless)",
     description:
@@ -272,6 +296,9 @@ authRouter.openapi(
   createRoute({
     method: 'post',
     path: '/password/update',
+    operationId: 'auth.password.update',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: 'Set a new password for the signed-in user (headless)',
     ...auth,
@@ -297,6 +324,9 @@ authRouter.openapi(
   createRoute({
     method: 'post',
     path: '/sign-out',
+    operationId: 'auth.sign_out',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['auth'],
     summary: 'Sign out at Supabase and revoke the Kortix session (headless)',
     ...auth,
@@ -327,5 +357,51 @@ authRouter.openapi(
     }
     auditLogout({ c, userId, accountId, sessionId: sessionId ?? null });
     return c.json({ ok: true as const });
+  },
+);
+
+
+authRouter.openapi(
+  createRoute({
+    method: 'put', path: '/avatar', operationId: 'auth.avatar.upload',
+    'x-kortix-action': 'none', 'x-kortix-exposure': 'human', tags: ['auth'],
+    summary: 'Store a profile picture for the signed-in user', ...auth,
+    middleware: [bodyLimit({ maxSize: 5 * 1024 * 1024 })] as const,
+    request: { body: { content: { 'application/octet-stream': { schema: z.string().openapi({ format: 'binary' }) } } } },
+    responses: { 200: json(z.object({ publicUrl: z.string() }), 'Avatar URL'), ...errors(400, 401, 413, 415, 503) },
+  }),
+  async c => {
+    const id = c.get('userId');
+    if (!id || c.get('authType') !== 'supabase') return c.json({ error: 'Session required' }, 401);
+    try {
+      const bytes = new Uint8Array(await c.req.arrayBuffer());
+      // The upload type policy: the bytes name the image type, never the client.
+      const typed = checkUploadType({ surface: 'avatar', filename: '', head: bytes.subarray(0, UPLOAD_SNIFF_BYTES) });
+      if (!typed.ok) return uploadTypeErrorResponse(typed) as never;
+      const publicUrl = await storeAvatar(id, bytes);
+      if (!publicUrl) return c.json({ error: 'Invalid profile image' }, 400);
+      return c.json({ publicUrl }, 200);
+    } catch {
+      return c.json({ error: 'Could not save profile image' }, 503);
+    }
+  },
+);
+
+authRouter.openapi(
+  createRoute({
+    method: 'delete', path: '/avatar', operationId: 'auth.avatar.delete',
+    'x-kortix-action': 'none', 'x-kortix-exposure': 'human', tags: ['auth'],
+    summary: 'Remove the signed-in user’s profile pictures', ...auth,
+    responses: { 200: json(z.object({ ok: z.boolean() }), 'Removed'), ...errors(401, 503) },
+  }),
+  async c => {
+    const id = c.get('userId');
+    if (!id || c.get('authType') !== 'supabase') return c.json({ error: 'Session required' }, 401);
+    try {
+      await removeAvatar(id);
+      return c.json({ ok: true }, 200);
+    } catch {
+      return c.json({ error: 'Could not remove profile image' }, 503);
+    }
   },
 );

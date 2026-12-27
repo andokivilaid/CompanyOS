@@ -56,6 +56,9 @@ import {
   runtimeCliBinaryPath,
   runtimeEntrypointPath,
 } from './manifest';
+import { documentsOf, sendDocument } from '../shared/encoded-document';
+
+const overlayDocument = documentsOf(({ hash, files }: ReturnType<typeof managedSkillOverlay>) => ({ hash, files }));
 
 // Re-exported so server startup can warm the digest memo off the request path
 // (see the call in src/index.ts). Hashing ~200 MB of binaries inside the 25s
@@ -115,6 +118,9 @@ runtimeAssetsApp.openapi(
   createRoute({
     method: 'get',
     path: '/manifest',
+    operationId: 'runtime_assets.manifest.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['runtime-assets'],
     summary: 'Get digests of the sandbox runtime assets',
     description:
@@ -219,6 +225,9 @@ runtimeAssetsApp.openapi(
   createRoute({
     method: 'get',
     path: '/cli',
+    operationId: 'runtime_assets.cli.download',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['runtime-assets'],
     summary: 'Download the kortix CLI binary baked into sandboxes',
     description:
@@ -242,6 +251,9 @@ runtimeAssetsApp.openapi(
   createRoute({
     method: 'get',
     path: '/agent',
+    operationId: 'runtime_assets.agent.download',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['runtime-assets'],
     summary: 'Download the kortix-agent daemon baked into sandboxes',
     description:
@@ -267,6 +279,9 @@ runtimeAssetsApp.openapi(
   createRoute({
     method: 'get',
     path: '/entrypoint',
+    operationId: 'runtime_assets.entrypoint.download',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['runtime-assets'],
     summary: 'Download the sandbox entrypoint script',
     description:
@@ -310,6 +325,9 @@ runtimeAssetsApp.openapi(
   createRoute({
     method: 'get',
     path: '/chunks/{component}',
+    operationId: 'runtime_assets.chunks.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['runtime-assets'],
     summary: 'Get the chunk manifest of one runtime binary',
     description:
@@ -346,6 +364,9 @@ runtimeAssetsApp.openapi(
   createRoute({
     method: 'get',
     path: '/chunk/{sha256}',
+    operationId: 'runtime_assets.chunk.download',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['runtime-assets'],
     summary: 'Download one runtime binary chunk',
     description:
@@ -398,6 +419,9 @@ runtimeAssetsApp.openapi(
   createRoute({
     method: 'get',
     path: '/managed-skills',
+    operationId: 'runtime_assets.managed_skills.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['runtime-assets'],
     summary: 'Get the managed kortix-* skill overlay',
     description:
@@ -416,6 +440,6 @@ runtimeAssetsApp.openapi(
     c.header('ETag', etag);
     c.header('Cache-Control', 'no-cache');
     if (etagMatches(c.req.header('If-None-Match'), etag)) return c.body(null, 304);
-    return c.json({ hash: overlay.hash, files: overlay.files });
+    return sendDocument(c, overlayDocument(overlay));
   },
 );

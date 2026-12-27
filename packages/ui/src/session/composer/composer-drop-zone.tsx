@@ -83,7 +83,7 @@ export function ComposerDropZone({ className, children, ...props }: ComponentPro
             data-composer-drop-overlay
             className="bg-background/80 pointer-events-none absolute inset-0 z-50 flex items-center justify-center"
           >
-            <span className="text-foreground bg-sidebar/80 rounded-md px-3 py-1.5 text-sm font-medium">
+            <span className="text-foreground bg-sidebar/80 rounded-lg px-3 py-1.5 text-sm font-medium">
               {tHardcodedUi.raw('i18nComplete.text1ab1b095c1ed')}
             </span>
           </div>

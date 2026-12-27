@@ -50,6 +50,7 @@ import type {
   KortixUserMessageInfo,
   RuntimePermissionRequest,
   RuntimeQuestion,
+  RuntimeQuestionFile,
   RuntimeQuestionAnswer,
   RuntimeQuestionOption,
   RuntimeQuestionRequest,

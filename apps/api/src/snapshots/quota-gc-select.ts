@@ -13,14 +13,14 @@ export const SCOPED_PPWARM_PREFIX = 'kpp2-';
  * Pure selection logic for the snapshot quota GC.
  *
  * Split out from quota-gc.ts (which owns the DB + provider IO) so the rules that
- * decide what gets DELETED are unit-testable without a database, a Daytona org, or
- * a clock. Nothing here imports config, db, or a provider.
+ * decide what gets DELETED are unit-testable without a database, a provider org,
+ * or a clock. Nothing here imports config, db, or a provider.
  *
  * ── Why the old pressure gate could never fire ──────────────────────────────
- * The Daytona quota (100) counts EVERY snapshot in the org: our templates, our
- * per-project warm images, and Daytona's own stock/bench images. The old gate
+ * A provider's org quota counts EVERY image in the org: our templates, our
+ * per-project warm images, and the provider's own stock images. The old gate
  * counted only `kortix-default-` / `kortix-tpl-` / `kortix-wproj-`. Measured live
- * (2026-07-08): 120 snapshots tripped the cap while that namespace held 98 — and
+ * on a 100-snapshot cap (Daytona, since removed; 2026-07-08): 120 snapshots tripped the cap while that namespace held 98 — and
  * after a manual reclaim, 68 total against a GC-visible 15. With ~46 ppwarm + 22
  * stock images uncounted, the namespace would have to reach 60 before GC woke up,
  * i.e. an org total of ~128 — nearly 30 snapshots past the ceiling it defends.
@@ -53,19 +53,9 @@ export const SCOPED_PPWARM_PREFIX = 'kpp2-';
  * environment's ppwarm image is as unbootable as ours. Rule 2 takes them all.
  */
 
-/** The Daytona org-wide snapshot cap. Counts every snapshot, ours or not. */
-export const DAYTONA_ORG_SNAPSHOT_LIMIT = 100;
-
-/** Start reclaiming once the ORG total reaches this. Leaves room to act before builds fail. */
-export const QUOTA_GC_ORG_HIGH_WATER = 80;
-
-/** Once reclaiming, free down to here — a buffer, not just back under the high-water mark. */
-export const QUOTA_GC_ORG_TARGET = 85;
-
 /**
- * The org-wide image cap a GC pass defends, per provider. Daytona meters
- * snapshots (100/org). Platinum meters templates per org (tiers 10/50/500) and
- * exposes no read of the tier, so its cap is configuration
+ * The org-wide image cap a GC pass defends. Platinum meters templates per org
+ * (tiers 10/50/500) and exposes no read of the tier, so its cap is configuration
  * (`PLATINUM_TEMPLATE_QUOTA`). Prod filled 500/500 on 2026-11-19 while no
  * pass ran for Platinum: every build in the org failed with
  * `org_template_quota_exceeded`.
@@ -77,12 +67,6 @@ export interface OrgImageBudget {
   /** The org total a pass must be able to reach, or the budget is unresolved. */
   target: number;
 }
-
-export const DAYTONA_ORG_BUDGET: OrgImageBudget = {
-  limit: DAYTONA_ORG_SNAPSHOT_LIMIT,
-  highWater: QUOTA_GC_ORG_HIGH_WATER,
-  target: QUOTA_GC_ORG_TARGET,
-};
 
 /** Reclaim from 80% of the Platinum cap, and plan for 70%. */
 export function platinumOrgBudget(limit: number): OrgImageBudget {
@@ -164,7 +148,7 @@ export const MANAGED_PREFIXES = [
 
 /** States that mean a build is IN FLIGHT — deleting these would break a live boot. */
 const IN_FLIGHT_STATES = new Set(['building', 'pulling']);
-/** States that mean the snapshot is pure waste (Daytona `error`/`build_failed`, Platinum `failed`). */
+/** States that mean the snapshot is pure waste (Platinum `failed`; `error`/`build_failed` from older providers). */
 const BROKEN_STATES = new Set(['error', 'build_failed', 'failed']);
 
 export interface SnapshotLike {
@@ -197,12 +181,12 @@ export interface SelectInput {
    */
   pinnedImages?: ReadonlySet<string>;
   now: number;
-  /** The provider's org cap. Defaults to Daytona's. */
-  budget?: OrgImageBudget;
+  /** The provider's org cap. */
+  budget: OrgImageBudget;
 }
 
 export interface SelectResult {
-  /** Org-wide total — the number the Daytona quota actually meters. */
+  /** Org-wide total — the number the provider quota actually meters. */
   orgTotal: number;
   /** Snapshots in namespaces we own. */
   managedCount: number;
@@ -214,7 +198,7 @@ export interface SelectResult {
   deferred: number;
   /**
    * True when, even after claiming every reapable snapshot, the org still can't
-   * reach QUOTA_GC_ORG_TARGET. What remains is live template/default state, so
+   * reach the budget's target. What remains is live template/default state, so
    * GC cannot fix this — only more capacity can. Callers MUST surface this
    * rather than log a quiet no-op.
    */
@@ -253,7 +237,7 @@ function byFreshestFirst(a: SnapshotLike, b: SnapshotLike): number {
 export function selectSnapshotsToReap(input: SelectInput): SelectResult {
   const { all, referenced, now } = input;
   const pinned = input.pinnedImages ?? new Set<string>();
-  const budget = input.budget ?? DAYTONA_ORG_BUDGET;
+  const { budget } = input;
 
   const orgTotal = all.length;
   const managed = all.filter((s) => isManaged(s.name));

@@ -99,7 +99,7 @@ export function SessionDiffViewer({
         className="h-full"
         title={tI18nComplete.raw('texte65f8a02d565')}
         action={
-          <Button variant="outline" size="sm" onClick={() => void refetch()}>
+          <Button variant="outline" onClick={() => void refetch()}>
             {tI18nComplete.raw('textd8b8392e2c54')}
           </Button>
         }
@@ -135,7 +135,7 @@ export function SessionDiffViewer({
             <Hint label={fullscreenLabel} side="bottom">
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon"
                 aria-label={fullscreenLabel}
                 aria-pressed={!!isFullscreen}
                 onClick={onToggleFullscreen}

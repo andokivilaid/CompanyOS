@@ -54,7 +54,7 @@ import {
 } from './eval-meta';
 
 /** The frame of a list or a matrix: the one the `Table` primitive draws, so every block matches. */
-export const EVAL_FRAME = 'border-border bg-popover overflow-hidden rounded-md border';
+export const EVAL_FRAME = 'border-border bg-popover overflow-hidden rounded-lg border';
 
 /** A job's time: day and minute, in the viewer's zone. */
 export const EVAL_TIME: Intl.DateTimeFormatOptions = {
@@ -74,7 +74,7 @@ export function jobTone(job: Pick<WorkspaceEvalJob, 'status' | 'stats'>): Status
 /** The `i` beside a title: one explanation, on hover and on focus. */
 export function InfoHint({ text }: { text: string }) {
   return (
-    <HoverCard openDelay={150}>
+    <HoverCard>
       <HoverCardTrigger asChild>
         <button
           type="button"
@@ -192,7 +192,6 @@ export function ShareButton() {
   const t = useTranslations('evals');
   return (
     <Button
-      size="sm"
       variant="outline"
       className="gap-1.5"
       onClick={() =>

@@ -1,6 +1,5 @@
 'use client';
 
-import { useLocalizedUiCatalog } from '@kortix/ui/i18n';
 import { useTranslations } from '@/i18n/use-translations';
 /**
  * The rows two different menus both need: Theme, Help, and the log-out flow.
@@ -37,7 +36,6 @@ import {
 
 import Loading from '@kortix/ui/loading';
 import { performSignOut } from '@/lib/auth/perform-sign-out';
-import { openExternalRoute } from '@kortix/ui/internal/lib/desktop';
 import { isInterfaceThemeId } from '@/lib/interface-themes';
 import { useSettingsPanelStore } from '@kortix/ui/internal/stores/settings-panel-store';
 import {
@@ -45,7 +43,6 @@ import {
   LifebuoyIcon,
   Moon,
   PaintBrushIcon,
-  QuestionIcon,
   ScrollIcon,
   ShieldCheckIcon,
   Sun,
@@ -61,7 +58,7 @@ type MenuLink = {
 };
 
 /**
- * Reference destinations, grouped under Help.
+ * Reference destinations: the help button's menu (`help-menu/help-menu.tsx`).
  *
  * Hoisted to module scope so the arrays and their objects are allocated once for
  * the app instead of being rebuilt on every render — these menus mount in both
@@ -147,61 +144,6 @@ export function ThemeSubmenu() {
             <PaintBrushIcon />
             {t('moreThemes')}
           </DropdownMenuItem>
-        </DropdownMenuSubContent>
-      </DropdownMenuPortal>
-    </DropdownMenuSub>
-  );
-}
-
-/**
- * Every reference and legal page collapsed into one submenu, so the top level
- * only carries things you act on rather than eight links.
- *
- * Every row renders a real `<a target="_blank" rel="noopener noreferrer">` rather than calling
- * `window.open` from a handler. Three reasons: the browser opens the tab inside
- * the click's own user-gesture window, so no popup blocker can eat it — a
- * deferred close is exactly the kind of gap that trips one; cmd-click and
- * middle-click keep working; and it is a link, so it reads as one to a screen
- * reader.
- *
- * In the desktop shell `openExternalRoute` fires first and returns true — it
- * hands the URL to the system browser — so the anchor's own navigation is
- * cancelled to avoid opening the page twice.
- */
-export function HelpSubmenu({ onClose }: { onClose: () => void }) {
-  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const helpLinks = useLocalizedUiCatalog(HELP_LINKS);
-  const legalLinks = useLocalizedUiCatalog(LEGAL_LINKS);
-  const renderMenuLink = ({ label, href, Icon }: MenuLink) => (
-    <DropdownMenuItem key={href} asChild>
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={(event) => {
-          if (openExternalRoute(href)) event.preventDefault();
-          onClose();
-        }}
-      >
-        <Icon />
-        {label}
-      </a>
-    </DropdownMenuItem>
-  );
-
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
-        <QuestionIcon />
-        {tI18nComplete.raw('textb79cac926e0b')}
-      </DropdownMenuSubTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuSubContent className="space-y-0.5" sideOffset={6}>
-          {helpLinks.map(renderMenuLink)}
-
-          <DropdownMenuSeparator />
-
-          {legalLinks.map(renderMenuLink)}
         </DropdownMenuSubContent>
       </DropdownMenuPortal>
     </DropdownMenuSub>

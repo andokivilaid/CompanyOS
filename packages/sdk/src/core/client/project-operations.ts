@@ -64,23 +64,16 @@ export function bindProjectOperations(
       /** OAuth2 client credentials on a connector's shared account. */
       setOAuth2ClientCredentials: (...a: DropFirst<Parameters<typeof P.setConnectorOAuth2ClientCredentials>>) =>
         P.setConnectorOAuth2ClientCredentials(projectId, ...a),
-      /** Pipedream and Composio connectors and the Kortix app each moves to. */
+      /** Composio connectors and the Kortix app each moves to. */
       listMoves: () => P.listConnectorMoves(projectId),
-      /** Move a Pipedream or Composio connector to its Kortix app; it keeps its slug. */
+      /** Move a Composio connector to its Kortix app; it keeps its slug. */
       move: (...a: DropFirst<Parameters<typeof P.moveConnector>>) => P.moveConnector(projectId, ...a),
-      /** Easy-connect (Pipedream): app catalog + connect/finalize handshake. */
-      pipedream: {
-        listApps: (...a: DropFirst<Parameters<typeof P.listPipedreamApps>>) =>
-          P.listPipedreamApps(projectId, ...a),
-        /** The browse page: a fixed top slice of each of the largest
-         *  categories, with each category's true total, in one request. */
-        listSections: (...a: DropFirst<Parameters<typeof P.listPipedreamSections>>) =>
-          P.listPipedreamSections(projectId, ...a),
-        connect: (...a: DropFirst<Parameters<typeof P.pipedreamConnect>>) =>
-          P.pipedreamConnect(projectId, ...a),
-        finalize: (...a: DropFirst<Parameters<typeof P.pipedreamFinalize>>) =>
-          P.pipedreamFinalize(projectId, ...a),
-      },
+      /** Start the hosted sign-in of a managed or MCP connector. */
+      connect: (...a: DropFirst<Parameters<typeof P.connectorConnect>>) =>
+        P.connectorConnect(projectId, ...a),
+      /** Poll the hosted sign-in that `connect` started. */
+      finalize: (...a: DropFirst<Parameters<typeof P.connectorFinalize>>) =>
+        P.connectorFinalize(projectId, ...a),
       /** The app catalogue: every MCP server, API and Composio app (Connectors
        *  v2), filtered by `q`, `category`, `kinds` and `oneClick`; each app's
        *  ways to connect (`detail`), one way's tools, and install. */

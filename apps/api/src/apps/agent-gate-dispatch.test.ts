@@ -26,6 +26,8 @@ type Tok = {
   projectId: string | null;
   sessionId: string | null;
   agentGrant: Record<string, unknown> | null;
+  /** The person the session acts for; absent = an unattended run. */
+  onBehalfOfUserId?: string | null;
 };
 const grant = (agent: string, apps?: string[] | 'all') => ({
   agent,
@@ -34,7 +36,8 @@ const grant = (agent: string, apps?: string[] | 'all') => ({
   ...(apps !== undefined ? { apps } : {}),
 });
 const TOKENS: Record<string, Tok> = {
-  kortix_pat_reporter: { tokenId: 'a0000000-0000-4000-8000-000000000001', projectId: PROJECT, sessionId: 'sess-r', agentGrant: grant('reporter', [SLUG]) },
+  kortix_pat_reporter: { tokenId: 'a0000000-0000-4000-8000-000000000001', projectId: PROJECT, sessionId: 'sess-r', agentGrant: grant('reporter', [SLUG]), onBehalfOfUserId: HUMAN },
+  kortix_pat_reporter_unattended: { tokenId: 'a0000000-0000-4000-8000-000000000005', projectId: PROJECT, sessionId: 'sess-u', agentGrant: grant('reporter', [SLUG]) },
   kortix_pat_bystander: { tokenId: 'a0000000-0000-4000-8000-000000000002', projectId: PROJECT, sessionId: 'sess-b', agentGrant: grant('bystander') },
   kortix_pat_other_project: { tokenId: 'a0000000-0000-4000-8000-000000000003', projectId: OTHER_PROJECT, sessionId: 'sess-o', agentGrant: grant('reporter', 'all') },
   kortix_pat_laptop: { tokenId: 'a0000000-0000-4000-8000-000000000004', projectId: null, sessionId: null, agentGrant: null },
@@ -60,7 +63,9 @@ mock.module('../repositories/service-accounts', () => ({
 /** Every `authorize` call, and the verdict it returns for `project.app.read`. */
 const authorizeCalls: Array<{ action: string; project?: string; tokenId?: string; sessionId?: string | null }> = [];
 let appReadAllowed = true;
+const realActor: typeof import('../iam/actor') = require('../iam/actor');
 mock.module('../iam/actor', () => ({
+  ...realActor,
   actorForUser: (userId: string, accountId: string) => ({ userId, accountId, credential: { kind: 'jwt' }, ctx: {} }),
   actorForToken: async (userId: string, accountId: string, tokenId?: string | null, opts: { sessionId?: string | null } = {}) => ({
     userId,
@@ -68,6 +73,8 @@ mock.module('../iam/actor', () => ({
     credential: tokenId ? { kind: 'pat', tokenId, sessionId: opts.sessionId ?? null } : { kind: 'jwt' },
     ctx: {},
   }),
+  // projects/lib/session-token-grant.ts clears this binding cache; inert in this suite.
+  loadTokenBinding: Object.assign(async () => null, { invalidate: () => {}, clear: () => {} }),
 }));
 mock.module('../iam', () => ({
   PROJECT_ACTIONS: {
@@ -96,7 +103,8 @@ mock.module('./viewer', () => ({
   },
 }));
 
-const { authorizeAppRequest, appViewerEndpointResponse } = await import('./public-proxy');
+const { authorizeAppRequest, appViewerEndpointResponse, appViewerContextHeader } = await import('./public-proxy');
+const { appViewerSecret, verifyAppViewerContext } = await import('./viewer');
 const { createAppAgentAssertion } = await import('./access');
 
 const app = (over: Record<string, unknown> = {}) => ({
@@ -159,6 +167,12 @@ describe('flag ON — restricted App', () => {
     await expectRefused(await open({ authorization: 'Bearer kortix_pat_bystander' }));
     await expectRefused(await open({ 'x-kortix-app-authorization': 'Bearer kortix_pat_bystander' }));
     expect(humanCalls).toEqual([]);
+  });
+
+  test('a session that acts as its person does not open an App because that person made it', async () => {
+    // The actor here is the person (no service account), and the person made the App.
+    await expectRefused(await open({ authorization: 'Bearer kortix_pat_bystander' }, { createdBy: HUMAN }));
+    await expectRefused(await open({ authorization: 'Bearer kortix_pat_bystander' }, { createdBy: HUMAN, accessMode: 'private' }));
   });
 
   test('a listed agent without project.app.read → 401', async () => {
@@ -275,19 +289,90 @@ describe('/_kortix/viewer for an agent session', () => {
       new Request(viewerUrl, { headers: { 'x-kortix-app-authorization': 'Bearer kortix_pat_reporter' } }),
       new URL(viewerUrl),
       { ...app(), viewerTokenScope: 'api' },
+      // HUMAN may open the App: the agent names them.
+      async () => true,
     );
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body).toMatchObject({ user_id: HUMAN, access_token: null, scopes: [] });
+    // The session acts for HUMAN: the App sees HUMAN, with the agent beside them.
+    expect(body).toMatchObject({ user_id: HUMAN, access_token: null, scopes: [], agent: { service_account_id: null, name: null, session_id: 'sess-r' } });
     expect(minted).toEqual([]);
   });
 
-  test('flag ON: an unlisted agent gets no viewer identity', async () => {
+  test('flag ON: an unattended run is named as its session, never as the launching human', async () => {
+    minted = [];
+    const res = await appViewerEndpointResponse(
+      new Request(viewerUrl, { headers: { 'x-kortix-app-authorization': 'Bearer kortix_pat_reporter_unattended' } }),
+      new URL(viewerUrl),
+      { ...app(), viewerTokenScope: 'api' },
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({ user_id: 'session:sess-u', email: null, role: null, groups: [], access_token: null });
+    expect(body.agent).toEqual({ service_account_id: null, name: null, session_id: 'sess-u', on_behalf_of: null });
+    expect(minted).toEqual([]);
+  });
+
+  test('flag ON: a person who may not open the App is dropped; the agent is named alone', async () => {
+    const res = await appViewerEndpointResponse(
+      new Request(viewerUrl, { headers: { 'x-kortix-app-authorization': 'Bearer kortix_pat_reporter' } }),
+      new URL(viewerUrl),
+      { ...app(), viewerTokenScope: 'api' },
+      async (_app, userId) => userId !== HUMAN,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ user_id: 'session:sess-r', email: null, role: null, agent: { session_id: 'sess-r' } });
+  });
+
+  test('flag ON: an unlisted agent gets no viewer identity, only the request to make', async () => {
+    minted = [];
     const res = await appViewerEndpointResponse(
       new Request(viewerUrl, { headers: { authorization: 'Bearer kortix_pat_bystander' } }),
       new URL(viewerUrl),
       { ...app(), viewerTokenScope: 'api' },
     );
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({ code: 'agent_app_not_granted', request_access: { resource_type: 'app', resource_id: SLUG } });
+    expect(body).not.toHaveProperty('user_id');
+    expect(body).not.toHaveProperty('access_token');
+    expect(minted).toEqual([]);
+  });
+});
+
+describe('the signed header an App receives when an agent calls it', () => {
+  const headerFor = async (token: string, personMayOpen: boolean) => {
+    const request = new Request(URL_, { headers: { 'x-kortix-app-authorization': `Bearer ${token}` } });
+    expect(await authorizeAppRequest(request, new URL(URL_), app(), humanVerifier)).toBeNull();
+    const headers = await appViewerContextHeader(request, new URL(URL_), app(), async () => personMayOpen);
+    const verified = verifyAppViewerContext(headers?.context, appViewerSecret(app().appId as string));
+    if (!verified.ok) throw new Error(verified.reason);
+    return { viewer: verified.viewer, token: headers?.token };
+  };
+
+  test('My Kortix (no service account) acting for a person: the header names the person and the agent, with no viewer token', async () => {
+    const { viewer, token } = await headerFor('kortix_pat_reporter', true);
+    expect(viewer.userId).toBe(HUMAN);
+    expect(viewer.email).toBe(`${HUMAN}@example.test`);
+    expect(viewer.agent).toEqual({ serviceAccountId: null, name: null, sessionId: 'sess-r', onBehalfOfUserId: HUMAN });
+    expect(token).toBeNull();
+  });
+
+  test('an unattended agent: the header names the agent alone, no person profile', async () => {
+    const { viewer } = await headerFor('kortix_pat_reporter_unattended', true);
+    expect(viewer).toMatchObject({ userId: 'session:sess-u', email: null, groupIds: [], role: null });
+    expect(viewer.agent?.sessionId).toBe('sess-u');
+  });
+
+  test('a person who may not open the App is never carried into it by their agent', async () => {
+    const { viewer } = await headerFor('kortix_pat_reporter', false);
+    expect(viewer.userId).toBe('session:sess-r');
+    expect(viewer.email).toBeNull();
+  });
+
+  test('a request the gate did not admit on a credential gets no header', async () => {
+    const request = new Request(URL_, { headers: { 'x-kortix-app-authorization': 'Bearer kortix_pat_bystander' } });
+    expect(await authorizeAppRequest(request, new URL(URL_), app(), humanVerifier)).not.toBeNull();
+    expect(await appViewerContextHeader(request, new URL(URL_), app(), async () => true)).toBeNull();
   });
 });

@@ -54,7 +54,7 @@ const deps: ConnectorRouterDeps = {
   listConnectors: async () => [],
   syncConnectors: async () => ({ synced: 0, errors: [] }),
   // NOTE: every optional capability (createConnector, discoverConnectorAuth,
-  // deleteConnector, setConnectorCredential, …, pipedream*, projectPolicies*)
+  // deleteConnector, setConnectorCredential, …, projectPolicies*)
   // is deliberately OMITTED so the not-supported guards fire.
 };
 
@@ -105,13 +105,6 @@ describe('connector router: optional-capability 501 is a TYPED feature_not_suppo
       headers: admin,
     });
     await expectFeatureNotSupported(res, 'connector_delete');
-  });
-
-  test('GET /pipedream/apps (pipedream not configured)', async () => {
-    const res = await req(`/projects/${PROJECT}/pipedream/apps`, {
-      headers: admin,
-    });
-    await expectFeatureNotSupported(res, 'pipedream_apps');
   });
 
   test('PUT /connectors/:slug/credential (set credential)', async () => {

@@ -12,8 +12,8 @@
  * action list for connectors this project already has, which `list()` already
  * carries as `actions`, at the cost of a second enumeration of every action.
  * The BROWSABLE external catalogue is a third surface again
- * (`discover.list()` / Pipedream / Composio, selected by a feature flag) and
- * is out of scope for a terminal client that cannot run the OAuth redirect.
+ * (`discover.list()`, the Composio toolkits) and is out of scope for a
+ * terminal client that cannot run the OAuth redirect.
  *
  * Read-only. Connecting, accounts and sign-in live on the `/connectors`
  * screen (`features/connectors`); this tab points there.

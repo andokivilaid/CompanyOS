@@ -28,7 +28,7 @@ import Hint from '../../../primitives/hint';
 import Loading from '../../../primitives/loading';
 import { useKortixComputerStore } from '../../../internal/stores/kortix-computer-store';
 import { SolidCheckIcon } from '../../../internal/icons/solid-check-icon';
-import { AgentMarkGlyph } from '../../../internal/components/agent-mark';
+import { AgentInlineMark } from '../../../internal/components/agent-mark';
 import { agentSlug } from '../../agents/agent-surface';
 import { shortElapsed, type AgentRow } from '../../agents/agent-model';
 import { useAgentsLine } from '../../agents/agent-strip';
@@ -72,9 +72,9 @@ function useOpenAgent() {
     focusAgent({ sessionId: row.sessionId, title: row.handle, handle: row.handle, task: row.line ?? undefined });
 }
 
-/** The agent's pixel mark in a row's leading slot. */
+/** The agent's face in a row's leading slot. */
 function Mark({ handle }: { handle: string }) {
-  return <AgentMarkGlyph slug={agentSlug(handle)} size={14} trim />;
+  return <AgentInlineMark slug={agentSlug(handle)} />;
 }
 
 /** Stop for a running agent: a filled square, a spinner while it stops. */
@@ -82,7 +82,7 @@ function StopButton({ row, stopping, onStop }: { row: AgentRow; stopping: boolea
   const t = useTranslations('multiAgent.strip');
   if (stopping) {
     return (
-      <span className="flex size-6 shrink-0 items-center justify-center">
+      <span className="flex size-8 shrink-0 items-center justify-center">
         <Loading className="text-muted-foreground size-3" />
       </span>
     );
@@ -93,15 +93,15 @@ function StopButton({ row, stopping, onStop }: { row: AgentRow; stopping: boolea
       <Button
         type="button"
         variant="ghost"
-        size="icon-xs"
+        size="icon"
         aria-label={t('stopAgent', { name: row.handle })}
         onClick={(event) => {
           event.stopPropagation();
           onStop(row);
         }}
-        className="text-foreground shrink-0"
+        className="text-muted-foreground hover:text-foreground shrink-0"
       >
-        <SquareIcon weight="fill" className="size-3" />
+        <SquareIcon weight="fill" className="size-2.5" />
       </Button>
     </Hint>
   );
@@ -141,7 +141,7 @@ export function BackgroundTasksCard({
         {active.map((row) => {
           const elapsed = elapsedOf(row, now);
           return (
-            <li key={row.sessionId} className="mx-1 flex items-center rounded-md transition-colors duration-(--duration-fast) hover:bg-hover">
+            <li key={row.sessionId} className="mx-1 flex items-center rounded-lg transition-colors duration-(--duration-fast) hover:bg-hover">
               <button
                 type="button"
                 onClick={() => openAgent(row)}
@@ -248,7 +248,7 @@ function TaskCard({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="bg-popover border-border hover:bg-hover flex items-start gap-2 rounded-md border pr-2 transition-colors duration-(--duration-fast)">
+    <div className="bg-popover border-border hover:bg-hover flex items-start gap-2 rounded-lg border pr-2 transition-colors duration-(--duration-fast)">
       <button type="button" onClick={() => onOpen(row)} className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 py-2.5 pl-3 text-left text-sm">
         <span className="flex h-[1lh] w-4 shrink-0 items-center justify-center">
           <Mark handle={row.handle} />

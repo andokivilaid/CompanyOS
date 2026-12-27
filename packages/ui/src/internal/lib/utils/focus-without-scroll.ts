@@ -18,3 +18,13 @@ export function focusWithoutScroll(
 ): void {
   el?.focus?.({ preventScroll: true });
 }
+
+/**
+ * An iframe's `onLoad`: loading a page from another origin drops the keyboard
+ * focus the frame took when it mounted, while the element stays
+ * `activeElement`, so keys reach nothing. Pass focus on to the loaded page,
+ * unless the person has moved to another field since.
+ */
+export function keepFrameFocus({ currentTarget: frame }: { currentTarget: HTMLIFrameElement }): void {
+  if (frame.ownerDocument.activeElement === frame) frame.contentWindow?.focus();
+}

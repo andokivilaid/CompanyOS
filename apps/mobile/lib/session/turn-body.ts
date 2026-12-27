@@ -36,6 +36,7 @@ import {
 
 import { burstView } from './activity';
 import { connectorHandoffCallIds } from './connector-handoff';
+import { callHeldByPause, pausedTriggersOfCall } from './scheduling-pause';
 import { partRawOutput } from './tool-part-accessors';
 import { messageAborted } from './turn-error';
 
@@ -263,18 +264,26 @@ export function imageDigestsDrawnByImageGen(segments: ReadonlyArray<TurnSegment>
  *   approve the call (`connectorHandoffCallIds`). Its Connect row and approval
  *   prompt read the transcript's `ConnectorHandoffContext`; inside a burst they
  *   would render in the activity sheet, outside that context, and the connect
- *   sheet would stack on the activity sheet.
+ *   sheet would stack on the activity sheet;
+ * - a call that armed a schedule while triggers are paused
+ *   (`callHeldByPause`; `schedulingPaused` is the project's live state). Its
+ *   Resume / "Run just this one" notice reads the same context and must stay
+ *   in view, as on web.
  */
 export function standaloneCallIdsFor(
   permissions: ReadonlyArray<{ sessionID?: string; tool?: { callID?: string } }>,
   sessionId: string | undefined,
   blocks: ReadonlyArray<SessionLogBlock> = [],
+  schedulingPaused = false,
 ): Set<string> {
   const ids = new Set<string>();
   for (const permission of permissions) {
     if (permission.sessionID === sessionId && permission.tool?.callID) ids.add(permission.tool.callID);
   }
   for (const callId of connectorHandoffCallIds(blocks)) ids.add(callId);
+  for (const block of blocks) {
+    if (block.type === 'tool_call' && callHeldByPause(block, schedulingPaused)) ids.add(block.call_id);
+  }
   return ids;
 }
 
@@ -340,7 +349,8 @@ function segmentRendersSomething(segment: TurnSegment): boolean {
  * so the "Worked for" row never opens onto nothing and an invisible segment
  * never stands between the final text and the end of the turn. `null` =
  * render as today (working, or no work to fold). Interim text is work: the
- * opened row shows it inline, between the bursts it narrates.
+ * row's activity sheet lists it between the steps it narrates
+ * (`workSheetSteps`); the transcript never opens the work inline.
  */
 export function turnWorkSplit(
   segments: ReadonlyArray<TurnSegment>,
@@ -350,9 +360,17 @@ export function turnWorkSplit(
 ): { [K in keyof SessionLogTurnWorkSplit]: TurnSegment[] } | null {
   if (working) return null;
   // The split hands back the segments it was given: no show group goes in, none comes out.
-  return splitSessionLogTurnWork(segments.filter(segmentRendersSomething), { working, foldStartedWork }) as {
+  const split = splitSessionLogTurnWork(segments.filter(segmentRendersSomething), { working, foldStartedWork }) as {
     [K in keyof SessionLogTurnWorkSplit]: TurnSegment[];
   } | null;
+  if (!split) return null;
+  // A standalone call that armed a schedule keeps its paused notice in view, as on web:
+  // it is standalone only while the notice can show (`standaloneCallIdsFor`).
+  const open = split.work.filter((segment) => segment.kind === 'standalone' && pausedTriggersOfCall(segment.block).length > 0);
+  if (open.length === 0) return split;
+  const openSet = new Set(open);
+  const work = split.work.filter((segment) => !openSet.has(segment));
+  return work.length > 0 ? { work, hoisted: [...split.hoisted, ...open], final: split.final } : null;
 }
 
 // ─── Layout ──────────────────────────────────────────────────────────────────

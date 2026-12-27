@@ -1,9 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const cli = join(import.meta.dir, '../index.ts');
 const MiB = 1024 * 1024;
 const dirs: string[] = [];
 // One CLI process per test; under `--parallel=4` a cold start can take seconds.
@@ -30,7 +30,7 @@ function validate(cwd: string) {
     KORTIX_CONFIG_FILE: join(cwd, 'config.json'),
   };
   delete env.KORTIX_TOKEN;
-  const result = Bun.spawnSync([process.execPath, cli, 'validate', '--json'], { cwd, env, timeout: 30_000 });
+  const result = Bun.spawnSync([...cliCommand, 'validate', '--json'], { cwd, env, timeout: 30_000 });
   const report = JSON.parse(result.stdout.toString()) as {
     valid: boolean;
     issues: { path: string; message: string; severity: string }[];

@@ -1,7 +1,7 @@
 'use client';
 
 import { WarningCircleIcon } from '@phosphor-icons/react';
-import { NodeViewWrapper, type ReactNodeViewProps } from '@tiptap/react';
+import { NodeViewWrapper, useEditorState, type ReactNodeViewProps } from '@tiptap/react';
 import { useEffect, useRef, type ComponentType } from 'react';
 
 import { ErrorBoundary } from '../../primitives/error-boundary';
@@ -18,7 +18,7 @@ function NodeViewFailed({ node, reset }: { node: unknown; reset: () => void }) {
       as="div"
       contentEditable={false}
       data-node-error=""
-      className="border-border text-muted-foreground my-3 flex items-center rounded-md border border-dashed px-3 py-2"
+      className="border-border text-muted-foreground my-3 flex items-center rounded-lg border border-dashed px-3 py-2"
     >
       <WarningCircleIcon className="size-4" aria-hidden />
     </NodeViewWrapper>
@@ -33,6 +33,8 @@ function NodeViewFailed({ node, reset }: { node: unknown; reset: () => void }) {
  */
 export function safeNodeView<P extends ReactNodeViewProps>(View: ComponentType<P>): ComponentType<P> {
   function SafeNodeView(props: P) {
+    // A view's controls follow the editor's mode (`editor.isEditable`): render again when it changes.
+    useEditorState({ editor: props.editor, selector: ({ editor }) => editor.isEditable });
     return (
       <ErrorBoundary fallback={({ reset }) => <NodeViewFailed node={props.node} reset={reset} />}>
         <View {...props} />

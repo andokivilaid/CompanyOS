@@ -52,8 +52,8 @@ export function InvitationsMenuGroup() {
 
   return (
     <>
-      <DropdownMenuGroup className="p-0.5" data-testid="switcher-invitations">
-        <DropdownMenuLabel className="px-1.5 text-sm">
+      <DropdownMenuGroup className="md:p-0.5" data-testid="switcher-invitations">
+        <DropdownMenuLabel className="text-sm md:px-1.5">
           {t('invitations')} · {invites.length}
         </DropdownMenuLabel>
         {invites.map((invite) => {
@@ -64,7 +64,7 @@ export function InvitationsMenuGroup() {
           return (
             <DropdownMenuItem
               key={invite.invite_id}
-              className="cursor-pointer px-1.5"
+              className="cursor-pointer md:px-1.5"
               disabled={join.isPending}
               // Keep the menu open while the join runs; navigation closes it.
               onSelect={(event) => {

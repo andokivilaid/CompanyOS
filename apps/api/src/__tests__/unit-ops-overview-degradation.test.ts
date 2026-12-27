@@ -71,7 +71,8 @@ function happyPathResults(): ResultOrThrow[] {
     { rows: [{ count: 1 }] }, // active legacy sandboxes
     { rows: [{ key: 'running', count: 4 }, { key: 'failed', count: 1 }] }, // sessions
     { rows: [{ key: 'active', count: 3 }, { key: 'error', count: 1 }] }, // sandboxes by status
-    { rows: [{ key: 'daytona', count: 2 }, { key: 'platinum', count: 2 }] }, // sandboxes by provider
+    // sandboxes by provider: stored rows keep a removed provider (Daytona)
+    { rows: [{ key: 'daytona', count: 2 }, { key: 'platinum', count: 2 }] },
     { rows: [{ count: 9 }] }, // audit_events_24h
     { rows: [{ key: 'applied', count: 1 }] }, // legacy sandbox migrations
     {

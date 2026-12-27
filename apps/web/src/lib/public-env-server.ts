@@ -34,6 +34,7 @@ function readServerPublicEnv(): PublicRuntimeEnv {
     DISABLE_LANDING_PAGE: read('DISABLE_LANDING_PAGE') === 'true',
     SERVICES_PAGES_ENABLED:
       read('SERVICES_PAGES_ENABLED') === 'true' || process.env.NODE_ENV === 'development',
+    STANDALONE_GOALS_ENABLED: read('STANDALONE_GOALS_ENABLED') === 'true',
     LOOPMAXXING_ENABLED:
       read('LOOPMAXXING_ENABLED') === 'true' || process.env.NODE_ENV === 'development',
     LOOPMAXXING_ANNOUNCED:
@@ -47,6 +48,9 @@ function readServerPublicEnv(): PublicRuntimeEnv {
       read('VERSION') ||
       (Reflect.get(process.env, 'NEXT_PUBLIC_KORTIX_VERSION') as string | undefined) ||
       undefined,
+    SENTRY_DSN: read('SENTRY_DSN') || undefined,
+    STRIPE_PUBLISHABLE_KEY: read('STRIPE_PUBLISHABLE_KEY') || undefined,
+    KORTIX_ENV: read('KORTIX_ENV') || undefined,
   });
 }
 

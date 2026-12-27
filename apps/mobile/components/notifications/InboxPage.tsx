@@ -14,7 +14,7 @@
  */
 
 import * as React from 'react';
-import { RefreshControl, View } from 'react-native';
+import { RefreshControl, ScrollView, View } from 'react-native';
 import { useColorScheme } from 'nativewind';
 import type { InboxNotification } from '@kortix/sdk';
 import { useNotificationInbox } from '@kortix/sdk/react';
@@ -24,7 +24,7 @@ import { Text } from '@/components/ui/text';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { SettingsGroup, SettingsHeader, SettingsPage, SettingsRow } from '@/components/kortix/settings-list';
 import { useToast } from '@/components/kortix/toast-provider';
-import { useCoveringRoute, useProjectRoute } from '@/components/session/ProjectRoutes';
+import { useCoveringRoute, useProjectDrawerOpen, useProjectRoute } from '@/components/session/ProjectRoutes';
 import { useAuthContext } from '@/contexts';
 import { haptics } from '@/lib/haptics';
 import {
@@ -39,13 +39,41 @@ import { cn } from '@/lib/utils/index';
 import { THEME } from '@/lib/utils/theme';
 import { usePushStore } from '@/stores/push-store';
 
+const EMPTY_INBOX_ROWS: InboxNotification[] = [];
+
 /** The unread marker, the "needs-you" blue (`SessionStatusMark`). A read row keeps the slot, so titles align. */
 function UnreadDot({ unread }: { unread: boolean }) {
   return <View className={cn('size-2 rounded-full', unread && 'bg-kortix-blue')} />;
 }
 
+const InboxRow = React.memo(function InboxRow({
+  row,
+  now,
+  onOpen,
+}: {
+  row: InboxNotification;
+  now: number;
+  onOpen: (row: InboxNotification) => void;
+}) {
+  const handlePress = React.useCallback(() => onOpen(row), [onOpen, row]);
+  const leading = React.useMemo(() => <UnreadDot unread={!row.read} />, [row.read]);
+  return (
+    <SettingsRow
+      leading={leading}
+      label={inboxRowTitle(row)}
+      description={inboxRowDetail(row)}
+      value={shortRelative(Date.parse(row.created_at), now)}
+      right={null}
+      onPress={handlePress}
+      accessibilityLabel={inboxRowLabel(row, now)}
+      accessibilityHint={row.session_id ? 'Opens the session' : 'Opens the workspace'}
+    />
+  );
+});
+
 export function InboxPage() {
-  const { openDrawer, isDrawerOpen } = useProjectRoute();
+  const { openDrawer } = useProjectRoute();
+  const isDrawerOpen = useProjectDrawerOpen();
   // A session opened from the drawer or from a row replaces this page with the view.
   useCoveringRoute();
   const { user } = useAuthContext();
@@ -65,22 +93,36 @@ export function InboxPage() {
     }
   }, [refetch]);
 
-  const markAllRead = () => {
-    haptics.tap();
-    inbox.markAllRead().catch(() => toast.error('Unable to mark notifications as read. Try again.'));
-  };
+  const inboxRef = React.useRef(inbox);
+  inboxRef.current = inbox;
 
-  const open = (row: InboxNotification) => {
+  const markAllRead = React.useCallback(() => {
+    haptics.tap();
+    inboxRef.current.markAllRead().catch(() => toast.error('Unable to mark notifications as read. Try again.'));
+  }, [toast]);
+
+  const open = React.useCallback((row: InboxNotification) => {
     haptics.tap();
     // Fire and forget: a failed write leaves the row unread, and opening a session marks it read too.
-    if (!row.read) inbox.markRead([row.id]).catch(() => {});
+    if (!row.read) inboxRef.current.markRead([row.id]).catch(() => {});
     const target = inboxOpenTarget(row);
     if (target) usePushStore.getState().requestOpen(target.projectId, target.sessionId);
-  };
+  }, []);
 
-  const rows = inbox.data?.notifications ?? [];
-  // The page re-renders on every inbox poll (60 s), which keeps the times current.
-  const now = Date.now();
+  const rows = React.useMemo(() => inbox.data?.notifications ?? EMPTY_INBOX_ROWS, [inbox.data?.notifications]);
+  // Re-computed when the inbox data updates (each 60 s poll keeps relative times current).
+  const now = React.useMemo(() => Date.now(), [inbox.data]);
+
+  const refreshControl = React.useMemo(
+    () => (
+      <RefreshControl
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        tintColor={colorScheme === 'dark' ? THEME.dark.mutedForeground : THEME.light.mutedForeground}
+      />
+    ),
+    [refreshing, onRefresh, colorScheme],
+  );
 
   return (
     <View className="flex-1 bg-background">
@@ -96,32 +138,20 @@ export function InboxPage() {
         }
       />
       {rows.length > 0 ? (
-        <SettingsPage
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={colorScheme === 'dark' ? THEME.dark.mutedForeground : THEME.light.mutedForeground}
-            />
-          }>
+        <SettingsPage refreshControl={refreshControl}>
           <SettingsGroup>
             {rows.map((row) => (
-              <SettingsRow
-                key={row.id}
-                leading={<UnreadDot unread={!row.read} />}
-                label={inboxRowTitle(row)}
-                description={inboxRowDetail(row)}
-                value={shortRelative(Date.parse(row.created_at), now)}
-                right={null}
-                onPress={() => open(row)}
-                accessibilityLabel={inboxRowLabel(row, now)}
-                accessibilityHint={row.session_id ? 'Opens the session' : 'Opens the workspace'}
-              />
+              <InboxRow key={row.id} row={row} now={now} onOpen={open} />
             ))}
           </SettingsGroup>
         </SettingsPage>
       ) : (
-        <View className="flex-1 items-center justify-center gap-3 px-8">
+        // Empty or failed, a pull still reloads.
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="flex-grow items-center justify-center gap-3 px-8"
+          showsVerticalScrollIndicator={false}
+          refreshControl={refreshControl}>
           {inbox.isPending ? (
             // One loader at a time: none under the open drawer.
             isDrawerOpen ? null : <KortixLoader />
@@ -139,7 +169,7 @@ export function InboxPage() {
               No notifications yet
             </Text>
           )}
-        </View>
+        </ScrollView>
       )}
     </View>
   );

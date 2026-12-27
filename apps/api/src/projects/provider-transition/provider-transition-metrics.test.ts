@@ -9,7 +9,7 @@ beforeEach(() => resetProviderTransitionMetricsForTest());
 
 describe('provider transition metrics', () => {
   test('events increment per-event and per-event:target tallies', () => {
-    emitProviderTransitionEvent('requested', { target: 'platinum', source: 'daytona', projectId: 'p1' });
+    emitProviderTransitionEvent('requested', { target: 'platinum', source: 'platinum', projectId: 'p1' });
     emitProviderTransitionEvent('build_started', { target: 'platinum', projectId: 'p1', queueSeconds: 3 });
     emitProviderTransitionEvent('activation_completed', { target: 'platinum', projectId: 'p1', timeToReadySeconds: 42 });
     const snap = providerTransitionMetricsSnapshot();
@@ -29,7 +29,7 @@ describe('provider transition metrics', () => {
     expect(providerTransitionMetricsSnapshot()['custom_template_cold_boot']).toBeUndefined();
     emitProviderTransitionEvent('custom_template_cold_boot', {
       target: 'platinum',
-      source: 'daytona',
+      source: 'platinum',
       projectId: 'p1',
     });
     const snap = providerTransitionMetricsSnapshot();

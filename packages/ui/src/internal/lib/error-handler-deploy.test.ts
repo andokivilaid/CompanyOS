@@ -10,7 +10,7 @@ import { createTranslator, defaultUiMessages } from '../../i18n';
 
 const errorToast = mock((_message: string, _options?: { description?: string }) => undefined);
 const captureException = mock((_error: unknown, _context?: unknown) => undefined);
-mock.module('../../primitives/toast', () => ({ errorToast, warningToast: mock() }));
+mock.module('../../primitives/toast', () => ({ errorToast, successToast: mock(), warningToast: mock() }));
 mock.module('../../lib/telemetry', () => ({ captureException }));
 const { handleApiError } = await import('./error-handler');
 const t = createTranslator({ locale: 'en', messages: defaultUiMessages, namespace: 'hardcodedUi.i18nComplete' });
@@ -29,6 +29,18 @@ test('a deploy-in-progress 503 toasts the user and is not captured', () => {
   expect(errorToast).toHaveBeenCalledTimes(1);
   expect(errorToast.mock.calls[0]?.[0]).toBe(UPDATING);
   // Nothing was reported, so the toast must not say the team was notified.
+  expect(errorToast.mock.calls[0]?.[1]?.description).toBeUndefined();
+});
+
+// KRTX-5538: the API answers `503 database_unavailable` when the database
+// refused a new connection. The API reports it in its own error tracker; the
+// web client must not report it again.
+test('a database-unavailable 503 toasts the user and is not captured', () => {
+  const BRIEFLY = 'Kortix is briefly unavailable. Try again in a moment.';
+  handleApiError(new ApiError(BRIEFLY, { status: 503, code: 'database_unavailable' }), undefined, t);
+  expect(captureException).not.toHaveBeenCalled();
+  expect(errorToast).toHaveBeenCalledTimes(1);
+  expect(errorToast.mock.calls[0]?.[0]).toBe(BRIEFLY);
   expect(errorToast.mock.calls[0]?.[1]?.description).toBeUndefined();
 });
 

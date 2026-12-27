@@ -119,7 +119,7 @@ export function RunHistogram({
   return (
     <section
       aria-label={t.raw('textd2c58b300c07')}
-      className="bg-surface ring-border flex flex-col gap-2 rounded-lg px-4 pt-3.5 pb-2.5 ring-1"
+      className="bg-surface ring-border flex flex-col gap-2 rounded-xl px-4 pt-3.5 pb-2.5 ring-1"
     >
       <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 tabular-nums">
         <Stat

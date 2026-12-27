@@ -20,7 +20,7 @@ import { instant } from './working-time';
  *     taken at an instant, and an SSE frame from after that instant knows more.
  *  2. The server holds durable inbox rows for this session → working. A prompt
  *     is accepted long before it is a turn: the row has to be drained, the box
- *     may have to resume (18.9s Daytona / 24.5s Platinum, measured), and only
+ *     may have to resume (24.5s on Platinum, measured), and only
  *     then does `beginSandboxTurn` run. "No turn is running" and "nothing of
  *     yours is in flight" stopped being the same statement when the inbox
  *     landed.
@@ -51,8 +51,13 @@ function runtimeActivity(
 ): WorkingProjection | null {
   const { activity, server } = inputs;
   const { serverFresh, abortFloor, activityFresh } = evidence;
-  // Runtime content outranks observer frames only while fresh and after any wire idle.
-  const activityAfterIdle = activityFresh && (!idleFrame || activity!.atMs > idleFrame.atMs);
+  // Runtime content outranks observer frames only while fresh and after any wire idle. A server
+  // read issued after it that finds no turn open has seen its turn end: a tab that left before the
+  // idle frame has no other word of that end (KRTX-6060). A stamp ahead of this tab's clock is the
+  // server's (the open bundle's `observed_at`), and cannot be ranked against the content.
+  const endedOnServer =
+    serverFresh && server?.turns.length === 0 && server.atMs > (activity?.atMs ?? 0) && server.atMs <= inputs.nowMs;
+  const activityAfterIdle = activityFresh && !endedOnServer && (!idleFrame || activity!.atMs > idleFrame.atMs);
   if (activityAfterIdle && activity!.atMs >= abortFloor) {
     return {
       state: 'working',

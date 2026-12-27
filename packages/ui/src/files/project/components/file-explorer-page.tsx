@@ -1,5 +1,7 @@
 'use client';
 
+import type { ReactNode } from 'react';
+
 import { Button } from '../../../primitives/button';
 import { errorToast, successToast } from '../../../primitives/toast';
 import { useFilesStore } from '../../../internal/stores/files-store';
@@ -37,7 +39,7 @@ import { type FilesRightPanel, requestedFilesRightPanel } from './file-route-sta
  * instead of a share button; the honest signature is no prop at all. The
  * in-session explorer threads share context through `DriveExplorer` instead.
  */
-export function FileExplorerPage({ embedded = false }: { embedded?: boolean } = {}) {
+export function FileExplorerPage({ embedded = false, headerStart }: { embedded?: boolean; headerStart?: ReactNode } = {}) {
   const tHardcodedUi = useTranslations('hardcodedUi');
   const currentPath = useFilesStore((s) => s.currentPath);
   const navigateToPath = useFilesStore((s) => s.navigateToPath);
@@ -86,6 +88,8 @@ export function FileExplorerPage({ embedded = false }: { embedded?: boolean } = 
   }, [isLoading]);
 
   const isRootPath = currentPath === '/' || currentPath === '.' || currentPath === '';
+  // The store opens on `/workspace`, the repository root: Folders, then Files.
+  const atRoot = isRootPath || currentPath === '/workspace';
 
   const { dirs, fileItems } = useSortedListing(files, partial);
 
@@ -189,6 +193,7 @@ export function FileExplorerPage({ embedded = false }: { embedded?: boolean } = 
       <DriveHeader
         projectId={projectId || undefined}
         offsetForSidebarToggle={!embedded}
+        start={headerStart}
         historyToggle={{
           open: rightPanel === 'history',
           onToggle: () => toggleRightPanel('history'),
@@ -213,7 +218,7 @@ export function FileExplorerPage({ embedded = false }: { embedded?: boolean } = 
 
       <div className="relative min-h-0 flex-1">
         <div className="absolute inset-0 overflow-y-auto">
-          {isLoading && showSkeleton && <ListingSkeleton viewMode={viewMode} />}
+          {isLoading && showSkeleton && <ListingSkeleton viewMode={viewMode} sections={atRoot ? 2 : 1} instant={atRoot} />}
 
           {!!error && !isLoading && (
             <ErrorState
@@ -226,7 +231,7 @@ export function FileExplorerPage({ embedded = false }: { embedded?: boolean } = 
                   : tHardcodedUi.raw('i18nComplete.text27c2ccd962c2')
               }
               action={
-                <Button variant="outline" size="sm" onClick={() => refetchFiles()}>
+                <Button variant="outline" onClick={() => refetchFiles()}>
                   {tHardcodedUi.raw('i18nComplete.text942087cc2d41')}
                 </Button>
               }
@@ -298,7 +303,7 @@ export function FileExplorerPage({ embedded = false }: { embedded?: boolean } = 
       {searchEnabled && isSearchOpen && <FileSearch />}
 
       {historyPopoverPath && (
-        <div className="bg-popover border-border animate-in slide-in-from-bottom-4 fade-in-0 fixed right-4 bottom-4 z-50 overflow-hidden rounded-md border shadow-2xl duration-200">
+        <div className="bg-popover border-border animate-in slide-in-from-bottom-4 fade-in-0 fixed right-4 bottom-4 z-50 overflow-hidden rounded-lg border shadow-md duration-200">
           <FileHistoryPopoverContent
             filePath={historyPopoverPath}
             onClose={() => setHistoryPopoverPath(null)}

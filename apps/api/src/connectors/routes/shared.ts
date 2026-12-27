@@ -4,7 +4,7 @@ import type { Context } from 'hono';
 
 // ── Response schemas ─────────────────────────────────────────────────────────
 // Connector catalog/admin shapes are permissive (opaque tool metadata); the
-// /call result `data` and the pipedream/policy payloads are modeled loosely
+// /call result `data` and the policy payloads are modeled loosely
 // because they pass through opaque upstream content.
 
 // Connector catalog/admin entries carry opaque tool metadata (inputSchema, risk)
@@ -36,6 +36,7 @@ export const CatalogConnectorSchema = z
     name: z.string(),
     provider: z.string(),
     platform: z.string().nullable().optional(),
+    app: z.string().nullable().optional().openapi({ description: 'App connector only: the workspace App that serves it.' }),
     iconUrl: z.string().nullable().optional(),
     status: z.string(),
     actions: z.array(CatalogActionSchema),

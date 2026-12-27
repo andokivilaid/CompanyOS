@@ -48,7 +48,7 @@ function LazyAgentCard({ className, card, children }: { className?: string; card
   );
   if (!armed) return trigger;
   return (
-    <HoverCard open={open} onOpenChange={setOpen} openDelay={OPEN_DELAY} closeDelay={120}>
+    <HoverCard open={open} onOpenChange={setOpen} openDelay={OPEN_DELAY}>
       <HoverCardTrigger asChild>{trigger}</HoverCardTrigger>
       <HoverCardContent
         side="top"
@@ -67,7 +67,8 @@ function LazyAgentCard({ className, card, children }: { className?: string; card
   );
 }
 
-const OPEN_DELAY = 350;
+// The HoverCard default (10ms), so the first hover and later ones open alike.
+const OPEN_DELAY = 10;
 
 export function AgentHoverCard({
   sessionId,

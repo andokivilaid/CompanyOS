@@ -413,6 +413,64 @@ flow(
           .has('$.code', 'no_project_membership');
       },
     );
+    await ctx.step(
+      "cost-summary names a member's spend only to callers who see them: a plain member's member rows hold only themselves, counted on the projects they can read and the spend with no project; their own member_id → 200 and another member's → 403 on both rollups; the owner sees every member; account totals stay whole",
+      async () => {
+        const readable = await team.project();
+        const unreadable = await team.project();
+        await team.grantProjectRole(readable.id, member.userId!, 'member');
+        const ownerId = ctx.P.OWNER.userId!;
+        // Synthetic spend: the member spent 1 on a project they read, 2 on one they cannot and 8 with no
+        // project (it belongs to no project they could be denied); the owner spent 4.
+        await withDb(ctx, (db) =>
+          db.query(
+            `INSERT INTO kortix.gateway_request_logs
+               (request_id, account_id, project_id, actor_user_id, requested_model, resolved_model, provider, status, ok,
+                final_cost, final_cost_precise, billing_mode)
+             SELECT 'cost4-member-' || coalesce(r.project_id::text, 'none') || '-' || r.actor, $1::uuid, r.project_id, r.actor, 'ke2e', 'ke2e', 'ke2e', 200, true, r.cost, r.cost, 'credits'
+               FROM unnest($2::uuid[], $3::uuid[], $4::numeric[]) AS r(project_id, actor, cost)`,
+            [
+              team.id,
+              [readable.id, unreadable.id, null, readable.id],
+              [member.userId!, member.userId!, member.userId!, ownerId],
+              [1, 2, 8, 4],
+            ],
+          ),
+        );
+        type Summary = { totals: { llm_cost: number }; members: Array<{ user_id: string | null; cost: number }>; member_series: Array<{ user_id: string | null }> };
+        const summary = async (as: ReturnType<typeof ctx.client.as>, query: Record<string, string> = {}) =>
+          (await as.get('/v1/usage/cost-summary', { query: { account_id: team.id, ...query } })).status(200).json<Summary>();
+        // IAM verdicts are cached for up to 15 s: the fresh project grant can read the old answer first.
+        const asMember = await waitFor(() => summary(ctx.client.as(member)), {
+          until: (s) => s.members.some((row) => row.user_id === member.userId),
+          timeoutMs: 20_000,
+          intervalMs: 1_000,
+          description: "the member's own row in the cost summary",
+        });
+        if (asMember.members.length !== 1 || asMember.member_series.some((point) => point.user_id !== member.userId)) {
+          throw new Error(`a plain member must see only their own member row and series: ${JSON.stringify(asMember)}`);
+        }
+        if (asMember.members[0]!.cost !== 9) {
+          throw new Error(`a member row must count the readable projects and the spend with no project (1 + 8): ${JSON.stringify(asMember.members)}`);
+        }
+        if (asMember.totals.llm_cost !== 15) throw new Error(`account totals must not narrow: ${JSON.stringify(asMember.totals)}`);
+        const own = await summary(ctx.client.as(member), { member_id: member.userId! });
+        if (own.totals.llm_cost !== 9) {
+          throw new Error(`member_id spend must count the readable projects and the spend with no project (1 + 8): ${JSON.stringify(own.totals)}`);
+        }
+        (await ctx.client.as(member).get('/v1/usage/cost-by-project', { query: { account_id: team.id, member_id: member.userId! } })).status(200);
+        for (const path of ['/v1/usage/cost-summary', '/v1/usage/cost-by-project'] as const) {
+          (await ctx.client.as(member).get(path, { query: { account_id: team.id, member_id: ownerId } })).status(403);
+        }
+        const asOwner = await summary(ctx.client.as(ctx.P.OWNER));
+        const costs = Object.fromEntries(asOwner.members.map((row) => [row.user_id, row.cost]));
+        if (costs[member.userId!] !== 11 || costs[ownerId] !== 4 || asOwner.totals.llm_cost !== 15) {
+          throw new Error(`the owner must see every member's whole spend: ${JSON.stringify(asOwner)}`);
+        }
+        (await ctx.client.as(ctx.P.OWNER).get('/v1/usage/cost-summary', { query: { account_id: team.id, member_id: member.userId! } }))
+          .status(200);
+      },
+    );
     await ctx.step('OWNER JWT still reads account usage → 200', async () => {
       const owner = ctx.client.as(ctx.P.OWNER);
       (await owner.get('/v1/usage/cost-summary', { query: { account_id: team.id } })).status(200);

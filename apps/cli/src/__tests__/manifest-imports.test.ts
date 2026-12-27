@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * `imports:` in kortix.yaml, exercised through the CLI as a real process in a
@@ -12,8 +13,6 @@ import { dirname, join, resolve } from 'node:path';
  *   .kortix/triggers/**\/*.yaml        imported directory, nested
  */
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 
 let tmp: string;
 
@@ -76,7 +75,7 @@ async function runCli(args: string[]) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdout: 'pipe',

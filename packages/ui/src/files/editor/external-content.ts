@@ -11,7 +11,6 @@ export function contentAfterExternalChange({
   saved,
   next,
   readOnly,
-  justSaved,
 }: {
   /** What the editor shows now. */
   local: string;
@@ -20,11 +19,8 @@ export function contentAfterExternalChange({
   /** The persisted content now. */
   next: string;
   readOnly: boolean;
-  /** Inside the post-save window, where a refetch may still serve the old bytes. */
-  justSaved: boolean;
 }): string | null {
   if (local === next) return null;
   if (readOnly) return next;
-  if (justSaved) return null;
   return local === saved ? next : null;
 }

@@ -26,6 +26,14 @@ describe('resolveConnectorLogo', () => {
       kind: 'native',
       app: 'computer',
     });
+    for (const source of [
+      { slug: 'kortix:kortix_vault', domain: 'vault.kortix' },
+      { slug: 'kortix-agent-authenticator', provider: 'mcp' },
+      { slug: 'kortix-vault', provider: 'mcp' },
+      { slug: 'my-2fa', provider: 'mcp', icon: '/connector-icons/vault.svg' },
+    ]) {
+      expect(resolveConnectorLogo(source)).toEqual({ kind: 'native', app: 'vault' });
+    }
   });
 
   test('the catalogue card and the installed connector of one app agree', () => {

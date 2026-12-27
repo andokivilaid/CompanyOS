@@ -1,11 +1,12 @@
 'use client';
 
 import { fetchSessionAttachment, isSessionAttachmentRef } from '@kortix/sdk';
-import { binaryBlobKeys, useRuntimeStore } from '@kortix/sdk/react';
+import { binaryBlobKeys } from '@kortix/sdk/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { readRuntimeFileWithRetry } from '../../../internal/files/runtime-file-read';
 import { readFileAsBlob } from '../../../internal/files/runtime-files';
+import { volumeBlobVersion } from '../../../internal/files/session-workspace-volume';
 import { keepBlobIfUnchanged } from './blob-identity';
 import {
   clearMissingFileRead,
@@ -18,6 +19,7 @@ import {
   sandboxWakingRefetchInterval,
 } from '../../../internal/files/file-read-retry';
 import { useServerHealth } from './use-server-health';
+import { useFilesScope } from './use-files-scope';
 
 // ── Query keys ─────────────────────────────────────────────────────────────
 
@@ -67,7 +69,7 @@ export function useBinaryBlob(
   waitedOut: boolean;
 } {
   const imageWait = !!options?.imageWait;
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
+  const serverUrl = useFilesScope();
   // Asleep, not booting — the re-read below takes the slow lane.
   const { parked } = useServerHealth();
   const stored = isSessionAttachmentRef(filePath);
@@ -93,8 +95,10 @@ export function useBinaryBlob(
       const startedAt = missingFileReadEpoch();
       const blob = await readRuntimeFileWithRetry(
         filePath!,
-        async () => {
-          const blob = await readFileAsBlob(filePath!);
+        // The signal ends a superseded read: each `file.edited` refetch cancels
+        // the last one, which otherwise downloaded on and kept a read slot.
+        async (readSignal) => {
+          const blob = await readFileAsBlob(filePath!, undefined, readSignal);
           if (blob.size === 0) {
             throw new Error(
               'File is empty (0 bytes). It may still be generating — try again in a moment.',
@@ -111,7 +115,11 @@ export function useBinaryBlob(
       clearMissingFileRead(serverUrl, filePath!);
       // The turn end refetches every open file; same bytes keep the same Blob,
       // so the viewer does not reload a file the agent never touched.
-      return keepBlobIfUnchanged(queryClient.getQueryData<Blob>(queryKey), blob);
+      const cached = queryClient.getQueryData<Blob>(queryKey);
+      // A new ETag must stay on the new Blob, even if the bytes match. An old
+      // draft may still own the cached Blob and must keep its old condition.
+      if (cached && volumeBlobVersion(cached) !== volumeBlobVersion(blob)) return blob;
+      return keepBlobIfUnchanged(cached, blob);
     },
     enabled: !!filePath,
     staleTime: stored ? Number.POSITIVE_INFINITY : 30_000,

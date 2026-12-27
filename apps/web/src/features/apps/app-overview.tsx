@@ -56,7 +56,7 @@ export function AppOverview({
         </header>
 
         {status.deployed ? (
-          <dl className="bg-background overflow-hidden rounded-md border">
+          <dl className="bg-background overflow-hidden rounded-lg border">
             <Fact label={t.raw('text920e413c7d41')}>
               <span className="flex items-center gap-2">
                 <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', status.dot)} />
@@ -101,7 +101,7 @@ export function AppOverview({
             </Fact>
           </dl>
         ) : (
-          <section className="bg-background space-y-3 rounded-md border border-dashed px-4 py-5">
+          <section className="bg-background space-y-3 rounded-lg border border-dashed px-4 py-5">
             <p className="text-foreground text-sm font-medium">{t.raw('text94ecd43f8b2b')}</p>
             <p className="text-muted-foreground text-xs">{t.raw('text22f3da948b4b')}</p>
             <DeployCommand code={appCommand(app)} />
@@ -111,7 +111,7 @@ export function AppOverview({
         {/* What wires the App in, deployed or not: an App's triggers are worth
             seeing before its first version as much as after. */}
         {!status.deployed && (calledBy.length || startsOn.length) ? (
-          <dl className="bg-background overflow-hidden rounded-md border">
+          <dl className="bg-background overflow-hidden rounded-lg border">
             {calledBy.length ? (
               <Fact label={t.raw('textcb0a5f32744d')}>
                 <TriggerList t={t} rows={calledBy} detail={(row) => (row.target?.path ? `→ ${row.target.path}` : null)} />
@@ -143,7 +143,7 @@ export function AppOverview({
               </span>
             ) : null}
             {onVersions ? (
-              <Button size="sm" variant="transparent" className="h-auto px-0 text-xs" onClick={onVersions}>
+              <Button variant="ghost" className="h-auto px-0 text-xs" onClick={onVersions}>
                 {t.raw('text6473ccf96fd6')}
               </Button>
             ) : null}

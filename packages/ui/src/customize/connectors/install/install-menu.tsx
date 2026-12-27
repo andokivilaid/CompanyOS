@@ -36,7 +36,6 @@ export function InstallButton({
   return (
     <Button
       type="button"
-      size="sm"
       variant={variant}
       className={cn(
         variant !== 'default' &&

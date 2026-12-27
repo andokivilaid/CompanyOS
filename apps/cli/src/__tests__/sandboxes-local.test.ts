@@ -96,7 +96,7 @@ describe('resolveLocalTemplate', () => {
 
   test('with no templates at all it says so, and points at the explicit opt-in', () => {
     const r = resolveLocalTemplate(undefined, [], null);
-    expect('error' in r && r.error).toContain('no `sandbox.templates`');
+    expect('error' in r && r.error).toContain('declares no environment with an image');
     expect('error' in r && r.error).toContain('--slug default');
   });
 

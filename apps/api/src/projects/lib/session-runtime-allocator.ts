@@ -4,6 +4,7 @@ import { projectSessions } from '@kortix/db';
 import type { SandboxProviderName } from '../../config';
 import { logger } from '../../lib/logger';
 import { ProvisionTimeline } from '../../platform/services/provision-timeline';
+import { sessionSizeOf } from '../../platform/services/session-box-size';
 import { provisionSessionSandbox } from '../../platform/services/session-sandbox';
 import { db } from '../../shared/db';
 import type { GitBackedProject } from '../git';
@@ -81,6 +82,9 @@ async function allocateSessionRuntimeAsync(input: AllocateSessionRuntimeInput): 
       metadata: {
         session_id: input.sessionId,
         project_id: input.projectId,
+        // A size saved for this session (a resize while it had no box) sizes
+        // the new box (`session-box-size.ts`).
+        ...(sessionSizeOf(input.sessionMetadata) ? { size: sessionSizeOf(input.sessionMetadata) } : {}),
         ...(input.runtimeMetadata ?? {}),
       },
       initialTurn: input.initialTurn,
@@ -92,6 +96,8 @@ async function allocateSessionRuntimeAsync(input: AllocateSessionRuntimeInput): 
         defaultBranch: input.project.defaultBranch,
         manifestPath: input.project.manifestPath,
         gitAuthToken: null,
+        // The config store decides the `config_volume` flag from it with no query.
+        metadata: input.project.metadata,
       },
       resolveGitProject: async () => gitProjectPromise,
       baseRef: input.baseRef,

@@ -1,6 +1,8 @@
 // The storage behind a drive: one Platinum volume in drive sync mode. Every
 // call here speaks the Platinum volumes API; nothing above this file does.
 
+import { failureText } from '../shared/error-cause';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { drives } from '@kortix/db';
 import { eq } from 'drizzle-orm';
@@ -49,6 +51,18 @@ export class DriveStorageError extends Error {
 }
 
 /**
+ * Platinum's `409 head_moved`: the volume head is not the write's `base_id`,
+ * and nothing changed. `mergePending`: Platinum's body says a merge job is
+ * about to move the head (`merge_pending: true`, Platinum #4027).
+ */
+export class DriveHeadMovedError extends DriveStorageError {
+  constructor(readonly mergePending: boolean) {
+    super(409, mergePending ? 'The volume head is about to move: a merge is pending' : 'The volume head moved', 'head_moved');
+    this.name = 'DriveHeadMovedError';
+  }
+}
+
+/**
  * The status a route that predates the limit refusals answers (artifacts,
  * memory): the statuses it always had. A limit refusal reads as it did before
  * them: storage full 409, too large 413, busy 503.
@@ -86,6 +100,8 @@ export function formatBytes(bytes: number): string {
 interface PlatinumRefusal {
   error?: string;
   code?: string;
+  /** On `409 head_moved`: a merge job is about to move the head. */
+  merge_pending?: unknown;
   limit?: string;
   max?: number;
   used?: number;
@@ -141,8 +157,23 @@ export function folderTooLarge(body: PlatinumRefusal, atWrite: boolean): DriveSt
 /** Platinum's 403 quota_exceeded, by the limit it names. */
 function quotaExceeded(body: PlatinumRefusal, path: string): DriveStorageError {
   const limit = body.limit ?? 'bytes';
-  if ((limit === 'bytes' || limit === 'stored_bytes') && body.scope !== 'org') {
-    // The project's volume is full (its size, or what it stores with history).
+  if (limit === 'stored_bytes' && body.scope !== 'org') {
+    // The volume's stored-bytes budget: Platinum's estimate of what it stores with
+    // history, pending uploads and every write since its last sweep. Not the files
+    // the project holds, so not the plan's limit, and deleting files frees nothing
+    // before the next sweep. The numbers go to the log (the volume's route, not the
+    // file's path in its query), never to the person.
+    const detail = limitDetail('stored_bytes', body);
+    logger.error(`[drives] Platinum refused a write for a volume's stored-bytes budget: ${path.split('?')[0]}`, { ...detail, scope: body.scope ?? 'volume' });
+    return new DriveStorageError(
+      403,
+      "Not saved: Kortix storage for this project is at capacity. It counts file history and recent uploads, not only your files, so this is not your plan's Files limit. Try again in a few minutes.",
+      'quota_exceeded',
+      detail,
+    );
+  }
+  if (limit === 'bytes' && body.scope !== 'org') {
+    // The project's volume is full: its size, what one project's Files can hold.
     const detail = limitDetail('volume_bytes', body);
     const numbers = detail.max !== undefined && detail.used !== undefined ? `: ${formatBytes(detail.used)} of ${formatBytes(detail.max)} used` : '';
     return new DriveStorageError(
@@ -241,6 +272,47 @@ function callLogKey(method: string, path: string): string {
   return `${method} ${route.split('/').map((s) => (s.length >= 16 ? ':id' : s)).join('/')}`;
 }
 
+/** The path segments whose next segment is an id: a volume, sandbox, upload, block or commit, or a mount path. */
+const ID_PARENTS = new Set(['volumes', 'sandboxes', 'upload', 'blocks', 'commits']);
+
+/**
+ * The route of one Platinum call for a log line that names no id: the method
+ * and the path with the query dropped and each id as `:id`
+ * (`GET /v1/volumes/:id/files/content`). `/v1/volumes/limits` names no id.
+ */
+function platinumRoute(method: string, path: string): string {
+  const segments = (path.split('?')[0] ?? '').split('/');
+  const route = segments.map((segment, i) => (i > 0 && ID_PARENTS.has(segments[i - 1]!) && segment !== 'limits' ? ':id' : segment));
+  return `${method} ${route.join('/')}`;
+}
+
+/**
+ * The call failed before Platinum answered: the network, a timeout or an
+ * abort. That is an outage. Bun's fetch throws a network failure as a
+ * `TypeError` WITH a system code (`ECONNREFUSED`, `ENOTFOUND`, `ECONNRESET`).
+ * Anything else thrown here is a bug in this process (a `TypeError` with no
+ * code, an invalid URL): no outage.
+ */
+function isTransportFailure(err: unknown, signal: AbortSignal | null | undefined): boolean {
+  if (signal?.aborted) return true;
+  const { name, code } = (err ?? {}) as { name?: unknown; code?: unknown };
+  if (name === 'TimeoutError' || name === 'AbortError') return true;
+  return typeof code === 'string' && !code.startsWith('ERR_INVALID');
+}
+
+/**
+ * A Platinum refusal that is neither an outage nor the caller's mistake: 401
+ * (the API key), 403 without `quota_exceeded`, 500 (a Platinum bug). Logged at
+ * error level with the status, Platinum's error code and the route, one line
+ * per route and status per window (the rest count toward the next line's
+ * `suppressed`). The caller gets the 503 it got before.
+ */
+function logPlatinumRefusal(method: string, path: string, status: number, code: string | undefined): void {
+  const route = platinumRoute(method, path);
+  const { log, suppressed } = logWindowDecision(`refusal ${status} ${route}`, Date.now());
+  if (log) logger.error('[drives] Platinum refused a call', { status, code: code ?? null, route, suppressed });
+}
+
 /**
  * One Platinum call. `volume` names the drive volume the call is about (its
  * region's control plane gets it); null is a call about a sandbox or the
@@ -252,7 +324,14 @@ async function call(volume: DriveVolume | null, path: string, init: RequestInit 
   // An upload's blocks change nothing until its commit, which is checked.
   if (volume && method !== 'GET' && !/\/files\/upload\/[^/]+\/blocks\//.test(path)) await assertDriveWritable(volume);
   const origin = volume ? volumeOrigin(volume) : undefined;
+  // A stream body (a shared upload's file, streamed from its staged blocks) is
+  // spent by its first send, and a second send throws a TypeError with no
+  // code. Such a call is never sent again: it answers as its first 503 or 429,
+  // which its caller may retry.
+  const resendable = !(init.body instanceof ReadableStream);
   let res: Response;
+  const started = Date.now();
+  let attempts = 1;
   try {
     res = await platinumFetch(path, init, origin);
     // Reads are safe to replay while storage recovers. A write replays only on
@@ -262,14 +341,15 @@ async function call(volume: DriveVolume | null, path: string, init: RequestInit 
     // 2026-11-10 outage). Any other write 503 may have committed; it never
     // replays (KRTX-3607, 2026-10-28).
     for (const delay of [2_000, 3_000]) {
-      if (res.status !== 503 || init.signal?.aborted) break;
+      if (res.status !== 503 || !resendable || init.signal?.aborted) break;
       if (method !== 'GET') {
         const head = await res.clone().json().catch(() => ({}) as { code?: string });
         if (head.code !== 'unavailable') break;
       }
       await res.body?.cancel();
-      await Bun.sleep(delay);
+      await sleep(delay, undefined, { signal: init.signal ?? undefined });
       init.signal?.throwIfAborted();
+      attempts++;
       res = await platinumFetch(path, init, origin);
     }
     // A write or exec Platinum refused with 429 never ran: the bytes-in-flight
@@ -278,14 +358,15 @@ async function call(volume: DriveVolume | null, path: string, init: RequestInit 
     // times (at most 5 s apart). Without the resend one saturated sweep leaves
     // every session's notes old until the next pass (KRTX-4020).
     for (let attempt = 0; attempt < RESENDS; attempt++) {
-      if (res.status !== 429 || init.signal?.aborted) break;
+      if (res.status !== 429 || !resendable || init.signal?.aborted) break;
       const wait = Math.min(5, retryAfterSeconds(res.headers.get('retry-after'))) * 1_000;
       const head = await res.clone().json().catch(() => ({}) as { code?: string });
       const code = (head as { code?: string }).code;
       if (code !== 'transfer_limit_exceeded' && code !== 'rate_limited') break;
       await res.body?.cancel();
-      await Bun.sleep(wait);
+      await sleep(wait, undefined, { signal: init.signal ?? undefined });
       init.signal?.throwIfAborted();
+      attempts++;
       res = await platinumFetch(path, init, origin);
     }
   } catch (err) {
@@ -293,13 +374,15 @@ async function call(volume: DriveVolume | null, path: string, init: RequestInit 
     // own commit): bust the listings conservatively. A failed GET cannot
     // have changed anything.
     if (volume && method !== 'GET') bustVolumeListCache(volume.name);
+    // A bug in this process is no outage: it propagates (a 500 that error tracking sees).
+    if (!isTransportFailure(err, init.signal)) throw err;
     // A Platinum outage fails every call at its budget; one warn line per call
     // put ~800 lines across dozens of route shapes into the 2026-11-10 log in
     // four hours (KRTX-4672). Throttle the line like the global error handler
     // throttles dead-credential refusals: the first failure of a route shape
     // per window logs, the rest count toward its next line's `suppressed`.
     const { log, suppressed } = logWindowDecision(callLogKey(init.method ?? 'GET', path), Date.now());
-    if (log) logger.warn(`[drives] ${init.method ?? 'GET'} ${path} failed:`, { error: err instanceof Error ? err.message : String(err), suppressed });
+    if (log) logger.warn(`[drives] ${init.method ?? 'GET'} ${path} failed:`, { error: failureText(err), suppressed });
     throw new DriveStorageError(503, 'Drive storage is unavailable, try again shortly', 'drive_storage_unavailable');
   }
   // A mutation may have changed the folder tree (even a refusal can have
@@ -323,10 +406,11 @@ async function call(volume: DriveVolume | null, path: string, init: RequestInit 
       throw new DriveStorageError(404, code === 'volume_not_found' ? 'Drive not found' : 'File or folder not found', code);
     case 403:
       if (code === 'quota_exceeded') throw quotaExceeded(refusal, path);
-      logger.warn(`[drives] ${init.method ?? 'GET'} ${path} -> 403 ${text.slice(0, 300)}`);
+      logPlatinumRefusal(method, path, res.status, code);
       throw new DriveStorageError(503, 'Drive storage is unavailable, try again shortly', code);
     case 409:
       if (code === 'volume_busy') throw new DriveStorageError(409, 'The drive is attached to a running session', code);
+      if (code === 'head_moved') throw new DriveHeadMovedError(refusal.merge_pending === true);
       if (code === 'not_a_directory') throw new DriveStorageError(409, 'That path is a file, not a folder', code);
       // A version older than storage keeps (or one that never existed): not a name clash.
       if (code === 'read_point_gone') throw new DriveStorageError(404, 'That version is no longer available', code);
@@ -338,6 +422,11 @@ async function call(volume: DriveVolume | null, path: string, init: RequestInit 
       if (code === 'volume_in_other_region') {
         logger.warn(`[drives] ${init.method ?? 'GET'} ${path} -> 409 ${text.slice(0, 300)}`);
         throw new DriveStorageError(409, 'These files live in another region than this session', code);
+      }
+      if (code === 'directory_not_empty') throw new DriveStorageError(409, 'That folder is not empty', code);
+      // Every other code is no taken name (`mount_state_changed`: the box's mount settles). The code says which.
+      if (code !== undefined && !NAME_TAKEN_CODES.has(code)) {
+        throw new DriveStorageError(409, 'Files changed while this ran. Try again in a moment.', code);
       }
       throw new DriveStorageError(409, 'A file or folder with that name already exists', code);
     case 412:
@@ -365,8 +454,20 @@ async function call(volume: DriveVolume | null, path: string, init: RequestInit 
         code === 'transfer_limit_exceeded' ? limitDetail('transfer_bytes', refusal) : undefined,
         retryAfterSeconds(res.headers.get('retry-after')),
       );
+    case 502:
+    case 503:
+    case 504: {
+      const route = platinumRoute(method, path);
+      const { log, suppressed } = logWindowDecision(`unavailable ${res.status} ${route}`, Date.now());
+      if (log) logger.warn('[drives] Platinum storage unavailable', {
+        route, upstream_status: res.status, upstream_code: code ?? null,
+        upstream_ms: Date.now() - started, attempts, suppressed,
+      });
+      throw new DriveStorageError(503, 'Drive storage is unavailable, try again shortly', code);
+    }
     default:
-      logger.warn(`[drives] ${init.method ?? 'GET'} ${path} -> ${res.status} ${text.slice(0, 300)}`);
+      if (res.status === 401 || res.status === 500) logPlatinumRefusal(method, path, res.status, code);
+      else logger.warn(`[drives] ${init.method ?? 'GET'} ${path} -> ${res.status} ${text.slice(0, 300)}`);
       throw new DriveStorageError(503, 'Drive storage is unavailable, try again shortly', code);
   }
 }
@@ -378,6 +479,9 @@ async function callJson<T>(volume: DriveVolume | null, path: string, init: Reque
 }
 
 const v = (volume: DriveVolume) => `/v1/volumes/${encodeURIComponent(volume.name)}`;
+
+/** The 409 codes that mean another file or folder has the name. */
+const NAME_TAKEN_CODES: ReadonlySet<string> = new Set(['path_exists', 'already_exists', 'is_a_directory', 'volume_exists']);
 
 /**
  * A volume's type, fixed when storage creates it. `block` syncs through
@@ -403,6 +507,30 @@ export interface VolumeInfo {
    * was never written or storage could not read it; absent for a block volume.
    */
   head_stamp?: string | null;
+  /** The volume's history setting; null is storage's default policy. Absent from a storage version without the setting. */
+  retention?: VolumeRetention | null;
+  /** A block volume's sync mode: `drive` (live sync, keep-both) or `git` (a mount is one writer's working copy). */
+  sync_mode?: string;
+  /** Boxes that mount the volume and run now. A stopped box does not count. */
+  live_mounts?: number;
+}
+
+/**
+ * How much history a block volume keeps (Platinum `retention`). Storage's
+ * default (null) keeps the newest 50 commits and every commit of the last
+ * 7 days. `never_expire` keeps every commit for the life of the volume.
+ */
+export type VolumeRetention =
+  | { mode: 'never_expire'; max_stored_bytes?: number }
+  | { mode: 'window'; days: number; keep_last: number };
+
+/** Set a block volume's history setting (Platinum `PATCH /v1/volumes/{id}`). A storage version without the setting answers 400. */
+export async function setDriveVolumeRetention(volume: DriveVolume, retention: VolumeRetention, signal?: AbortSignal): Promise<VolumeInfo> {
+  return callJson<VolumeInfo>(volume, v(volume), {
+    method: 'PATCH',
+    body: JSON.stringify({ retention }),
+    ...(signal ? { signal } : {}),
+  });
 }
 
 /**
@@ -469,7 +597,15 @@ export function isMissingVolume(err: unknown): boolean {
 export async function openDriveVolume(
   volume: DriveVolume,
   signal?: AbortSignal,
-  opts: { preferShared?: boolean } = {},
+  opts: {
+    preferShared?: boolean;
+    /**
+     * What a volume this open creates is created with: `type: 'block'` makes
+     * a block volume where an untyped open would get a shared one. An open of
+     * a volume that exists already ignores it.
+     */
+    create?: { type?: VolumeType };
+  } = {},
 ): Promise<VolumeInfo> {
   if (opts.preferShared) {
     const created = await createSharedDriveVolume(volume, signal);
@@ -478,7 +614,7 @@ export async function openDriveVolume(
   try {
     const info = await callJson<VolumeInfo & { region?: string }>(volume, v(volume), {
       method: 'PUT',
-      body: JSON.stringify({ sync_mode: 'drive' }),
+      body: JSON.stringify({ sync_mode: 'drive', ...opts.create }),
       ...(signal ? { signal } : {}),
     });
     assertOwnRegion(volume, info);
@@ -608,6 +744,10 @@ export interface VolumeEntry {
   type: 'file' | 'dir' | 'symlink';
   size: number;
   mtime: number;
+  /** The file's permission bits, when storage reports them. */
+  mode?: number;
+  /** The file's version, when a listing reports it (a shared volume): equal versions are the same file. */
+  version?: string | null;
 }
 
 /**
@@ -676,11 +816,12 @@ export async function listVolumeFiles(
   return r.entries ?? [];
 }
 
-/** A file's bytes; `at` reads it as it was at that commit. */
-export async function readVolumeFile(volume: DriveVolume, path: string, range?: string, at?: string): Promise<Response> {
+/** A file's bytes; `at` reads it as it was at that commit. `signal` stops the read before its own timeout. */
+export async function readVolumeFile(volume: DriveVolume, path: string, range?: string, at?: string, signal?: AbortSignal): Promise<Response> {
   const q = new URLSearchParams({ path, ...(at ? { at } : {}) });
+  const timeout = AbortSignal.timeout(FILE_TIMEOUT_MS);
   return call(volume, `${v(volume)}/files/content?${q}`, {
-    signal: AbortSignal.timeout(FILE_TIMEOUT_MS),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: range ? { Range: range } : {},
   }, true);
 }
@@ -710,9 +851,9 @@ export async function writeVolumeFile(
 export async function listVolumeFilesPage(
   volume: DriveVolume,
   path: string,
-  opts: { recursive: boolean; cursor?: string; signal?: AbortSignal; at?: string },
+  opts: { recursive: boolean; cursor?: string; signal?: AbortSignal; at?: string; limit?: number },
 ): Promise<{ entries: VolumeEntry[]; next_cursor: string | null }> {
-  const q = new URLSearchParams({ path, recursive: String(opts.recursive), limit: '5000' });
+  const q = new URLSearchParams({ path, recursive: String(opts.recursive), limit: String(opts.limit ?? 5000) });
   if (opts.cursor) q.set('cursor', opts.cursor);
   if (opts.at) q.set('at', opts.at);
   const r = await callJson<{ entries: VolumeEntry[]; next_cursor?: string | null }>(volume, `${v(volume)}/files?${q}`,
@@ -723,14 +864,15 @@ export async function listVolumeFilesPage(
 
 export interface VolumeFileStat extends VolumeEntry {
   version: string | null;
-  /** The file's permission bits, when storage reports them. */
-  mode?: number;
 }
 
-/** A file's metadata; `at` stats it as it was at that commit. */
-export async function statVolumeFile(volume: DriveVolume, path: string, at?: string): Promise<VolumeFileStat> {
+/** `signal` and a timeout of `ms`, whichever aborts first; the timeout alone without `signal`. */
+const within = (ms: number, signal?: AbortSignal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
+
+/** A file's metadata (a folder's too: `type: 'dir'`); `at` stats it as it was at that commit. Stops with `signal` or after 30 s. */
+export async function statVolumeFile(volume: DriveVolume, path: string, at?: string, opts: { signal?: AbortSignal } = {}): Promise<VolumeFileStat> {
   const q = new URLSearchParams({ path, ...(at ? { at } : {}) });
-  const r = await callJson<VolumeFileStat>(volume, `${v(volume)}/files/stat?${q}`, { signal: AbortSignal.timeout(30_000) });
+  const r = await callJson<VolumeFileStat>(volume, `${v(volume)}/files/stat?${q}`, { signal: within(30_000, opts.signal) });
   return {
     path: r.path,
     type: r.type,
@@ -770,11 +912,25 @@ export async function putVolumeUploadBlock(volume: DriveVolume, uploadId: string
   });
 }
 
-export async function commitVolumeUpload(volume: DriveVolume, uploadId: string): Promise<unknown> {
+/** Commit a block upload. `body` rides as JSON when given (the config save's `base_id`); a shared-volume upload ignores it. */
+export async function commitVolumeUpload(volume: DriveVolume, uploadId: string, body?: Record<string, unknown>): Promise<unknown> {
   if (isSharedUploadId(uploadId)) return commitSharedUpload(volume, uploadId);
   return callJson<unknown>(volume, `${v(volume)}/files/upload/${encodeURIComponent(uploadId)}/commit`, {
     method: 'POST',
+    ...(body ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(FILE_TIMEOUT_MS),
+  });
+}
+
+/**
+ * Drop a block upload that will not be committed. Storage holds an open
+ * upload, and one of the org's few upload slots, until it lapses (about 15
+ * minutes) otherwise.
+ */
+export async function cancelVolumeUpload(volume: DriveVolume, uploadId: string): Promise<void> {
+  await call(volume, `${v(volume)}/files/upload/${encodeURIComponent(uploadId)}`, {
+    method: 'DELETE',
+    signal: AbortSignal.timeout(30_000),
   });
 }
 
@@ -925,7 +1081,7 @@ async function commitSharedUpload(volume: DriveVolume, uploadId: string): Promis
     });
   }
   await removeVolumeFile(volume, dir, true).catch((err: unknown) => {
-    logger.warn(`[drives] removing the staging folder of upload ${uploadId} failed`, { error: err instanceof Error ? err.message : String(err) });
+    logger.warn(`[drives] removing the staging folder of upload ${uploadId} failed`, { error: failureText(err) });
   });
   return { outcome: 'written', commit_id: null, files: plan.files.length };
 }
@@ -959,7 +1115,7 @@ async function sweepSharedUploads(volume: DriveVolume, now: number): Promise<voi
     }
   } catch (err) {
     if (err instanceof DriveStorageError && err.status === 404) return;
-    logger.warn(`[drives] sweeping abandoned uploads of ${volume.name} failed`, { error: err instanceof Error ? err.message : String(err) });
+    logger.warn(`[drives] sweeping abandoned uploads of ${volume.name} failed`, { error: failureText(err) });
   }
 }
 
@@ -974,10 +1130,13 @@ const BLOCK_CONCURRENCY = 8;
  * A shared volume has no block protocol and no commits: each file is written
  * whole with its own PUT, 4 at a time, and a reader may see some of them
  * before the rest. No commit is returned.
+ *
+ * A file's `mode` (its permission bits) rides in the upload plan, or with its
+ * PUT on a shared volume; without one storage writes 0o644.
  */
 export async function writeVolumeFiles(
   volume: DriveVolume,
-  files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer> }>,
+  files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer>; mode?: number }>,
   opts: { overwrite: boolean },
 ): Promise<VolumeWriteCommit | undefined> {
   if (!files.length) return;
@@ -991,7 +1150,7 @@ export async function writeVolumeFiles(
       blocks.set(sha, block);
       shas.push(sha);
     }
-    return { path: f.path, size: f.bytes.byteLength, blocks: shas };
+    return { path: f.path, size: f.bytes.byteLength, blocks: shas, ...(f.mode !== undefined ? { mode: f.mode } : {}) };
   });
   let plan: { upload_id: string; missing?: string[] };
   try {
@@ -1015,12 +1174,14 @@ const SHARED_WRITE_CONCURRENCY = 4;
 
 async function writeSharedFiles(
   volume: DriveVolume,
-  files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer> }>,
+  files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer>; mode?: number }>,
   opts: { overwrite: boolean },
 ): Promise<undefined> {
   for (let i = 0; i < files.length; i += SHARED_WRITE_CONCURRENCY) {
     await Promise.all(
-      files.slice(i, i + SHARED_WRITE_CONCURRENCY).map((f) => writeVolumeFile(volume, f.path, f.bytes, { overwrite: opts.overwrite })),
+      files
+        .slice(i, i + SHARED_WRITE_CONCURRENCY)
+        .map((f) => writeVolumeFile(volume, f.path, f.bytes, { overwrite: opts.overwrite, ...(f.mode !== undefined ? { mode: f.mode } : {}) })),
     );
   }
   return undefined;
@@ -1028,14 +1189,24 @@ async function writeSharedFiles(
 
 /** An empty folder, with any missing parents (`POST /files/folder`); one that exists already is fine. */
 export async function makeVolumeFolder(volume: DriveVolume, path: string): Promise<void> {
+  await createVolumeFolder(volume, path);
+}
+
+/**
+ * A new empty folder, with any missing parents (`POST /files/folder`): true
+ * when this call made it, false when something is at `path` already
+ * (`path_exists`). Storage decides, so of two calls at once one gets true.
+ */
+export async function createVolumeFolder(volume: DriveVolume, path: string): Promise<boolean> {
   try {
     await call(volume, `${v(volume)}/files/folder`, {
       method: 'POST',
       body: JSON.stringify({ path }),
       signal: AbortSignal.timeout(FILE_TIMEOUT_MS),
     });
+    return true;
   } catch (err) {
-    if (err instanceof DriveStorageError && err.code === 'path_exists') return;
+    if (err instanceof DriveStorageError && err.code === 'path_exists') return false;
     throw err;
   }
 }
@@ -1053,10 +1224,26 @@ export async function removeVolumeFile(volume: DriveVolume, path: string, recurs
   await call(volume, `${v(volume)}/files?${q}`, { method: 'DELETE', signal: AbortSignal.timeout(FILE_TIMEOUT_MS) });
 }
 
+/**
+ * Who a write is for and why, as Platinum records them on the commit
+ * (Platinum PR #3899: `on_behalf_of` and `message`). Platinum refuses a bad
+ * value with 400, so a caller sends only cleaned values
+ * (projects/config-volume/attribution.ts). A Platinum without the feature
+ * ignores both (production, measured 2026-12-02).
+ */
+export interface VolumeAttribution {
+  on_behalf_of: { kind: string; id: string; label: string };
+  message?: string;
+}
+
 export interface VolumeCommit {
   id: string;
   kind: string;
   author: { kind: string; id: string | null };
+  /** Who the write was for; absent from a Platinum without the feature, null when the write named none. */
+  on_behalf_of?: { kind: string; id: string; label: string } | null;
+  /** Why; absent from a Platinum without the feature, null when the write named none. */
+  message?: string | null;
   created_at: string;
   on_head?: boolean;
   parent_id?: string | null;
@@ -1065,24 +1252,153 @@ export interface VolumeCommit {
   stats?: { changed_paths?: number; deleted_paths?: number };
 }
 
-export async function listVolumeCommits(volume: DriveVolume, limit = 100, opts: { includeSide?: boolean; before?: string } = {}): Promise<VolumeCommit[]> {
+/** The default timeout of one Platinum call (`shared/platinum.ts`), kept when a caller passes its own `signal`. */
+const CALL_TIMEOUT_MS = 20_000;
+
+/** The newest `limit` commits, older than `before` when given. `signal` stops the call, as its 20 s timeout does. */
+export async function listVolumeCommits(volume: DriveVolume, limit = 100, opts: { includeSide?: boolean; before?: string; signal?: AbortSignal } = {}): Promise<VolumeCommit[]> {
   const query = new URLSearchParams({ limit: String(limit), ...(opts.includeSide ? { include_side: 'true' } : {}), ...(opts.before ? { before: opts.before } : {}) });
-  const r = await callJson<{ commits: VolumeCommit[] }>(volume, `${v(volume)}/commits?${query}`);
+  const r = await callJson<{ commits: VolumeCommit[] }>(volume, `${v(volume)}/commits?${query}`, opts.signal ? { signal: within(CALL_TIMEOUT_MS, opts.signal) } : {});
   return r.commits ?? [];
 }
 
-export async function getVolumeCommit(volume: DriveVolume, commitId: string): Promise<VolumeCommit> {
-  return callJson<VolumeCommit>(volume, `${v(volume)}/commits/${encodeURIComponent(commitId)}`);
+/** The most changes one page of Platinum's `GET /diff` holds: its `limit` cap. */
+export const VOLUME_DIFF_PAGE_LIMIT = 10_000;
+/** The most pages of one diff that {@link volumeChangesBetween} and {@link volumeCommitChangedPaths} read. */
+export const VOLUME_DIFF_MAX_PAGES = 10;
+/** The changes one page of the path index fill asks for (`fillPathIndex`): 10 versions of 10 pages each in one reconcile. */
+export const VOLUME_CHANGED_PATHS_PAGE = 1_000;
+
+/**
+ * Take a commit now (`POST /v1/volumes/:v/commit`). A shared volume commits on
+ * its own only every 10 minutes when something changed, so a caller whose
+ * writes are versions (Memory pages) commits after each one.
+ */
+/**
+ * The paths commit `to` changed against its parent, from Platinum's `GET
+ * /diff` (compared from the two commits' indexes; no file data is read), as
+ * volume paths with no leading `/`: each change's path, and the old path of a
+ * rename. Follows the cursor up to `maxPages` pages (default
+ * {@link VOLUME_DIFF_MAX_PAGES}) of `pageLimit` changes (default
+ * {@link VOLUME_DIFF_PAGE_LIMIT}), each under a 30 s timeout and `signal`;
+ * past them it throws `diff_too_large`.
+ */
+export async function volumeCommitChangedPaths(
+  volume: DriveVolume,
+  to: string,
+  opts: { pageLimit?: number; maxPages?: number; signal?: AbortSignal } = {},
+): Promise<string[]> {
+  const [pageLimit, maxPages] = [opts.pageLimit ?? VOLUME_DIFF_PAGE_LIMIT, opts.maxPages ?? VOLUME_DIFF_MAX_PAGES];
+  const paths = new Set<string>();
+  let cursor: string | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const q = new URLSearchParams({ to, limit: String(pageLimit), ...(cursor ? { cursor } : {}) });
+    const r = await callJson<{ changes?: Array<{ path: string; old_path?: string | null }>; next_cursor?: string | null }>(volume, `${v(volume)}/diff?${q}`, {
+      signal: within(30_000, opts.signal),
+    });
+    for (const change of r.changes ?? []) {
+      for (const path of [change.path, change.old_path]) if (path) paths.add(path.replace(/^\/+/, ''));
+    }
+    cursor = r.next_cursor ?? null;
+    if (!cursor) return [...paths];
+  }
+  throw new DriveStorageError(503, `The changes of commit ${to} fill more than ${maxPages} pages of ${pageLimit}`, 'diff_too_large');
+}
+
+/**
+ * The paths of the first `limit` changes commit `to` made against its parent,
+ * from ONE page of Platinum's `GET /diff` (path order; no file data is read):
+ * each change's path and the old path of a rename, with no leading `/`, each
+ * once, in Platinum's order. `more`: the diff holds more changes. One call,
+ * under a 30 s timeout and `signal`; it holds at most `2 × limit` paths,
+ * whatever the commit changed.
+ */
+export async function volumeCommitFirstChangedPaths(volume: DriveVolume, to: string, opts: { limit: number; signal?: AbortSignal }): Promise<{ paths: string[]; more: boolean }> {
+  const q = new URLSearchParams({ to, limit: String(opts.limit) });
+  const r = await callJson<{ changes?: Array<{ path: string; old_path?: string | null }>; next_cursor?: string | null }>(volume, `${v(volume)}/diff?${q}`, {
+    signal: within(30_000, opts.signal),
+  });
+  const paths = new Set<string>();
+  for (const change of r.changes ?? []) {
+    for (const path of [change.path, change.old_path]) if (path) paths.add(path.replace(/^\/+/, ''));
+  }
+  return { paths: [...paths], more: !!r.next_cursor };
+}
+
+/** One side of a change in Platinum's diff: the entry's type, its size in bytes, its permission bits and its modification time (Unix ms). */
+export interface VolumeDiffSide {
+  type: 'file' | 'dir' | 'symlink' | 'other';
+  size: number;
+  mode: number;
+  mtime: number;
+}
+
+/** One change between two commits, as Platinum's diff names it, with volume paths that have no leading `/`. */
+export interface VolumeChange {
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  /** The path at `to` (at `from` for a delete). */
+  path: string;
+  /** The path at `from` of a rename; null for every other change. */
+  old_path: string | null;
+  type: 'file' | 'dir' | 'symlink' | 'other';
+  /** The entry at `from`; null where `from` holds none. A rename's is the entry at `old_path`. */
+  before: VolumeDiffSide | null;
+  /** The entry at `to`; null where `to` holds none. */
+  after: VolumeDiffSide | null;
+}
+
+/**
+ * The changes between commits `from` and `to`, from Platinum's `GET /diff`
+ * (compared from the two commits' indexes; no file data is read), in path
+ * order. A path it does not name holds the same entry at both commits. Pages
+ * of {@link VOLUME_DIFF_PAGE_LIMIT} changes, each under a 30 s timeout and
+ * `signal`, with a macrotask between two pages; each page's call runs through
+ * `eachPage` (the config volume waits there while Platinum builds an index).
+ * Past `maxPages` pages (default {@link VOLUME_DIFF_MAX_PAGES}) it throws
+ * `diff_too_large`: the answer never changes, so the config version routes
+ * answer it with a 400. A caller that stops iterating stops the paging.
+ */
+export async function* volumeChangesBetween(
+  volume: DriveVolume,
+  from: string,
+  to: string,
+  opts: { signal?: AbortSignal; maxPages?: number; eachPage?: <T>(call: () => Promise<T>) => Promise<T> } = {},
+): AsyncGenerator<VolumeChange> {
+  const maxPages = opts.maxPages ?? VOLUME_DIFF_MAX_PAGES;
+  const eachPage: <T>(call: () => Promise<T>) => Promise<T> = opts.eachPage ?? ((call) => call());
+  const strip = (path: string) => path.replace(/^\/+/, '');
+  let cursor: string | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    if (page > 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    const q = new URLSearchParams({ from, to, limit: String(VOLUME_DIFF_PAGE_LIMIT), ...(cursor ? { cursor } : {}) });
+    const r = await eachPage(() => callJson<{ changes?: VolumeChange[]; next_cursor?: string | null }>(volume, `${v(volume)}/diff?${q}`, { signal: within(30_000, opts.signal) }));
+    for (const change of r.changes ?? []) {
+      yield { ...change, path: strip(change.path), old_path: change.old_path ? strip(change.old_path) : null, before: change.before ?? null, after: change.after ?? null };
+    }
+    cursor = r.next_cursor ?? null;
+    if (!cursor) return;
+  }
+  throw new DriveStorageError(503, `The changes between ${from} and ${to} fill more than ${maxPages} pages of ${VOLUME_DIFF_PAGE_LIMIT}`, 'diff_too_large');
+}
+
+export async function commitVolume(volume: DriveVolume): Promise<void> {
+  await call(volume, `${v(volume)}/commit`, { method: 'POST', body: '{}' });
+}
+
+/** One commit. `signal` stops the call, as its 20 s timeout does. */
+export async function getVolumeCommit(volume: DriveVolume, commitId: string, opts: { signal?: AbortSignal } = {}): Promise<VolumeCommit> {
+  return callJson<VolumeCommit>(volume, `${v(volume)}/commits/${encodeURIComponent(commitId)}`, opts.signal ? { signal: within(CALL_TIMEOUT_MS, opts.signal) } : {});
 }
 
 /**
  * Platinum's verdict on whether the volume holds everything written to it:
  * `ok` once no mount, merge queue, open commit or block not yet in object
  * storage holds a write. `probe=false` reads it from Platinum's database.
+ * `reason` is the code of the worst finding, `ageSeconds` how long it holds.
  */
-export async function volumeHealth(volume: DriveVolume): Promise<{ status: string; reason: string | null }> {
-  const r = await callJson<{ status?: string; reason?: string | null }>(volume, `${v(volume)}/health?probe=false`, { signal: AbortSignal.timeout(15_000) });
-  return { status: r.status ?? 'unknown', reason: r.reason ?? null };
+export async function volumeHealth(volume: DriveVolume): Promise<{ status: string; reason: string | null; ageSeconds: number | null }> {
+  const r = await callJson<{ status?: string; reason?: string | null; reasons?: Array<{ code?: string; age_seconds?: number | null }> }>(volume, `${v(volume)}/health?probe=false`, { signal: AbortSignal.timeout(15_000) });
+  return { status: r.status ?? 'unknown', reason: r.reason ?? null, ageSeconds: r.reasons?.find((x) => x.code === r.reason)?.age_seconds ?? null };
 }
 
 /** One mount of a volume on a sandbox, running or stopped. */
@@ -1091,6 +1407,10 @@ export interface VolumeMount {
   mountPath: string;
   /** Platinum's mount state: `mounted`/`pulling`/`pending`/`unmounting`/`unflushed` on a live guest, `parked` on a stopped one. */
   state: string;
+  /** The mount holds writes not yet committed to the volume (`unflushed`, or `dirty_bytes` above 0). */
+  unsaved: boolean;
+  /** The mount's newest commit (a `side` commit the merge job lands on the head), null before its first. */
+  lastCommitId: string | null;
 }
 
 /** Every mount of the volume that has not ended, on any sandbox (`GET /v1/volumes/:v/mounts`). */
@@ -1100,11 +1420,20 @@ export async function listVolumeMounts(volume: DriveVolume): Promise<VolumeMount
     sandboxId: String(m.sandbox_id ?? ''),
     mountPath: String(m.mount_path ?? ''),
     state: String(m.state ?? ''),
+    unsaved: m.unflushed === true || Number(m.dirty_bytes ?? 0) > 0,
+    lastCommitId: typeof m.last_commit_id === 'string' ? m.last_commit_id : null,
   }));
 }
 
-export async function restoreVolume(volume: DriveVolume, to: string): Promise<void> {
-  await call(volume, `${v(volume)}/restore`, { method: 'POST', body: JSON.stringify({ to }) });
+/**
+ * Restore the volume to a commit. Answers the restore's own commit, or
+ * undefined when storage's answer names none (not JSON, or no id): the
+ * restore landed either way.
+ */
+export async function restoreVolume(volume: DriveVolume, to: string, said?: VolumeAttribution): Promise<VolumeCommit | undefined> {
+  const res = await call(volume, `${v(volume)}/restore`, { method: 'POST', body: JSON.stringify({ to, ...said }) });
+  const body = (await res.json().catch(() => null)) as Partial<VolumeCommit> | null;
+  return body && typeof body.id === 'string' && body.id ? (body as VolumeCommit) : undefined;
 }
 
 /** Platinum's `GET /v1/volumes/limits`, the fields Kortix reads. Every field is optional: an older Platinum sends fewer. */
@@ -1149,7 +1478,7 @@ export async function platinumVolumeLimits(): Promise<PlatinumMountLimits> {
       // limits read is the designed outage signal, one line per window, not
       // one per retry.
       const { log, suppressed } = logWindowDecision('platinum volume limits', Date.now());
-      if (log) logger.warn('[drives] reading the Platinum volume limits failed:', { error: err instanceof Error ? err.message : String(err), suppressed });
+      if (log) logger.warn('[drives] reading the Platinum volume limits failed:', { error: failureText(err), suppressed });
       platinumLimitsCache = { value: {}, at: Date.now() + PLATINUM_LIMITS_RETRY_MS };
       return {} as PlatinumMountLimits;
     })
@@ -1183,6 +1512,17 @@ export interface SandboxVolumeMount {
   readOnly: boolean;
   /** The folder of the volume mounted, `/` for all of it. */
   subdir: string;
+  /** Platinum's mount state (`mounted`, `pending`, `failed`, …); absent from an older Platinum. */
+  state?: string;
+}
+
+/**
+ * A mount Platinum lists but never put in the guest: held `pending` or
+ * `failed`. Dev 2026-12-17: on a host that served no Files, a folder stayed
+ * `pending` for good, and an attach at its path answered that mount again (202).
+ */
+export function mountNotInGuest(m: Pick<SandboxVolumeMount, 'state'>): boolean {
+  return m.state === 'pending' || m.state === 'failed';
 }
 
 /** The volume mounts a sandbox has now, or null when Platinum cannot say. */
@@ -1203,6 +1543,7 @@ export async function sandboxVolumeMounts(externalId: string): Promise<SandboxVo
       volume: String(m.volume_name ?? m.volume_id ?? ''),
       readOnly: m.read_only === true,
       subdir: typeof m.subdir === 'string' && m.subdir ? m.subdir : '/',
+      ...(typeof m.state === 'string' ? { state: m.state } : {}),
     }));
   } catch {
     return null;
@@ -1276,6 +1617,10 @@ export async function detachSandboxVolume(externalId: string, mountPath: string)
     });
   } catch (err) {
     if (err instanceof DriveStorageError && err.status === 404) return;
+    // A running box keeps a folder that a process in it has open.
+    if (err instanceof DriveStorageError && err.code === 'volume_busy') {
+      throw new DriveStorageError(409, 'A program in the session still uses this folder', err.code);
+    }
     throw err;
   }
 }
@@ -1290,6 +1635,77 @@ const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 export async function unmountInGuest(externalId: string, mountPath: string): Promise<void> {
   const q = shellQuote(mountPath);
   await execInSandbox(externalId, `if mountpoint -q ${q}; then umount ${q} 2>/dev/null || umount -l ${q}; fi`);
+}
+
+/** How `/proc/self/mountinfo` writes a mount point: a space, a tab, a newline and a backslash as octal escapes. */
+const mountinfoPath = (path: string) => path.replace(/\\/g, '\\134').replace(/ /g, '\\040').replace(/\t/g, '\\011').replace(/\n/g, '\\012');
+
+/**
+ * Unmount in the guest every mount point under `root` that `keep` does not
+ * name, nested ones first: a VM resumed from memory keeps the mounts its
+ * kernel had, which Platinum no longer lists. Throws when one stays mounted.
+ */
+export async function unmountGuestMountsExcept(externalId: string, root: string, keep: readonly string[]): Promise<void> {
+  await execInSandbox(externalId, guestUnmountScript(root, keep));
+}
+
+/**
+ * The script of {@link unmountGuestMountsExcept}. It reads the mount points
+ * from `mountinfo` (the kernel's table; a test passes a file), unmounts each
+ * one under `root` that `keep` does not name, deepest first, and exits 1 when
+ * one stays mounted.
+ */
+export function guestUnmountScript(root: string, keep: readonly string[], mountinfo = '/proc/self/mountinfo'): string {
+  return (
+    `keep=${shellQuote(keep.map(mountinfoPath).join('\n'))}; ` +
+    `awk -v r=${shellQuote(`${root}/`)} 'index($5, r) == 1 { print $5 }' ${shellQuote(mountinfo)} | LC_ALL=C sort -r | { rc=0; while IFS= read -r p; do ` +
+    `printf '%s\\n' "$keep" | grep -Fxq -- "$p" && continue; ` +
+    // The mount point as the kernel escaped it: `\NNN` becomes `\0NNN`, which `printf %b` reads as one octal byte.
+    `t=$(printf '%b' "$(printf '%s' "$p" | sed 's/\\\\\\([0-7][0-7][0-7]\\)/\\\\0\\1/g')"); ` +
+    `umount "$t" 2>/dev/null || umount -l "$t" || rc=1; done; exit $rc; }`
+  );
+}
+
+/** The box's own daemons: never ended to free a folder. A box whose daemon holds one for good is stopped instead (drives/service.ts). */
+const GUEST_DAEMONS = ['kortix-agent', 'kortixd', 'invm-agent'];
+
+/**
+ * End the processes of a running box that use the mount at `mountPath`:
+ * storage keeps a folder in the box while one has a file, its working
+ * directory or a mapping in it. SIGTERM, then SIGKILL after about 2 s.
+ */
+export async function endGuestHolders(externalId: string, mountPath: string): Promise<void> {
+  await execInSandbox(
+    externalId,
+    `holders() { ${guestHoldersScript(mountPath)}; }; ` +
+      `p=$(holders); [ -n "$p" ] || exit 0; kill $p 2>/dev/null; ` +
+      `for _ in 1 2 3 4; do sleep 0.5; p=$(holders); [ -n "$p" ] || exit 0; done; kill -9 $p 2>/dev/null; sleep 0.2; exit 0`,
+  );
+}
+
+/**
+ * The script that prints the pid of every process that uses the mount at
+ * `mountPath`, through any path the same mount has (the daemon binds folders
+ * at other paths too), as storage's own check in the guest decides it. It
+ * leaves out pid 1, itself and {@link GUEST_DAEMONS}. `proc`: a test passes its own.
+ */
+export function guestHoldersScript(mountPath: string, proc = '/proc'): string {
+  // Reads the mount table `T`, then paths from stdin: exit 0 when the nearest mount of one path is device `D`.
+  const uses =
+    'BEGIN { while ((getline l < ENVIRON["T"]) > 0) { split(l, f, " "); p = f[5]; gsub(/\\\\040/, " ", p); gsub(/\\\\011/, "\\t", p); gsub(/\\\\012/, "\\n", p); gsub(/\\\\134/, "\\\\", p); dev[p] = f[3] } } ' +
+    '/^\\// { sub(/ \\(deleted\\)$/, ""); best = ""; for (p in dev) if (length(p) > length(best) && ($0 == p || p == "/" || index($0, p "/") == 1)) best = p; if (dev[best] == ENVIRON["D"]) { hit = 1; exit } } ' +
+    'END { exit !hit }';
+  return (
+    `P=${shellQuote(proc)}; export M=${shellQuote(mountinfoPath(mountPath))}; ` +
+    `export D=$(awk '$5 == ENVIRON["M"] { d = $3 } END { print d }' "$P/self/mountinfo"); ` +
+    `if [ -n "$D" ]; then export X=$(printf '%02x:%02x' "\${D%%:*}" "\${D##*:}"); ` +
+    `for d in "$P"/[0-9]*; do pid=\${d##*/}; ` +
+    `case "$pid" in 1|"$$"|"$PPID") continue;; esac; ` +
+    `{ read -r c < "$d/comm"; } 2>/dev/null || continue; ` +
+    `case "$c" in ${GUEST_DAEMONS.join('|')}) continue;; esac; ` +
+    `if readlink "$d/cwd" "$d/root" "$d/exe" "$d"/fd/* 2>/dev/null | T="$d/mountinfo" awk ${shellQuote(uses)} || ` +
+    `awk '$4 == ENVIRON["X"] { hit = 1; exit } END { exit !hit }' "$d/maps" 2>/dev/null; then echo "$pid"; fi; done; fi`
+  );
 }
 
 /**

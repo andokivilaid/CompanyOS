@@ -15,7 +15,15 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
+  accessGrantRequests,
   accountDeletionRequests,
+  agentChatMessages,
+  agentChatRuns,
+  agentChats,
+  agentChatTasks,
+  bots,
+  botInboxItems,
+  botRuns,
   connectorCalls,
   creditAccounts,
   gatewayRequestLogs,
@@ -90,6 +98,11 @@ async function seedContent(project: SeededProject, opts: { deletedAt?: Date } = 
   await db.insert(sessionColleagueAccess).values({
     ...scope, title: 'synthetic task', secrets: ['SYNTHETIC_KEY'], accessHash: 'h', expiresAt: day(1).toISOString(),
   });
+  // An access request names what the agent asked for and why.
+  await db.insert(accessGrantRequests).values({
+    ...scope, requesterType: 'agent', agentName: 'synthetic-agent', resourceType: 'app', resourceId: `synthetic-app-${sessionId}`,
+    level: 'use', reason: 'synthetic reason', expiresAt: day(1).toISOString(),
+  });
   bucket.objects.set(object, new Blob(['abc']));
   // An orphan the capture left behind: no blob row names it.
   bucket.objects.set(`${project.project_id}/${sessionId}/00000000-0000-4000-8000-000000000002`, new Blob(['orphan']));
@@ -102,7 +115,7 @@ const markUndeleted = (sessionId: string) =>
   db.update(projectSessions).set({ metadata: sql`metadata - 'deletedAt'` }).where(eq(projectSessions.sessionId, sessionId));
 
 const count = async (
-  table: typeof sessionLogs | typeof sessionLogThreads | typeof sessionLogMessages | typeof sessionLogBlobs | typeof sessionColleagueAccess,
+  table: typeof sessionLogs | typeof sessionLogThreads | typeof sessionLogMessages | typeof sessionLogBlobs | typeof sessionColleagueAccess | typeof accessGrantRequests,
   sessionId: string,
 ) =>
   Number((await db.execute(sql`select count(*)::int as n from ${table} where session_id = ${sessionId}`))[0]!.n);
@@ -112,6 +125,7 @@ const rowsOf = async (sessionId: string) => ({
   messages: await count(sessionLogMessages, sessionId),
   blobs: await count(sessionLogBlobs, sessionId),
   colleagueAccess: await count(sessionColleagueAccess, sessionId),
+  grantRequests: await count(accessGrantRequests, sessionId),
   ...(await copiesOf(sessionId)),
 });
 /** The content of the copies: rows that billing or audit counts stay, without it. */
@@ -125,8 +139,8 @@ const copiesOf = async (sessionId: string) => {
   return row as { modelBodies: number; prompts: number; voice: number; notifications: number; connectorResults: number };
 };
 const COPIES = { modelBodies: 1, prompts: 1, voice: 1, notifications: 1, connectorResults: 1 };
-const ALL = { logs: 1, threads: 1, messages: 1, blobs: 1, colleagueAccess: 1, ...COPIES };
-const NONE = { logs: 0, threads: 0, messages: 0, blobs: 0, colleagueAccess: 0, modelBodies: 0, prompts: 0, voice: 0, notifications: 0, connectorResults: 0 };
+const ALL = { logs: 1, threads: 1, messages: 1, blobs: 1, colleagueAccess: 1, grantRequests: 1, ...COPIES };
+const NONE = { logs: 0, threads: 0, messages: 0, blobs: 0, colleagueAccess: 0, grantRequests: 0, modelBodies: 0, prompts: 0, voice: 0, notifications: 0, connectorResults: 0 };
 const objectsOf = (c: { projectId: string; sessionId: string }) => [...bucket.objects.keys()].filter((k) => k.startsWith(`${c.projectId}/${c.sessionId}/`)).length;
 const bookkeeping = async (sessionId: string) => (await db.select().from(sessionContentPurges).where(eq(sessionContentPurges.sessionId, sessionId)))[0];
 
@@ -494,14 +508,24 @@ describe('the tick is bounded and survives a failing store', () => {
  * purged or scrubbed in `purgeRows`, or the "gone after 30 days" promise breaks.
  */
 const SESSION_TABLES: Record<string, 'purged' | 'scrubbed' | `kept: ${string}`> = {
+  'bot_inbox_items.session_id': 'purged',
+  'bot_runs.session_id': 'scrubbed',
+  'bot_runs.parent_session_id': 'kept: an id',
+  'browser_account_runs.session_id': 'kept: an id', // a Browser account run: ids and times, no session content
   'session_logs.session_id': 'purged',
   'session_log_threads.session_id': 'purged',
   'session_log_messages.session_id': 'purged',
   'session_log_blobs.session_id': 'purged',
+  'agent_chat_messages.session_id': 'purged', // a Bot chat's DM message: the words the session sent or received
+  'agent_chat_runs.session_id': 'scrubbed', // a Bot task: title, steps, report and outputs cleared
+  'agent_chat_runs.parent_session_id': 'kept: an id',
+  'agent_chat_tasks.session_id': 'scrubbed', // a Bot task: title and brief cleared
   'voice_call_turns.session_id': 'purged',
   'session_pending_permissions.session_id': 'purged',
   'session_pending_questions.session_id': 'purged',
+  'session_message_reactions.session_id': 'purged',
   'session_colleague_access.session_id': 'purged',
+  'access_grant_requests.session_id': 'purged',
   'session_runtime_projections.session_id': 'purged',
   'project_session_runtime_contexts.session_id': 'purged',
   'chat_turn_streams.session_id': 'purged',
@@ -522,6 +546,7 @@ const SESSION_TABLES: Record<string, 'purged' | 'scrubbed' | `kept: ${string}`> 
   'audit_session_sequences.session_id': 'kept: audit trail',
   'tunnel_audit_logs.session_id': 'kept: audit trail',
   'provider_events.session_id': 'kept: provider operations, no content',
+  'session_timings.session_id': 'kept: step timings and ids, no content, deleted after 90 days',
   'session_sandbox_identities.session_id': 'kept: verified provider/session ids for surviving Files history, no content',
   'session_sandboxes.session_id': 'kept: the box record, no content',
   'account_session_activity.session_id': 'kept: a login session, not a project session',
@@ -534,6 +559,11 @@ const SESSION_TABLES: Record<string, 'purged' | 'scrubbed' | `kept: ${string}`> 
   'project_trigger_executions.session_id': 'kept: the trigger outlives the session',
   'project_trigger_runtime.session_id': 'kept: the trigger outlives the session',
   'project_monitor_events.session_id': 'kept: the monitor has its own retention',
+  // Open: the phone channel (behind its work-in-progress flag, no rows in prod) keeps a number's texts and call transcripts as that number's history; its owner decides before launch whether a purged session's share goes.
+  'phone_calls.session_id': 'kept: the number\'s call history, decision due before the phone channel launches',
+  'phone_messages.session_id': 'kept: the number\'s text history, decision due before the phone channel launches',
+  // Open: an event can carry a message's text, and the log is append-only (365-day retention). It holds no purged session's words before 2027-01-02, 30 days after the log began; the purge must scrub or drop them by then.
+  'workspace_events.session_id': 'kept: append-only event log, scrub due before 2027-01-02',
   'config_release_failures.session_id': 'kept: ids and a reason code',
   'connector_attachments.session_id': 'kept: expires on its own (cleanupExpiredConnectorAttachments)',
   'legacy_sandbox_migrations.session_id': 'kept: migration bookkeeping',
@@ -593,4 +623,76 @@ describe('a deleted session purged before the copies were covered', () => {
     expect((await bookkeeping(c.sessionId))!.rowsPurgedAt).toEqual(day(30));
     expect(await tick(101)).toMatchObject({ sessions: 0 });
   });
+});
+
+
+describe('Bot copies follow their own session retention window', () => {
+  cleanup();
+  test('removes inbox content and scrubs only expired run titles, keeping ID bookkeeping', async () => {
+    const project = await newProject('purge-bot');
+    const gone = await seedContent(project, { deletedAt: day(0) });
+    const recent = await seedContent(project, { deletedAt: day(1) });
+    const live = await seedContent(project);
+    const restored = await seedContent(project, { deletedAt: day(0) });
+    await markUndeleted(restored.sessionId);
+    const [bot] = await db.insert(bots).values({ projectId: project.project_id, name: 'synthetic bot', ownerUserId: USER }).returning();
+    if (!bot) throw new Error('Bot fixture missing');
+    const runs = await db.insert(botRuns).values([gone, recent, live, restored].map((s) => ({
+      botId: bot.botId, sessionId: s.sessionId, parentSessionId: s === gone ? null : gone.sessionId,
+      trigger: 'child', title: 'synthetic private run title', status: 'done', finishedAt: BASE,
+    }))).returning();
+    const inbox = await db.insert(botInboxItems).values([gone, recent, live, restored].map((s) => ({
+      botId: bot.botId, sessionId: s.sessionId, kind: 'decision', title: 'synthetic question',
+      body: 'synthetic prompt', options: ['synthetic option'], recommended: 'synthetic option',
+      answer: 'synthetic answer', status: 'resolved', link: 'https://example.test/synthetic',
+    }))).returning();
+    expect(await tick(30)).toMatchObject({ sessions: 1, failed: 0 });
+    expect((await db.select().from(botRuns).where(eq(botRuns.botId, bot.botId))).sort((a, b) => a.runId.localeCompare(b.runId))).toEqual(
+      runs.sort((a, b) => a.runId.localeCompare(b.runId)).map((r) => r.sessionId === gone.sessionId ? { ...r, title: '' } : r),
+    );
+    expect((await db.select().from(botInboxItems).where(eq(botInboxItems.botId, bot.botId))).sort((a, b) => a.itemId.localeCompare(b.itemId))).toEqual(
+      inbox.sort((a, b) => a.itemId.localeCompare(b.itemId)).filter((i) => i.sessionId !== gone.sessionId),
+    );
+    expect(await tick(30)).toMatchObject({ sessions: 0, failed: 0 });
+    expect(await tick(31)).toMatchObject({ sessions: 1, failed: 0 });
+    expect(await db.select().from(botRuns).where(eq(botRuns.sessionId, recent.sessionId))).toEqual(
+      runs.filter((r) => r.sessionId === recent.sessionId).map((r) => ({ ...r, title: '' })),
+    );
+    expect(await db.select().from(botInboxItems).where(eq(botInboxItems.sessionId, recent.sessionId))).toEqual([]);
+  });
+});
+
+
+test('a closed account erases Bot content at day 80, not day 79', async () => {
+  const project = await newProject('purge-bot-closed');
+  const c = await seedContent(project);
+  await requestClosure(project.account_id, day(0));
+  const [bot] = await db.insert(bots).values({ projectId: project.project_id, name: 'synthetic closed bot', ownerUserId: USER }).returning();
+  if (!bot) throw new Error('Bot fixture missing');
+  const [run] = await db.insert(botRuns).values({ botId: bot.botId, sessionId: c.sessionId, trigger: 'schedule', title: 'synthetic content' }).returning();
+  await db.insert(botInboxItems).values({ botId: bot.botId, sessionId: c.sessionId, kind: 'report', title: 'synthetic content' });
+  const [chat] = await db.insert(agentChats).values({ projectId: project.project_id, agentName: 'synthetic-bot', userId: USER }).returning();
+  if (!chat) throw new Error('Bot chat fixture missing');
+  const [task] = await db.insert(agentChatRuns).values({ chatId: chat.chatId, sessionId: c.sessionId, trigger: 'chat', title: 'synthetic content',
+    steps: [{ title: 'synthetic step', status: 'completed' }], report: 'synthetic report', outputs: [{ path: '/workspace/synthetic.md', kind: 'file' }] }).returning();
+  const [card] = await db.insert(agentChatTasks).values({ taskId: crypto.randomUUID(), chatId: chat.chatId, title: 'synthetic task',
+    brief: 'synthetic brief', state: 'started', origin: 'person', sessionId: c.sessionId }).returning();
+  await db.insert(agentChatMessages).values({ chatId: chat.chatId, seq: 1, author: 'person', userId: USER, sessionId: c.sessionId, text: 'synthetic words', source: 'person' });
+  // The threaded chat: a person's message and a notice name no session; a closed account loses them too.
+  await db.insert(agentChatMessages).values([
+    { chatId: chat.chatId, seq: 2, author: 'person', userId: USER, sessionId: null, text: 'synthetic thread root', source: 'person' },
+    { chatId: chat.chatId, seq: 3, author: 'agent', userId: null, sessionId: null, text: 'synthetic notice', source: 'notice' },
+  ]);
+  const chatRows = () => db.select().from(agentChatMessages).where(eq(agentChatMessages.chatId, chat.chatId));
+  expect(await tick(79)).toMatchObject({ sessions: 0, failed: 0 });
+  expect(await db.select().from(botRuns).where(eq(botRuns.sessionId, c.sessionId))).toEqual([run]);
+  expect(await db.select().from(agentChatRuns).where(eq(agentChatRuns.sessionId, c.sessionId))).toEqual([task]);
+  expect(await db.select().from(agentChatTasks).where(eq(agentChatTasks.sessionId, c.sessionId))).toEqual([card]);
+  expect(await chatRows()).toHaveLength(3);
+  expect(await tick(80)).toMatchObject({ sessions: 1, failed: 0 });
+  expect(await db.select().from(botRuns).where(eq(botRuns.sessionId, c.sessionId))).toEqual([{ ...run, title: '' }]);
+  expect(await db.select().from(agentChatRuns).where(eq(agentChatRuns.sessionId, c.sessionId))).toEqual([{ ...task, title: '', steps: [], report: null, outputs: [] }]);
+  expect(await db.select().from(agentChatTasks).where(eq(agentChatTasks.sessionId, c.sessionId))).toEqual([{ ...card, title: '', brief: '' }]);
+  expect(await chatRows()).toEqual([]);
+  expect(await db.select().from(botInboxItems).where(eq(botInboxItems.sessionId, c.sessionId))).toEqual([]);
 });

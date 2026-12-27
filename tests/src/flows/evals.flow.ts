@@ -92,7 +92,7 @@ async function openWorld(ctx: FlowContext) {
     'ke2e: eval tasks',
   );
   await world.setFeature('evals', true);
-  return { project, world, owner: ctx.client.as(ctx.P.OWNER), member: ctx.client.as(member) };
+  return { project, world, teamId: team.id, memberId: member.userId, owner: ctx.client.as(ctx.P.OWNER), member: ctx.client.as(member) };
 }
 
 function expectError(r: { statusCode: number; json<T>(): T; text(): string }, status: number, code: string) {
@@ -130,7 +130,7 @@ flow(
     ],
   },
   async (ctx) => {
-    const { project, world, owner, member } = await openWorld(ctx);
+    const { project, world, teamId, memberId, owner, member } = await openWorld(ctx);
     const params = { projectId: project.id };
 
     await ctx.step('an anonymous caller → 401; the flag off → 403 feature_disabled on read and start; on again → 200', async () => {
@@ -185,8 +185,14 @@ flow(
       (await member.get(R.taskResults, { params: { ...params, taskId } })).status(403);
     });
 
-    await ctx.step('a member without project.sandbox.write starts a task whose image has no template yet → 403 eval_forbidden, no job', async () => {
+    await ctx.step('a member who may not run the agent a trial boots → 403 agent_not_accessible; OWNER grants it; without project.sandbox.write a task whose image has no template yet → 403 eval_forbidden; no job', async () => {
       const before = (await owner.get(R.jobs, { params })).status(200).json<{ total: number }>().total;
+      expectError(await member.post(R.jobs, { suite: 'image' }, { params }), 403, 'agent_not_accessible');
+      (await owner.post(
+        '/v1/accounts/:accountId/iam/assignments',
+        { principal_type: 'user', principal_id: memberId, role_key: 'agent-user', scope_type: 'project', scope_id: project.id, object_type: 'agent', object_id: 'kortix' },
+        { params: { accountId: teamId } },
+      )).status(201);
       expectError(await member.post(R.jobs, { suite: 'image' }, { params }), 403, 'eval_forbidden');
       const after = (await owner.get(R.jobs, { params })).status(200).json<{ total: number }>().total;
       if (after !== before) throw new Error(`a refused start created a job: ${before} → ${after}`);

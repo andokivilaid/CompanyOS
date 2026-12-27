@@ -1,8 +1,7 @@
 /**
  * `project_create` — port of apps/web `tool/tools/project-create-tool.tsx`.
  *
- * Web taps the row to open the workspace tab; mobile opens the created
- * project's page (see `useOpenProjectHandler`).
+ * A plain row, as `project_select` (see there).
  */
 
 import { useMemo } from 'react';
@@ -12,7 +11,6 @@ import { projectCreateTrigger } from '@/lib/session/tools/projects-projects';
 import { BasicTool, isErrorOutput, partInput, partOutput, ToolOutputFallback } from '../shared/infrastructure';
 import { ToolRegistry } from '../shared/registry';
 import type { ToolProps } from '../shared/types';
-import { useOpenProjectHandler } from './project-select-tool';
 
 export function ProjectCreateTool({ call, defaultOpen, forceOpen }: ToolProps) {
   const input = partInput(call);
@@ -20,7 +18,6 @@ export function ProjectCreateTool({ call, defaultOpen, forceOpen }: ToolProps) {
   // `isErrorOutput` trims the whole output and runs `JSON.parse` over it.
   const errored = useMemo(() => isErrorOutput(output), [output]);
   const trigger = useMemo(() => projectCreateTrigger(input, output, errored), [input, output, errored]);
-  const openProject = useOpenProjectHandler(call);
 
   if (errored) {
     return (
@@ -41,7 +38,6 @@ export function ProjectCreateTool({ call, defaultOpen, forceOpen }: ToolProps) {
       disclosureId={disclosureKey('tool', call.id)}
       icon={PlusIcon}
       trigger={trigger}
-      onClick={openProject}
     />
   );
 }

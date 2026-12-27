@@ -11,6 +11,7 @@ import { bindSessionLifecycleResources } from './session-lifecycle-resources';
 import { bindSessionLifecycleSecurity } from './session-lifecycle-security';
 import { bindSessionPreview } from './session-preview';
 import { bindSessionMultiAgent } from './session-multi-agent';
+import { bindSessionReactions } from './session-reactions';
 
 import { getClientForUrl } from '../runtime/client';
 
@@ -75,8 +76,9 @@ export function session(
     ...bindSessionActionsResources(context),
     ...bindSessionActionsSecurity(context),
     ...bindSessionActionsServices(context),
-    files: bindSessionFiles(ensureReady),
+    files: bindSessionFiles(context),
     ...bindSessionMultiAgent(context),
+    ...bindSessionReactions(context),
     ...bindSessionRuntime(context),
     /**
      * The raw runtime REST client of THIS session's own sandbox.

@@ -3,28 +3,14 @@ import { MARKETING_RELEASE_TRANSLATION_KEYS } from '@/i18n/marketing-release-tra
 import { useTranslations } from '@/i18n/use-translations';
 import { localizeUiCatalog } from '@kortix/ui/i18n';
 
-import { useRequestDemo } from '@/features/contact/request-demo-provider';
+import { useWorkingSessionCopy, useWorkingSessionHref } from '@/features/contact/working-session-copy';
 import { CaseStudies } from '@/features/marketing/case-studies/case-studies';
 import { DitherField } from '@/features/marketing/kit/dither-field';
 import { FeatureSplit } from '@/features/marketing/kit/feature-split';
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
 import { Band, Block, CellGrid, Heading, PageFrame } from '@/features/marketing/kit/page-frame';
 import { FaqSection } from '@/features/marketing/landing-sections/faq-section';
-import {
-  caseCta as sourcecaseCta,
-  closing as sourceclosing,
-  compare as sourcecompare,
-  faq as sourcefaq,
-  functions as sourcefunctions,
-  GUARANTEE as sourceGUARANTEE,
-  hero as sourcehero,
-  intro as sourceintro,
-  platform as sourceplatform,
-  PRICE as sourcePRICE,
-  pricing as sourcepricing,
-  problem as sourceproblem,
-  stages as sourcestages,
-} from '@/features/marketing/services/content';
+import { localizeMarketingContent, PRICE as sourcePRICE } from '@/features/marketing/services/content';
 import { cn } from '@kortix/ui';
 import { SolidCheckIcon } from '@kortix/ui/internal/icons/solid-check-icon';
 import { ArrowRightIcon } from '@phosphor-icons/react';
@@ -58,16 +44,17 @@ function JoinButton({
 }) {
   const tMarketing = useTranslations('hardcodedUi.i18nComplete');
 
-  const openDemo = useRequestDemo();
+  const working = useWorkingSessionCopy();
+  const workingSessionHref = useWorkingSessionHref();
   if (!CHECKOUT_URL) {
     return (
       <MarketingButton
         size="md"
         variant={variant}
         className={className}
-        onClick={() => openDemo({ source: 'services' })}
+        asChild
       >
-        {tMarketing('text028e666e2c79')}
+        <a href={workingSessionHref}>{working('cta')}</a>
       </MarketingButton>
     );
   }
@@ -103,22 +90,16 @@ function IntroButton({
   variant?: 'primary' | 'secondary';
   className?: string;
 }) {
-  const tMarketing = useTranslations('hardcodedUi.i18nComplete');
-  const { intro } = localizeUiCatalog(
-    { intro: sourceintro },
-    tMarketing,
-    MARKETING_RELEASE_TRANSLATION_KEYS,
-  );
-
-  const openDemo = useRequestDemo();
+  const working = useWorkingSessionCopy();
+  const workingSessionHref = useWorkingSessionHref();
   return (
     <MarketingButton
       size="md"
       variant={variant}
       className={className}
-      onClick={() => openDemo({ source: 'services' })}
+      asChild
     >
-      {tMarketing('text6def5bd6334e')}
+      <a href={workingSessionHref}>{working('cta')}</a>
     </MarketingButton>
   );
 }
@@ -155,25 +136,7 @@ export default function ServicesPage() {
     pricing,
     problem,
     stages,
-  } = localizeUiCatalog(
-    {
-      caseCta: sourcecaseCta,
-      closing: sourceclosing,
-      compare: sourcecompare,
-      faq: sourcefaq,
-      functions: sourcefunctions,
-      GUARANTEE: sourceGUARANTEE,
-      hero: sourcehero,
-      intro: sourceintro,
-      platform: sourceplatform,
-      PRICE: sourcePRICE,
-      pricing: sourcepricing,
-      problem: sourceproblem,
-      stages: sourcestages,
-    },
-    tMarketing,
-    MARKETING_RELEASE_TRANSLATION_KEYS,
-  );
+  } = localizeMarketingContent(tMarketing);
 
   return (
     <PageFrame>
@@ -283,7 +246,7 @@ export default function ServicesPage() {
           <div className="px-8 pt-6 lg:px-28">
             <Link
               href="/"
-              className="text-foreground hover:text-muted-foreground outline-ring duration-normal inline-flex items-center gap-1.5 rounded-sm text-sm font-medium transition-colors ease-out focus-visible:outline-2 focus-visible:outline-offset-2"
+              className="text-foreground hover:text-muted-foreground outline-ring duration-normal inline-flex items-center gap-1.5 rounded-md text-sm font-medium transition-colors ease-out focus-visible:outline-2 focus-visible:outline-offset-2"
             >
               {platform.link}
               <ArrowRightIcon aria-hidden className="size-3.5" />
@@ -308,7 +271,7 @@ export default function ServicesPage() {
                     scope="col"
                     className={cn(
                       'w-1/4 px-4 py-4 font-medium',
-                      i === 0 ? 'bg-muted text-foreground rounded-t-md' : 'text-muted-foreground',
+                      i === 0 ? 'bg-muted text-foreground rounded-t-lg' : 'text-muted-foreground',
                     )}
                   >
                     {col}
@@ -352,7 +315,7 @@ export default function ServicesPage() {
         <Heading title={pricing.title} titleMuted={pricing.titleMuted} />
         {/* One panel on the toast's smooth shadow ring (shadow.floriankiem.com
             `ring-sm`) instead of a flat border. */}
-        <div className="smooth-shadow-ring-sm mx-8 mt-12 overflow-hidden rounded-lg lg:mx-28">
+        <div className="smooth-shadow-ring-sm mx-8 mt-12 overflow-hidden rounded-xl lg:mx-28">
           <div className="grid grid-cols-1 lg:grid-cols-2">
             <div className="bg-foreground text-background flex flex-col gap-6 p-8 lg:p-10">
               <h3 className="text-lg font-medium">{pricing.plan}</h3>

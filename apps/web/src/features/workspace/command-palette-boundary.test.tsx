@@ -1,7 +1,18 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, mock, test } from 'bun:test';
 import React, { act, lazy, useEffect, useState } from 'react';
 import type { Root } from 'react-dom/client';
 import { Window } from 'happy-dom';
+
+const receivedHostProps: Array<Record<string, unknown>> = [];
+mock.module('@/features/workspace/command-palette', () => ({
+  CommandPalette: function StubCommandPalette(props: Record<string, unknown>) {
+    receivedHostProps.push(props);
+    useEffect(() => {
+      (props.onMounted as (() => void) | undefined)?.();
+    }, [props]);
+    return <div data-testid="stub-palette" data-query={String(props.initialQuery ?? '')} data-open={String(props.initialOpen)} data-terminal={String(props.initialOpenTerminal)} />;
+  },
+}));
 
 const win = new Window();
 Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
@@ -15,8 +26,8 @@ for (const key of Object.getOwnPropertyNames(win)) {
 }
 const { createRoot } = await import('react-dom/client');
 const { CommandDialog } = await import('@kortix/ui/command');
-const { CommandPaletteBoundary } = await import('./command-palette-boundary');
-const { openCommandPalette, consumePendingCommandPalette } = await import('@kortix/ui/internal/layout/open-command-palette');
+const { CommandPaletteBoundary, CommandPaletteHost } = await import('./command-palette-boundary');
+const { openCommandPalette, consumePendingCommandPalette, hasPendingCommandPalette } = await import('@kortix/ui/internal/layout/open-command-palette');
 let root: Root | undefined;
 afterEach(async () => {
   await act(async () => root?.unmount());
@@ -86,4 +97,47 @@ test('click and both shortcuts respond immediately; dismissal never reopens on r
   expect(dialog()).toBeNull();
   expect(pending?.consumed()).toBe(0);
   expect(consumePendingCommandPalette()).toBe(false);
+});
+
+test('CommandPaletteHost consumes pending palette on Cmd+` and preserves typed initialQuery across handoff', async () => {
+  receivedHostProps.length = 0;
+  // Set pending flag BEFORE mounting CommandPaletteHost.
+  openCommandPalette();
+  expect(hasPendingCommandPalette()).toBe(true);
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(<CommandPaletteHost />);
+  });
+  // `trigger()` consumed the pending flag so Cmd+` or later handoff never reopens over terminal.
+  expect(hasPendingCommandPalette()).toBe(false);
+  expect(consumePendingCommandPalette()).toBe(false);
+  expect(receivedHostProps.at(-1)).toMatchObject({
+    initialOpen: true,
+    initialPage: 'root',
+    initialQuery: '',
+    initialOpenTerminal: false,
+  });
+
+  // Fresh mount for Cmd+` after a pending open request: must consume pending flag and launch terminal without opening palette.
+  await act(async () => root?.unmount());
+  receivedHostProps.length = 0;
+  const host2 = document.createElement('div');
+  document.body.append(host2);
+  root = createRoot(host2);
+  await act(async () => {
+    root!.render(<CommandPaletteHost />);
+  });
+  openCommandPalette();
+  // Fire Cmd+` immediately: triggers terminal launch and clears pending state.
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '`', metaKey: true, bubbles: true }));
+  });
+  expect(hasPendingCommandPalette()).toBe(false);
+  expect(consumePendingCommandPalette()).toBe(false);
+  expect(receivedHostProps.at(-1)).toMatchObject({
+    initialOpen: false,
+    initialOpenTerminal: true,
+  });
 });

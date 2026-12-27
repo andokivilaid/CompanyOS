@@ -19,6 +19,7 @@ import {
   projectChannelModelScope,
 } from '../model-access';
 import { type ChannelSelection, type SettingsChannel, currentChannelSelection } from './settings';
+import { recordChannelFailure } from './delivery-health';
 import type { ChannelSessionPlan } from './conversation';
 import { projectsView } from '../../workspaces/rows';
 
@@ -91,6 +92,13 @@ export async function chatSessionPlan(opts: {
   });
   if (start.unavailableModel) {
     await opts.onUnavailableModel(start.unavailableModel);
+    await recordChannelFailure({
+      projectId: opts.project.projectId,
+      platform: opts.settings.platform ?? 'slack',
+      workspaceId: opts.settings.teamId,
+      code: 'model_unavailable',
+      message: `A chat's model ${start.unavailableModel} is not available any more. Pick another with /model in that chat.`,
+    });
     return null;
   }
   return {

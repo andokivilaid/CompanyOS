@@ -2,7 +2,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import { DEFAULT_DB_POOL_MAX } from './connection-defaults';
 import * as schema from './schema';
-import { requiresTls } from './tls';
+import { requiresTls, supabaseTls } from './tls';
 
 function intFromEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -85,6 +85,13 @@ const STATEMENT_TIMEOUT_MS = intFromEnv('DB_STATEMENT_TIMEOUT_MS', 25_000);
 const PREPARE_STATEMENTS = process.env.DB_PREPARE_STATEMENTS === 'true';
 
 /**
+ * What one reported operation takes from the pool. A `statement` and a `transaction` (BEGIN to COMMIT) each take
+ * one connection. A `nested` operation takes none: it is a statement or a savepoint inside a transaction, and runs
+ * on the connection that transaction holds.
+ */
+export type DbOperationKind = 'statement' | 'transaction' | 'nested';
+
+/**
  * Observability hooks for {@link createDb}.
  *
  * `onQuery` runs when a statement is dispatched (including the wait for a pool
@@ -93,7 +100,7 @@ const PREPARE_STATEMENTS = process.env.DB_PREPARE_STATEMENTS === 'true';
  * inside it. Hooks must never throw; they run on every query.
  */
 export interface DbHooks {
-  onQuery?: () => () => void;
+  onQuery?: (kind: DbOperationKind) => () => void;
 }
 
 type AnySql = postgres.Sql<{}>;
@@ -106,12 +113,12 @@ const QUERY_SETTLE_METHODS = ['then', 'catch', 'finally'] as const;
  * starts there. The settle observer uses the base `Promise.prototype.then`,
  * which neither starts the query a second time nor leaves a rejection unhandled.
  */
-function observeQuery<Q extends object>(query: Q, onQuery: () => () => void): Q {
+function observeQuery<Q extends object>(query: Q, onQuery: (kind: DbOperationKind) => () => void): Q {
   let started = false;
   const start = () => {
     if (started) return;
     started = true;
-    const end = onQuery();
+    const end = onQuery('statement');
     Promise.prototype.then.call(query, end, end);
   };
   const target = query as Record<string, unknown>;
@@ -131,7 +138,7 @@ function observeQuery<Q extends object>(query: Q, onQuery: () => () => void): Q 
  * statement), `begin` (transactions) and `savepoint` (nested transactions) —
  * so `onQuery` sees every round trip. Everything else passes through.
  */
-export function instrumentSql<S extends object>(sql: S, onQuery: () => () => void): S {
+export function instrumentSql<S extends object>(sql: S, onQuery: (kind: DbOperationKind) => () => void): S {
   return new Proxy(sql, {
     get(target, property, receiver) {
       const value = Reflect.get(target, property, receiver);
@@ -144,9 +151,9 @@ export function instrumentSql<S extends object>(sql: S, onQuery: () => () => voi
           const last = args.length - 1;
           const callback = args[last];
           if (typeof callback === 'function') {
-            args[last] = (inner: object) => callback(instrumentSql(inner, onQuery));
+            args[last] = (inner: object) => callback(instrumentSql(inner, () => onQuery('nested')));
           }
-          const end = onQuery();
+          const end = onQuery('transaction');
           const pending = (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
           pending.then(end, end);
           return pending;
@@ -201,7 +208,8 @@ export function isConnectTimeoutError(error: unknown): boolean {
 }
 
 /**
- * Retry a statement whose connection never established.
+ * Retry a statement whose connection never established, including a pooler
+ * authentication-query timeout.
  *
  * postgres.js has no driver-level retry: when a connection attempt exceeds
  * `connect_timeout`, the query that drew the connection rejects with
@@ -209,7 +217,9 @@ export function isConnectTimeoutError(error: unknown): boolean {
  * degradation (2026-09-15, 2026-10-16 prod) every statement unlucky enough to
  * draw a connecting socket failed hard and paged as `Failed query: <SQL>` —
  * with the SQL of whatever statement was the victim, not of any real query
- * problem.
+ * problem. Supavisor can also reject startup with XX000 and
+ * `(EAUTHQUERY) auth_query secret check timed out`: its authentication query
+ * timed out before the client was authenticated, not during client SQL.
  *
  * The statement provably never reached the server, so exactly ONE fresh
  * attempt on a new connection is safe — no double execution, no duplicate
@@ -230,7 +240,13 @@ function retriedQuery<Q extends object>(freshAttempt: () => Q): Q {
   const ensureChain = () => {
     if (!chain) {
       chain = Promise.resolve(attempt as unknown as Promise<unknown>).catch((error) => {
-        if (!isConnectTimeoutError(error)) throw error;
+        // Supavisor can time out its auth_query before accepting the client.
+        // Match only this startup failure, never generic XX000 SQL errors.
+        const authTimeout =
+          error instanceof Error &&
+          'code' in error && error.code === 'XX000' &&
+          error.message === '(EAUTHQUERY) auth_query secret check timed out';
+        if (!isConnectTimeoutError(error) && !authTimeout) throw error;
         const retry = freshAttempt() as unknown as Q & { values: () => unknown };
         if (valuesShape) retry.values();
         return retry;
@@ -304,7 +320,7 @@ export function createDb(databaseUrl: string, options?: postgres.Options<{}>, ho
   // uses the DIRECT connection, where prepared statements work.
   const prepare = options?.prepare ?? PREPARE_STATEMENTS;
   const client = postgres(databaseUrl, {
-    ...(requiresTls(databaseUrl) ? { ssl: 'require' as const } : {}),
+    ...(requiresTls(databaseUrl) ? { ssl: supabaseTls() } : {}),
     max: POOL_MAX,
     idle_timeout: IDLE_TIMEOUT_S,
     connect_timeout: CONNECT_TIMEOUT_S,

@@ -1,44 +1,32 @@
 import { config, type SandboxProviderName } from '../config';
-import { aliasFrontendOrigins } from '../shared/domain-aliases';
+import { configuredCorsOrigins } from '../shared/domain-aliases';
+import { trustedWebOrigins } from '../shared/web-origins';
 import { escapeHtml } from '../shared/html';
 
-// The `frame-ancestors` directive for App responses. It decides which origins
-// may embed an App in an iframe — the dashboard's App preview does exactly this.
-// Managed cloud embeds from kortix.com; a SELF-HOST box embeds from the
-// operator's OWN frontend origin (e.g. https://sampleco.kortix.cloud), which is
-// NOT kortix.com, so the browser would block the preview. Build the allowlist
-// dynamically to ALWAYS include the configured frontend origin (config.FRONTEND_URL)
-// plus a wildcard for its domain, so the preview frames reliably on any
-// self-host domain. Falls back to the managed base list if FRONTEND_URL is
-// unset/invalid.
+// The `frame-ancestors` directive for App responses on a Kortix App host. It
+// decides which origins may embed an App in an iframe: the Kortix web app,
+// whose dashboard previews Apps, as exact origins. That is every origin CORS
+// trusts (the cloud and local web app origins, CORS_ALLOWED_ORIGINS, a
+// self-host's alias domains) plus FRONTEND_URL. Never a wildcard such as
+// `https://*.kortix.com` or `*.<self-host domain>`: every tenant's App and
+// sandbox preview is served under that domain, and a wildcard would let one
+// tenant frame another tenant's App. Kept in step with APP_FRAME_ANCESTORS in
+// infra/cloudflare/workers/apps-router/worker.mjs.
 export function appFrameAncestors(): string {
-  const parts = new Set<string>([
-    "'self'",
-    'https://kortix.com',
-    'https://*.kortix.com',
-    'http://localhost:*',
-    'http://127.0.0.1:*',
-  ]);
-  try {
-    const u = new URL(config.FRONTEND_URL);
-    const host = u.hostname.toLowerCase();
-    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
-    // localhost/127.0.0.1 are already covered by the wildcard entries above; only
-    // a real self-host domain needs adding.
-    if ((u.protocol === 'https:' || u.protocol === 'http:') && !isLocal) {
-      parts.add(u.origin);
-      // Also allow any sibling subdomain of the operator's registrable-ish
-      // domain (drop the leftmost label): sampleco.kortix.cloud -> *.kortix.cloud.
-      const labels = host.split('.');
-      if (labels.length >= 3 && !/^\d+$/.test(labels[labels.length - 1])) {
-        parts.add(`${u.protocol}//*.${labels.slice(1).join('.')}`);
-      }
+  const parts = new Set<string>(["'self'"]);
+  for (const value of [...trustedWebOrigins(configuredCorsOrigins()), config.FRONTEND_URL ?? '']) {
+    try {
+      const url = new URL(value);
+      const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+      // A local origin is covered by the any-port sources below.
+      if (!local && (url.protocol === 'https:' || url.protocol === 'http:')) parts.add(url.origin);
+    } catch {
+      // Not a URL: nothing to allow.
     }
-  } catch {
-    // FRONTEND_URL missing/invalid — the managed base list above still applies.
   }
-  // Self-host alias domains serve the same web app, which embeds Apps too.
-  for (const origin of aliasFrontendOrigins()) parts.add(origin);
+  // A local web app on any port (development).
+  parts.add('http://localhost:*');
+  parts.add('http://127.0.0.1:*');
   return 'frame-ancestors ' + [...parts].join(' ');
 }
 
@@ -194,7 +182,12 @@ export function appPublicStatusResponse(
 ): Response {
   const status = deployment?.status ?? 'waiting';
   const copy = PUBLIC_STATUS_COPY[status];
-  const httpStatus = copy.httpStatus ?? (copy.progress ? 202 : 503);
+  // A browser sub-resource or fetch() (Sec-Fetch-Dest set, not a navigation)
+  // treats any 2xx as the resource: a module script ran this JSON and the page
+  // went blank. It gets 503 + Retry-After. A machine client (no Fetch
+  // Metadata) keeps the documented 202.
+  const browserSubresource = !appBrowserNavigation(request) && Boolean(request.headers.get('sec-fetch-dest'));
+  const httpStatus = copy.httpStatus ?? (copy.progress && !browserSubresource ? 202 : 503);
   const headers = new Headers({
     'cache-control': 'no-store',
     'content-security-policy':
@@ -255,23 +248,3 @@ export function appColdStartUpstreamResponse(
     : null;
 }
 
-/**
- * Does this upstream answer mean the runtime is gone rather than the App being
- * broken?
- *
- * A provider edge answers for a sandbox it can still see, so a dead runtime
- * arrives as an ORDINARY RESPONSE rather than as a connection error — which is
- * why this check exists at all, and why the shape of it matters per provider.
- */
-export function appProviderStoppedResponse(
-  provider: SandboxProviderName,
-  status: number,
-  body: string,
-): boolean {
-  if (provider === 'daytona') {
-    return status === 400 && (
-      body.includes('no IP address found') || body.includes('failed to get runner info')
-    );
-  }
-  return false;
-}

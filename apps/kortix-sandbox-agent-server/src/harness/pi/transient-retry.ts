@@ -9,8 +9,9 @@
  *
  * Classifier: pi-ai's own `isRetryableAssistantError` (network and stream
  * cuts, 408/429/5xx, overload, timeouts), plus the upstream shapes it misses
- * (`TRANSIENT_EXTRA`). Quota, billing and other 4xx never retry; a context
- * overflow never retries.
+ * (`TRANSIENT_EXTRA`, an OpenAI-compatible `finish_reason: "error"`). Quota,
+ * billing and other 4xx never retry; a context overflow never retries; a
+ * provider safety stop never retries (`isContentFilterStop`).
  *
  * A retry drops the failed assistant message from the agent's context (it is
  * never sent to the model again) and continues from the last user or tool
@@ -53,15 +54,32 @@ const TRANSIENT_EXTRA = /json pars(e|ing)|unable to parse json|parse message int
 /** Account limits are never transient, whatever else the text says. */
 const PERMANENT = /insufficient_quota|quota exceeded|out of budget|billing|usage limit|available balance/i
 
+/**
+ * The provider stop reasons (pi-ai `rawStopReason`) that mean its safety system
+ * blocked the reply: chat completions `content_filter`, Responses
+ * `incomplete.content_filter`, Anthropic `refusal` and `sensitive`. Never
+ * retried: the same request is blocked again, and changing it to get past the
+ * filter is the person's call.
+ */
+const CONTENT_FILTER_STOPS = new Set(['content_filter', 'incomplete.content_filter', 'refusal', 'sensitive'])
+
+export function isContentFilterStop(message: Pick<AssistantMessage, 'rawStopReason'>): boolean {
+  return !!message.rawStopReason && CONTENT_FILTER_STOPS.has(message.rawStopReason)
+}
+
 export function isTransientModelError(message: AssistantMessage): boolean {
   if (message.stopReason !== 'error') return false
   // Claude Code retries its own model calls; its error is final (a plan limit shows once).
   if (message.provider === CLAUDE_AGENT_PROVIDER_ID) return false
   // A program agent's run is final: a retry would run the command again (program.ts).
   if (message.provider === PROGRAM_PROVIDER_ID) return false
+  // A refusal's text is the provider's own explanation: it can read like a transient error.
+  if (isContentFilterStop(message)) return false
   const text = message.errorMessage ?? ''
   if (PERMANENT.test(text)) return false
-  return isRetryableAssistantError(message) || TRANSIENT_EXTRA.test(text)
+  // `finish_reason: "error"` ends a chat completion whose upstream failed mid-reply
+  // (OpenRouter's normalized reason); pi-ai reads it as "Provider finish_reason: error".
+  return isRetryableAssistantError(message) || TRANSIENT_EXTRA.test(text) || message.rawStopReason === 'error'
 }
 
 /** The `retry` `SessionStatus` for a step that waits to retry. The SDK counts it as busy. */
@@ -77,6 +95,11 @@ export interface RetryPlan {
 export interface RetryableAgent {
   state: { messages: AgentMessage[] }
   continue(): Promise<void>
+}
+
+/** An assistant message that ended without a model error. */
+function answeredWithoutError(message: AgentMessage): boolean {
+  return message.role === 'assistant' && (message as AssistantMessage).stopReason !== 'error'
 }
 
 export class TransientRetry {
@@ -116,6 +139,15 @@ export class TransientRetry {
     this.attempts = attempt
   }
 
+  /**
+   * A model call answered: the next failure starts the count again. Only
+   * failures in a row use up the budget, so a long turn whose connection drops
+   * now and then is never ended by the sum of its blips.
+   */
+  succeeded(): void {
+    this.attempts = 0
+  }
+
   /** The backoff before a retry. False when a stop ended it early. */
   wait(ms: number): Promise<boolean> {
     return this.sleep(ms)
@@ -145,7 +177,9 @@ export class TransientRetry {
       this.attempts = plan.attempt
       if (!(await this.sleep(plan.delayMs))) return
       dropFailed()
+      const from = agent.state.messages.length
       await agent.continue()
+      if (agent.state.messages.slice(from, -1).some(answeredWithoutError)) this.succeeded()
     }
   }
 

@@ -20,7 +20,7 @@ import { useSessionWorkingStore } from '../browser/stores/session-working-store'
 import { countLiveInboxPrompts, inboxObservationSupersedes } from '../core/session/working';
 import { claimOpenBundle, openBundleQueue } from '../core/session/open-bundle';
 import { createTickSingleFlight } from '../core/session/single-flight';
-import { openSessionControlStream } from '../core/session/control-stream';
+import { openSessionControlStream, type SessionControlQueue } from '../core/session/control-stream';
 import { qk } from './query-keys';
 import { usePollOwner } from './use-poll-owner';
 import { mintSessionWireMessageId } from './use-runtime-sessions/messages';
@@ -90,7 +90,7 @@ export function sessionPromptsPollMs(
  *
  * The inbox is not only something to render. A prompt is DURABLE long before it
  * is a turn: the lifecycle row has to be drained, and the box may have to resume
- * first (18.9s Daytona / 24.5s Platinum, measured). `GET .../turn` truthfully
+ * first (24.5s on Platinum, measured). `GET .../turn` truthfully
  * answers "no turns" for that whole window, and the composer used to believe it
  * — swapping Stop back to Send while the user's prompt was still queued. The
  * stamp is the instant the read was ISSUED, for the same reason `/turn`'s is.
@@ -505,7 +505,7 @@ export async function readSessionPromptsInbox(
       const issuedAtMs = Date.now();
       const listed = await listSessionPrompts(projectId, sessionId);
       const listedAtMs = listed.observed_at ? Date.parse(listed.observed_at) : Number.NaN;
-      noteSentPrompts(sessionId, listed.sent, Number.isFinite(listedAtMs) ? listedAtMs : undefined);
+      noteSentPrompts(sessionId, listed.sent, listed.paired, Number.isFinite(listedAtMs) ? listedAtMs : undefined);
       return { atMs: issuedAtMs, prompts: listed.prompts, observed_at: listed.observed_at };
     },
   );
@@ -531,16 +531,19 @@ export async function readSessionPromptsInbox(
  * nothing.
  */
 // replica-local: one copy per client, like the query cache it sits beside.
-const sentBySession = new Map<string, { atMs: number; sent: SessionSentPrompt[] }>();
+type SentPairs = NonNullable<SessionControlQueue['paired']>;
+const sentBySession = new Map<string, { atMs: number; sent: SessionSentPrompt[]; paired: SentPairs }>();
 const sentListeners = new Set<() => void>();
 const NO_SENT: SessionSentPrompt[] = [];
+const NO_PAIRED: SentPairs = [];
 
-function noteSentPrompts(sessionId: string, sent: SessionSentPrompt[] | undefined, serverAtMs: number | undefined): void {
+/** `paired` rides with `sent`: the same read, the same freshness. An API that omits it pairs nothing. */
+function noteSentPrompts(sessionId: string, sent: SessionSentPrompt[] | undefined, paired: SentPairs | undefined, serverAtMs: number | undefined): void {
   if (!sent) return;
   const prev = sentBySession.get(sessionId);
   const atMs = serverAtMs ?? Number.POSITIVE_INFINITY;
   if (prev && serverAtMs !== undefined && prev.atMs !== Number.POSITIVE_INFINITY && prev.atMs > serverAtMs) return;
-  sentBySession.set(sessionId, { atMs, sent });
+  sentBySession.set(sessionId, { atMs, sent, paired: paired ?? NO_PAIRED });
   for (const listener of [...sentListeners]) listener();
 }
 
@@ -638,6 +641,12 @@ export interface UseSessionPromptsResult {
    * `sessionLogThreadWithPrompts` draws them, with `prompts`, as provisional messages.
    */
   sent: SessionSentPrompt[];
+  /**
+   * Each send delivered in the last 2 min under a `clientMessageId`, with the id the log holds
+   * it under, held or not: a host pairs its send by it after `sent` drops the row. Ids only,
+   * never drawn. Empty against an API that does not list them.
+   */
+  paired: SentPairs;
   isLoading: boolean;
   /** Put one prompt in the inbox. Resolving means DURABLE, not delivered. */
   enqueue: (input: CreateSessionPromptInput) => Promise<CreateSessionPromptResult>;
@@ -688,7 +697,7 @@ export function useSessionPrompts(
       sessionId: sessionId!,
       onQueue: (queue) => {
         const serverAtMs = queue.observed_at ? Date.parse(queue.observed_at) : Number.NaN;
-        noteSentPrompts(sessionId!, queue.sent, Number.isFinite(serverAtMs) ? serverAtMs : undefined);
+        noteSentPrompts(sessionId!, queue.sent, queue.paired, Number.isFinite(serverAtMs) ? serverAtMs : undefined);
         queryClient.setQueryData<SessionPrompt[]>(key, (cached) =>
           applyInboxObservation(
             sessionId!,
@@ -728,10 +737,17 @@ export function useSessionPrompts(
     const timer = setInterval(() => {
       const last = stream.lastQueue();
       if (!last || !stream.connected()) return;
+      const visible = withoutRemovedPrompts(sessionId!, last.prompts);
+      // On an idle connected session with 0 pending prompts (and 0 already recorded,
+      // with no active drain floor), avoid mutating Zustand `atMs` every 3 s so idle
+      // working subscribers stay quiet.
+      const livePending = countLiveInboxPrompts(visible);
+      const current = useSessionWorkingStore.getState().inbox[sessionId!];
+      if (livePending === 0 && (current?.pending ?? 0) === 0 && current?.drainedAtMs == null) return;
       const serverAtMs = last.observed_at ? Date.parse(last.observed_at) : Number.NaN;
       noteInboxObservation(
         sessionId!,
-        withoutRemovedPrompts(sessionId!, last.prompts),
+        visible,
         Date.now(),
         Number.isFinite(serverAtMs) ? serverAtMs : undefined,
       );
@@ -746,6 +762,11 @@ export function useSessionPrompts(
     subscribeSent,
     () => (enabled ? (sentBySession.get(sessionId!)?.sent ?? NO_SENT) : NO_SENT),
     () => NO_SENT,
+  );
+  const paired = useSyncExternalStore(
+    subscribeSent,
+    () => (enabled ? (sentBySession.get(sessionId!)?.paired ?? NO_PAIRED) : NO_PAIRED),
+    () => NO_PAIRED,
   );
 
   const query = useQuery({
@@ -946,6 +967,7 @@ export function useSessionPrompts(
   return {
     prompts: query.data ?? [],
     sent,
+    paired,
     isLoading: query.isLoading,
     enqueue,
     remove: removeMutation.mutateAsync,

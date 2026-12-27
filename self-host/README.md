@@ -82,7 +82,8 @@ for real use) running Linux, and a domain you control.
    Then:
    - **Settings → Git** — connect a GitHub App (or PAT) so the platform can
      create workspace repos. This one dashboard flow replaces the old
-     env-var-only managed-git setup.
+     env-var-only managed-git setup. Optional with config volumes on: see
+     [Workspaces without git](#workspaces-without-git).
    - **Settings → Model** — connect your own model key (BYOK: Anthropic,
      OpenAI, OpenRouter, etc.).
 
@@ -345,6 +346,47 @@ kortix self-host env set KORTIX_WORKSPACE_VOLUMES=off
 With `off`, new sessions keep their files on the sandbox disk and their
 sandboxes are never deleted for idleness. Sessions that already have a volume
 keep it.
+
+### Workspaces without git
+
+With config volumes on, the GitHub App and managed git are optional:
+
+```sh
+kortix self-host env set KORTIX_CONFIG_VOLUMES=on
+```
+
+On an instance with no managed git (nothing connected under **Settings →
+Git**), a new workspace then gets no repository. Its config (`kortix.yaml`,
+`agents/`, `skills/`) lives on its own Platinum volume (`kc-<…>`). The
+starter's config files are the first version, saved by `Kortix` with the
+message `Create the workspace from the <template> starter`. Sessions read
+their config from the volume, and every config change saves a new version.
+Until Platinum checks the base version of a save (`base_id`), every config
+save through the API answers 503 `base_unsupported` and saves nothing. This
+includes the merge of an agent's held change. A save that Kortix makes in the
+background, such as the `connectors` entry of a new channel, is skipped; the
+channel works without it. The create is not affected. With managed git
+connected, a new workspace gets a repository as before.
+
+Git features need a repository. In a workspace without one, the workspace's
+git clone URL and change requests opened from a git branch do not work. `kortix ship` in a folder with
+no `origin` remote, and a create that names a `provider`, answer 503
+`Managed git provider "github" is not configured on this server`, as without
+config volumes.
+
+Each workspace holds one config volume. It counts toward the volume limit of
+your Platinum organization, with Drive, App and session volumes. A Platinum
+free-tier organization holds 3 volumes, and every paid tier has no volume
+count. Source: the `free` tier's `volMaxCount: 3` in `VOL_TIER_DEFAULTS`,
+`apps/api/src/config.ts` of the Platinum repository at commit `6c5340c4e3`.
+`pt vol limits` shows your organization's `max_volumes` and what it uses. A
+create over the limit answers 403 `quota_exceeded` with the numbers and makes
+no workspace.
+
+Keep `KORTIX_CONFIG_VOLUMES=on` while a workspace without a repository
+exists. Unset, existing workspaces stay on their volumes, but a new workspace
+needs managed git again. `off` is the kill switch: every workspace reads its
+config from git, and a workspace without a repository then has no config.
 
 ## 5. Run a specific version or your own build
 

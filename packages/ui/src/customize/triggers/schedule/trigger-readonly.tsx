@@ -2,6 +2,7 @@
 
 /** The sheet's body for a viewer who may not update the trigger: the same facts, as one read-only list. */
 
+import { TriggerReadersNote } from '../../../access/trigger-readers-note';
 import { useTranslations } from '../../../i18n';
 import type { ProjectTrigger } from '@kortix/sdk';
 
@@ -21,20 +22,18 @@ function accessSummary(access: ProjectTrigger['session_access']): string {
 export function TriggerReadOnly({
   trigger,
   apps,
-  eventNames,
   agentLabel,
 }: {
   trigger: ProjectTrigger;
   apps: EventAppIndex;
-  eventNames: ReadonlyMap<string, string>;
   agentLabel: string;
 }) {
   const t = useTranslations('hardcodedUi.i18nComplete');
   const operatorLabel = useConditionOperatorLabels();
   const conditions = conditionsToRows(trigger.filter);
-  const when = [describeWhen(trigger, eventNames), describeNextRun(trigger)].filter(Boolean);
+  const when = [describeWhen(trigger), describeNextRun(trigger)].filter(Boolean);
   return (
-    <section className="bg-popover rounded-md border px-4 py-4">
+    <section className="bg-popover rounded-lg border px-4 py-4">
       <PropertyList
         rows={[
           { label: t.raw('textcf9c7aa24a26'), value: when.join(' · ') },
@@ -53,7 +52,15 @@ export function TriggerReadOnly({
           { label: t.raw('text11b39c93777e'), value: agentLabel },
           { label: t.raw('text5e2c614c23f0'), value: trigger.model ?? t.raw('text57069bbd0d2e') },
           { label: t.raw('text345e6cf10469'), value: describeRunLocation(trigger) },
-          { label: t.raw('textbc9424d3f527'), value: accessSummary(trigger.session_access) },
+          {
+            label: t.raw('textbc9424d3f527'),
+            value: (
+              <>
+                {accessSummary(trigger.session_access)}
+                <TriggerReadersNote readers={trigger.session_readers} />
+              </>
+            ),
+          },
           ...(trigger.type === 'cron'
             ? []
             : [

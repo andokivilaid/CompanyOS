@@ -63,13 +63,15 @@ export function tripsBreaker(status: number | undefined): boolean {
 }
 
 // A credential with no stored reference (a deployment key, a custom endpoint's
-// key) is told apart by a per-process number, never by anything derived from
-// the secret. replica-local: bounded; a reset only restarts breaker history.
+// key), and a pooled login whose credential can change (`refusedLoginsKey`), is
+// told apart by a per-process number, never by anything derived from the
+// secret. replica-local: bounded; a reset only restarts breaker history and
+// asks a refused login once more.
 const MAX_CREDENTIAL_IDS = 10_000;
 const credentialIds = new Map<string, number>();
 let nextCredentialId = 0;
 
-function credentialId(apiKey: string): string {
+export function credentialId(apiKey: string): string {
   let id = credentialIds.get(apiKey);
   if (id === undefined) {
     if (credentialIds.size >= MAX_CREDENTIAL_IDS) credentialIds.clear();
@@ -96,6 +98,33 @@ export class CircuitBreakers {
   /** The breakers' clock; pass its reading to `success()` as `admittedAt`. */
   now(): number {
     return this.opts.now();
+  }
+
+  attempt(descriptor: UpstreamDescriptor, model: string) {
+    const key = breakerKey(descriptor, model);
+    const admitted = this.allow(key);
+    // Every attempt reports exactly one outcome to its circuit: success,
+    // failure, or release (no verdict). A half-open probe that ends with no
+    // verdict would otherwise refuse every later caller. Only an admitted
+    // attempt can hold the probe, so only it releases one.
+    const admittedAt = this.now();
+    let reported = false;
+    return {
+      admitted,
+      success: () => { this.success(key, admittedAt); reported = true; },
+      failure: (status: number | undefined) => {
+        if (!tripsBreaker(status)) return;
+        const state = this.failure(key, {
+          provider: descriptor.provider,
+          model: descriptor.resolvedModel ?? model,
+          reason: status === undefined ? 'network_error' : String(status),
+          publicListing: descriptor.billingMode !== 'none',
+        });
+        reported = true;
+        return state;
+      },
+      release: () => { if (!reported && admitted) this.release(key); },
+    };
   }
 
   /**

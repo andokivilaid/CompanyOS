@@ -192,6 +192,91 @@ encrypted in `apps/api/.env` as `BLOCKED_COMMIT_TERMS`, comma-separated.
 - The hooks do not see PR titles, PR bodies, or comments. Those stay your
   responsibility.
 
+## Commit messages and PR text are public forever: keep confidential context out
+
+This repo is public. Anyone can read every commit message, branch name, PR
+title, PR body, and PR comment. A commit pushed to a PR stays on GitHub after
+its branch is deleted. The squash merge writes the PR title into the commit
+message on `dev`. History on `dev` is never rewritten, so a line that lands
+there stays public forever. Write as if a competitor and an attacker read it.
+They can.
+
+**Say what the code change does. Keep the context behind it vague.** The diff
+is public anyway. The reasons, people, numbers, and systems behind it are
+not.
+
+**Leave out, in addition to customer data and PII (the rule above):**
+
+- **Security detail before the fix is in prod.** No exploit path, no
+  triggering input, no "any user could read X", no exposure window.
+  Self-hosters run older versions, so a detailed message is a working
+  exploit. Write `fix(auth): tighten session token scope checks`. Put the
+  detail in the Linear issue or a private GitHub security advisory.
+- **Internal infrastructure identifiers.** Cloud account IDs, ARNs, database
+  hostnames and project refs, bucket names, internal IPs, dashboard and
+  monitor IDs. Write the class: "the dev database", "the prod worker
+  service".
+- **Private links.** Linear, Slack, Sentry, PostHog, Miro, Notion, artifact,
+  and document URLs. A Linear URL carries the issue title. Cite the bare key:
+  `KRTX-1234`.
+- **Business numbers.** Revenue, spend, vendor bills and discounts, margins,
+  user, customer, and usage counts, growth figures. Public list prices are
+  allowed.
+- **Incident narrative.** Who was affected, how many, for how long, and the
+  internal timeline. Write the fixed behavior: "a session keeps its replies
+  after a re-open".
+- **People and internal process.** Who approved, who asked, who caused a bug,
+  what was said in Slack or on a call. Write the decision, not the person.
+- **Plans not in the diff.** Roadmap, partners, deals, unannounced launches,
+  and pricing changes.
+- **Evidence from a real environment.** Paste output from your local stack or
+  from synthetic data. Replace real IDs, hosts, and log lines with
+  placeholders such as `<session_id>`.
+
+**When in doubt, leave it out. Vague beats leaked.** The precision rules in
+"How to communicate" apply to the code change: the route, the flag, the
+status code. They never require confidential context.
+
+**Tracked text is public too.** Docs, skills, the learnings ledger, and code
+comments follow the same list. Keep the lesson and give sizes in rough
+terms: "thousands of accounts", "hundreds of dollars a day". An identifier
+that code needs to run stays in the code that uses it.
+
+**Nothing checks this rule but you.** The blocked-terms guard above catches
+only listed customer terms, and it never sees PR text. Read the title and
+body once more before `gh pr merge`: either can end up in the commit
+message.
+
+**If confidential text reaches GitHub,** edit the PR title, body, or comment
+at once, then delete the old revision from its edit history (the "edited"
+menu). If it reached a commit on `dev`, do not rewrite history. Report the
+SHA to the user.
+
+## EU data residency: every new service starts in the EU
+
+Kortix cloud keeps customer data in the EU: AWS `eu-central-1`, Supabase in
+Frankfurt, Better Stack, PostHog and Langfuse in their EU regions. An account
+can turn on the EU data boundary (`accounts.data_boundary = 'eu'`). The
+boundary knows only the services written into
+`apps/api/src/accounts/data-boundary.ts`. A new service that is not there
+passes it without a refusal and without a line in its status. No test catches
+that. This rule is the only check.
+
+It applies when you add an external service, vendor, API host, SDK that sends
+data out, or cloud region that receives customer data: prompts, messages,
+files, workspace content, logs or analytics with personal data.
+
+1. Use an EU region or an EU vendor. Recommend the EU option in the plan, also
+   when the request names a non-EU one.
+2. When no EU option exists, say so in the plan with the reason, and ask the
+   user before you build. Repeat the reason in the PR body.
+3. In the same PR, decide what the EU data boundary does with the new service,
+   and write it into `data-boundary.ts`: refuse it while the switch is on, or
+   keep it working and name it in the status. The **compliance** skill,
+   section "EU data residency for a new service", has the steps.
+4. A new vendor is also a subprocessor: the **compliance** skill, "Add a
+   subprocessor".
+
 ## How to communicate: precise, technically accurate, no fluff
 
 Write every response — chat, PR text, commit messages, code comments, docs — in
@@ -318,14 +403,14 @@ release, at Promote to Production, and nowhere else. The rules:
 |---|---|---|
 | T0 static | `tsc`, lint, architecture checks, migration lint | anytime, seconds per package |
 | Targeted | the one test file or flow that covers your change | on your box, seconds |
-| Release suite | contract lanes (flows, DB, packages) on the release tree, the deployed smoke and the browser journeys against staging, CI, CodeQL, scanners | once per release, on the pull request into `prod` |
+| Release suite | contract lanes (flows, DB, packages) on the release tree, CI, CodeQL, scanners; the staging-credential deployed smoke and browser journeys run only on the trusted `workflow_dispatch` path | once per release, on the pull request into `prod` |
 
 | Where | What runs | Blocks? |
 |---|---|---|
 | Your box | T0 for the packages you touched, the targeted test, and the real surface: the route with curl, the CLI process, the page with agent-browser | your judgment |
-| Pull request into `dev` | nothing, unless a person adds `test` or `preview` | no |
-| Push to `dev` | seconds-long guards: `secret-scan`, `secrets-guard`; path-gated `DB Migrations` / `i18n-catalogs` / `Terraform Apply Global` / `deploy-api-router-dev`; requested mobile-input-gated `Mobile TestFlight` build | no |
-| Nightly on `dev` | `Tests` `core` and `packages` lanes, no browser: a red night comments the failures on the commit, so they are ready to fix before a promote | no |
+| Pull request into `dev` | isolated authorization HTTP fixture; other test or preview lanes only when a person adds `test` or `preview` | no |
+| Push to `dev` | seconds-long guards: `secret-scan`, `secrets-guard`; path-gated `DB Migrations` / `i18n-catalogs` / `Terraform Apply Global` / `deploy-api-router-dev` | no |
+| Nightly on `dev` | `Tests` `core` and `packages` lanes, no browser: a red night comments the failures on the commit, so they are ready to fix before a promote. `Mobile TestFlight` (04:23 UTC): one iOS build when mobile app files changed since its last successful run | no |
 | Pull request into `staging` | nothing: Promote to Production opens and merges it | no |
 | Pull request into `prod` | the release suite, once (`full suite + quality gates`) | **yes, the only gate** |
 
@@ -415,9 +500,10 @@ run `node apps/mobile/scripts/set-version.mjs --next` once per mobile task.
 For example: `1.6.2` → `1.6.21` → `1.6.22` → `1.6.23`.
 Keep major and minor unchanged. Commit every synchronized native version copy.
 This also applies when shared-package changes alter mobile behavior.
-Mobile changes merged into `dev` automatically build iOS for TestFlight with
-the production API. This dedicated workflow does not submit App Review or
-release to the App Store. See `apps/mobile/BUILD_GUIDE.md`.
+Once a day (04:23 UTC), `Mobile TestFlight` builds iOS from `dev` for
+TestFlight with the production API, when mobile app files changed since its
+last successful run. Dispatch it for an urgent build. It does not submit App
+Review or release to the App Store. See `apps/mobile/BUILD_GUIDE.md`.
 
 ## Architecture: `@kortix/sdk` is the source of truth
 
@@ -532,26 +618,71 @@ mocked internals when a real surface exists.
   communicate** standard at the top of this file — numbered/bulleted, no fluff.
   Include exactly what changed, what was verified (with the command + output),
   what remains unverified or risky, and what the user should test next. Do not
-  bury the actionable testing path in a paragraph.
+  bury the actionable testing path in a paragraph. Show the result and end
+  with the PR block ("Show the result in the chat" below).
+
+### Show the result in the chat
+
+When you change something visible (a page, a component, a share card, an
+email, CLI output), show it in your final message. The user checks the
+result in the chat or terminal they use, without opening GitHub.
+
+- **Reuse the PR evidence.** Show the same screenshots and demo video that
+  you attach to the PR (the **contributing** skill, step 4). Keep them in
+  the gitignored `output/pr/`. Do not make a second set. After every push
+  that changes what users see, record them again and replace them in the PR
+  body, so the PR and the chat always show the PR head.
+- **Look first.** Read every screenshot and the video frames yourself before
+  you show them. When one is wrong, fix the change and record it again.
+- **Show the files right before your final message**, with the display tool
+  of your harness:
+
+  | Harness | Image | Demo video |
+  |---|---|---|
+  | Kortix chat (web, desktop, mobile) | `show` with `type: 'image'` and the absolute path. Several files: one `show` call with `items`. | `show` with `type: 'video'` and the `.mp4` path. The video plays in the chat. |
+  | Claude Code | `Read` on the `.png`. Terminals that can show images draw it. | `Read` on the frames from step 4 (`output/pr/frame-*.png`). |
+  | Codex | `view_image` on the `.png`. | `view_image` on the frames. |
+  | A tool that draws no images | `open <file>` (macOS), once, with all the files. | The same. |
+
+- **Keep it small.** One image per state, or before and after side by side
+  (`ffmpeg -i before.png -i after.png -filter_complex hstack
+  output/pr/before-after.png`, both the same height). At most 4 images and
+  1 video per message.
+- **Cover what changed.** Phone and desktop when the layout changed. Light
+  and dark when colors changed. Each language when the copy changed.
+- **Name each file.** Write its absolute path and the GitHub attachment URL
+  of the same file (`https://github.com/user-attachments/assets/<uuid>`).
+- **Synthetic data only.** No secrets, emails or customer data in a picture.
+  The rule is the same as for the PR attachments.
+- **No visible change** (API, infra, a skill): show the real command and its
+  output in a fenced block. Do not make a picture.
+
+End the final message with the PR block. Read the values live, never from
+memory:
+
+1. The PR link: `https://github.com/kortix-ai/CompanyOS/pull/<N>`.
+2. The PR status from `gh pr view <N> --json
+   state,isDraft,mergeable,mergeCommit`: `open`, `open, draft`, `open,
+   conflicting`, `merged at <SHA>`, or `closed`.
+3. The dev status: "Live on dev at `<SHA>`" from the deploy comment, or
+   "not on dev yet" with the reason.
 
 ### The stack (already wired)
 
 - **Web** — Next.js dev server on `http://localhost:3000`.
 - **API** — Bun server on `http://localhost:8008/v1` (`/health` returns JSON).
 - **Supabase** — local, on `http://127.0.0.1:54321` (Docker).
-- **Sandboxes** — REAL cloud sandboxes. **Platinum** is the reference provider
-  (`PLATINUM_API_KEY`). **Daytona** is a legacy fallback (removal scheduled).
-  **E2B** is the local-dev / opt-in provider (`E2B_API_KEY`): the API dials the
-  sandbox via `sandbox.getHost(port)`, so no Platinum key is required. The
-  sandbox still calls back to `KORTIX_URL`, so E2B needs the tunnel too.
-  Select providers with
-  `ALLOWED_SANDBOX_PROVIDERS` (comma-separated; first entry = default). Each
-  project session gets its own sandbox; `session_id == sandbox_id`. The sandbox
-  daemon is reached through
-  `http://localhost:8008/v1/p/<external_id>/8000/...`. The session runtime
-  answers on the same proxy, under `/kortix/runtime/*`.
+- **Sandboxes** — REAL cloud sandboxes on Platinum, the reference
+  provider (`PLATINUM_API_KEY` in `apps/api/.env` / `.env.local`). Daytona was
+  removed on 2026-12-06. **E2B** is the local-dev / opt-in provider of this fork
+  (`E2B_API_KEY`); upstream does not support it. Select providers with
+  `ALLOWED_SANDBOX_PROVIDERS` (comma-separated; first entry = default). Each project
+  session gets its own sandbox; `session_id == sandbox_id`. The sandbox daemon is
+  reached through `http://localhost:8008/v1/p/<external_id>/8000/...`.
+  The session runtime answers on the same proxy, under `/kortix/runtime/*`,
+  on both harnesses.
 - **Tunnel** — `scripts/dev-local.sh` (`pnpm dev`) auto-starts a cloudflared
-  quick tunnel when the default provider is Platinum, Daytona or E2B, so those
+  quick tunnel when the default provider is Platinum or E2B, so those
   sandboxes can call back to `KORTIX_URL`. Session create refuses a loopback
   `KORTIX_URL` (`apps/api/src/projects/lib/session-callback-probe.ts`).
 
@@ -656,7 +787,7 @@ See `tests/e2e/helpers/session-auth.ts` for the exact calls.
   `runs-on: ${{ vars.CI_RUNNER_<tier> || '<label>' }}`. Setting a
   `CI_RUNNER_<tier>` repository variable moves that tier to another pool
   without a PR. Never default a job to a paid runner (Blacksmith, a GitHub
-  larger runner): Blacksmith billed ~$2.7k in September 2026 for minutes
+  larger runner): Blacksmith billed thousands of dollars in September 2026 for minutes
   GitHub gives this repo for free. `tests/unit/image-build-speed-workflow.test.ts`
   enforces the free default.
 - `.github/workflows/tests.yml` holds the seven contract lanes — `core-flows`,
@@ -675,23 +806,26 @@ See `tests/e2e/helpers/session-auth.ts` for the exact calls.
   request into `staging` run nothing. A red nightly run comments the failing
   lanes and suspect commits on the commit, once per new set of failing lanes.
 - The release suite (`tests-release.yml`, on the release PR into `prod`) runs
-  the contract lanes, the deployed API smoke (the flows tagged `deployed`, one
-  or two per deployment seam) and the browser journeys against deployed
-  staging, in parallel. `full suite + quality gates` requires all of them and
-  every other check on the release commit. A browser spec exists only for a
-  money-path journey (sign-in, onboarding, session load and streaming, desktop
-  parity, billing, connectors, invites); everything else is a REST flow or
-  nothing. CI records a video of every browser journey in the run's
-  `tests-release-browser-shard-N` artifact. A failed release-suite run reruns
-  its failed jobs once by itself (`rerun-failed-once.yml`): a job that passes
-  on the rerun is a flake to fix or delete.
-- `tests/unit/sandbox-workflow.test.ts` fails when any workflow except the
-  label-gated `tests.yml` and `deploy-preview.yml` triggers on a pull request
-  into `dev`, and pins both label gates to the label-added event.
+  the contract lanes and the secret-free checks. `full suite + quality gates`
+  requires all of them and every other check on the release commit. The
+  staging-credential jobs — the deployed API smoke (the flows tagged
+  `deployed`, one or two per deployment seam), the browser journeys against
+  deployed staging and the test-account sweeps — run only on the trusted
+  `workflow_dispatch` path, never on a pull request. A browser spec exists
+  only for a money-path journey (sign-in, onboarding, session load and
+  streaming, desktop parity, billing, connectors, invites); everything else
+  is a REST flow or nothing. CI records a video of every browser journey in
+  the run's `tests-release-browser-shard-N` artifact. A failed release-suite
+  run reruns its failed jobs once by itself (`rerun-failed-once.yml`): a job
+  that passes on the rerun is a flake to fix or delete.
+- `tests/unit/sandbox-workflow.test.ts` allows only `tests.yml` and
+  `deploy-preview.yml` to trigger on pull requests into `dev`. It pins the
+  full test and preview lanes to their label-added events. The isolated
+  authorization HTTP fixture is the only check on normal PR updates.
 - The deployed half of the release suite (`--target-api-full`,
-  `--target-browser-full`) waits up to 15 min for staging to serve
-  `RELEASE_SOURCE_SHA`, then fails when any `deployed` flow is excluded or any
-  configured Playwright journey fails.
+  `--target-browser-full`), on the trusted `workflow_dispatch` path, waits up
+  to 15 min for staging to serve `RELEASE_SOURCE_SHA`, then fails when any
+  `deployed` flow is excluded or any configured Playwright journey fails.
 - The `preview` label is not part of the development flow. Adding it deploys a
   Platinum self-host environment for the PR (~7 min), once, and runs no tests.
   A push does not redeploy. Only `gh workflow run deploy-preview.yml -f
@@ -875,28 +1009,16 @@ or connectors. A desktop user-agent test does not prove native hit testing.
 Report any unverified desktop behavior explicitly. Do not promise that tests
 prevent every future regression.
 
-When touching any visual surface in `apps/web`, treat brand fit as a release
-gate, not polish:
-
-- Read `.agents/skills/kortix-brand/SKILL.md` before writing the first
-  `className` or the first user-facing string. It routes you to the value law:
-  the complete allowlist of every color, spacing step, type rung, radius,
-  elevation, and duration you may use. Note `--spacing: 0.23rem` — Tailwind's
-  scale is 8% tighter here, so a 16px mockup padding is `p-4`, never
-  `p-[16px]`. Run `.agents/skills/kortix-brand/scripts/audit.sh` over your
-  changed paths before opening the PR; it must be clean on files you touched.
-  `references/visual/visual-system.json` is the only file with values: edit it,
-  then run `scripts/generate-tokens.ts`. Never edit a generated region of
-  `globals.css` by hand.
-- Read `.agents/skills/kortix-design-system/SKILL.md` next and compose existing
-  primitives from `@kortix/ui/*` before inventing local chrome.
-- Match the current Jay Suthar / Kortix product aesthetic: calm neutral surfaces,
-  dense-but-legible UI, black/white plus one earned accent, token-driven spacing,
-  and no decorative color, glow, or one-off rounded boxes.
-- Use recent product surfaces as references before editing: `/design-system`,
-  `packages/ui/src/workspace/layout/project-home.tsx`,
-  `apps/web/src/components/ui/wallpaper-background.tsx`, and the account/IAM
-  screens called out by the design-system skill.
-- Verify visual work in the browser and include the exact lint/typecheck commands
-  you ran in the PR. If it does not look native beside Jay-authored UI, keep
-  iterating before shipping.
+When touching any visual surface in `apps/web`, brand fit is a release gate.
+Load `.agents/skills/kortix-brand/SKILL.md` for values and copy, then follow the
+Workflow in `.agents/skills/kortix-design-system/SKILL.md`: it names the recipe,
+the `audit.sh` command, the typecheck and the self-check. The rules live in
+those skills only; do not restate them here. Control sizes, variants and radii
+come from the primitives on your branch
+(`node .agents/skills/kortix-design-system/scripts/controls.mjs`), not from
+memory rules: memory holds the unmerged `design-system-v2` ladder. A clean
+screen is the bar, not a full one: before handoff, do the delete pass and run
+`node .agents/skills/kortix-design-system/scripts/clutter.mjs <changed .tsx files>`
+(one filled button, one close control, no box in a box, no always-on alert).
+If the result does not look native beside the existing product UI, keep iterating
+before shipping.

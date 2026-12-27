@@ -7,7 +7,9 @@
  *
  * Pure data: unit-tested under `bun test`.
  */
-import type { ReviewItemKind, ReviewVerdict } from '@kortix/sdk';
+import type { ReviewItem, ReviewItemKind, ReviewVerdict } from '@kortix/sdk';
+
+import { isUnrated, mergeNeedsConfirm } from './review-v2';
 
 export interface ReviewSwipeVerdicts {
   right: ReviewVerdict | null;
@@ -24,4 +26,13 @@ const SWIPE_VERDICTS: Record<ReviewItemKind, ReviewSwipeVerdicts> = {
 
 export function reviewSwipeVerdicts(kind: ReviewItemKind): ReviewSwipeVerdicts {
   return SWIPE_VERDICTS[kind];
+}
+
+/**
+ * A right swipe that asks first: merging a change rated high, or not rated
+ * yet (which reads as medium), opens the same Merge confirm as the sheet's
+ * Merge. A low or medium change merges on the swipe, with Undo.
+ */
+export function swipeRightConfirms(item: ReviewItem): boolean {
+  return item.kind === 'change' && mergeNeedsConfirm(item.risk, isUnrated(item));
 }

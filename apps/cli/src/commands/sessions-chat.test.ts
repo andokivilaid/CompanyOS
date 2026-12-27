@@ -99,13 +99,20 @@ describe('readStoredSessionLog — every thread of the stored log, newest `limit
       const messages = older.slice(-(q.limit ?? 40));
       return { session: { ...V2, session_id: 'S', title: 'T' }, generation: 2, threads, thread_id: q.thread ?? 'ses_root', messages, has_more: older.length > messages.length };
     };
-    const stored = await readStoredSessionLog(log, 5, 3);
+    const stored = await readStoredSessionLog(log, 5, { pageMax: 3 });
     expect(asked).toEqual([{ limit: 3 }, { limit: 2, before_seq: 4 }, { thread: 'ses_child', limit: 3 }]);
     expect(stored!.threads.map((t) => [t.thread_id, t.messages.map((m) => m.message_id), t.has_more])).toEqual([
       ['ses_root', ['r2', 'r3', 'r4', 'r5', 'r6'], true],
       ['ses_child', ['c0'], false],
     ]);
     expect(stored!.session).toMatchObject({ session_id: 'S', title: 'T' });
+
+    // The text view shows the root thread alone: it asks for no other, however many the session holds.
+    asked.length = 0;
+    const rootOnly = await readStoredSessionLog(log, 5, { pageMax: 3, rootOnly: true });
+    expect(asked).toEqual([{ limit: 3 }, { limit: 2, before_seq: 4 }]);
+    if (!stored) throw new Error('expected the full log');
+    expect(rootOnly).toEqual({ ...stored, threads: [stored.threads[0]] });
   });
 
   test('a session without a stored log is null', async () => {

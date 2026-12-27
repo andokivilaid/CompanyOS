@@ -17,6 +17,9 @@
 /** The project segments whose pages are settings, not content. */
 const SETTINGS_SEGMENTS = new Set(['admin', 'settings', 'customize', 'members']);
 
+/** The project segments that actually render pooled App or Artifact preview iframes. */
+const PREVIEW_SURFACE_SEGMENTS = new Set(['apps', 'artifacts']);
+
 /** `/[locale]/workspaces/<id>/<segment>/…`: the segment after the project id, else null. */
 function projectSegment(pathname: string): string | null {
   const parts = pathname.split('/').filter(Boolean);
@@ -31,4 +34,12 @@ export function previewPoolAllowed(pathname: string | null | undefined): boolean
   const segment = projectSegment(pathname);
   if (segment === null) return false;
   return !SETTINGS_SEGMENTS.has(segment);
+}
+
+/** True only on `/apps` or `/artifacts` routes where pooled iframes are actually shown. */
+export function isPreviewPoolSurface(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  const segment = projectSegment(pathname);
+  if (segment === null) return false;
+  return PREVIEW_SURFACE_SEGMENTS.has(segment);
 }

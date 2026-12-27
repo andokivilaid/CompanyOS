@@ -19,6 +19,7 @@ import {
   connectorHref,
   type AppRef,
 } from '../connector-routes';
+import { useAddForAgent } from '../add-for-agent';
 import { useTranslations } from '../../../i18n';
 
 import {
@@ -61,6 +62,7 @@ export function useInstall(
   const t = useTranslations('connectorPages');
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const router = useUiRouter();
+  const forAgent = useAddForAgent();
   const queryClient = useQueryClient();
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [request, setRequest] = useState<InstallRequest | null>(null);
@@ -102,10 +104,18 @@ export function useInstall(
           } else {
             successToast(t('installed', { name: options.name?.trim() || target.appName }));
           }
+          const addAccount = !failed && options.addAccount !== false;
+          // Opened for an agent: a connector that is ready goes back to the
+          // agent, turned on; one that needs an account first links back there.
+          if (forAgent && !failed && !addAccount) {
+            forAgent.turnOn(result.slug);
+            return;
+          }
           router.push(
             connectorHref(projectId, result.slug, {
               app: options.app,
-              addAccount: !failed && options.addAccount !== false,
+              addAccount,
+              ...(forAgent ? { forAgent: forAgent.agent } : {}),
             }),
           );
         })
@@ -118,7 +128,7 @@ export function useInstall(
         })
         .finally(() => setPendingKey(null));
     },
-    [projectId, queryClient, router, t, tI18nComplete],
+    [projectId, queryClient, router, t, tI18nComplete, forAgent],
   );
 
   /** Ask for the profile's name, then install (`confirm`). */

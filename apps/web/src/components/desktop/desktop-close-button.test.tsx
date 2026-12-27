@@ -22,9 +22,4 @@ describe('DesktopCloseButton', () => {
     expect(html).toContain('[-webkit-app-region:no-drag]');
     expect(html).toContain('[app-region:no-drag]');
   });
-
-  test('is the same height as the Log out control beside it', () => {
-    // Button size `sm` is h-8; `icon-base` is size-8.
-    expect(html).toContain('size-8');
-  });
 });

@@ -104,7 +104,7 @@ export function SidebarAlert({
       <Disclosure
         open={open}
         onOpenChange={onOpenChange}
-        className={cn('group w-full overflow-hidden rounded-md', open && 'bg-primary/[0.06]')}
+        className={cn('group w-full overflow-hidden rounded-lg', open && 'bg-primary/[0.06]')}
       >
         <DisclosureContent>{children}</DisclosureContent>
         <DisclosureTrigger>
@@ -117,12 +117,12 @@ export function SidebarAlert({
             className={cn(
               ROW_CLASS,
               TONE_TEXT[tone],
-              open && 'border-border/60 rounded-t-none border-t',
+              open && 'border-border rounded-t-none border-t',
             )}
           >
             {icon}
             <span className="truncate">{label}</span>
-            <CaretDownIcon className="ml-auto size-3.5 shrink-0 opacity-50 transition-transform duration-200 ease-out group-data-[state=open]:rotate-180" />
+            <CaretDownIcon className="ml-auto size-3.5 shrink-0 opacity-50 transition-transform duration-moderate ease-out group-data-[state=open]:rotate-180" />
           </SidebarMenuButton>
         </DisclosureTrigger>
       </Disclosure>
@@ -170,7 +170,7 @@ export function SidebarAlertActions({
   className?: string;
 }) {
   return (
-    <div className={cn('border-border/60 flex flex-col gap-2 border-t p-2', className)}>
+    <div className={cn('border-border flex flex-col gap-2 border-t p-2', className)}>
       {children}
     </div>
   );

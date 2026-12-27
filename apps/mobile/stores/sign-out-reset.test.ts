@@ -20,7 +20,6 @@ const { useCurrentAccountStore } = await import('./current-account-store');
 const { useLastProjectStore } = await import('./last-project-store');
 const { useSelectedProjectStore } = await import('./selected-project-store');
 const { useMessageQueueStore } = await import('./message-queue-store');
-const { useTabScreenshotStore } = await import('./tab-screenshot-store');
 const { useComposerDraftStore, scheduleComposerDraftWrite } = await import('./composer-draft-store');
 
 describe('sign-out resets the in-memory account stores', () => {
@@ -76,13 +75,5 @@ describe('sign-out resets the in-memory account stores', () => {
     // The debounced write must not land after the reset.
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(useComposerDraftStore.getState().drafts).toEqual({});
-  });
-
-  test('tab screenshots: the mapping is cleared and the image files are deleted', async () => {
-    useTabScreenshotStore.setState({ screenshots: { ses_1: 'file:///docs/tab-screenshots/ses_1.jpg' } });
-    useTabScreenshotStore.getState().clear();
-    expect(useTabScreenshotStore.getState().screenshots).toEqual({});
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(deletedFiles).toEqual(['file:///docs/tab-screenshots/ses_1.jpg']);
   });
 });

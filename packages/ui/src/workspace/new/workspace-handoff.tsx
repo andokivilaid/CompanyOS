@@ -83,13 +83,7 @@ export function WorkspaceHandoff({
   phase?: ProvisionPhase | null;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const t = useTranslations('newWorkspace');
   const reduceMotion = useReducedMotion();
-
-  // The wire is JSON, so a newer server CAN report a phase name this build
-  // does not know. That is "no phase", not a row to invent: render the base
-  // screen exactly as an absent phase would.
-  const current = phase && HANDOFF_STEPS.includes(phase) ? HANDOFF_STEPS.indexOf(phase) : -1;
 
   return (
     <div
@@ -115,31 +109,42 @@ export function WorkspaceHandoff({
         </TextShimmer>
       </m.div>
 
-      {current !== -1 && (
-        <ol className="flex w-fit flex-col gap-2.5 text-left">
-          {HANDOFF_STEPS.map((step, index) => (
-            <li
-              key={step}
-              aria-current={index === current ? 'step' : undefined}
-              className="flex items-center gap-2.5"
-            >
-              <TodoStatusIcon
-                status={
-                  index < current ? 'completed' : index === current ? 'in_progress' : 'pending'
-                }
-              />
-              <span
-                className={cn(
-                  'text-sm',
-                  index === current ? 'font-medium text-foreground' : 'text-muted-foreground',
-                )}
-              >
-                {t(`handoff.${step}`)}
-              </span>
-            </li>
-          ))}
-        </ol>
-      )}
+      <HandoffSteps phase={phase} />
     </div>
+  );
+}
+
+/**
+ * The server's steps, each done, running or waiting. Nothing without a phase
+ * this build knows: the wire is JSON, so a newer server CAN report a name it
+ * does not. `hold` keeps the list's room then, for a screen that must not move
+ * when the first phase arrives.
+ */
+export function HandoffSteps({ phase, hold = false }: { phase?: ProvisionPhase | null; hold?: boolean }) {
+  const t = useTranslations('newWorkspace');
+  const current = phase && HANDOFF_STEPS.includes(phase) ? HANDOFF_STEPS.indexOf(phase) : -1;
+  if (current === -1 && !hold) return null;
+  return (
+    <ol className={cn('flex w-fit flex-col gap-2.5 text-left', current === -1 && 'invisible')}>
+      {HANDOFF_STEPS.map((step, index) => (
+        <li
+          key={step}
+          aria-current={index === current ? 'step' : undefined}
+          className="flex items-center gap-2.5"
+        >
+          <TodoStatusIcon
+            status={index < current ? 'completed' : index === current ? 'in_progress' : 'pending'}
+          />
+          <span
+            className={cn(
+              'text-sm',
+              index === current ? 'font-medium text-foreground' : 'text-muted-foreground',
+            )}
+          >
+            {t(`handoff.${step}`)}
+          </span>
+        </li>
+      ))}
+    </ol>
   );
 }

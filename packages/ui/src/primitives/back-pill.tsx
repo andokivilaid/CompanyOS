@@ -8,13 +8,13 @@ import { cn } from '../lib/utils';
  * `bg-secondary` on hover. Below `sm` it is the chevron
  * alone in a round 28px button; the label stays as its accessible name.
  *
- * Use on `<Button variant="ghost" size="xs" className={backPillClass()}>`
+ * Use on `<Button variant="ghost" size="sm" className={backPillClass()}>`
  * with `<BackPillBody label=… />` as its content (or inside its `asChild` link).
  */
 export function backPillClass(className?: string) {
   return cn(
     'hover:bg-secondary shrink-0 gap-1 rounded-full has-[>svg]:pr-3 has-[>svg]:pl-2',
-    'max-sm:size-7 max-sm:justify-center max-sm:has-[>svg]:px-0',
+    'max-sm:size-8 max-sm:justify-center max-sm:has-[>svg]:px-0',
     className,
   );
 }

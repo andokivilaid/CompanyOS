@@ -49,13 +49,10 @@ import {
 } from '@embedpdf/plugin-viewport/react';
 import { useZoom, ZoomMode, ZoomPluginPackage, type ZoomLevel } from '@embedpdf/plugin-zoom/react';
 import {
-  CaretLeftIcon as ChevronLeft,
-  CaretRightIcon as ChevronRight,
   MinusCircleIcon as CircleMinus,
   PlusCircleIcon as CirclePlus,
   DotsThreeIcon as Ellipsis,
   ArrowClockwiseIcon as RotateCw,
-  MagnifyingGlassIcon as Search,
   UploadIcon as Upload,
 } from '@phosphor-icons/react';
 import * as React from 'react';
@@ -69,7 +66,7 @@ import {
   DropdownMenuTrigger,
 } from '../../../primitives/dropdown-menu';
 import { Input } from '../../../primitives/input';
-import { Popover, PopoverContent, PopoverTrigger } from '../../../primitives/popover';
+import { ViewerFind } from '../shared/viewer-find';
 import { Separator } from '../../../primitives/separator';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../../primitives/tooltip';
 import {
@@ -121,7 +118,7 @@ export type PDFViewerProps = {
   defaultZoom?: number;
   /** Start the zoom plugin at fit-to-page instead of `defaultZoom`. Off by
    *  default, so every existing caller keeps today's numeric zoom. */
-  fitOnOpen?: boolean;
+  fitOnOpen?: boolean | 'width';
   fileName?: string;
   showDownload?: boolean;
   showToolbar?: boolean;
@@ -169,9 +166,10 @@ const THUMBNAIL_FOCUS_RING_CLASS =
  * at.
  */
 export function selectPdfZoomLevel(
-  fitOnOpen: boolean | undefined,
+  fitOnOpen: boolean | 'width' | undefined,
   defaultZoomLevel: number,
 ): ZoomLevel {
+  if (fitOnOpen === 'width') return ZoomMode.FitWidth;
   return fitOnOpen ? ZoomMode.FitPage : defaultZoomLevel;
 }
 
@@ -477,7 +475,7 @@ function PDFViewerFallbackShell({
       )}
     >
       {showToolbar ? (
-        <div className="bg-background flex min-h-12 flex-wrap items-center justify-end gap-2 border-b px-3 py-2">
+        <div data-viewer-toolbar="" className="bg-background flex min-h-12 flex-wrap items-center justify-end gap-2 border-b px-3 py-2">
           {showUpload && onUploadFile ? (
             <PDFViewerFileActionsMenu onUploadFile={onUploadFile} showUpload />
           ) : null}
@@ -561,7 +559,7 @@ function PDFViewerFileActionsMenu({
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
+            size="icon"
             className="transition-transform active:scale-[0.96]"
             aria-label={tI18nComplete.raw('text55a733d57ce1')}
           >
@@ -627,9 +625,9 @@ function PDFViewerPageNumberControl({
           aria-label={tI18nComplete.raw('text05fa2e3b0a10')}
           inputMode="numeric"
           pattern="[0-9]*"
-          size="sm"
+          size="md"
           value={draftPage}
-          className="mx-1 w-14 min-w-14 rounded-md [&_[data-slot=input]]:text-center"
+          className="mx-1 w-14 min-w-14 rounded-lg [&_[data-slot=input]]:text-center"
           onBlur={() => setIsEditing(false)}
           onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
             const nextValue = event.target.value;
@@ -647,7 +645,6 @@ function PDFViewerPageNumberControl({
         <Button
           type="button"
           variant="ghost"
-          size="sm"
           className="font-normal"
           aria-label={tI18nComplete('text8b5b847c92d6', { value0: displayPage })}
           disabled={controlsDisabled || !numPages}
@@ -680,19 +677,10 @@ function PDFViewerSearchControl({
   const { state, provides } = useSearch(documentId);
   const { provides: scroll } = useScroll(documentId);
   const [searchDraft, setSearchDraft] = React.useState('');
-  const [searchQuery, setSearchQuery] = React.useState('');
   const [isSearching, setIsSearching] = React.useState(false);
   const providesRef = React.useRef(provides);
   const scrollRef = React.useRef(scroll);
   const searchRequestIdRef = React.useRef(0);
-  const hasActiveQuery = Boolean(searchQuery.trim());
-  const resultLabel = isSearching
-    ? 'Searching'
-    : !hasActiveQuery
-      ? 'No search'
-      : state.total
-        ? `${state.activeResultIndex + 1} / ${state.total}`
-        : 'No results';
 
   const scrollToResult = React.useCallback(
     (index: number) => {
@@ -734,7 +722,6 @@ function PDFViewerSearchControl({
     const query = rawQuery.trim();
     const requestId = searchRequestIdRef.current + 1;
     searchRequestIdRef.current = requestId;
-    setSearchQuery(query);
 
     const searchProvider = providesRef.current;
     const scrollProvider = scrollRef.current;
@@ -807,7 +794,6 @@ function PDFViewerSearchControl({
       }
 
       searchRequestIdRef.current += 1;
-      setSearchQuery('');
       setIsSearching(false);
       provides?.stopSearch();
     },
@@ -817,7 +803,6 @@ function PDFViewerSearchControl({
   const clearSearch = React.useCallback(() => {
     searchRequestIdRef.current += 1;
     setSearchDraft('');
-    setSearchQuery('');
     setIsSearching(false);
     provides?.stopSearch();
   }, [provides]);
@@ -834,86 +819,21 @@ function PDFViewerSearchControl({
   );
 
   return (
-    <Popover>
-      <ToolbarTooltip label={tI18nComplete.raw('text38d268a10995')}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="transition-transform active:scale-[0.96]"
-            aria-label={tI18nComplete.raw('text38d268a10995')}
-            disabled={controlsDisabled}
-          >
-            <Search className="size-4" />
-          </Button>
-        </PopoverTrigger>
-      </ToolbarTooltip>
-      <PopoverContent align="end" className="w-72">
-        <div className="space-y-3">
-          <Input
-            placeholder={tI18nComplete.raw('text38d268a10995')}
-            value={searchDraft}
-            onChange={handleSearchDraftChange}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter') return;
-
-              event.preventDefault();
-              if (event.shiftKey && state.total) {
-                navigate(-1);
-              } else if (state.total) {
-                navigate(1);
-              } else if (searchDraft.trim()) {
-                runSearch(searchDraft);
-              }
-            }}
-          />
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-muted-foreground min-w-0 text-xs tabular-nums">
-              <div className="truncate">
-                {state.total ? (
-                  <>
-                    <span className="text-primary">{state.activeResultIndex + 1}</span>
-                    {` / ${state.total}`}
-                  </>
-                ) : (
-                  resultLabel
-                )}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                className="transition-transform active:scale-[0.96]"
-                aria-label={tI18nComplete.raw('text965bc32426d7')}
-                disabled={isSearching || state.total === 0}
-                onClick={() => navigate(-1)}
-              >
-                <ChevronLeft className="size-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                className="transition-transform active:scale-[0.96]"
-                aria-label={tI18nComplete.raw('textbf56a193cb9f')}
-                disabled={isSearching || state.total === 0}
-                onClick={() => navigate(1)}
-              >
-                <ChevronRight className="size-4" />
-              </Button>
-            </div>
-          </div>
-          <div className="flex justify-end">
-            <Button type="button" variant="outline" size="sm" onClick={clearSearch}>
-              {tI18nComplete.raw('text83b12c2216ef')}
-            </Button>
-          </div>
-        </div>
-      </PopoverContent>
-    </Popover>
+    <ViewerFind
+      label={tI18nComplete.raw('text38d268a10995')}
+      draft={searchDraft}
+      onDraftChange={handleSearchDraftChange}
+      onEnter={(backwards) => {
+        if (state.total) navigate(backwards ? -1 : 1);
+        else if (searchDraft.trim()) runSearch(searchDraft);
+      }}
+      onClear={clearSearch}
+      total={state.total}
+      activeIndex={state.activeResultIndex}
+      busy={isSearching}
+      onStep={navigate}
+      disabled={controlsDisabled}
+    />
   );
 }
 
@@ -1019,7 +939,7 @@ function PDFViewerThumbnails({
               aria-setsize={pageCount}
               data-selected={isSelected ? '' : undefined}
               className={cn(
-                'hover:bg-sidebar-accent flex h-full w-full flex-col items-center justify-between rounded-md px-2 py-0 text-xs transition-shadow outline-none select-none',
+                'hover:bg-sidebar-accent flex h-full w-full flex-col items-center justify-between rounded-lg px-2 py-0 text-xs transition-shadow outline-none select-none',
                 isActive || isSelected
                   ? 'bg-sidebar-accent text-foreground'
                   : 'text-muted-foreground',
@@ -1036,7 +956,7 @@ function PDFViewerThumbnails({
               }}
             >
               <span
-                className="mt-0 flex items-center justify-center overflow-hidden rounded-md bg-transparent"
+                className="mt-0 flex items-center justify-center overflow-hidden rounded-lg bg-transparent"
                 style={{
                   width: meta.width + imagePadding * 2,
                   height: meta.height + imagePadding * 2,
@@ -1046,7 +966,7 @@ function PDFViewerThumbnails({
                 <ThumbImg
                   documentId={documentId}
                   meta={meta}
-                  className="block rounded-sm object-contain"
+                  className="block rounded-md object-contain"
                   style={thumbnailImageStyle}
                 />
               </span>
@@ -2202,14 +2122,14 @@ function PDFViewerInner({
       )}
     >
       {showToolbar ? (
-        <div className="bg-background flex min-h-12 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+        <div data-viewer-toolbar="" className="bg-background flex min-h-12 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <TooltipProvider>
               <ToolbarTooltip label={tI18nComplete.raw('text3bba69274a7d')}>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon"
                   className="transition-transform active:scale-[0.96]"
                   aria-label={tI18nComplete.raw('text3bba69274a7d')}
                   disabled={controlsDisabled}
@@ -2235,7 +2155,7 @@ function PDFViewerInner({
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-sm"
+                        size="icon"
                         className="transition-transform active:scale-[0.96]"
                         aria-label={tI18nComplete.raw('text10fdf5583470')}
                         disabled={controlsDisabled}
@@ -2248,7 +2168,7 @@ function PDFViewerInner({
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-sm"
+                        size="icon"
                         className="transition-transform active:scale-[0.96]"
                         aria-label={tI18nComplete.raw('textfb594c58c73d')}
                         disabled={controlsDisabled}
@@ -2266,7 +2186,7 @@ function PDFViewerInner({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon"
                     className="transition-transform active:scale-[0.96]"
                     aria-label={tI18nComplete.raw('textbc7b631a689b')}
                     disabled={controlsDisabled || currentZoomLevel <= ZOOM_OPTIONS[0]}
@@ -2287,7 +2207,7 @@ function PDFViewerInner({
                   disabled={controlsDisabled}
                   modal={false}
                 >
-                  <SelectTrigger size="sm" className="w-[84px] min-w-[84px] tabular-nums">
+                  <SelectTrigger size="md" className="w-[84px] min-w-[84px] tabular-nums">
                     <SelectValue placeholder={tI18nComplete.raw('text509c517ede79')}>
                       {Math.round(currentZoomLevel * 100)}%
                     </SelectValue>
@@ -2304,7 +2224,7 @@ function PDFViewerInner({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon"
                     className="transition-transform active:scale-[0.96]"
                     aria-label={tI18nComplete.raw('text0e47f09a748f')}
                     disabled={
@@ -2620,7 +2540,7 @@ export const PDFViewer = React.forwardRef<PDFViewerHandle, PDFViewerProps>(funct
           className,
         )}
       >
-        {showToolbar ? <div className="bg-background min-h-12 border-b" /> : null}
+        {showToolbar ? <div data-viewer-toolbar="" className="bg-background min-h-12 border-b" /> : null}
         <div className="relative min-h-0 flex-1">
           <PDFViewerLoadingSkeleton sidebarInline sidebarOpen={false} />
         </div>

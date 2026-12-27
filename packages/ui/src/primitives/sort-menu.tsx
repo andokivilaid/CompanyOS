@@ -28,18 +28,21 @@ export function SortMenu<T extends string>({
   onValueChange,
   options,
   label,
+  variant = 'outline',
 }: {
   value: T;
   onValueChange: (value: T) => void;
   options: SortOption<T>[];
   /** The button's name for the current order, e.g. "Sort: Name". */
   label: string;
+  /** `ghost` in a page toolbar beside other ghost tools (the Artifacts page's). */
+  variant?: 'outline' | 'ghost';
 }) {
   return (
     <DropdownMenu>
-      <Hint label={label}>
+      <Hint label={label} side="bottom">
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size="icon-base" aria-label={label} className="text-muted-foreground hover:text-foreground shrink-0">
+          <Button variant={variant} size="icon" aria-label={label} className="text-muted-foreground hover:text-foreground shrink-0">
             <ArrowsDownUpIcon className="size-4" />
           </Button>
         </DropdownMenuTrigger>

@@ -20,8 +20,7 @@ import { workspaceFileSource } from '@kortix/ui/files';
  *
  * Rendering the swap in this harness is not possible: `apps/web` has no DOM
  * (see `drive-toolbar.test.tsx`), so the update render that crashes cannot be
- * produced. The invariant is pinned against the source, in the same style as
- * `markdown-preview-toggle.test.ts`.
+ * produced. The invariant is pinned against the source.
  */
 
 const contentRenderer = readFileSync(

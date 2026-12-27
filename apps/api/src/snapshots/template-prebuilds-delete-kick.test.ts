@@ -26,7 +26,10 @@ mock.module('./providers', () => ({
 }));
 
 let ensureError: Error | null = null;
+// Spread the real module: modules this test loads read its other exports (deleteSandboxImage, ensureSessionImage).
+const realBuilder = await import('./builder');
 mock.module('./builder', () => ({
+  ...realBuilder,
   ensureSandboxImage: async () => {
     if (ensureError) throw ensureError;
   },
@@ -78,13 +81,13 @@ beforeEach(() => {
 
 describe('deleteSandboxImage', () => {
   test('an exact identity is deleted on its own provider and never refreshes a template row', async () => {
-    const out = await deleteSandboxImage(project, { snapshotName: 'snap-x', provider: 'daytona', slug: 'web' });
+    const out = await deleteSandboxImage(project, { snapshotName: 'snap-x', provider: 'platinum', slug: 'web' });
     expect(out).toEqual({ deleted: true, snapshotName: 'snap-x', slug: 'web' });
-    expect(calls).toEqual(['provider:daytona', 'state:snap-x', 'delete:snap-x']);
+    expect(calls).toEqual(['provider:platinum', 'state:snap-x', 'delete:snap-x']);
   });
 
   test('an exact identity without a slug reports an empty slug', async () => {
-    const out = await deleteSandboxImage(project, { snapshotName: 'snap-x', provider: 'daytona' });
+    const out = await deleteSandboxImage(project, { snapshotName: 'snap-x', provider: 'platinum' });
     expect(out.slug).toBe('');
   });
 
@@ -95,8 +98,9 @@ describe('deleteSandboxImage', () => {
   });
 
   test('an explicit provider wins over the template provider', async () => {
-    await deleteSandboxImage(project, { template: template('tpl-1'), provider: 'daytona' });
-    expect(calls[0]).toBe('provider:daytona');
+    // A historical template row still names a removed provider.
+    await deleteSandboxImage(project, { template: { ...template('tpl-1'), provider: 'daytona' }, provider: 'platinum' });
+    expect(calls[0]).toBe('provider:platinum');
   });
 
   test('a template without a row id skips the refresh', async () => {

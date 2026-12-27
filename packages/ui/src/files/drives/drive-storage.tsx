@@ -160,7 +160,7 @@ function AccountLine({ usedBytes, limitBytes }: { usedBytes: number; limitBytes:
 export function StorageNotice({ children }: { children: React.ReactNode }) {
   if (!children) return null;
   return (
-    <p role="status" className="bg-kortix-orange/15 text-foreground flex items-start gap-2 rounded-md px-2.5 py-2 text-xs text-pretty">
+    <p role="status" className="bg-kortix-orange/15 text-foreground flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs text-pretty">
       <WarningIcon className="text-kortix-orange mt-px size-3.5 shrink-0" weight="fill" />
       <span className="min-w-0">{children}</span>
     </p>

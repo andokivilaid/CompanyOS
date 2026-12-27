@@ -16,7 +16,7 @@ test('dot matrix preserves caller class tokens', () => {
 });
 
 test('file thumbnail preserves conflicting caller and preview classes', () => {
-  const html = renderToStaticMarkup(<FileThumbnail file={{ name: 'synthetic.txt', type: 'text/plain' }} className="rounded-none rounded-xl" previewClassName="aspect-video aspect-auto" />);
-  expect(html).toContain('rounded-lg border rounded-none rounded-xl');
+  const html = renderToStaticMarkup(<FileThumbnail file={{ name: 'synthetic.txt', type: 'text/plain' }} className="rounded-none rounded-2xl" previewClassName="aspect-video aspect-auto" />);
+  expect(html).toContain('rounded-xl border rounded-none rounded-2xl');
   expect(html).toContain('[contain:layout_paint] aspect-video aspect-auto');
 });

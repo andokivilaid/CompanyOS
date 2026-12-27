@@ -1,11 +1,12 @@
 'use client';
 
+import { cn } from '@kortix/ui';
 import { useLocalizedUiCatalog } from '@kortix/ui/i18n';
+import { useReducedMotion } from '@kortix/ui/internal/hooks/use-reduced-motion';
 import { BrandGlyph } from '@/features/marketing/kit/brand-glyph';
-import { m, useInView, useReducedMotion } from 'motion/react';
 import Image from 'next/image';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { useStepShowcaseStart } from '../use-step-showcase';
+import { useEffect, useState, type ReactNode } from 'react';
+import { usePanelActivity } from '../use-step-showcase';
 
 /**
  * Layer 02 — the tools, written as one sentence (Paper "Kortix 2", connect
@@ -78,20 +79,20 @@ const COPY = {
   rulesBody: 'Set per call, down to its arguments.',
 };
 
-const EASE_OUT = [0.22, 1, 0.36, 1] as const;
+/** The fade-and-rise. A word mounted by a swap starts from below (`starting:`). */
+const RISE =
+  'transition-[opacity,translate] duration-slow ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none';
 
 export function StepConnectors(): ReactNode {
   const copy = useLocalizedUiCatalog(COPY);
   const reduced = useReducedMotion();
-  const [started, setStarted] = useState(false);
-  const rootRef = useStepShowcaseStart(useCallback(() => setStarted(true), []));
-  const shown = started || !!reduced;
-  const onScreen = useInView(rootRef);
+  const { ref: rootRef, visible: onScreen, drawn } = usePanelActivity();
+  const shown = drawn || reduced;
   const [set, setSet] = useState(0);
   const [leaving, setLeaving] = useState(false);
 
   useEffect(() => {
-    if (reduced || !started || !onScreen) return;
+    if (reduced || !onScreen) return;
     let swap: number | undefined;
     const id = window.setInterval(() => {
       setLeaving(true);
@@ -103,8 +104,9 @@ export function StepConnectors(): ReactNode {
     return () => {
       window.clearInterval(id);
       window.clearTimeout(swap);
+      setLeaving(false); // a swap cut short would leave the names faded out
     };
-  }, [reduced, started, onScreen]);
+  }, [reduced, onScreen]);
 
   const tools = SETS[set];
 
@@ -138,36 +140,37 @@ export function StepConnectors(): ReactNode {
       className="flex h-full min-h-0 w-full flex-col justify-center gap-8"
     >
       <p className="text-foreground flex flex-wrap items-center gap-x-3 gap-y-2 text-xl tracking-tight sm:text-2xl lg:text-3xl">
-        <m.span
-          initial={reduced ? false : { opacity: 0, y: 6 }}
-          animate={shown ? { opacity: 1, y: 0 } : undefined}
-          transition={{ duration: 0.4, ease: EASE_OUT }}
-          className="text-muted-foreground"
+        <span
+          className={cn('text-muted-foreground', RISE, !shown && 'translate-y-1.5 opacity-0')}
         >
           {copy.lead}
-        </m.span>
+        </span>
         {groups.map((group, i) => (
-          <m.span
+          <span
             key={group.key}
-            initial={reduced ? false : { opacity: 0, y: 6 }}
-            animate={shown && !leaving ? { opacity: 1, y: 0 } : { opacity: 0, y: leaving ? -4 : 6 }}
-            transition={
-              leaving
-                ? { duration: OUT_MS / 1000, ease: EASE_OUT }
-                : { duration: 0.4, ease: EASE_OUT, delay: (i + 1) * 0.05 }
-            }
-            className={group.muted ? 'text-muted-foreground' : undefined}
+            style={{
+              transitionDelay: leaving ? undefined : `${(i + 1) * 50}ms`,
+            }}
+            className={cn(
+              RISE,
+              'starting:translate-y-1.5 starting:opacity-0',
+              group.muted && 'text-muted-foreground',
+              !shown && 'translate-y-1.5 opacity-0',
+              leaving && '-translate-y-1 opacity-0',
+            )}
           >
             {group.node}
-          </m.span>
+          </span>
         ))}
       </p>
 
-      <m.dl
-        initial={reduced ? false : { opacity: 0 }}
-        animate={shown ? { opacity: 1 } : undefined}
-        transition={{ duration: 0.4, ease: EASE_OUT, delay: (groups.length + 1) * 0.05 }}
-        className="border-border grid grid-cols-1 gap-6 border-t pt-6 sm:grid-cols-2"
+      <dl
+        style={{ transitionDelay: `${(groups.length + 1) * 50}ms` }}
+        className={cn(
+          'border-border grid grid-cols-1 gap-6 border-t pt-6 sm:grid-cols-2',
+          RISE,
+          !shown && 'opacity-0',
+        )}
       >
         <div className="flex flex-col gap-1">
           <dt className="text-foreground text-sm">{copy.keysTitle}</dt>
@@ -177,7 +180,7 @@ export function StepConnectors(): ReactNode {
           <dt className="text-foreground text-sm">{copy.rulesTitle}</dt>
           <dd className="text-muted-foreground text-sm">{copy.rulesBody}</dd>
         </div>
-      </m.dl>
+      </dl>
     </div>
   );
 }

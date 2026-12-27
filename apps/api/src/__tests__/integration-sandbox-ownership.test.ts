@@ -5,7 +5,7 @@ import postgres from 'postgres';
 import { config } from '../config';
 import { sandboxDatabaseOwner, sandboxOwnershipMarker } from '../platform/sandbox-ownership';
 import { PlatinumProvider } from '../platform/providers/platinum';
-import { reapOrphanProviderBoxes } from '../projects/reaping/orphan-boxes';
+import { reapOrphanProviderBoxes, resetOrphanPassClockForTests } from '../projects/reaping/orphan-boxes';
 import { hasProviderBoxReference } from '../projects/reaping/orphan-box-references';
 import { db } from '../shared/db';
 
@@ -28,7 +28,8 @@ const server = Bun.serve({
   fetch(request) {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/v1/sandboxes') {
-      return Response.json({ rows: fleet, has_more: false });
+      // The bare array: Kortix asks for no total (shared/platinum-list.ts).
+      return Response.json(fleet);
     }
     const id = url.pathname.split('/')[3]!;
     if (request.method === 'POST' && url.pathname.endsWith('/stop')) stops.push(id);
@@ -89,6 +90,7 @@ test('two databases sharing one environment and provider cannot orphan-stop each
   fleet = [box('sbx_synthetic_foreign', foreign), box('sbx_synthetic_legacy', 'true'), box('sbx_synthetic_orphan', own)];
   // This database has no row for either foreign box, reproducing the bad keep-set.
   expect(await hasProviderBoxReference('platinum', 'sbx_synthetic_foreign')).toBe(false);
+  resetOrphanPassClockForTests();
   const result = await reapOrphanProviderBoxes(new Date('2026-09-27T12:00:00Z'));
   expect(result).toMatchObject({ listed: 1, orphans: 1, stopped: 1, errors: 0 });
   expect(stops).toEqual(['sbx_synthetic_orphan']);
@@ -104,13 +106,14 @@ test('stale stopped status and live turns remain referenced', async () => {
     updatedAt: new Date('2026-01-01'), metadata: { activeTurns: { synthetic: { state: 'active' } } },
   });
   expect(await hasProviderBoxReference('platinum', externalId)).toBe(true);
-  expect(await hasProviderBoxReference('daytona', externalId)).toBe(false);
+  expect(await hasProviderBoxReference('platinum', `sbx_unreferenced_${crypto.randomUUID()}`)).toBe(false);
   const marker = await sandboxOwnershipMarker();
   fleet = [externalId].map((id) => ({
     id, state: 'running', created_at: '2026-01-01T00:00:00Z',
     metadata: { 'kortix.managed': marker, 'kortix.env': config.INTERNAL_KORTIX_ENV },
   }));
   stops.length = 0;
+  resetOrphanPassClockForTests();
   const result = await reapOrphanProviderBoxes();
   // Referenced, so the ORPHAN path never touches the box.
   expect(result.stopped).toBe(0);

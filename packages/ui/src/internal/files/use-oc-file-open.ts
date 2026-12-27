@@ -2,6 +2,7 @@
 
 import { readRuntimeFileWithRetry } from './runtime-file-read';
 import { useKortixComputerStore } from '../stores/kortix-computer-store';
+import { useFilePreview } from '../stores/file-preview-store';
 import {
   getRuntimePathInfo,
   getRuntimeProjectInfo,
@@ -173,11 +174,13 @@ export async function resolveRuntimePath(filePath: string): Promise<string> {
  */
 export function useOcFileOpen() {
   const openFileInComputer = useKortixComputerStore((s) => s.openFileInComputer);
+  const { embedded, openPreview } = useFilePreview();
   const queryClient = useQueryClient();
   const [prefixes, setPrefixes] = useState<string[]>(cachedPrefixes || []);
 
   // Fetch prefixes on mount — reads from React Query cache first
   useEffect(() => {
+    if (embedded) return;
     if (cachedPrefixes && cachedPrefixes.length > 0) {
       setPrefixes(cachedPrefixes);
       return;
@@ -191,7 +194,7 @@ export function useOcFileOpen() {
     return () => {
       cancelled = true;
     };
-  }, [queryClient]);
+  }, [queryClient, embedded]);
 
   /** Sync: convert absolute → relative for display */
   const toDisplayPath = useCallback(
@@ -232,6 +235,7 @@ export function useOcFileOpen() {
   /** Open a single file — resolves to relative path first */
   const openFile = useCallback(
     async (filePath: string) => {
+      if (embedded) { openPreview(filePath); return; }
       if (!filePath.startsWith('/')) {
         openFileInComputer(filePath);
         return;
@@ -239,12 +243,13 @@ export function useOcFileOpen() {
       const resolved = await resolveAbsPath(filePath);
       openFileInComputer(resolved);
     },
-    [openFileInComputer, resolveAbsPath],
+    [openFileInComputer, resolveAbsPath, embedded, openPreview],
   );
 
   /** Open a file with a navigation list */
   const openFileWithList = useCallback(
     async (filePath: string, allPaths: string[]) => {
+      if (embedded) { openPreview(filePath); return; }
       if (!filePath.startsWith('/')) {
         openFileInComputer(filePath, allPaths);
         return;
@@ -258,7 +263,7 @@ export function useOcFileOpen() {
       );
       openFileInComputer(resolved, resolvedList);
     },
-    [openFileInComputer, resolveAbsPath],
+    [openFileInComputer, resolveAbsPath, embedded, openPreview],
   );
 
   return { openFile, openFileWithList, toDisplayPath };

@@ -124,7 +124,7 @@ export function ApprovalDecisionPane({
         {waiting ? tI18nComplete.raw('textdb0e960b68b5') : tI18nComplete.raw('text1862f81ed9d6')}
       </h2>
       <p className="sr-only">{waiting ? waitingText : tI18nComplete.raw('text32c6817c8380')}</p>
-      <div className="border-border overflow-hidden rounded-xl border">
+      <div className="border-border overflow-hidden rounded-2xl border">
         <ApprovalDecisionPanel
           details={details}
           outcome={null}

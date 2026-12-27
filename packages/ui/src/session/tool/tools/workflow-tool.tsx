@@ -252,6 +252,12 @@ export function WorkflowTool(props: ToolProps) {
   const title = run.title || run.name || t('fallbackTitle');
   // The run's progress leads the card: a ring once it has agents, the workflow glyph before.
   const tally = countAgents(run.agents);
+  // Agents with a live child work; launches still `starting` without a session wait
+  // (paused, or queued for real capacity). Both counts stay visible while the run runs.
+  const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' · ') || undefined;
+  const workingCount = run.agents.filter((agent) => agent.status === 'running' || (agent.status === 'starting' && Boolean(agent.sessionId))).length;
+  const waitingCount = run.agents.filter((agent) => agent.status === 'starting' && !agent.sessionId).length;
+  const activity = run.status === 'running' ? join(workingCount > 0 ? t('workingCount', { count: workingCount }) : undefined, waitingCount > 0 ? t('waitingCount', { count: waitingCount }) : undefined) : undefined;
   const runIcon =
     tally.total > 0 ? <RunProgressRing done={tally.done} failed={tally.failed} total={tally.total} /> : icon;
   const modal = open && (
@@ -273,7 +279,7 @@ export function WorkflowTool(props: ToolProps) {
         {/* The run card's header, alone: its progress and its result live in the run's own session. */}
         <div
           data-testid="workflow-run-link"
-          className="border-border bg-background mt-1.5 flex w-full min-w-0 flex-wrap items-start gap-x-2.5 gap-y-1.5 rounded-lg border px-4 py-3 text-left text-xs"
+          className="border-border bg-background mt-1.5 flex w-full min-w-0 flex-wrap items-start gap-x-2.5 gap-y-1.5 rounded-xl border px-4 py-3 text-left text-xs"
         >
           <span className="flex h-5 shrink-0 items-center">
             {runnerEnded === 'done' ? (
@@ -299,13 +305,13 @@ export function WorkflowTool(props: ToolProps) {
                     ? t('didntFinish')
                     : runnerEnded === 'stopped'
                       ? t('status.stopped')
-                      : [t('status.running'), tally.total > 0 ? t('progress', { done: tally.done, total: tally.total }) : null].filter(Boolean).join(' · ')}
+                      : [t('status.running'), tally.total > 0 ? t('progress', { done: tally.done, total: tally.total }) : null, activity].filter(Boolean).join(' · ')}
               </span>
               <WorkflowRunCost projectId={ids.projectId} rootSessionId={runnerSession} live={!runnerEnded} separated />
             </span>
           </span>
           {/* The one way in: a secondary button, on the title's line. */}
-          <Button type="button" variant="secondary" size="xs" aria-label={t('openRunLabel')} onClick={openRunner} className="-my-1 ml-auto shrink-0">
+          <Button type="button" variant="secondary" aria-label={t('openRunLabel')} onClick={openRunner} className="-my-1 ml-auto shrink-0">
             {t('openRun')}
             <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0" />
           </Button>
@@ -322,10 +328,9 @@ export function WorkflowTool(props: ToolProps) {
   const notStarted = runNotStarted(run);
   const runElapsed = notStarted ? undefined : elapsedMs(run, live, now);
   const elapsed = runElapsed !== undefined && runElapsed >= 1_000 ? formatElapsed(runElapsed) : undefined;
-  const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' · ') || undefined;
   // A hold stops new agents only: the ones at work go on, and the line says so.
-  // Held agents queued for a slot (`starting`, no session) are not working: only a live child counts.
-  const working = run.agents.filter((agent) => agent.status === 'running' || (agent.status === 'starting' && Boolean(agent.sessionId))).length;
+  // Held agents (`starting`, no session) are not working: only a live child counts.
+  const working = workingCount;
   const paused = run.paused ? (working > 0 ? t('holdingWorking', { count: working }) : tm('holding')) : undefined;
   const quiet = live ? quietAgents(run.agents, now) : 0;
   const quietPart = quiet > 0 ? t('quietCount', { count: quiet }) : undefined;
@@ -334,7 +339,7 @@ export function WorkflowTool(props: ToolProps) {
       ? // A call that returned while its run goes on: the run works on without this turn.
         settled || run.background
         ? join(paused ?? t('background'), progress, failedPart)
-        : join(paused, progress, failedPart, elapsed)
+        : join(paused, progress, failedPart, activity, elapsed)
       : run.status === 'failed'
         ? (run.error?.split('\n')[0] ?? (counts.total > 0 ? t('failedCount', { failed: counts.failed, total: counts.total }) : undefined))
         : run.status === 'stopped'
@@ -352,7 +357,7 @@ export function WorkflowTool(props: ToolProps) {
   // Ended, the card is one line that says how it ended (Paper F2, F4, F5).
   const runLine =
     run.status === 'running'
-      ? join(paused ?? (settled || run.background ? t('background') : undefined), phaseLine ?? progress, failedPart, quietPart, elapsed)
+      ? join(paused ?? (settled || run.background ? t('background') : undefined), phaseLine ?? progress, failedPart, quietPart, activity, elapsed)
       : run.status === 'done'
         ? join(t('status.done'), counts.total > 0 ? t('agents', { count: counts.total }) : undefined, elapsed)
         : run.status === 'failed'
@@ -419,7 +424,6 @@ export function WorkflowTool(props: ToolProps) {
               <Button
                 type="button"
                 variant="secondary"
-                size="xs"
                 aria-label={t('openRunLabel')}
                 onClick={() => setOpen({ sessionId: run.background!.sessionId, title })}
                 className="ml-1"

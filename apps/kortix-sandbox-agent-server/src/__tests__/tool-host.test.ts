@@ -61,8 +61,9 @@ describe('loadTools', () => {
     expect(await names({ kortix_tools: ['web_search', 'image_search', 'scrape_webpage'] })).toEqual(['web_search', 'image_search', 'scrape_webpage'])
     // `memory` is retired (2026-10-30): a compiled config that still names it loads nothing for it.
     expect(await names({ kortix_tools: ['web_search', 'memory'] })).toEqual(['web_search'])
-    // A platform tool loads only when named: `kortix_memory` is My Kortix's.
-    expect(await names({ kortix_tools: ['kortix_memory'] })).toEqual(['kortix_memory'])
+    // A platform tool loads only when named. `kortix_memory` is retired (2026-12-09): naming it loads nothing.
+    expect(await names({ kortix_tools: ['kortix_usage'] })).toEqual(['kortix_usage'])
+    expect(await names({ kortix_tools: ['kortix_memory'] })).toEqual([])
     expect(hostedTool('show')).toBeUndefined()
     expect(await names({ kortix_tools: [] })).toEqual([])
     expect(hostedTool('web_search')).toBeUndefined()

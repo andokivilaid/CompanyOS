@@ -119,7 +119,7 @@ export function EnterpriseUpsell({ feature, accountId }: EnterpriseUpsellProps) 
   const sales = useTalkToSales(accountId);
 
   return (
-    <section className="bg-popover rounded-md border">
+    <section className="bg-popover rounded-lg border sm:-mx-4">
       <div className="space-y-3 px-4 py-4">
         <div className="space-y-1.5">
           <EnterpriseBadge />
@@ -140,12 +140,11 @@ export function EnterpriseUpsell({ feature, accountId }: EnterpriseUpsellProps) 
           {manager ? t('upsellDemoHint') : t('upsellAskManager')}
         </p>
         <span className="flex shrink-0 flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={sales.isPending} onClick={sales.talk}>
+          <Button variant="outline" disabled={sales.isPending} onClick={sales.talk}>
             {t('talkToSales')}
           </Button>
           {manager ? (
             <Button
-              size="sm"
               className="gap-1.5"
               disabled={demo.isPending}
               onClick={() => demo.set(true)}

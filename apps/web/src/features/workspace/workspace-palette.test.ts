@@ -186,17 +186,6 @@ describe('buildRootSuggestions — the no-query root page', () => {
     expect(buildRootSuggestions(items)[0]?.id).toBe(WORKSPACE_SWITCHER_ITEM_ID);
   });
 
-  test('the switcher would NOT survive the cap unpinned — the pin is load-bearing', () => {
-    // Pins the reason. If the registry is ever reordered so the switcher lands
-    // inside the first `ROOT_SUGGESTION_LIMIT` on its own, this fails and the
-    // pin can be reconsidered rather than cargo-culted forever.
-    const unpinned = items.filter((i) => i.group === 'actions' || i.group === 'navigation');
-    const naturalIndex = unpinned.findIndex((i) => i.id === WORKSPACE_SWITCHER_ITEM_ID);
-
-    expect(naturalIndex).toBeGreaterThanOrEqual(0);
-    expect(naturalIndex).toBeGreaterThanOrEqual(ROOT_SUGGESTION_LIMIT);
-  });
-
   test('lists the switcher exactly once', () => {
     // A pin that also duplicated would collide on `key={item.id}` and be a
     // worse bug than the one it fixes.
@@ -205,20 +194,26 @@ describe('buildRootSuggestions — the no-query root page', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  test('leads with the everyday moves in SUGGESTION_PRIORITY order, then registry order, capped', () => {
+  test('offers only SUGGESTION_PRIORITY rows, in that order, capped', () => {
     const result = buildRootSuggestions(items).map((i) => i.id);
     const available = new Set(items.map((i) => i.id));
-    const leading = SUGGESTION_PRIORITY.filter((id) => available.has(id)).slice(
+    const expected = SUGGESTION_PRIORITY.filter((id) => available.has(id)).slice(
       0,
       ROOT_SUGGESTION_LIMIT,
     );
 
-    expect(result).toHaveLength(ROOT_SUGGESTION_LIMIT);
-    expect(result.slice(0, leading.length)).toEqual(leading);
-    expect(result[0]).toBe(WORKSPACE_SWITCHER_ITEM_ID);
-    // Registry order put Compact Session second; the everyday moves above now
-    // lead it, and rarer actions such as Restart Config fall past the cap.
-    expect(result).not.toContain('restart-config');
+    expect(result).toEqual(expected);
+    // The registry-order fill is gone: rows one search away stay off the
+    // empty page.
+    for (const id of ['workspace-create', 'proj-config-general', 'restart-config']) {
+      expect(result).not.toContain(id);
+    }
+  });
+
+  test('offers the appearance sub-command palette, never a theme or wallpaper row', () => {
+    const result = buildRootSuggestions(items);
+    expect(result.map((i) => i.id)).toContain('appearance');
+    expect(result.some((i) => i.kind === 'theme' || i.kind === 'wallpaper')).toBe(false);
   });
 
   test('search-only rows (New session, Open Audit, Home, Open session) are absent from Suggestions, still in the registry', () => {
@@ -229,17 +224,14 @@ describe('buildRootSuggestions — the no-query root page', () => {
     }
   });
 
-  test('offers only actions and navigation rows', () => {
-    for (const item of buildRootSuggestions(items)) {
-      expect(['actions', 'navigation']).toContain(item.group);
-    }
-  });
-
-  test('degrades to plain registry order if the switcher row disappears', () => {
+  test('skips a missing row instead of leaving a hole', () => {
     const without = items.filter((i) => i.id !== WORKSPACE_SWITCHER_ITEM_ID);
     const result = buildRootSuggestions(without);
     expect(result.map((i) => i.id)).not.toContain(WORKSPACE_SWITCHER_ITEM_ID);
-    expect(result).toHaveLength(ROOT_SUGGESTION_LIMIT);
+    const next = SUGGESTION_PRIORITY.find(
+      (id) => id !== WORKSPACE_SWITCHER_ITEM_ID && items.some((i) => i.id === id),
+    );
+    expect(result[0]?.id).toBe(next ?? '');
   });
 });
 

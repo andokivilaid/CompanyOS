@@ -9,6 +9,9 @@ import {
   LEGACY_CHECK_METADATA_KEY,
   LEGACY_CHECK_TTL_MS,
   REQUIRED_RUNTIME_CAPABILITIES,
+  toolReliefCommand,
+  parseToolReliefReport,
+  TOOL_RELIEF_RECHECKS,
   bootstrapExecCommand,
   bootstrapLegacyRuntime,
   type LegacyBootstrapInput,
@@ -278,9 +281,9 @@ describe('classifyDaemonHealth', () => {
 });
 
 describe('relaunchStrategyFor', () => {
-  test('platinum relaunches in place; daytona and e2b converge at next start; unknown unsupported', () => {
+  test('platinum relaunches in place; e2b converges at next start; removed daytona and unknown unsupported', () => {
     expect(relaunchStrategyFor('platinum')).toBe('pt-app');
-    expect(relaunchStrategyFor('daytona')).toBe('next-start');
+    expect(relaunchStrategyFor('daytona')).toBeNull();
     expect(relaunchStrategyFor('e2b')).toBe('next-start');
     expect(relaunchStrategyFor('local')).toBeNull();
   });
@@ -316,7 +319,7 @@ describe('decideDeadDaemonOnOpen', () => {
     expect(decideDeadDaemonOnOpen({ provider: 'platinum', metadata, unreachableSinceMs: since, nowMs: now })).toBe('park');
   });
 
-  test('providers that relaunch on their own start keep parking', () => {
+  test('a removed provider keeps parking', () => {
     expect(decideDeadDaemonOnOpen({ provider: 'daytona', metadata: {}, unreachableSinceMs: since, nowMs: now })).toBe('park');
   });
 });
@@ -346,7 +349,7 @@ describe('decideDeadDaemonOnEdgeRefusal', () => {
     expect(decideDeadDaemonOnEdgeRefusal({ provider: 'platinum', metadata, nowMs: now })).toBe('request');
   });
 
-  test('providers that relaunch on their own start are left alone', () => {
+  test('a removed provider is left alone', () => {
     expect(decideDeadDaemonOnEdgeRefusal({ provider: 'daytona', metadata: proven, nowMs: now })).toBe('skip');
   });
 });
@@ -376,11 +379,6 @@ describe('renderLegacyBootstrapScript', () => {
     expect(guard).toBeLessThan(s.indexOf('\nstop_runtime_chain\n'));
     expect(s).toContain("http://127.0.0.1:8000/kortix/health?turn=1");
     expect(s).not.toContain('/session/status');
-  });
-  test('next-start strategy stages only', () => {
-    const s = renderLegacyBootstrapScript({ relaunch: 'next-start' });
-    expect(s).toContain("RELAUNCH='next-start'");
-    expect(s).toContain('"stage\\":\\"staged');
   });
   test('embeds the entrypoint when given, and the script prefers the manifest copy', () => {
     const s = renderLegacyBootstrapScript({ relaunch: 'pt-app', entrypointSource: '#!/bin/bash\necho supervisor\n' });
@@ -622,16 +620,12 @@ describe('bootstrapLegacyRuntime', () => {
     expect(calls.patches).toHaveLength(0);
   });
 
-  test('daytona: stages and records staged; a staged record is not redone on the same build', async () => {
+  test('a removed provider (daytona) is skipped as unsupported and never executes', async () => {
     const calls: Calls = { patches: [], audits: [], execs: [] };
-    const deps = makeDeps({ health: [LEGACY_HEALTH, LEGACY_HEALTH], exec: async (cmd) => { calls.execs.push(cmd); return { exitCode: 0, stdout: '{"ok":true,"stage":"staged","agent_sha256":"a","entrypoint_sha256":"e"}\n', stderr: '' }; } }, calls);
-    const r = await bootstrapLegacyRuntime(input(null, 'daytona'), deps);
-    expect(r.outcome).toBe('staged');
-    const script = Buffer.from(calls.execs[0][2].split("'")[3], 'base64').toString('utf8');
-    expect(script).toContain("RELAUNCH='next-start'");
-    const again = await bootstrapLegacyRuntime(input(calls.patches.at(-1)!, 'daytona'), deps);
-    expect(again.outcome).toBe('staged');
-    expect(calls.execs).toHaveLength(1);
+    const r = await bootstrapLegacyRuntime(input(null, 'daytona'), makeDeps({ health: [LEGACY_HEALTH] }, calls));
+    expect(r.outcome).toBe('skipped-unsupported');
+    expect(calls.execs).toHaveLength(0);
+    expect(calls.patches).toHaveLength(0);
   });
 
   test('a rotated session PAT is handed to the script; none when nothing to rotate', async () => {
@@ -646,11 +640,6 @@ describe('bootstrapLegacyRuntime', () => {
     const script2 = Buffer.from(calls.execs[1][2].split("'")[3], 'base64').toString('utf8');
     expect(script2).toContain("NEW_KORTIX_TOKEN=''");
     expect(() => renderLegacyBootstrapScript({ relaunch: 'pt-app', kortixToken: "x'; rm -rf /" })).toThrow();
-    // next-start providers never rotate: the provider owns the daemon's env.
-    let minted = 0;
-    const daytona = makeDeps({ health: [LEGACY_HEALTH, LEGACY_HEALTH], rotateKortixToken: async () => { minted++; return 'kortix_pat_x'; }, exec: async (cmd) => { calls.execs.push(cmd); return { exitCode: 0, stdout: '{"ok":true,"stage":"staged"}\n', stderr: '' }; } }, calls);
-    await bootstrapLegacyRuntime(input(null, 'daytona'), daytona);
-    expect(minted).toBe(0);
   });
 
   test('an in-progress attempt younger than the stale window is not duplicated', async () => {
@@ -807,7 +796,16 @@ describe('bootstrapLegacyRuntime — dead daemon on a running box', () => {
     expect(minted).toBe(0);
   });
 
-  test('a daemon silent on the loopback too is relaunched', async () => {
+  const RELAUNCHED = { exitCode: 0, stdout: '{"ok":true,"stage":"relaunched","agent_sha256":"a","entrypoint_sha256":"e"}\n', stderr: '' };
+  const SILENT = { exitCode: 28, stdout: '', stderr: 'operation timed out' };
+  const isRelief = (cmd: string[]) => cmd.join('\n') === toolReliefCommand().join('\n');
+  const reliefReport = (groups: number, processes: number) => ({
+    exitCode: 0,
+    stdout: `{"relief":1,"groups":${groups},"processes":${processes},"mem_available_kb_before":652288,"mem_available_kb_after":3256320,"swap_free_kb_after":825344}\n`,
+    stderr: '',
+  });
+
+  test('a daemon silent on the loopback, with no tool command to stop, is relaunched', async () => {
     const calls: Calls = { patches: [], audits: [], execs: [] };
     await bootstrapLegacyRuntime(
       input(),
@@ -817,16 +815,126 @@ describe('bootstrapLegacyRuntime — dead daemon on a running box', () => {
           providerRunning: async () => true,
           exec: async (cmd) => {
             calls.execs.push(cmd);
-            return cmd.join(' ').includes(LOOPBACK)
-              ? { exitCode: 7, stdout: '', stderr: 'connection refused' }
-              : { exitCode: 0, stdout: '{"ok":true,"stage":"relaunched","agent_sha256":"a","entrypoint_sha256":"e"}\n', stderr: '' };
+            if (cmd.join(' ').includes(LOOPBACK)) return { exitCode: 7, stdout: '', stderr: 'connection refused' };
+            return isRelief(cmd) ? reliefReport(0, 0) : RELAUNCHED;
           },
         },
         calls,
       ),
     );
-    expect(calls.execs).toHaveLength(2);
-    expect(calls.execs[1]![0]).toBe('bash');
-    expect(calls.execs[1]!.join(' ')).not.toContain(LOOPBACK);
+    expect(calls.execs).toHaveLength(3);
+    expect(isRelief(calls.execs[1]!)).toBe(true);
+    expect(calls.execs[2]![0]).toBe('bash');
+    expect(isRelief(calls.execs[2]!)).toBe(false);
+    expect(calls.execs[2]!.join(' ')).not.toContain(LOOPBACK);
+  });
+
+  // Prod 2026-11-28: an agent's bash call started 40 CLI processes at once on a
+  // 4 GB box. RAM and swap filled, and the daemon stopped answering for 8 h of
+  // box time. One kill of that command's process group freed 2.5 GB, and the
+  // daemon answered again within a minute, with the turn still alive.
+  test('a daemon starved by the agent tool commands: they are stopped, and a daemon that answers then is not relaunched', async () => {
+    const calls: Calls = { patches: [], audits: [], execs: [] };
+    let loopbacks = 0;
+    let minted = 0;
+    const r = await bootstrapLegacyRuntime(
+      input(),
+      makeDeps(
+        {
+          health: [null, null],
+          providerRunning: async () => true,
+          rotateKortixToken: async () => {
+            minted++;
+            return 'kortix_pat_x';
+          },
+          exec: async (cmd) => {
+            calls.execs.push(cmd);
+            if (cmd.join(' ').includes(LOOPBACK)) {
+              loopbacks += 1;
+              return loopbacks === 1 ? SILENT : { exitCode: 0, stdout: '', stderr: '' };
+            }
+            return isRelief(cmd) ? reliefReport(1, 33) : RELAUNCHED;
+          },
+        },
+        calls,
+      ),
+    );
+    expect(r.outcome).toBe('relieved');
+    expect(calls.execs).toHaveLength(3);
+    expect(isRelief(calls.execs[1]!)).toBe(true);
+    expect(calls.execs[2]!.join(' ')).toContain(LOOPBACK);
+    expect(calls.patches).toHaveLength(0);
+    expect(minted).toBe(0);
+    expect(calls.audits).toEqual([
+      expect.objectContaining({
+        outcome: 'success',
+        phase: 'tool-relief',
+        summary: expect.objectContaining({ groups: 1, processes: 33, memAvailableMbBefore: 637, memAvailableMbAfter: 3180 }),
+      }),
+    ]);
+  });
+
+  test('a daemon still silent after its tool commands are stopped is relaunched', async () => {
+    const calls: Calls = { patches: [], audits: [], execs: [] };
+    await bootstrapLegacyRuntime(
+      input(),
+      makeDeps(
+        {
+          health: [null, null, CURRENT_HEALTH],
+          providerRunning: async () => true,
+          exec: async (cmd) => {
+            calls.execs.push(cmd);
+            if (cmd.join(' ').includes(LOOPBACK)) return SILENT;
+            return isRelief(cmd) ? reliefReport(2, 4) : RELAUNCHED;
+          },
+        },
+        calls,
+      ),
+    );
+    // loopback, relief, the re-checks, then the relaunch script
+    expect(calls.execs).toHaveLength(2 + TOOL_RELIEF_RECHECKS + 1);
+    expect(calls.execs.slice(2, 2 + TOOL_RELIEF_RECHECKS).every((cmd) => cmd.join(' ').includes(LOOPBACK))).toBe(true);
+    const script = calls.execs.at(-1)!;
+    expect(isRelief(script) || script.join(' ').includes(LOOPBACK)).toBe(false);
+    expect(calls.audits[0]).toEqual(
+      expect.objectContaining({ outcome: 'failure', phase: 'tool-relief', summary: expect.objectContaining({ groups: 2 }) }),
+    );
+  });
+
+  test('a relief exec that reports nothing goes straight to the relaunch, without re-checks', async () => {
+    const calls: Calls = { patches: [], audits: [], execs: [] };
+    await bootstrapLegacyRuntime(
+      input(),
+      makeDeps(
+        {
+          health: [null, null, CURRENT_HEALTH],
+          providerRunning: async () => true,
+          exec: async (cmd) => {
+            calls.execs.push(cmd);
+            if (cmd.join(' ').includes(LOOPBACK)) return SILENT;
+            if (isRelief(cmd)) throw new Error('platinum exec timeout');
+            return RELAUNCHED;
+          },
+        },
+        calls,
+      ),
+    );
+    expect(calls.execs).toHaveLength(3);
+    expect(isRelief(calls.execs[1]!)).toBe(true);
+    expect(calls.audits.some((a) => (a as { phase: string }).phase === 'tool-relief')).toBe(false);
+  });
+
+  test('the relief report: the last line wins, and a memory figure not measured yet is null', () => {
+    const first = '{"relief":1,"groups":1,"processes":41,"mem_available_kb_before":20480,"mem_available_kb_after":-1,"swap_free_kb_after":1024}';
+    const second = '{"relief":1,"groups":1,"processes":41,"mem_available_kb_before":20480,"mem_available_kb_after":3072000,"swap_free_kb_after":512000}';
+    expect(parseToolReliefReport(`${first}\n`)).toEqual({
+      groups: 1,
+      processes: 41,
+      memAvailableMbBefore: 20,
+      memAvailableMbAfter: null,
+      swapFreeMbAfter: 1,
+    });
+    expect(parseToolReliefReport(`${first}\n${second}\n`)?.memAvailableMbAfter).toBe(3000);
+    expect(parseToolReliefReport('bash: timeout\n')).toBeNull();
   });
 });

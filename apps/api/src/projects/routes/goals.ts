@@ -30,13 +30,13 @@ import {
   WaitGoalRequestSchema,
 } from '@kortix/api-contract';
 import type { Context } from 'hono';
-import { HTTPException } from 'hono/http-exception';
-import { accessAt, getDrive, groupIdsOf, listFolderGrants } from '../../drives/service';
-import { folderAccessAtLeast } from '../../drives/folders';
+import { DriveStorageError, legacyDriveStatus } from '../../drives/volumes';
 import { requireFeatureFlag } from '../../feature-flags/gate';
 import { resolveFeatureFlag } from '../../feature-flags/registry';
 import { PROJECT_ACTIONS } from '../../iam';
 import { isProjectSessionPrincipal } from '../../iam/agent-scope';
+import { agentGrantWithoutSession } from '../../drives/caller-grants';
+import { actorFor } from '../../middleware/actor';
 import { callerKortixSessionId } from '../../middleware/caller-session';
 import { auth, errors, json, lenientBody } from '../../openapi';
 import { isUuid } from '../../shared/validate';
@@ -45,6 +45,7 @@ import { assertProjectCapability, loadProjectForUser } from '../lib/access';
 import { resolveAndAuthorizeAgent } from '../lib/agent-access';
 import { projectsApp } from '../lib/app';
 import { NO_FILES_AGENTS, isBoundGoal, isGoalManager, goalAgentCandidates, type GoalActor } from '../goals/rules';
+import { folderReaderFor, isProjectAdmin, mayReadGoal, peopleGrantsFor } from '../goals/http-access';
 import { serializeGoal, serializeGoalError, serializeGoalEvent } from '../goals/serialize';
 import * as goals from '../goals/service';
 import { GoalError, getGoal, listGoalEvents, listGoals, type GoalRow } from '../goals/store';
@@ -61,21 +62,14 @@ interface Scope {
   flagOn: boolean;
 }
 
-async function isProjectAdmin(c: GoalContextC, projectId: string): Promise<boolean> {
-  try {
-    return Boolean(await loadProjectForUser(c, projectId, 'write'));
-  } catch (err) {
-    if (err instanceof HTTPException && (err.status === 403 || err.status === 404)) return false;
-    throw err;
-  }
-}
-
 /** The project, the flag, and who calls. A Response when the request ends here. */
 async function scopeOf(c: GoalContextC): Promise<Scope | Response> {
   const projectId = workspaceIdParam(c) ?? '';
   const loaded = await loadProjectForUser(c, projectId, 'read');
   if (!loaded) return c.json({ error: 'goal_not_found', message: 'Not found.' }, 404);
   const bound = callerKortixSessionId(c);
+  // A token that acts for an agent grant with no session is neither its person nor a session: it reaches no goal.
+  if (await agentGrantWithoutSession((await actorFor(c, loaded.row.accountId)) ?? null, bound)) return c.json({ error: 'goal_not_found', message: 'Not found.' }, 404);
   const session = isProjectSessionPrincipal(c) && bound ? bound : null;
   // Goal mode needs no flag: a chat session always reaches the routes for the goal it owns.
   const gate = session ? null : requireFeatureFlag(c, loaded.row.metadata, 'goals');
@@ -86,28 +80,6 @@ async function scopeOf(c: GoalContextC): Promise<Scope | Response> {
   return { loaded, actor, flagOn: resolveFeatureFlag(loaded.row.metadata, 'goals') };
 }
 
-/** May this caller read the goal? A session: it is or was its owner or verifier. A person: a manager, or read access to its folder in Files. */
-async function mayRead(goal: GoalRow, actor: GoalActor, folderReader: (goal: GoalRow) => Promise<boolean>): Promise<boolean> {
-  if (actor.kind === 'session') return goal.sessions.some((s) => s.id === actor.sessionId);
-  if (actor.kind !== 'user') return false;
-  return isGoalManager(goal, actor) || folderReader(goal);
-}
-
-/** Drive ACL read of each goal's folder, with the grants read once per drive. */
-function folderReaderFor(userId: string, accountId: string): (goal: GoalRow) => Promise<boolean> {
-  const grantsByDrive = new Map<string, Promise<Awaited<ReturnType<typeof listFolderGrants>> | null>>();
-  let groups: Promise<Set<string>> | null = null;
-  return async (goal) => {
-    if (!grantsByDrive.has(goal.driveId)) {
-      grantsByDrive.set(goal.driveId, getDrive(goal.driveId).then((d) => (d ? listFolderGrants(d) : null)));
-    }
-    const grants = await grantsByDrive.get(goal.driveId)!;
-    if (!grants) return false;
-    groups ??= groupIdsOf(userId, accountId);
-    return folderAccessAtLeast(accessAt(goal.folder, grants, { userId, groupIds: await groups }), 'read');
-  };
-}
-
 function errorResponse(c: GoalContextC, error: unknown, actor: GoalActor): Response {
   if (error instanceof GoalError) return c.json(serializeGoalError(error, actor), error.status);
   throw error;
@@ -116,7 +88,7 @@ function errorResponse(c: GoalContextC, error: unknown, actor: GoalActor): Respo
 async function readableGoal(c: GoalContextC, scope: Scope): Promise<GoalRow | Response> {
   const goalId = c.req.param('goalId') ?? '';
   const goal = isUuid(goalId) ? await getGoal(scope.loaded.row.projectId, goalId) : null;
-  if (!goal || !(await mayRead(goal, scope.actor, folderReaderFor(scope.loaded.userId, scope.loaded.row.accountId)))) {
+  if (!goal || !(await mayReadGoal(goal, scope.actor, folderReaderFor(scope.loaded.userId, scope.loaded.row.accountId, peopleGrantsFor(c, scope.loaded.row.metadata))))) {
     return c.json({ error: 'goal_not_found' as const, message: 'Goal not found.' }, 404);
   }
   // Flag off, a session reaches only the goal its chat owns (goal mode): a page goal's sessions stay gated.
@@ -164,8 +136,8 @@ function goalWrite<T>(
 
 const ACTIONS: Array<{ verb: string; summary: string; who: string; schema: z.ZodObject<z.ZodRawShape>; run: Action }> = [
   { verb: 'activate', summary: 'Activate a draft goal', who: 'The owner session.', schema: ActivateGoalRequestSchema, run: goals.activateGoal as Action },
-  { verb: 'wait', summary: 'Wait on the assigned person', who: 'The owner session. The heartbeat stops until the answer, or until `chase_at`.', schema: WaitGoalRequestSchema, run: goals.waitGoal as Action },
-  { verb: 'answer', summary: 'Answer a goal', who: 'Its creator, assigned person or a project admin. Idempotent on `answer_id`.', schema: AnswerGoalRequestSchema, run: goals.answerGoal as Action },
+  { verb: 'wait', summary: "Wait on the goal's creator", who: 'The owner session. The heartbeat stops until the answer, or until `chase_at`.', schema: WaitGoalRequestSchema, run: goals.waitGoal as Action },
+  { verb: 'answer', summary: 'Answer a goal', who: "Its creator only: the goal works in the creator's own folder, so only the creator's words reach its agent. Idempotent on `answer_id`.", schema: AnswerGoalRequestSchema, run: goals.answerGoal as Action },
   { verb: 'progress', summary: 'Report progress on a goal', who: 'The owner session. Reports only; never verifies.', schema: GoalProgressRequestSchema, run: goals.reportProgress as Action },
   { verb: 'request-verification', summary: 'Ask for an independent verification', who: 'The owner session; every criterion reported met with an evidence file.', schema: RequestVerificationRequestSchema, run: goals.requestVerification as Action },
   { verb: 'verdict', summary: 'Give the verdict of a verification', who: 'The current verifier session; one result per current criterion.', schema: GoalVerdictRequestSchema, run: goals.giveVerdict as Action },
@@ -190,6 +162,9 @@ export function registerGoalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/goals',
+      operationId: 'goals.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['goals'],
       summary: 'List the goals of a project',
       description: 'Goals the caller may read. A session sees only goals it owns or verifies (or did). Flag `goals`.',
@@ -203,13 +178,13 @@ export function registerGoalRoutes(): void {
       const ownerFilter = c.req.query('owner_session_id');
       const verifierFilter = c.req.query('verifier_session_id');
       const rows = await listGoals(scope.loaded.row.projectId);
-      const reader = folderReaderFor(scope.loaded.userId, scope.loaded.row.accountId);
+      const reader = folderReaderFor(scope.loaded.userId, scope.loaded.row.accountId, peopleGrantsFor(c, scope.loaded.row.metadata));
       const visible: GoalRow[] = [];
       for (const row of rows) {
         if (ownerFilter && row.ownerSessionId !== ownerFilter) continue;
         if (verifierFilter && row.verifierSessionId !== verifierFilter) continue;
         if (!scope.flagOn && !isBoundGoal(row)) continue;
-        if (await mayRead(row, scope.actor, reader)) visible.push(row);
+        if (await mayReadGoal(row, scope.actor, reader)) visible.push(row);
       }
       return c.json({ goals: visible.map((row) => serializeGoal(row, scope.actor)) }, 200);
     }),
@@ -219,6 +194,9 @@ export function registerGoalRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/goals',
+      operationId: 'goals.create',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_START,
+      'x-kortix-exposure': 'agent',
       tags: ['goals'],
       summary: 'Create a goal',
       description:
@@ -226,7 +204,7 @@ export function registerGoalRoutes(): void {
         'The API creates the idle owner session, GOAL.md and log.md, the heartbeat, and queues the first prompt. Needs `project.session.start` and an agent with Files. Flag `goals`.',
       ...auth,
       request: { params: projectParams, body: { content: { 'application/json': { schema: lenientBody(CreateGoalRequestSchema.shape) } } } },
-      responses: { 201: json(GoalResponseSchema, 'The goal'), ...errors(400), ...GOAL_ERRORS },
+      responses: { 201: json(GoalResponseSchema, 'The goal'), ...errors(400, 503), ...GOAL_ERRORS },
     }),
     handler(async (c) => {
       const scope = await scopeOf(c);
@@ -255,6 +233,8 @@ export function registerGoalRoutes(): void {
         const row = await goals.createGoal({ project: loaded.row, actor: scope.actor }, { ...body, agent });
         return c.json({ goal: serializeGoal(row, scope.actor) }, 201);
       } catch (error) {
+        // A goal a narrowed session starts makes its folder in Files first (`goalMakesItsFolder`): storage that does not answer refuses it, and no goal is made.
+        if (error instanceof DriveStorageError) return c.json({ error: error.message, code: error.code ?? 'drive_storage_error' }, legacyDriveStatus(error));
         return errorResponse(c, error, scope.actor);
       }
     }),
@@ -264,6 +244,9 @@ export function registerGoalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/goals/{goalId}',
+      operationId: 'goals.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['goals'],
       summary: 'Read a goal',
       description: 'The goal and what the caller may do on it (`capabilities`). Flag `goals`.',
@@ -284,6 +267,9 @@ export function registerGoalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/goals/{goalId}/events',
+      operationId: 'goals.events.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['goals'],
       summary: "Read a goal's events",
       description: 'Newest first, 50 per page. Pass `next_cursor` back as `cursor`. Flag `goals`.',
@@ -305,9 +291,12 @@ export function registerGoalRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/goals/{goalId}',
+      operationId: 'goals.update',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['goals'],
       summary: 'Edit a goal',
-      description: 'Title, assigned person, space, agent, caps and heartbeat. Its creator, assigned person or a project admin. Flag `goals`.',
+      description: 'Title, assigned person, space, agent, caps and heartbeat. Its creator, assigned person or a project admin; the title its creator only (403 `goal_forbidden`). Flag `goals`.',
       ...auth,
       request: { params: goalParams, body: { content: { 'application/json': { schema: lenientBody(EditGoalRequestSchema.shape) } } } },
       responses: { 200: json(GoalResponseSchema, 'The goal'), ...GOAL_ERRORS },
@@ -329,10 +318,14 @@ export function registerGoalRoutes(): void {
     createRoute({
       method: 'put',
       path: '/{workspaceId}/goals/{goalId}/criteria',
+      operationId: 'goals.criteria.set',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['goals'],
       summary: "Set a goal's done criteria",
       description:
-        'A person (creator, assigned person, project admin) in any open state: bumps `criteria_revision`, clears `verified`, and makes a running verification stale. ' +
+        "The goal's creator in any open state: bumps `criteria_revision`, clears `verified`, and makes a running verification stale. " +
+        "Another person gets 403 `goal_forbidden`: the goal works in the creator's own folder, so only the creator's words reach its agent. " +
         'The owner session while the goal is a draft. Flag `goals`.',
       ...auth,
       request: { params: goalParams, body: { content: { 'application/json': { schema: lenientBody(SetGoalCriteriaRequestSchema.shape) } } } },
@@ -346,6 +339,9 @@ export function registerGoalRoutes(): void {
       createRoute({
         method: 'post',
         path: `/{workspaceId}/goals/{goalId}/${action.verb}`,
+        operationId: `goals.${action.verb.replace(/-/g, '_')}`,
+        'x-kortix-action': 'project.read',
+        'x-kortix-exposure': 'agent',
         tags: ['goals'],
         summary: action.summary,
         description: `${action.who} Flag \`goals\`.`,

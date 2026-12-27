@@ -1,7 +1,8 @@
 import type { ElementNode } from '@openuidev/lang-core';
 import type { z } from 'zod/v4';
 
-import { GENUI_BLOCKS, GENUI_MAX_DEPTH, GENUI_MAX_NODES, GENUI_SPECS } from './catalog';
+import { GENUI_BLOCKS, GENUI_MAX_DEPTH, GENUI_MAX_NODES, GENUI_SPECS, librarySchema } from './catalog';
+import { coerceProps } from './coerce';
 import type { GenuiIssue, GenuiNode } from './types';
 import { safeUrl } from './urls';
 
@@ -96,6 +97,7 @@ export function sanitizeTree(
     for (const [key, prop] of Object.entries(value.props)) {
       if (prop !== null && prop !== undefined) props[key] = prop;
     }
+    coerceProps(librarySchema(), typeName, props, spec.urls);
 
     // Every valid subtree in source order (what a schema failure gives up), and the blocks no slot here accepts.
     const subtrees: GenuiNode[] = [];

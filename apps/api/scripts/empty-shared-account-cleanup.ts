@@ -1,7 +1,7 @@
 /**
  * Operator cleanup: delete the empty "Everyone in workspace" accounts that
- * connector sync seeded for every Composio and Pipedream connector. Their
- * provider holds the sign-in, so an empty shared row was never an account: it
+ * connector sync seeded for every Composio connector. Composio
+ * holds the sign-in, so an empty shared row was never an account: it
  * showed "Sign-in not finished" beside the member's own account, and counted
  * as one in the connector header. Sync no longer seeds it
  * (`skipsEmptyProjectAccount`); a person who wants a shared account adds it.
@@ -11,7 +11,7 @@
  *   ... --project <uuid>   one project
  *
  * A row is deleted only when ALL hold, checked again inside the DELETE:
- * project-owned, on a Composio or Pipedream connector, created by no person
+ * project-owned, on a Composio connector, created by no person
  * (sync), no connected account, no stored credential, not pinned as default,
  * not touched for 1 day (no sign-in in flight), and nothing points at it
  * (session bindings, event triggers, account rules, OAuth apps, calls).
@@ -36,7 +36,7 @@ const eligible = sql`
   and cc.is_default = false
   and coalesce(cc.metadata->>'connected_account_id', '') = ''
   and cc.updated_at < now() - interval '1 day'
-  and exists (select 1 from kortix.connectors c where c.connector_id = cc.connector_id and c.provider_type in ('composio', 'pipedream'))
+  and exists (select 1 from kortix.connectors c where c.connector_id = cc.connector_id and c.provider_type = 'composio')
   and not exists (select 1 from kortix.connection_credentials x where x.connection_id = cc.connection_id)
   and not exists (select 1 from kortix.project_session_connector_bindings x where x.connection_id = cc.connection_id)
   and not exists (select 1 from kortix.project_trigger_event_subscriptions x where x.connection_id = cc.connection_id)

@@ -15,7 +15,7 @@ import type { UiTranslator } from '@/i18n/translator';
  * while the copy read Governance).
  *
  * HONESTY RULES (same bar as features/marketing/security-page/content.ts):
- * - SOC 2 Type I is verified. Never mention Type II (kortix-brand D17).
+ * - SOC 2 Type II verified. See kortix-brand D17.
  * - Do NOT advertise multi-harness / harness-agnostic / ACP. Every session
  *   runs pi inside kortixd, and every project has one kortix.yaml schema.
  */
@@ -81,7 +81,7 @@ export const COPY = {
   spin: 'Spin',
   throw: 'Throw',
   /** Shown when SOC 2 wording could otherwise imply certification. */
-  footnote: 'SOC 2 Type I verified. Controls live.',
+  footnote: 'SOC 2 Type II verified',
 } as const;
 
 export function localizedA1oContent(tI18nComplete: UiTranslator) {

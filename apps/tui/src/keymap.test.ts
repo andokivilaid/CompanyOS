@@ -101,6 +101,7 @@ describe('KEYMAP table', () => {
       'focus.next',
       'focus.prev',
       'panel.terminal',
+      'panel.terminalFull',
       'back',
       'list.up',
       'list.down',

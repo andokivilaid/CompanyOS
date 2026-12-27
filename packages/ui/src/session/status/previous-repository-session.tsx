@@ -156,10 +156,10 @@ function PreviousRepositoryNoticeCard({
     <section
       role="status"
       aria-label={t('title')}
-      className="bg-popover border-border absolute top-full right-4 mt-1 w-96 max-w-[calc(100%-2rem)] overflow-hidden rounded-md border shadow-md"
+      className="bg-popover border-border absolute top-full right-4 mt-1 w-96 max-w-[calc(100%-2rem)] overflow-hidden rounded-lg border shadow-md"
     >
       <div className="border-border flex items-start gap-3 border-b py-3.5 pr-2 pl-4">
-        <span className="bg-kortix-orange/15 text-kortix-orange flex size-9 shrink-0 items-center justify-center rounded-sm">
+        <span className="bg-kortix-orange/15 text-kortix-orange flex size-9 shrink-0 items-center justify-center rounded-md">
           <ArrowsClockwiseIcon className="size-5" weight="bold" />
         </span>
         <div className="min-w-0 flex-1 space-y-1">
@@ -168,7 +168,7 @@ function PreviousRepositoryNoticeCard({
         </div>
         <Button
           variant="ghost"
-          size="icon-sm"
+          size="icon"
           onClick={dismiss}
           aria-label={t('dismiss')}
           className="text-muted-foreground shrink-0"
@@ -177,8 +177,8 @@ function PreviousRepositoryNoticeCard({
         </Button>
       </div>
       <div className="flex items-center justify-end gap-2 px-3 py-2.5">
-        <Hint side="bottom" sideOffset={4} delayDuration={300} label={t('updateHint')}>
-          <Button size="sm" onClick={update} disabled={updating}>
+        <Hint side="bottom" sideOffset={4} label={t('updateHint')}>
+          <Button onClick={update} disabled={updating}>
             {updating ? <Loading className="size-3.5 shrink-0" /> : null}
             {updating ? t('updating') : t('update')}
           </Button>

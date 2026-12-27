@@ -10,10 +10,16 @@ import { STATUS_DOT } from '../../../primitives/status';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../../primitives/tabs';
 import { useLocale, useTranslations } from '../../../i18n';
 import { cn } from '../../../lib/utils';
-import { CARD_TEXT_RATIO, cardImageShape, cardListLayout, type CardShape, masonryColumns, UNKNOWN_RATIO } from '@kortix/shared/genui-layout';
+import { CARD_TEXT_RATIO, CARDS_SHOWN, cardImageShape, cardListLayout, type CardShape, masonryColumns, UNKNOWN_RATIO } from '@kortix/shared/genui-layout';
 
 import type { GenuiComponentProps, GenuiNode } from '../sdk';
+import { FoldToggle, useFold } from './fold';
+import { GenuiPictures, MissingPicture, useFailedImages } from './image-frame';
 import { badgeTone, GenuiImageGridContext } from './inline';
+
+/** An item's title that links: ink with a quiet underline, one look in every list and card. Link blue stays for links in prose. */
+export const ITEM_LINK =
+  '[&_a]:text-foreground [&_a]:decoration-border hover:[&_a]:decoration-foreground [&_a]:underline [&_a]:underline-offset-4';
 
 export const kids = (value: unknown): GenuiNode[] => (Array.isArray(value) ? (value as GenuiNode[]) : []);
 
@@ -26,12 +32,17 @@ const GALLERY_SHOWN = 6;
  * they load; until then a tile counts as 4:3. The columns end level (see `tile` below). The first image
  * always shows its caption; the others show theirs on hover or focus.
  */
-function GenuiGallery({ images, renderChild }: { images: GenuiNode[]; renderChild: GenuiComponentProps['renderChild'] }) {
+function GenuiGallery({ images: given, renderChild }: { images: GenuiNode[]; renderChild: GenuiComponentProps['renderChild'] }) {
+  // An image that fails leaves the gallery, and the others close the gap.
+  const failed = useFailedImages();
+  const images = given.filter((image) => !failed.has(image.props.src));
   const t = useTranslations('genui');
   const [all, setAll] = useState(false);
   const [ratios, setRatios] = useState<Record<string, number>>({});
   const overflow = !all && images.length > GALLERY_SHOWN;
   const shown = overflow ? images.slice(0, GALLERY_SHOWN - 1) : images;
+
+  const count = shown.length + (overflow ? 1 : 0);
 
   // `load` does not bubble, so one capture listener on the gallery hears every image in it, including
   // one the browser had cached and finished before this effect ran.
@@ -49,10 +60,10 @@ function GenuiGallery({ images, renderChild }: { images: GenuiNode[]; renderChil
     const onLoad = (event: Event) => event.target instanceof HTMLImageElement && read(event.target);
     gallery.addEventListener('load', onLoad, true);
     return () => gallery.removeEventListener('load', onLoad, true);
-  }, [shown.length]);
+    // The three shapes below (one, a row, columns) each mount their own element.
+  }, [shown.length, count]);
 
   const ratioOf = (i: number) => (i < shown.length ? (ratios[shown[i]!.id] ?? UNKNOWN_RATIO) : UNKNOWN_RATIO);
-  const count = shown.length + (overflow ? 1 : 0);
   // Two or three images: one row, all the same height, each as wide as its shape asks (width share =
   // 1 / ratio), so none is cropped. Four or more: masonry columns; a shorter column shares its extra height
   // among its tiles in proportion (`flexGrow` = ratio), and each image covers its tile, so every crop stays
@@ -61,11 +72,11 @@ function GenuiGallery({ images, renderChild }: { images: GenuiNode[]; renderChil
   const tile = (i: number) => {
     const ratio = ratioOf(i);
     const style = row ? { aspectRatio: 1 / ratio, flexGrow: 1 / ratio, flexBasis: 0 } : { aspectRatio: 1 / ratio, flexGrow: ratio };
-    const className = 'relative min-h-0 min-w-0 overflow-hidden rounded-lg';
+    const className = 'relative min-h-0 min-w-0 overflow-hidden rounded-xl';
     if (i < shown.length) {
       const image = shown[i]!;
       return (
-        <div key={image.id} data-gallery-tile={image.id} className={className} style={style}>
+        <div key={image.id} data-gallery-tile={image.id} className={className} style={style} onErrorCapture={() => failed.add(image.props.src)}>
           <GenuiImageGridContext.Provider value={i === 0 ? 'lead' : 'tile'}>{renderChild(image)}</GenuiImageGridContext.Provider>
         </div>
       );
@@ -74,6 +85,7 @@ function GenuiGallery({ images, renderChild }: { images: GenuiNode[]; renderChil
       <button
         key="more"
         type="button"
+        aria-expanded={false}
         onClick={() => setAll(true)}
         className={cn(className, 'bg-terminal-surface text-terminal-fg flex flex-col items-center justify-center gap-0.5')}
         style={style}
@@ -83,22 +95,29 @@ function GenuiGallery({ images, renderChild }: { images: GenuiNode[]; renderChil
       </button>
     );
   };
+  if (images.length === 0) return <MissingPicture name={given.map((image) => String(image.props.caption || image.props.alt)).join(', ')} />;
+  if (images.length === 1) return <>{renderChild(images[0]!)}</>;
+  const pictures = images.map((image) => ({ key: image.id, src: String(image.props.src), name: String(image.props.caption || image.props.alt) }));
   if (row) {
     return (
-      <div ref={galleryRef} className="flex gap-1.5">
-        {Array.from({ length: count }, (_, i) => tile(i))}
-      </div>
+      <GenuiPictures pictures={pictures}>
+        <div ref={galleryRef} className="flex gap-1.5">
+          {Array.from({ length: count }, (_, i) => tile(i))}
+        </div>
+      </GenuiPictures>
     );
   }
   const columns = masonryColumns(Array.from({ length: count }, (_, i) => ratioOf(i)));
   return (
-    <div ref={galleryRef} className="flex items-stretch gap-1.5">
-      {columns.map((column, c) => (
-        <div key={c} className="flex min-w-0 flex-1 flex-col gap-1.5">
-          {column.map(tile)}
-        </div>
-      ))}
-    </div>
+    <GenuiPictures pictures={pictures}>
+      <div ref={galleryRef} className="flex items-stretch gap-1.5">
+        {columns.map((column, c) => (
+          <div key={c} className="flex min-w-0 flex-1 flex-col gap-1.5">
+            {column.map(tile)}
+          </div>
+        ))}
+      </div>
+    </GenuiPictures>
   );
 }
 
@@ -112,9 +131,13 @@ export function GenuiStack({ props, renderChild }: GenuiComponentProps) {
   if (children.length > 1 && children.every((child) => child.type === 'Card')) {
     return <GenuiCardList cards={children} layout={props.layout === 'list' || props.layout === 'grid' ? props.layout : undefined} />;
   }
+  // Badges and links are words, not columns: they sit side by side at their own width.
+  if (children.length > 1 && children.every((child) => child.type === 'Badge' || child.type === 'Link')) {
+    return <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">{children.map(renderChild)}</div>;
+  }
   const row = props.direction === 'row';
   return (
-    <div className={cn(row ? 'flex flex-wrap gap-3 *:min-w-48 *:flex-1' : 'flex flex-col gap-4')}>
+    <div className={cn(row ? 'flex flex-wrap gap-3 *:min-w-48 *:flex-1' : 'flex flex-col gap-6')}>
       {children.map(renderChild)}
     </div>
   );
@@ -161,13 +184,13 @@ function CardText({ props }: { props: GenuiNode['props'] }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       {/* Baseline: the badge text sits on the title's first line, not above or below it. */}
-      <div className="flex items-baseline justify-between gap-3">
-        {/* The title link reads as the item's name: ink with an underline, not the link blue. */}
-        <span className="text-foreground [&_a]:text-foreground [&_a]:decoration-border hover:[&_a]:decoration-foreground min-w-0 text-base font-medium text-balance [&_a]:underline [&_a]:underline-offset-4">
+      {/* The title keeps 9rem: in a narrow column the badges drop under it instead of squeezing it. */}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <span className={cn('text-foreground min-w-0 flex-[1_1_9rem] text-base font-medium text-balance', ITEM_LINK)}>
           {props.href ? <MarkdownLink href={String(props.href)}>{String(props.title)}</MarkdownLink> : String(props.title)}
         </span>
         {badges.length > 0 ? (
-          <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+          <div className="flex min-w-0 flex-wrap gap-1.5">
             {badges.map((badge) => (
               // A plain secondary pill; a good pick (the recommendation) leads with a gold star at the text size.
               // Roobert's ascender (1018) is 4x its descender (246), so the cap center is 0.04em below the line
@@ -175,7 +198,7 @@ function CardText({ props }: { props: GenuiNode['props'] }) {
               <Badge
                 key={badge.id}
                 variant="secondary"
-                className="gap-1.5 px-2 py-0.5 font-sans text-xs ring-0 has-[>svg]:gap-1.5 [&>svg]:!size-[1em] [&>svg]:translate-y-[0.04em]"
+                className="gap-1.5 px-2 py-0.5 font-sans text-xs has-[>svg]:gap-1.5 [&>svg]:!size-[1em] [&>svg]:translate-y-[0.04em]"
               >
                 {badge.props.tone === 'good' ? <StarIcon weight="fill" className="fill-kortix-yellow text-kortix-yellow" aria-hidden /> : null}
                 {String(badge.props.label)}
@@ -199,12 +222,14 @@ function CardText({ props }: { props: GenuiNode['props'] }) {
  *   thumbnail; a logo sits whole inside it. A thumbnail that fails to load drops its box.
  * Without a hint the list shows first, and switches to the grid once most loaded images prove to be photos.
  */
-function GenuiCardList({ cards, layout }: { cards: GenuiNode[]; layout?: 'list' | 'grid' }) {
+function GenuiCardList({ cards: given, layout }: { cards: GenuiNode[]; layout?: 'list' | 'grid' }) {
   const listRef = useRef<HTMLDivElement>(null);
   const [shapes, setShapes] = useState<Record<string, CardShape>>({});
   const [columns, setColumns] = useState(2);
-  // Keyed by URL: a list thumbnail that failed to load drops its box.
-  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  // A photo that fails to load drops its box, in either layout.
+  const failed = useFailedImages();
+  const fold = useFold(given.length, CARDS_SHOWN);
+  const cards = given.slice(0, fold.shown);
   const mode = cardListLayout(layout, Object.values(shapes));
 
   useEffect(() => {
@@ -230,22 +255,22 @@ function GenuiCardList({ cards, layout }: { cards: GenuiNode[]; layout?: 'list' 
 
   if (mode === 'list') {
     return (
-      <div ref={listRef}>
+      <div ref={listRef} className="flex flex-col gap-4">
         <ul className="divide-border flex flex-col divide-y">
           {cards.map(({ id, props }) => {
             // Until the image loads its shape is unknown and counts as a photo.
             const shape = shapes[id] ?? cardImageShape(0, 0);
-            const image = props.image && !failed.has(String(props.image)) ? String(props.image) : null;
+            const image = props.image && !failed.has(props.image) ? String(props.image) : null;
             return (
               <li key={id} data-card={id} className="flex gap-4 py-4 first:pt-0 last:pb-0">
                 {image ? (
                   <div
                     className={cn(
-                      'bg-muted size-26 shrink-0 self-start overflow-hidden rounded-lg [&>span]:size-full [&_img]:size-full [&_img]:rounded-none [&_img]:outline-0',
+                      'bg-muted size-20 shrink-0 self-start sm:size-26 overflow-hidden rounded-xl [&>span]:size-full [&_img]:size-full [&_img]:rounded-none [&_img]:outline-0',
                       shape.inset ? 'p-1.5 [&_img]:object-contain' : '[&_img]:object-cover',
                     )}
                   >
-                    <MarkdownImage src={image} alt="" flush compact onError={() => setFailed((known) => new Set(known).add(image))} />
+                    <MarkdownImage src={image} alt="" flush compact onError={() => failed.add(image)} />
                   </div>
                 ) : null}
                 <CardText props={props} />
@@ -253,12 +278,15 @@ function GenuiCardList({ cards, layout }: { cards: GenuiNode[]; layout?: 'list' 
             );
           })}
         </ul>
+        <FoldToggle fold={fold} />
       </div>
     );
   }
 
-  const heights = cards.map(({ id, props }) => (props.image ? (shapes[id]?.ratio ?? UNKNOWN_RATIO) : 0) + CARD_TEXT_RATIO);
+  // The estimate ignores the loaded sizes on purpose: with them, a card hops to the other column as photos arrive.
+  const heights = cards.map(({ props }) => (props.image ? UNKNOWN_RATIO : 0) + CARD_TEXT_RATIO);
   return (
+    <div className="flex flex-col gap-4">
     <div ref={listRef} className="flex items-start gap-4">
       {masonryColumns(heights, columns).map((column, c) => (
         <ul key={c} className="flex min-w-0 flex-1 flex-col gap-6">
@@ -267,16 +295,16 @@ function GenuiCardList({ cards, layout }: { cards: GenuiNode[]; layout?: 'list' 
             const shape = shapes[id] ?? cardImageShape(0, 0);
             return (
               <li key={id} data-card={id} className="flex flex-col gap-3">
-                {props.image ? (
+                {props.image && !failed.has(props.image) ? (
                   <div
                     className={cn(
-                      'bg-muted overflow-hidden rounded-lg [&>span]:size-full [&_img]:size-full [&_img]:rounded-none [&_img]:outline-0',
+                      'bg-muted overflow-hidden rounded-xl [&>span]:size-full [&_img]:size-full [&_img]:rounded-none [&_img]:outline-0',
                       shape.fit === 'contain' ? '[&_img]:object-contain' : '[&_img]:object-cover',
                       shape.inset && 'p-8',
                     )}
                     style={{ aspectRatio: 1 / shape.ratio }}
                   >
-                    <MarkdownImage src={String(props.image)} alt="" flush />
+                    <MarkdownImage src={String(props.image)} alt="" flush onError={() => failed.add(props.image)} />
                   </div>
                 ) : null}
                 <CardText props={props} />
@@ -286,31 +314,35 @@ function GenuiCardList({ cards, layout }: { cards: GenuiNode[]; layout?: 'list' 
         </ul>
       ))}
     </div>
+    <FoldToggle fold={fold} />
+    </div>
   );
 }
 
 export function GenuiCard({ props }: GenuiComponentProps) {
+  const failed = useFailedImages();
+  const image = props.image && !failed.has(props.image) ? String(props.image) : null;
   const badges = kids(props.badges);
   const title = props.href ? <MarkdownLink href={props.href}>{props.title}</MarkdownLink> : props.title;
   const pills = badges.length > 0 ? badges.map((badge) => <CardBadge key={badge.id} badge={badge} />) : null;
   return (
     // Inset image well (Paper Card 06): a 6px inset, so the image radius nests inside the card's.
-    <div className={cn('border-border bg-background flex flex-col gap-3 rounded-xl border', props.image ? 'p-1.5 pb-3.5' : 'px-4 py-3.5')}>
-      {props.image ? (
-        <div className="bg-card relative h-40 overflow-hidden rounded-lg [&>span]:size-full [&_img]:size-full [&_img]:rounded-none [&_img]:object-cover [&_img]:outline-0">
-          <MarkdownImage src={props.image} alt="" flush />
+    <div className={cn('border-border bg-background flex flex-col gap-3 rounded-2xl border', image ? 'p-1.5 pb-3.5' : 'px-4 py-3.5')}>
+      {image ? (
+        <div className="bg-card relative h-40 overflow-hidden rounded-xl [&>span]:size-full [&_img]:size-full [&_img]:rounded-none [&_img]:object-cover [&_img]:outline-0">
+          <MarkdownImage src={image} alt="" flush onError={() => failed.add(image)} />
           {pills ? <div className="absolute top-2.5 left-2.5 flex flex-wrap gap-1.5">{pills}</div> : null}
         </div>
       ) : null}
-      <div className={cn('flex flex-col gap-1', props.image && 'px-2.5')}>
+      <div className={cn('flex flex-col gap-1', image && 'px-2.5')}>
         <div className="flex items-baseline justify-between gap-3">
-          <span className="text-foreground min-w-0 text-sm font-medium text-balance">{title}</span>
+          <span className={cn('text-foreground min-w-0 text-sm font-medium text-balance', ITEM_LINK)}>{title}</span>
           {props.subtitle ? <span className="text-foreground max-w-1/2 shrink-0 text-right font-mono text-xs">{props.subtitle}</span> : null}
         </div>
         <CardRating rating={props.rating} reviews={props.reviews} price={props.price} />
         {props.body ? <p className="text-muted-foreground text-sm text-pretty">{props.body}</p> : null}
         {/* Without an image the pills sit under the body, on the muted well instead of the surface. */}
-        {pills && !props.image ? <div className="flex flex-wrap gap-1.5 pt-1.5 [&>span]:bg-muted">{pills}</div> : null}
+        {pills && !image ? <div className="flex flex-wrap gap-1.5 pt-1.5 [&>span]:bg-muted">{pills}</div> : null}
       </div>
     </div>
   );

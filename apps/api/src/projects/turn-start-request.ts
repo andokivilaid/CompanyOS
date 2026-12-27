@@ -47,7 +47,7 @@ export function isTurnStartRequest(port: number, method: string, path: string): 
  * answered `port !== 8000 ⇒ false` and never stripped the in-box `/proxy/<n>/`
  * prefix, while the config-convergence gate and the connector gate both keyed on
  * `isTurnStartRequest`, which covers 4096/4097 AND strips the prefix. Platinum
- * rewrites 4096→8000 and Daytona does not, so on Daytona a prompt addressed
+ * rewrites 4096→8000 and Daytona (since removed) did not, so there a prompt addressed
  * straight at :4096 got the config check and the undeclared-agent drop but NOT
  * the secret refresh or the connector-grant re-mint. Same request, two answers,
  * provider-dependent. Built on `isTurnStartRequest` so that can never recur.

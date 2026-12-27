@@ -9,7 +9,7 @@ import { getProjectRoutingPolicy } from '../../repositories/project-routing-poli
 import { getProjectGatewayResolution } from '../../repositories/project-model-access';
 import { connectedGatewayKeyNames } from '../credentials/gateway-keys';
 import { toWireModel } from '../resolution/effective';
-import { resolveDefaultModelForPrincipal } from '../resolution/default-model';
+import { agentNameOfSession, resolveDefaultModelForPrincipal } from '../resolution/default-model';
 
 const routingCatalog = () => gatewayModelCatalog('gateway-routing');
 
@@ -46,6 +46,7 @@ const resolver = createGatewayRouteResolver({
     return routingCatalog()[wire]?.attachment === true;
   },
   getProjectPolicy: getProjectRoutingPolicy,
+  agentNameFor: async ({ sessionId }) => (sessionId ? agentNameOfSession(sessionId) : null),
   resolveDefaultModel: resolveDefaultModelForPrincipal,
   catalogModelFor: (model) => catalogModelForWireModel(model),
   canonicalModel: toWireModel,

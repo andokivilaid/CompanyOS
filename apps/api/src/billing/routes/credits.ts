@@ -1,6 +1,6 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import type { AppEnv } from '../../types';
-import { PLAN_MAX_MONTHLY_USD, PLAN_MIN_MONTHLY_USD, PLAN_PRESETS } from '../services/tiers';
+import { PLAN_MAX_MONTHLY_USD, PLAN_MIN_MONTHLY_USD, PLAN_PRESETS, planCreditsUsd } from '../services/tiers';
 import { getCreditBalance } from '../repositories/credit-accounts';
 import { getTransactionsSummary } from '../repositories/transactions';
 import { makeOpenApiApp, json, auth, errors } from '../../openapi';
@@ -14,6 +14,9 @@ creditsRouter.openapi(
   createRoute({
     method: 'get',
     path: '/tier-configurations',
+    operationId: 'billing.tier_configurations.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'agent',
     tags: ['billing'],
     summary: 'List the credits plan tier ladder and amount bounds',
     ...auth,
@@ -38,14 +41,15 @@ creditsRouter.openapi(
     },
   }),
   async (c) => {
-    // Each preset grants its price in credits (1 credit = $0.01): monthly_credits
-    // stays in USD, as on every other billing response.
+    // Each preset grants its price plus its volume bonus (planCreditsUsd; 1
+    // credit = $0.01): monthly_credits stays in USD, as on every other billing
+    // response.
     const tiers = PLAN_PRESETS.map((p) => ({
       name: `credits_${p.monthlyUsd}`,
-      display_name: `${(p.monthlyUsd * 100).toLocaleString('en-US')} credits`,
+      display_name: `${Math.round(planCreditsUsd(p.monthlyUsd) * 100).toLocaleString('en-US')} credits`,
       monthly_price: p.monthlyUsd,
       yearly_price: 0,
-      monthly_credits: p.monthlyUsd,
+      monthly_credits: planCreditsUsd(p.monthlyUsd),
       can_purchase_credits: true,
     }));
 
@@ -57,6 +61,9 @@ creditsRouter.openapi(
   createRoute({
     method: 'get',
     path: '/credit-breakdown',
+    operationId: 'billing.credit_breakdown.get',
+    'x-kortix-action': 'billing.read',
+    'x-kortix-exposure': 'agent',
     tags: ['billing'],
     summary: 'Get the credit balance breakdown',
     ...auth,
@@ -97,6 +104,9 @@ creditsRouter.openapi(
   createRoute({
     method: 'get',
     path: '/usage-history',
+    operationId: 'billing.usage_history.get',
+    'x-kortix-action': 'billing.read',
+    'x-kortix-exposure': 'agent',
     tags: ['billing'],
     summary: 'Get a credit usage summary over a window of days',
     ...auth,
@@ -118,6 +128,9 @@ creditsRouter.openapi(
   createRoute({
     method: 'post',
     path: '/redeem-code',
+    operationId: 'billing.credit_codes.redeem',
+    'x-kortix-action': 'billing.write',
+    'x-kortix-exposure': 'human',
     tags: ['billing'],
     summary: 'Redeem a credit code for an account',
     description:

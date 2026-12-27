@@ -16,8 +16,12 @@
  *
  * Claims: `sub` (Kortix user id), `email`, `name`, `picture`, `groups` (group
  * names in the account), `group_ids`, `role` (account role), `account_id`,
- * `project_id`. A token for an agent session names the agent's service account,
- * carries `kind: "agent"`, no role and no groups. A token an App's viewer got
+ * `project_id`. A token an agent obtained names the agent: `sub` = its
+ * service account, no role, no groups, `kind: "agent"` and `act` (RFC 8693
+ * actor: `sub`, `agent` = its name, `session_id`, `on_behalf_of` = the person
+ * who asked, a record only). My Kortix, which has no service account, names
+ * its person (./caller-identity.ts).
+ * A token an App's viewer got
  * for an App that App uses carries `via_app_id`: the id of the App the viewer
  * signed in to. The used App checks it to serve only the readers of the Apps
  * it means to serve.
@@ -34,11 +38,12 @@ import { oauthIssuer } from '../oauth/discovery';
 import { db } from '../shared/db';
 import { decryptProjectSecret, encryptProjectSecret } from '../projects/surface';
 import { projectsView } from '../workspaces/rows';
+import type { AppCallerAgent } from './caller-identity';
 
 export const TOKEN_TTL_SECONDS = 15 * 60;
 
 export const TOKEN_CLAIMS = [
-  'iss', 'aud', 'sub', 'iat', 'exp', 'email', 'name', 'picture', 'groups', 'group_ids', 'role', 'account_id', 'project_id', 'kind', 'via_app_id',
+  'iss', 'aud', 'sub', 'iat', 'exp', 'email', 'name', 'picture', 'groups', 'group_ids', 'role', 'account_id', 'project_id', 'kind', 'act', 'via_app_id', 'session_kind', 'auth_time',
 ] as const;
 
 const b64url = (input: Buffer | string) => Buffer.from(input).toString('base64url');
@@ -139,8 +144,12 @@ export interface TokenSubject {
   groupIds?: string[];
   /** Account role. */
   role?: string | null;
-  /** `agent` when the subject is an agent's service account, not a person. */
+  /** `agent` when an agent obtained the token, for a person or for nobody. */
   kind?: 'agent';
+  /** The agent making the call (`act`). Set together with `kind: 'agent'`. */
+  agent?: AppCallerAgent | null;
+  sessionKind?: 'browser' | 'access_link';
+  authTime?: number;
 }
 
 export interface TokenTarget {
@@ -151,6 +160,19 @@ export interface TokenTarget {
   projectId: string;
   /** The App the viewer signed in to, when the token is for an App it uses (`via_app_id`). */
   viaAppId?: string;
+}
+
+/**
+ * The `act` claim (RFC 8693 §4.1): who is acting. `sub` is the agent's service
+ * account, or `session:<id>` for a session agent with none (My Kortix).
+ */
+export function actorClaim(agent: AppCallerAgent): { sub: string; agent?: string; session_id?: string; on_behalf_of?: string } {
+  return {
+    sub: agent.serviceAccountId ?? `session:${agent.sessionId ?? 'unknown'}`,
+    ...(agent.name ? { agent: agent.name } : {}),
+    ...(agent.sessionId ? { session_id: agent.sessionId } : {}),
+    ...(agent.onBehalfOfUserId ? { on_behalf_of: agent.onBehalfOfUserId } : {}),
+  };
 }
 
 /** A JWT signed by `signer`, valid for TOKEN_TTL_SECONDS. */
@@ -177,7 +199,10 @@ export function signToken(
       ...(subject.role ? { role: subject.role } : {}),
       account_id: target.accountId,
       project_id: target.projectId,
+      session_kind: subject.sessionKind,
+      auth_time: subject.authTime,
       ...(subject.kind ? { kind: subject.kind } : {}),
+      ...(subject.agent ? { act: actorClaim(subject.agent) } : {}),
       ...(target.viaAppId ? { via_app_id: target.viaAppId } : {}),
     }),
   );

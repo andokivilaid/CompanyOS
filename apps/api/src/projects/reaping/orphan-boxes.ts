@@ -37,6 +37,18 @@ import {
 } from './row-vm-divergence';
 
 const ORPHAN_BOX_GRACE_MS = 60 * 60_000; // a box must be this old to qualify
+// The pass lists every running box of the shared Platinum org. A box qualifies only an hour after
+// its create, so a pass every 15 minutes, not on every 5-minute maintenance cycle, misses nothing;
+// the divergence pass that reads the same listing closes a parked row's running VM within it.
+// Every PR preview runs its own maintenance in the same org, so this sets the org's scan rate.
+const ORPHAN_PASS_INTERVAL_MS = 15 * 60_000;
+// replica-local: the leader's last pass (the sweep runs on the leader only).
+let lastPassAtMs: number | null = null;
+
+/** Tests run passes back to back. */
+export function resetOrphanPassClockForTests(): void {
+  lastPassAtMs = null;
+}
 const ORPHAN_REAP_MAX_PER_PASS = 50; // bound provider stop() calls per pass
 const KEEP_ROW_LOOKUP_CHUNK = 1000; // external ids per keep-row query
 
@@ -58,6 +70,8 @@ export async function reapOrphanProviderBoxes(now = new Date()): Promise<OrphanR
     divergence: EMPTY_ROW_VM_DIVERGENCE,
   };
   if (process.env.KORTIX_ORPHAN_BOX_REAP_ENABLED === 'false') return zero;
+  if (lastPassAtMs !== null && now.getTime() - lastPassAtMs < ORPHAN_PASS_INTERVAL_MS && now.getTime() >= lastPassAtMs) return zero;
+  lastPassAtMs = now.getTime();
   const boxes: Array<{
     provider: ProviderName;
     externalId: string;

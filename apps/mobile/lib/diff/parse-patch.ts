@@ -113,3 +113,36 @@ export function parsePatchFile(patch: string, path: string): ParsedFile | null {
   const { binary, rows } = parseChunk(found.chunk, Infinity);
   return { binary, rows };
 }
+
+/**
+ * Progressive mount for a patch rendered inside a scroll view it does not
+ * own (`PatchDiffView`). A nested vertical list cannot virtualize there, so
+ * the view mounts the first `DIFF_ROW_BATCH` rows at once and one more batch
+ * per frame: opening a 2000-row diff no longer blocks the screen push.
+ */
+export const DIFF_ROW_BATCH = 150;
+
+/** The row count to show after `shown`: one more batch, at most `total`. */
+export function nextShownRows(shown: number, total: number, batch: number = DIFF_ROW_BATCH): number {
+  return Math.min(total, shown + batch);
+}
+
+/**
+ * The first `limit` rows across `files`, in patch order. The file the limit
+ * cuts keeps its first rows; the files after it are left out until a later
+ * batch reaches them, so content grows only at the bottom.
+ */
+export function sliceRowsAcrossFiles<T extends { rows: DiffRow[] }>(files: T[], limit: number): T[] {
+  let left = Math.max(0, limit);
+  const out: T[] = [];
+  for (const file of files) {
+    if (left >= file.rows.length) {
+      out.push(file);
+      left -= file.rows.length;
+      continue;
+    }
+    if (left > 0) out.push({ ...file, rows: file.rows.slice(0, left) });
+    break;
+  }
+  return out;
+}

@@ -4,8 +4,16 @@ import { mkdir, readdir, readlink, realpath, rm, stat } from 'node:fs/promises';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import * as tar from 'tar';
 import { getSupabase, toPublicStorageUrl } from '../shared/supabase';
+import { appArtifacts } from '@kortix/db';
+import { and, eq } from 'drizzle-orm';
+import { db } from '../shared/db';
+import { checkUploadType, readUploadHead, type UploadTypeVerdict } from '../shared/upload-type-policy';
+import { type BucketStorage, bucketStorage, isMissing, storageBackend } from '../object-store/bucket-storage';
 
 export const APP_ARTIFACT_BUCKET = 'app-artifacts';
+/** `app-artifacts`, on whichever store `KORTIX_STORAGE_BACKEND` selects. */
+export const appArtifactBucket = () =>
+  bucketStorage(APP_ARTIFACT_BUCKET, () => getSupabase().storage.from(APP_ARTIFACT_BUCKET));
 // Managed Supabase Storage rejects bucket limits above the project's global
 // fileSizeLimit. Kortix cloud currently exposes the standard 50 MiB tier.
 // OCI deployments bypass this source-archive limit.
@@ -69,6 +77,14 @@ export class AppArtifactStorageRefusedError extends Error {
   }
 }
 
+/** The declared archive size is over {@link MAX_ARCHIVE_BYTES}: refused before any URL is signed. */
+export class AppArtifactTooLargeError extends Error {
+  constructor(readonly sizeBytes: number) {
+    super(`App artifact exceeds ${MAX_ARCHIVE_BYTES} bytes`);
+    this.name = 'AppArtifactTooLargeError';
+  }
+}
+
 export async function retryAppArtifactStorage<T>(
   operation: () => Promise<T>,
   sleep: (delayMs: number) => Promise<void> = Bun.sleep,
@@ -103,6 +119,8 @@ export function appArtifactObjectPath(
 }
 
 export async function ensureAppArtifactBucket(): Promise<void> {
+  // An S3-compatible bucket is infrastructure: this API never creates one.
+  if (storageBackend() === 's3') return;
   const supabase = getSupabase();
   const { data, error } = await supabase.storage.getBucket(APP_ARTIFACT_BUCKET);
   if (data) {
@@ -128,18 +146,33 @@ export async function createAppArtifactUploadUrl(
   accountId: string,
   projectId: string,
   artifactId: string,
-): Promise<{ uploadUrl: string; objectPath: string; maxBytes: number }> {
+  mediaType?: string,
+  sizeBytes?: number,
+): Promise<{ uploadUrl: string; objectPath: string; maxBytes: number; headers?: Record<string, string> }> {
+  if (sizeBytes !== undefined && sizeBytes > MAX_ARCHIVE_BYTES) throw new AppArtifactTooLargeError(sizeBytes);
   try {
     return await retryAppArtifactStorage(async () => {
       await ensureAppArtifactBucket();
       const objectPath = appArtifactObjectPath(accountId, projectId, artifactId);
-      const { data, error } = await getSupabase().storage
-        .from(APP_ARTIFACT_BUCKET)
-        .createSignedUploadUrl(objectPath, { upsert: false });
+      // An S3-compatible store signs the type into the URL; with a declared size
+      // also the length and create-only, so the store refuses a larger body and
+      // a second PUT. A client that declares its size sends the returned
+      // headers; an older one does not, so its URL signs neither. Supabase
+      // ignores all of it and keeps its bucket size limit.
+      const { data, error } = await appArtifactBucket().createSignedUploadUrl(objectPath, {
+        upsert: false,
+        ...(mediaType ? { contentType: mediaType } : {}),
+        ...(sizeBytes !== undefined ? { contentLength: sizeBytes, createOnly: true } : {}),
+      });
       if (error || !data?.signedUrl) {
         throw error ?? new Error('failed to create App artifact upload URL');
       }
-      return { uploadUrl: toPublicStorageUrl(data.signedUrl), objectPath, maxBytes: MAX_ARCHIVE_BYTES };
+      return {
+        uploadUrl: toPublicStorageUrl(data.signedUrl),
+        objectPath,
+        maxBytes: MAX_ARCHIVE_BYTES,
+        ...(data.headers && sizeBytes !== undefined ? { headers: data.headers } : {}),
+      };
     });
   } catch (error) {
     throw isAppArtifactStorageRefusal(error)
@@ -148,26 +181,79 @@ export async function createAppArtifactUploadUrl(
   }
 }
 
+/**
+ * The upload type check of an App archive before it is finalized: its bytes
+ * must be a gzip archive. A refused archive is removed. `null`: no archive is
+ * awaiting finalization. `'missing'`: its bytes have not arrived. Throws
+ * `AppArtifactStorageUnavailableError` when the bytes cannot be read, so an
+ * unread archive is never finalized.
+ */
+export async function checkUploadedAppArtifact(projectId: string, artifactId: string): Promise<UploadTypeVerdict | 'missing' | null> {
+  const [pending] = await db
+    .select({ objectPath: appArtifacts.objectPath })
+    .from(appArtifacts)
+    .where(and(
+      eq(appArtifacts.artifactId, artifactId), eq(appArtifacts.projectId, projectId),
+      eq(appArtifacts.kind, 'archive'), eq(appArtifacts.status, 'uploading'),
+    ))
+    .limit(1);
+  if (!pending?.objectPath) return null;
+  const { data, error } = await appArtifactBucket()
+    .download(pending.objectPath, {}, { signal: AbortSignal.timeout(30_000) })
+    .asStream();
+  if (isMissing(error)) return 'missing';
+  if (error || !data) throw new AppArtifactStorageUnavailableError(error);
+  const verdict = checkUploadType({ surface: 'app_archive', filename: 'source.tar.gz', head: await readUploadHead(data) });
+  if (!verdict.ok) await appArtifactBucket().remove([pending.objectPath]).catch(() => undefined);
+  return verdict;
+}
+
 export async function downloadAppArtifact(
   objectPath: string,
   destination: string,
+  bucket: BucketStorage = appArtifactBucket(),
 ): Promise<{ sha256: string; sizeBytes: number }> {
-  const { data, error } = await getSupabase().storage
-    .from(APP_ARTIFACT_BUCKET)
-    .download(objectPath);
+  const { data, error } = await bucket.download(objectPath).asStream();
   if (error || !data) throw error ?? new Error('App artifact object is missing');
-  if (data.size > MAX_ARCHIVE_BYTES) {
-    throw new Error(`App artifact exceeds ${MAX_ARCHIVE_BYTES} bytes`);
+  return writeBoundedStream(data, destination, MAX_ARCHIVE_BYTES);
+}
+
+/**
+ * Write `body` to `destination` with a running byte count and SHA-256. Past
+ * `maxBytes` the read is cancelled and the partial file removed: the object is
+ * never held whole in memory, whatever size the store sends.
+ */
+export async function writeBoundedStream(
+  body: ReadableStream<Uint8Array>,
+  destination: string,
+  maxBytes: number,
+): Promise<{ sha256: string; sizeBytes: number }> {
+  const hash = createHash('sha256');
+  const sink = Bun.file(destination).writer();
+  const reader = body.getReader();
+  let size = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`App artifact exceeds ${maxBytes} bytes`);
+      }
+      hash.update(next.value);
+      sink.write(next.value);
+      await sink.flush();
+    }
+    await sink.end();
+  } catch (error) {
+    await Promise.resolve(sink.end()).catch(() => undefined);
+    await rm(destination, { force: true });
+    throw error;
+  } finally {
+    reader.releaseLock();
   }
-  const bytes = new Uint8Array(await data.arrayBuffer());
-  if (bytes.byteLength > MAX_ARCHIVE_BYTES) {
-    throw new Error(`App artifact exceeds ${MAX_ARCHIVE_BYTES} bytes`);
-  }
-  await Bun.write(destination, bytes);
-  return {
-    sha256: createHash('sha256').update(bytes).digest('hex'),
-    sizeBytes: bytes.byteLength,
-  };
+  return { sha256: hash.digest('hex'), sizeBytes: size };
 }
 
 function normalizedArchivePath(input: string, label: string, allowParentSegments = false): string {
@@ -317,7 +403,7 @@ export async function extractAppArchive(
       cwd: root,
       strict: true,
       preservePaths: false,
-      noChmod: false,
+      chmod: true,
       filter: (entryPath, entry) => {
         const tarEntry = entry as tar.ReadEntry;
         validateArchiveEntry({
@@ -335,6 +421,11 @@ export async function extractAppArchive(
     return inspection;
   } catch (error) {
     await rm(root, { recursive: true, force: true }).catch(() => {});
+    // tar 8 refuses most escaping link chains itself, before the walk above.
+    const refused = error as { code?: string; entry?: { path?: string }; linkpath?: string };
+    if (refused.code === 'TAR_ENTRY_ERROR' && refused.linkpath !== undefined) {
+      throw new Error(`archive link ${refused.entry?.path ?? refused.linkpath} escapes the build context`, { cause: error });
+    }
     throw error;
   }
 }

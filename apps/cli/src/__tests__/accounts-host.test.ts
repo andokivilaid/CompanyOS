@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,7 +35,7 @@ afterEach(() => {
 });
 
 async function run(args: string[]) {
-  const proc = Bun.spawn([process.execPath, join(import.meta.dir, '../index.ts'), 'accounts', ...args], {
+  const proc = Bun.spawn([...cliCommand, 'accounts', ...args], {
     cwd: tmp,
     env: { ...process.env, HOME: tmp, KORTIX_CONFIG_FILE: configFile, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_TOKEN: 'delegated-token', KORTIX_API_URL: delegated.url, KORTIX_NO_UPDATE_CHECK: '1' },
     stdout: 'pipe', stderr: 'pipe',

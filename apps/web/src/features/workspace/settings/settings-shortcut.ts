@@ -1,5 +1,5 @@
 /**
- * Mod+, — the keystroke that opens the Settings overlay.
+ * Mod+, — the keystroke that opens Settings.
  *
  * Pure and dependency-free on purpose: `preferences-tab.tsx` prints the keycap
  * and is rendered under `renderToStaticMarkup` with no React harness, so the
@@ -12,9 +12,7 @@
  * row is gone (Jay, 2026-08-17) and the sidebar is not what the keystroke
  * opens — `SettingsPanel` is. Keeping the handler next to the panel means the
  * shortcut exists exactly where a renderer exists to answer it: `ProjectShell`
- * and the standalone `/settings` route both mount `SettingsPanel`, and nothing
- * else can be opened by poking the store (see `user-menu.tsx`'s note on the
- * two mounts).
+ * mounts `SettingsPanel`.
  */
 
 /** The keycap this shortcut prints, minus the modifier — the Preferences list

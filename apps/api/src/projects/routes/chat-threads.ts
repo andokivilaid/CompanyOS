@@ -16,7 +16,7 @@ import { getOrCreateDm } from '../lib/project-spaces';
 import { requestAuditContext } from '../lib/serializers';
 import { SESSION_CREATE_ERROR_STATUSES, sendSessionCreateError } from '../lib/sessions';
 import { createSession } from '../session-lifecycle';
-import { agentMayPerform, getAgentGrant } from '../../iam/agent-scope';
+import { agentListAllows, getAgentGrant } from '../../iam/agent-scope';
 import { PROJECT_ACTIONS } from '../../iam';
 import { postIntoSpace } from '../lib/space-posts';
 import { workspaceIdParam } from '../../shared/route-params';
@@ -49,6 +49,9 @@ export function registerChatThreadRoutes(): void {
   projectsApp.openapi(createRoute({
     method: 'post',
     path: '/{workspaceId}/chat/threads',
+    operationId: 'chat.threads.create',
+    'x-kortix-action': 'project.session.start',
+    'x-kortix-exposure': 'agent',
     tags: ['sessions'],
     summary: 'Start a thread in the person’s chat',
     description: 'A session posts a top-level message to the person it works for, in their chat with Kortix (their DM with My Kortix). The person’s reply runs in that thread. Only a `private` session filed in no space or in one of the person’s own DMs may post; any other session gets 403 `not_the_persons_chat`. Flag `chat`.',
@@ -88,6 +91,8 @@ export function registerChatThreadRoutes(): void {
       visibility: 'private',
       inSession: false,
       callerSessionId: null,
+      // Not the caller's child, yet it sees no more of the person's files than the caller (file-scope.ts).
+      fileScopeFromSessionId: caller,
       request: requestAuditContext(c),
       idempotencyKey: null,
     });
@@ -100,6 +105,9 @@ export function registerChatThreadRoutes(): void {
   projectsApp.openapi(createRoute({
     method: 'post',
     path: '/{workspaceId}/spaces/{spaceId}/posts',
+    operationId: 'spaces.posts.create',
+    'x-kortix-action': 'project.session.start',
+    'x-kortix-exposure': 'agent',
     tags: ['spaces'],
     summary: 'Post into a space as an agent',
     description:
@@ -131,7 +139,7 @@ export function registerChatThreadRoutes(): void {
       threadId: input.thread_id ?? null,
       ask: input.ask === true,
       actor: loaded.actor ?? null,
-      agentMayPrompt: agentMayPerform(getAgentGrant(c), PROJECT_ACTIONS.PROJECT_SESSION_START),
+      agentMayPrompt: agentListAllows(getAgentGrant(c), PROJECT_ACTIONS.PROJECT_SESSION_START),
       startThread: async (spec) => {
         const result = await createSession({
           source: 'system:chat-post',
@@ -143,6 +151,7 @@ export function registerChatThreadRoutes(): void {
           visibility: spec.visibility,
           inSession: false,
           callerSessionId: null,
+          fileScopeFromSessionId: caller,
           request: requestAuditContext(c),
           idempotencyKey: null,
         });

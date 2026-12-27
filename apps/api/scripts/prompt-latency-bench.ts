@@ -9,7 +9,9 @@
  *   - their `Server-Timing` stages (`db;dur=…;desc="n=…"` = DB wall time and
  *     statement count, see src/lib/server-timing.ts);
  *   - POST→busy, POST→first token (the first `message.part.delta`) and POST→idle per
- *     turn (frames on /events); create→first token = runtimeReady + T1 POST→first token;
+ *     turn (frames on /events); historical cold TTFT = runtimeReady + T1 POST→first token;
+ *   - create→first assistant text continuously, including stream attachment, and
+ *     POST→first assistant text (typed text only, not reasoning or tools);
  *   - delivery: `[provision-timeline] deliver|proxy … total=…ms` lines of this
  *     run's prompts and sessions (BENCH_API_LOG, a local API's stdout), and
  *     lifecycle command created_at→result.forwarded_at (BENCH_DB_URL).
@@ -63,6 +65,10 @@ interface Timeline { kind: string; id: string; total: number; marks: Record<stri
 interface Turn {
   label: string; status: number; postMs: number; timing: Timing; promptId: string | null;
   busyMs: number | null; firstTokenMs: number | null; idleMs: number | null; text: string; model: string | null; error?: string; timedOut?: boolean;
+  /** API flow only. Continuous client receive clocks; absent in historical JSONL. */
+  firstTextMs?: number | null; createToFirstTextMs?: number | null;
+  /** Native message errors (including aborts) invalidate only the additive text metrics. */
+  textFailed?: boolean;
   deliver?: Timeline | null; proxy?: Timeline | null; forwardedMs?: number | null;
   /** Frame types this turn saw, kept only when it failed. */
   seen?: string[];
@@ -139,7 +145,7 @@ function openEvents(sessionId: string, frames: Frame[]): AbortController {
   return ac;
 }
 
-async function runTurn(sessionId: string, spec: { label: string; text: string }, frames: Frame[], sent: string[]): Promise<Turn> {
+async function runTurn(sessionId: string, spec: { label: string; text: string }, frames: Frame[], sent: string[], createdAt: number): Promise<Turn> {
   const messageId = mintWireMessageId({ after: sent });
   sent.push(messageId);
   const model = env.BENCH_MODEL ? { model: { providerID: 'kortix', modelID: env.BENCH_MODEL } } : {};
@@ -154,12 +160,17 @@ async function runTurn(sessionId: string, spec: { label: string; text: string },
   const turn: Turn = {
     label: spec.label, status: r.status, postMs: r.ms, timing: r.timing, promptId: r.body?.prompt_id ?? null,
     busyMs: null, firstTokenMs: null, idleMs: null, text: '', model: null,
+    firstTextMs: null, createToFirstTextMs: null,
   };
   if (r.status !== 202 && r.status !== 200) return { ...turn, error: `prompt ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}` };
   // Text parts by part id, kept only for assistant messages: a delivery may re-mint the
   // user message's wire id, so "not our message id" does not exclude the prompt itself.
   const texts = new Map<string, { messageId: string; text: string }>();
   const assistant = new Set<string>();
+  const replying = new Set<string>();
+  // Deltas carry no part type. Keep their receive time until a typed snapshot
+  // identifies the part, including when message metadata arrives after its parts.
+  const answerParts = new Map<string, { messageId: string; type?: string; deltaAt?: number; snapshotAt?: number }>();
   let i = from;
   while (turn.idleMs === null && performance.now() - t0 < TURN_TIMEOUT_MS) {
     await sleep(25);
@@ -173,10 +184,37 @@ async function runTurn(sessionId: string, spec: { label: string; text: string },
         turn.model = payload.info.modelID ?? turn.model;
       }
       if (type === 'message.part.updated' && payload.part?.type === 'text') texts.set(payload.part.id, { messageId: payload.part.messageID, text: payload.part.text ?? '' });
+      if (t >= t0 && type === 'message.updated' && payload.info?.role === 'assistant' && payload.info.parentID === messageId) {
+        replying.add(payload.info.id);
+        if (payload.info.error) turn.textFailed = true;
+      }
+      if (t >= t0 && (type === 'message.part.updated' || type === 'message.part.delta')) {
+        const snapshot = type === 'message.part.updated' ? payload.part : null;
+        const owner = snapshot?.messageID ?? payload.messageID;
+        const id = snapshot?.id ?? payload.partID;
+        if (typeof owner === 'string' && typeof id === 'string') {
+          const key = `${owner}\0${id}`;
+          const part = answerParts.get(key) ?? { messageId: owner };
+          if (snapshot && typeof snapshot.type === 'string') {
+            part.type = snapshot.type;
+            if (snapshot.type === 'text' && typeof snapshot.text === 'string' && snapshot.text.trim()) part.snapshotAt ??= t;
+          } else if (type === 'message.part.delta' && payload.field === 'text' && typeof payload.delta === 'string' && payload.delta.trim()) {
+            part.deltaAt ??= t;
+          }
+          answerParts.set(key, part);
+        }
+      }
       if (type === 'session.error') turn.error = `session.error: ${JSON.stringify(payload.error ?? payload).slice(0, 300)}`;
       const idle = type === 'session.idle' || (type === 'session.status' && payload.status?.type === 'idle');
       if (idle && turn.busyMs !== null) { turn.idleMs = at; break; }
     }
+  }
+  const firstTextAt = Math.min(...[...answerParts.values()]
+    .filter((p) => p.type === 'text' && replying.has(p.messageId))
+    .map((p) => Math.min(p.deltaAt ?? Infinity, p.snapshotAt ?? Infinity)));
+  if (Number.isFinite(firstTextAt)) {
+    turn.firstTextMs = Math.round(firstTextAt - t0);
+    turn.createToFirstTextMs = Math.round(firstTextAt - createdAt);
   }
   turn.text = [...texts.values()].filter((p) => assistant.has(p.messageId)).map((p) => p.text).join(' ').trim().slice(0, 80);
   if (turn.idleMs === null) { turn.timedOut = true; turn.error ??= 'no idle before timeout'; }
@@ -302,7 +340,7 @@ async function runSession(round: number): Promise<Session> {
     await sleep(1000); // attach the stream before the first prompt
     const sent: string[] = [];
     for (const spec of TURNS) {
-      const turn = await runTurn(s.sessionId, spec, frames, sent);
+      const turn = await runTurn(s.sessionId, spec, frames, sent, t0);
       s.turns.push(turn);
       console.error(`  ${turn.label} post=${turn.postMs}ms db=${turn.timing.db?.dur ?? '-'}ms/n=${turn.timing.db?.n ?? '-'} busy=${turn.busyMs} first-token=${turn.firstTokenMs} idle=${turn.idleMs} model=${turn.model} ${JSON.stringify(turn.text)} ${turn.error ?? ''}`);
       if (turn.error) break;
@@ -370,6 +408,7 @@ function pct(values: number[], p: number): number | null {
 export function table(sessions: Session[]): string {
   const ok = sessions.filter((s) => canaryEvent(s).canary_boot_outcome === 'succeeded');
   const turns = sessions.flatMap((s) => s.turns.filter((t) => !t.error && !t.timedOut && t.idleMs !== null && t.firstTokenMs !== null));
+  const textTurns = sessions.filter((s) => !s.error && !s.timedOut).flatMap((s) => s.turns.filter((t) => !t.error && !t.timedOut && !t.textFailed && t.idleMs !== null));
   const rows: Array<[string, number[]]> = [
     ['POST /sessions wall', ok.map((s) => s.createMs!)],
     ['POST /sessions server total', ok.map((s) => s.createTiming.total?.dur ?? NaN)],
@@ -386,6 +425,8 @@ export function table(sessions: Session[]): string {
     ['delivery: log proxy total', turns.map((t) => t.proxy?.total ?? NaN)],
     ['delivery: created→forwarded (DB)', turns.map((t) => t.forwardedMs ?? NaN)],
     ['create→first token (T1)', ok.map((s) => (s.readyMs ?? NaN) + (s.turns[0]?.firstTokenMs ?? NaN))],
+    ['create→first assistant text (T1)', sessions.map((s) => canaryEvent(s).canary_cold_first_text_ms ?? NaN)],
+    ['POST→first assistant text', textTurns.map((t) => t.firstTextMs ?? NaN)],
     ['web: create→ready (/start)', sessions.map((s) => s.web?.readyMs ?? NaN)],
     ['web: create→busy', sessions.map((s) => (s.error ? NaN : s.web?.busyMs ?? NaN))],
     ['web: create→first token', sessions.map((s) => (s.error ? NaN : s.web?.firstTokenMs ?? NaN))],
@@ -418,6 +459,8 @@ export function canaryEvent(s: Session) {
   const outcome = s.timedOut || s.turns.some((t) => t.timedOut) ? 'timeout'
     : s.error || s.turns.some((t) => t.error) ? 'failed'
     : boot === 'succeeded' && s.turns.length > 0 && s.turns.every((t) => t.idleMs !== null && t.firstTokenMs !== null) ? 'succeeded' : 'unknown';
+  const first = s.turns[0];
+  const textComplete = !s.error && !s.timedOut && first?.idleMs != null && !first.error && !first.timedOut && !first.textFailed;
   return {
     dt: s.at,
     message: `[session-speed] ${s.label} ${outcome}`,
@@ -436,6 +479,10 @@ export function canaryEvent(s: Session) {
     canary_region: 'unavailable',
     canary_ready_ms: s.readyMs,
     canary_cold_ttft_ms: s.readyMs !== null && s.turns[0]?.firstTokenMs != null ? s.readyMs + s.turns[0].firstTokenMs : null,
+    // Additive: never redefine the historical token clocks or infer text success
+    // from boot/prompt success. Failed or incomplete observations remain null.
+    canary_cold_first_text_ms: textComplete ? first.createToFirstTextMs ?? null : null,
+    canary_first_text_ms: textComplete ? first.firstTextMs ?? null : null,
     canary_ttft_ms: s.turns[0]?.firstTokenMs ?? null,
     canary_warm_ttft_ms: s.turns[2]?.firstTokenMs ?? null,
     canary_model: s.turns[0]?.model ?? null,

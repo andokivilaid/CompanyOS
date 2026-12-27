@@ -3,7 +3,8 @@
 import { CheckIcon } from '@phosphor-icons/react';
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
-import { GLYPH_SEARCH, glyphComponent } from './glyph-registry';
+import { GLYPH_SEARCH } from './glyph-search';
+import { glyphFace } from './glyph-face';
 import { brandIconSources } from './kortix-glyphs';
 import { useUiBrand } from '../providers/ui-provider';
 import { glyphForeground, glyphHoverWash, glyphStyle } from './glyph-tint';
@@ -42,7 +43,7 @@ export interface GlyphSelection {
  */
 
 /** The preset dots: solid, the same token the glyph paints in. */
-const SWATCH: Record<ProjectGlyphPaletteColor, string> = {
+export const SWATCH: Record<ProjectGlyphPaletteColor, string> = {
   grey: 'bg-glyph-solid-grey',
   red: 'bg-glyph-solid-red',
   orange: 'bg-glyph-solid-orange',
@@ -60,7 +61,7 @@ export const COLOR_DOT = cn(
 );
 
 /** Selected dot: a ring one gap away, in the dot's own colour. */
-const DOT_SELECTED = 'ring-[1.5px] ring-offset-2 ring-offset-popover ring-[color:var(--glyph)]';
+export const DOT_SELECTED = 'ring-[1.5px] ring-offset-2 ring-offset-popover ring-[color:var(--glyph)]';
 
 export const COLOR_DOT_RAINBOW =
   'bg-[conic-gradient(from_180deg,#f25f5c,#f7b32b,#a6d96a,#4fc3f7,#7e57c2,#e05fbf,#f25f5c)]';
@@ -168,7 +169,7 @@ export function GlyphPicker({
               </h3>
               <div className="grid grid-cols-10">
                 {group.names.map((name) => {
-                  const Glyph = glyphComponent(name);
+                  const Glyph = glyphFace(name);
                   if (!Glyph) return null;
                   return (
                     <button
@@ -180,7 +181,7 @@ export function GlyphPicker({
                       aria-pressed={name === selected}
                       onClick={() => onGlyphSelect({ name, color: resolved })}
                       className={cn(
-                        'flex h-9 cursor-pointer items-center justify-center rounded-md',
+                        'flex h-9 cursor-pointer items-center justify-center rounded-lg',
                         'transition-[background-color,scale] duration-fast active:scale-[0.94]',
                         'focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none',
                         glyphForeground(resolved),
@@ -208,7 +209,7 @@ export function GlyphPicker({
 
 /** Each preset's dark-theme solid value, so the custom field opens on the
  *  colour the user already sees. Mirrors `--glyph-solid-*` in theme.css. */
-const PRESET_HEX: Record<ProjectGlyphPaletteColor, string> = {
+export const PRESET_HEX: Record<ProjectGlyphPaletteColor, string> = {
   grey: '#a3a6ad',
   red: '#ec5f5f',
   orange: '#f29b4d',
@@ -339,7 +340,7 @@ export function CustomColor({
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuetext={hex}
-          className="relative h-32 flex-1 cursor-crosshair touch-none rounded-md"
+          className="relative h-32 flex-1 cursor-crosshair touch-none rounded-lg"
           style={{
             background: `linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, ${hsvToHex({ h: hsv.h, s: 1, v: 1 })})`,
           }}

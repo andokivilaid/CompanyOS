@@ -33,6 +33,12 @@ const sent = (over: Partial<SessionSentPrompt> & { message_id: string }): Sessio
 });
 
 describe('sessionLogThreadWithPrompts: the prompts the log does not hold yet, as provisional user messages', () => {
+  test('a sent prompt the log already holds (a read older than the log page) adds nothing, by placed or wire id', () => {
+    const placed = thread.messages.find((m) => m.role === 'user')!.message_id;
+    expect(sessionLogThreadWithPrompts('ses', thread, [], [sent({ message_id: placed, client_message_id: 'c1' })])).toBe(thread);
+    expect(sessionLogThreadWithPrompts('ses', thread, [], [sent({ message_id: 'msg_reminted', wire_message_id: placed, client_message_id: 'c2' })])).toBe(thread);
+  });
+
   test('nothing to add: the thread itself', () => {
     expect(sessionLogThreadWithPrompts('ses', thread, [], [])).toBe(thread);
   });

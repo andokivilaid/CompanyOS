@@ -9,6 +9,7 @@ import { ConnectorAgents } from './connector-agents';
 import { ConnectorSettings } from './connector-settings';
 import { ConnectorTools } from './connector-tools';
 import { ConnectorTriggers } from './connector-triggers';
+import { ConnectorEvents, useConnectorDeclaredEvents } from './connector-events';
 import { useConnectorDetail } from './use-connector-detail';
 
 /** Page and modal share tab content, while retaining their distinct account actions. */
@@ -23,6 +24,7 @@ export function ConnectorDetailTabs({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const { projectId, connector, displayName, canWrite, onChanged } = accounts;
+  const declared = useConnectorDeclaredEvents(projectId, connector);
   return (
     <>
       <TabsContent value="accounts">
@@ -36,7 +38,7 @@ export function ConnectorDetailTabs({
                 : tI18nComplete.raw('textd8eda34a089a')
             }
             action={
-              <Button variant="outline" size="sm" onClick={() => void connectionsQuery.refetch()}>
+              <Button variant="outline" onClick={() => void connectionsQuery.refetch()}>
                 {tI18nComplete.raw('text942087cc2d41')}
               </Button>
             }
@@ -58,6 +60,10 @@ export function ConnectorDetailTabs({
 
       <TabsContent value="agents">
         <ConnectorAgents projectId={projectId} connector={connector} />
+      </TabsContent>
+
+      <TabsContent value="events">
+        <ConnectorEvents projectId={projectId} events={declared.events} isLoading={declared.isLoading} />
       </TabsContent>
 
       <TabsContent value="triggers">

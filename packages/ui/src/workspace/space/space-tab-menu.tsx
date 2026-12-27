@@ -1,5 +1,6 @@
 'use client';
 
+import { useStandaloneGoals } from '../sidebar/footer/project-goals-nav';
 import { type FormEvent, type ReactNode, useState } from 'react';
 
 import { spaceTabKey, spaceTabs, type ManifestSpace, type SpaceTab } from '@kortix/sdk';
@@ -74,7 +75,7 @@ export function SpaceTabMenu({
 }) {
   const t = useTranslations('spaces');
   const write = useManifestWrite(projectId);
-  const goalsOn = useFeatureFlag(projectId, 'goals').enabled;
+  const goalsOn = useStandaloneGoals(projectId);
   const artifactsOn = useFeatureFlag(projectId, 'artifacts').enabled;
   const apps = useProjectApps(projectId);
   const artifacts = useArtifacts(artifactsOn ? projectId : null, { limit: 20 });
@@ -270,7 +271,7 @@ function TargetModal({
             ) : null}
           </ModalBody>
           <ModalFooter className="sm:justify-between">
-            <Button type="button" variant="outline-ghost" onClick={onClose}>
+            <Button type="button" variant="outline" onClick={onClose}>
               {t('cancel')}
             </Button>
             <Button type="submit" disabled={!valid || pending} aria-busy={pending || undefined}>
@@ -351,7 +352,7 @@ function EditTabsModal({
           )}
         </ModalBody>
         <ModalFooter className="sm:justify-between">
-          <Button type="button" variant="outline-ghost" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             {t('cancel')}
           </Button>
           <Button type="button" onClick={save} disabled={pending} aria-busy={pending || undefined}>
@@ -393,13 +394,13 @@ function EditRow({
         onChange={(event) => onLabel(event.target.value)}
         className="h-8 min-w-0 flex-1"
       />
-      <Button size="icon-sm" variant="ghost" disabled={first} onClick={onUp} aria-label={t('edit.moveUp', { name: shown })}>
+      <Button size="icon" variant="ghost" disabled={first} onClick={onUp} aria-label={t('edit.moveUp', { name: shown })}>
         <ArrowUpIcon />
       </Button>
-      <Button size="icon-sm" variant="ghost" disabled={last} onClick={onDown} aria-label={t('edit.moveDown', { name: shown })}>
+      <Button size="icon" variant="ghost" disabled={last} onClick={onDown} aria-label={t('edit.moveDown', { name: shown })}>
         <ArrowDownIcon />
       </Button>
-      <Button size="icon-sm" variant="ghost" onClick={onRemove} aria-label={t('edit.remove', { name: shown })}>
+      <Button size="icon" variant="ghost" onClick={onRemove} aria-label={t('edit.remove', { name: shown })}>
         <XIcon />
       </Button>
     </li>

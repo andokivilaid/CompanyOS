@@ -1,6 +1,7 @@
 import { config } from '../../config';
 import { sendCard, sendText } from '../teams-api';
 import { buildReviewCard } from './cards';
+import { conversationRefForSession } from './turn';
 import { prepareWaitingTurn } from './waiting-turn';
 import type { ReviewCardItem } from '../slack/review-cards';
 
@@ -13,10 +14,14 @@ export async function postTeamsReviewCard(
     // one line above a card asking the user to approve or deny something.
     // A review filed by a prompt with no card of its own (a follow-up, a
     // queued start) still reaches the conversation the session owns.
-  const ref = await prepareWaitingTurn(sessionId, 'Waiting for your decision');
+    // A linked output does not end the turn: the agent still says what it sent.
+  const ref = item.review_path ? await conversationRefForSession(sessionId) : await prepareWaitingTurn(sessionId, 'Waiting for your decision');
   if (!ref) return { ok: false, error: 'No active Teams turn for this session.' };
-  const viewUrl = ref.projectId
-    ? `${(config.FRONTEND_URL || 'https://kortix.com').replace(/\/+$/, '')}/workspaces/${ref.projectId}/inbox?view=review`
+  const base = (config.FRONTEND_URL || 'https://kortix.com').replace(/\/+$/, '');
+  const viewUrl = item.review_path
+    ? `${base}${item.review_path}`
+    : ref.projectId
+    ? `${base}/workspaces/${ref.projectId}/inbox?view=review`
     : undefined;
 
   const posted = await sendCard(
@@ -28,6 +33,7 @@ export async function postTeamsReviewCard(
       risk: item.risk,
       viewUrl,
       kind: item.kind,
+      linkOnly: !!item.review_path,
     }),
   );
   if (posted) return { ok: true };

@@ -113,9 +113,8 @@ export function useWorkspaceMemorySearch(projectId: Id, input: ProjectMemorySear
 export const useProjectMemorySearch = useWorkspaceMemorySearch;
 
 /**
- * A thread's "Used memory": the files its agent was listed at the first turn.
- * Fixed once `loaded_at` is set, so it never refetches after that; while
- * `loaded_at` is null (no turn yet) the next mount reads it again.
+ * A thread's "Used memory". V2 records new page opens over turns, so an
+ * idle thread refetches after each turn. The v1 first-turn list remains fixed.
  */
 export function useSessionMemoryUsage(projectId: Id, sessionId: Id, options?: ReadOptions) {
   return useQuery({
@@ -123,7 +122,10 @@ export function useSessionMemoryUsage(projectId: Id, sessionId: Id, options?: Re
     queryFn: () => getSessionMemoryUsage(projectId as string, sessionId as string),
     enabled: on(options, projectId, sessionId),
     ...contract('inventory'),
-    staleTime: (query: { state: { data?: SessionMemoryUsage } }) => (query.state.data?.loaded_at ? Infinity : 0),
+    staleTime: (query: { state: { data?: SessionMemoryUsage } }) => {
+      const usage = query.state.data;
+      return usage?.loaded_at && usage.mode !== 'reads' && !usage.layers.some((layer) => layer.store) ? Infinity : 0;
+    },
   });
 }
 

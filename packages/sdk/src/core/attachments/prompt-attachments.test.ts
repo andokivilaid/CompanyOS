@@ -211,6 +211,34 @@ test('dispose does not abort handed-off entries', async () => {
   expect(wire.requests.some((request) => request.startsWith('DELETE'))).toBe(false);
 });
 
+test('submit with keepListed lists a handed-off upload and its progress until the send releases it', async () => {
+  const wire = perFileTransport();
+  const controller = createPromptAttachmentController('p');
+  const [kept, other] = controller.addMany([
+    new File(['abc'], 'kept.txt'),
+    new File(['abc'], 'other.txt'),
+  ]);
+  controller.submit([kept!], { keepListed: true });
+  const listed = () => controller.getSnapshot().attachments.find((item) => item.id === kept);
+  expect(listed()).toMatchObject({ submitted: true });
+  await settle();
+  // The bytes went out after the hand-off, and the composer that kept the draft sees them.
+  expect(listed()).toMatchObject({ status: 'processing', receivedBytes: 3, submitted: true });
+
+  // A refused send gives the entry back, removable again.
+  controller.reclaim([kept!]);
+  expect(listed()?.submitted).toBeUndefined();
+
+  // It is still a hand-off: it outlives the composer, which deletes only its own files.
+  controller.submit([kept!], { keepListed: true });
+  const ready = controller.whenReady([kept!]);
+  controller.dispose();
+  wire.complete('server-kept.txt');
+  expect((await ready)[0]?.attachment_id).toBe('server-kept.txt');
+  expect(wire.requests.some((request) => request.includes('DELETE') && request.includes('kept'))).toBe(false);
+  expect(other).toBeString();
+});
+
 test('reclaim returns handed-off entries to the composer list after a failed send', () => {
   configureKortix({
     backendUrl: 'https://api.test',

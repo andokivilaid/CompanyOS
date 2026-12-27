@@ -1,0 +1,54 @@
+name: Refuse a commit older than dev serves
+description: >-
+  Fails the job when the commit it deploys is a strict ancestor of a commit a
+  dev surface already serves (its /health `commit`). Every Deploy Dev job that
+  changes dev runs this step first.
+
+# WHY: `gh run rerun --failed` re-runs the failed jobs of an old run with that
+# run's commit. The jobs that passed on the first attempt (Detect changes
+# included) do not run again, so a check in one early job does not protect a
+# rerun: each job that changes dev checks for itself.
+#
+# 2026-12-13: a rerun of run 49056024441 (a83dee87) sat queued ~10 h. When it
+# ran, dev served 9855db8c, one commit newer. It applied both dev Terraform
+# roots, rolled the gateway, the worker and the frontend, and moved the Docker
+# Hub dev tags, all from the older commit.
+#
+# Rules:
+#   - A served commit equal to, older than, or on another line than this one
+#     passes. Only "this commit is a strict ancestor of a served commit" fails.
+#   - A /health that cannot be read, or a comparison GitHub refuses, is a
+#     warning: the guard never blocks a deploy because a surface is down.
+#   - `allow-older: 'true'` (deploy-dev.yml `allow_older`, an intentional dev
+#     rollback; see the kortix-rollback skill) turns the refusal into a warning.
+#
+# Contract: tests/unit/deploy-dev-older-commit-guard.test.ts.
+
+inputs:
+  allow-older:
+    description: "'true' deploys an older commit on purpose (a dev rollback): the refusal becomes a warning."
+    required: false
+    default: 'false'
+  commit:
+    description: The commit this job deploys.
+    required: false
+    default: ${{ github.sha }}
+  health-urls:
+    description: One URL per line; each returns JSON with the `commit` the surface serves.
+    required: false
+    default: |
+      https://dev-api.kortix.com/v1/health
+      https://gateway-dev.kortix.com/health/live
+      https://dev.kortix.com/api/health
+
+runs:
+  using: composite
+  steps:
+    - name: Compare this commit with the commits dev serves
+      shell: bash
+      env:
+        ALLOW_OLDER: ${{ inputs.allow-older }}
+        COMMIT: ${{ inputs.commit }}
+        HEALTH_URLS: ${{ inputs.health-urls }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/check.sh"

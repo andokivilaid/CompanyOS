@@ -97,6 +97,12 @@ describe('materialized next_fire_at', () => {
 });
 
 describe('schedule revision', () => {
+  test('an absent capacity policy preserves the pre-policy revision', () => {
+    expect(triggerScheduleRevision(schedule())).toBe('c62c42e5c5e7b7b69d399925bf34ff11d22f12c1a62044a72c80e3e502316b75');
+    expect(triggerScheduleRevision(schedule({ capacityFallbackModels: undefined })))
+      .toBe(triggerScheduleRevision(schedule()));
+  });
+
   test('is stable for the same config and changes for schedule or execution inputs', () => {
     const original = triggerScheduleRevision(schedule());
     expect(triggerScheduleRevision(schedule())).toBe(original);

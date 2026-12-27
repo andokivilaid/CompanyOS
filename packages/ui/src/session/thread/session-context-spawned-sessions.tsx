@@ -47,7 +47,7 @@ export function SpawnedSessionSection({
         <Label>{t.raw('spawnedLabel')}</Label>
         <p className="text-muted-foreground text-xs">{t.raw('spawnedNote')}</p>
       </div>
-      <div className="bg-popover rounded-md border">
+      <div className="bg-popover rounded-lg border">
         <div className="text-muted-foreground grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-6 border-b px-4 py-2 text-xs">
           <span>{t('spawnedCount', { count: spawned })}</span>
           <span className="text-right">{t.raw('spawnedRequests')}</span>
@@ -86,7 +86,7 @@ function UsageTreeNode({
 }) {
   const children = childMap.get(entry.session_id) ?? [];
   return (
-    <div className="border-border/30 ml-4 flex flex-col border-l pl-3">
+    <div className="border-border ml-4 flex flex-col border-l pl-3">
       <UsageRow entry={entry} projectId={projectId} onNavigate={onNavigate} />
       {children.map((child) => (
         <UsageTreeNode key={child.session_id} entry={child} childMap={childMap} projectId={projectId} onNavigate={onNavigate} />
@@ -111,7 +111,7 @@ function UsageRow({
   const t = useTranslations('hardcodedUi.componentsSessionSessionContextModal');
   const name = entry.title ?? t.raw('spawnedUntitled');
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-6 rounded-md px-2 py-1.5 text-xs">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-6 rounded-lg px-2 py-1.5 text-xs">
       <span className="flex min-w-0 items-baseline gap-2">
         {label ? (
           <span className="text-foreground truncate font-medium">{label}</span>

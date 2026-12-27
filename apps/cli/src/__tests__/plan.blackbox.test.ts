@@ -7,9 +7,9 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
+import { cliCommand } from './support/cli-command.ts';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const VALUES = [
   'postgres://localhost:5432/synthetic_db_value',
   'https://synthetic-remote.example.com/api',
@@ -27,7 +27,7 @@ function write(path: string, text: string) {
 }
 
 function plan() {
-  const r = spawnSync(process.execPath, [CLI_ENTRY, 'plan', '--json'], {
+  const r = spawnSync(cliCommand[0], [...cliCommand.slice(1), 'plan', '--json'], {
     cwd: root,
     encoding: 'utf8',
     env: { ...process.env, KORTIX_CONFIG_FILE: join(root, '.no-config.json'), KORTIX_NO_UPDATE_CHECK: '1', KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', NO_COLOR: '1', KORTIX_TOKEN: '', KORTIX_API_URL: '' },
@@ -130,4 +130,33 @@ test('signed out: the Kortix state says so and plan still exits 0', () => {
   const r = plan();
   expect(r.code).toBe(0);
   expect(JSON.parse(r.stdout).kortix).toMatchObject({ signed_in: false, workspace: null, manifest: null });
+});
+
+
+test('workflow run lines preserve order, truncate before dedup and take twelve; malformed YAML falls back', () => {
+  const long = 'x'.repeat(157);
+  write('.github/workflows/ordered.yml', `on: push
+jobs:
+  first:
+    steps:
+      - run: 42
+      - run: |
+          first
+
+          duplicate
+          ${long}aaa-tail
+          ${long}bbb-tail
+      - run: duplicate
+  second:
+    steps:
+      - run: |
+          ${Array.from({ length: 15 }, (_, i) => `line-${i}`).join('\n          ')}
+`);
+  write('.github/workflows/malformed.yml', 'jobs: [\n# ${{ secrets.SYNTHETIC_KEY }}\n');
+  const result = plan();
+  expect(result.code).toBe(0);
+  const ci = JSON.parse(result.stdout).stack.ci;
+  expect(ci.find((row: { workflow: string }) => row.workflow.endsWith('/ordered.yml'))).toEqual({ workflow: '.github/workflows/ordered.yml', on: ['push'], runs: ['first', 'duplicate', `${long}...`, ...Array.from({ length: 9 }, (_, i) => `line-${i}`)], secrets: [] });
+  expect(ci.find((row: { workflow: string }) => row.workflow.endsWith('/malformed.yml'))).toEqual({ workflow: '.github/workflows/malformed.yml', on: [], runs: [], secrets: ['SYNTHETIC_KEY'] });
+  for (const value of VALUES) expect(result.stdout).not.toContain(value);
 });

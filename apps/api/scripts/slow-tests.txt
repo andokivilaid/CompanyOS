@@ -1,24 +1,26 @@
 # API unit test files that take 1 s or more, slowest first. scripts/test.sh
-# runs them in the first batch so no later batch waits on one slow file.
+# runs them first and deals them round-robin across batches so no batch waits
+# on a pile of slow files.
 # Regenerate from a junit run: bun test --reporter=junit --reporter-outfile=<f>
 # per batch, then list each <testsuite file> whose time is >= 1, slowest first.
+src/snapshots/cli-build-fingerprint.test.ts
 src/projects/routes/session-config-probe-budget.test.ts
 src/config-releases/builder.test.ts
+src/config-releases/prompt-cap.test.ts
 src/projects/git/files.test.ts
+src/projects/config-source/git.test.ts
+src/projects/config-source/git-writer.test.ts
 src/projects/routes/session-prompts.test.ts
 src/projects/routes/session-stream.test.ts
 src/__tests__/unit-platinum-snapshot-size.test.ts
 src/__tests__/unit-slow-request-stage-log.test.ts
 src/projects/session-lifecycle/__tests__/stop.test.ts
 src/__tests__/e2e-slack-cli.test.ts
-src/mcp/cli.test.ts
 src/platform/services/session-sandbox.test.ts
 src/projects/git/config.test.ts
 src/config-releases/store.supabase.test.ts
 src/__tests__/e2e-cr-empty-guard-git.test.ts
 src/projects/git/mirror-view-stale.test.ts
-src/platform/providers/daytona.test.ts
-src/__tests__/unit-daytona-snapshot-context.test.ts
 src/projects/routes/project-audit-ingestion.test.ts
 src/middleware/auth.test.ts
 src/projects/session-lifecycle/__tests__/queued-continue-inbox-delivery.test.ts
@@ -26,7 +28,6 @@ src/secrets/relay-transport.test.ts
 src/projects/git/branches-push-transient.test.ts
 src/mcp/sandbox.test.ts
 src/__tests__/unit-request-deadline.test.ts
-src/shared/daytona.test.ts
 src/snapshots/providers/platinum-wait-active.test.ts
 src/projects/trigger-schedule.jitter.test.ts
 src/__tests__/unit-hosted-deployment-vendor-removal.test.ts
@@ -35,18 +36,23 @@ src/__tests__/unit-iam-gate-codemod-pin.test.ts
 src/projects/git/loaded-files.test.ts
 src/shared/platinum.test.ts
 src/config-releases/serve-archive.test.ts
+src/projects/git/merge-push-outcome.test.ts
+src/projects/git/merge-move-ancestry.test.ts
 src/projects/git/branches-commit-race.test.ts
 src/snapshots/providers/platinum-prepare.test.ts
 src/runtime-assets/__tests__/manifest.test.ts
 src/platform/providers/platinum-stop-confirm.test.ts
 src/projects/git/read-cache.test.ts
+src/projects/git/push-manifest-check.test.ts
 src/__tests__/unit-jwt-hs256-local.test.ts
 src/apps/build-log.test.ts
 src/projects/git/branches-list-cache.test.ts
 src/projects/git/merge-diff.test.ts
 src/git-proxy/receive-pack-gate.test.ts
+src/git-proxy/automerge-push-answer.test.ts
 src/sandbox-proxy/routes/preview-characterization.test.ts
 src/sandbox-proxy/routes/forward.test.ts
 src/sandbox-proxy/routes/preview-env-sync-ports.test.ts
 src/sandbox-proxy/routes/preview-agent-authz.test.ts
 src/__tests__/unit-compile-governance-read-amplification.test.ts
+src/drives/volumes-abort.test.ts

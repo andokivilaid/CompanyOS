@@ -25,10 +25,10 @@ export function WhenEventSummary({
 }) {
   const t = useTranslations('hardcodedUi.i18nComplete');
   const event = trigger.event;
-  if (loading) return <Skeleton className="h-28 rounded-md" />;
+  if (loading) return <Skeleton className="h-28 rounded-lg" />;
   if (!event) return null;
   return (
-    <div className="bg-popover rounded-md border px-4 py-4">
+    <div className="bg-popover rounded-lg border px-4 py-4">
       <PropertyList
         rows={[
           { label: t.raw('text0d04bfeb7d64'), value: eventAppName(event, apps) },

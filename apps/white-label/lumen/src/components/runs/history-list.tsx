@@ -37,13 +37,13 @@ export function HistoryList({ items, empty, showMatter, rows = 6 }: {
   const directory = useQuery(api.members.directory, { firmId: firm._id });
   const who = (id: string) => (id === 'system' ? 'Lumen' : directory?.find((d) => d.userId === id)?.name || directory?.find((d) => d.userId === id)?.email);
   if (items === undefined) {
-    return <div className="space-y-2">{Array.from({ length: rows }, (_, i) => <Skeleton key={i} className="h-12 w-full rounded-xl" />)}</div>;
+    return <div className="space-y-2">{Array.from({ length: rows }, (_, i) => <Skeleton key={i} className="h-12 w-full rounded-2xl" />)}</div>;
   }
   if (!items || items.length === 0) {
-    return <p className="rounded-xl border border-dashed border-border bg-card px-5 py-12 text-center text-sm text-muted-foreground">{empty}</p>;
+    return <p className="rounded-2xl border border-dashed border-border bg-card px-5 py-12 text-center text-sm text-muted-foreground">{empty}</p>;
   }
   return (
-    <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+    <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
       {items.map((i) => {
         const k = KIND[i.kind] ?? KIND.review;
         return (

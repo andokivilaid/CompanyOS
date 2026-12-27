@@ -34,6 +34,7 @@ function meta(over: Partial<KortixPtyMeta> = {}): KortixPtyMeta {
     command: 'bash',
     args: [],
     cwd: '/workspace',
+    epoch: 'epoch_1',
     status: 'running',
     pid: 123,
     attachedViewers: 0,

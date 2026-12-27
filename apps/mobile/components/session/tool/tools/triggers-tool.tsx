@@ -75,7 +75,7 @@ function TriggerStatusBadge({ status }: { status: string }) {
   return (
     <Badge
       variant="outline"
-      style={{ borderColor: 'transparent', backgroundColor: tone === 'success' ? palette.successBg : palette.warningBg }}
+      style={{ backgroundColor: tone === 'success' ? palette.successBg : palette.warningBg }}
     >
       <Text style={{ textTransform: 'uppercase', color }}>{status}</Text>
     </Badge>

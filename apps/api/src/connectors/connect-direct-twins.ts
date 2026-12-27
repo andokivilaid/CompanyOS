@@ -1,5 +1,5 @@
 /**
- * One app, two ways to connect: a managed App (Composio, Pipedream) and the
+ * One app, two ways to connect: a managed App (Composio) and the
  * app's own API/MCP server. The two catalogues name apps independently, so
  * they are joined by a normalized name: `Linear`, `Linear MCP` and `linear`
  * are one app.
@@ -49,7 +49,7 @@ function withTwinField(
       out[key] = (out[key] as unknown[]).map((item) => withTwin(item, field, ids));
   }
   if (Array.isArray(out.sections)) {
-    // Pipedream sections hold `items`; Composio sections hold `toolkits`.
+    // Composio sections hold `toolkits`; other catalogue sections hold `items`.
     out.sections = (out.sections as unknown[]).map((section) => {
       if (!section || typeof section !== 'object') return section;
       const next: Record<string, unknown> = { ...(section as Record<string, unknown>) };

@@ -1,5 +1,6 @@
 'use client';
 
+import { withWorkspaceSkills } from './workspace-skills';
 import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ComposerAutoFocusContext } from './composer-focus-context';
 
@@ -59,6 +60,7 @@ export function ComposerChatInput({
   runtimeReady,
   stopDisabled,
   isSending,
+  onCancelSend,
   disabled,
   autoFocus,
   placeholder,
@@ -66,6 +68,7 @@ export function ComposerChatInput({
   prefill,
   onPrefillApplied,
   aboveSlot,
+  cardTab,
   inputSlot,
   toolbarSlot,
   underbarPlacement,
@@ -80,6 +83,7 @@ export function ComposerChatInput({
   clearOnSend,
   onAgentSelectionChange,
   sandboxSlot,
+  filesSlot,
   draftScope,
   draftHandoffScope,
   draftActive,
@@ -107,6 +111,8 @@ export function ComposerChatInput({
   stopDisabled?: boolean;
   /** Send in flight, not yet settled — spinner in the send slot (see SessionChatInput.isSending). */
   isSending?: boolean;
+  /** Take the send in flight back. See `SendStopControl`. */
+  onCancelSend?: () => void;
   disabled?: boolean;
   /**
    * What send does to this composer: clear and revoke (`true`, every in-thread
@@ -130,6 +136,7 @@ export function ComposerChatInput({
   } | null;
   onPrefillApplied?: SessionChatInputProps['onPrefillApplied'];
   aboveSlot?: ReactNode;
+  cardTab?: ReactNode;
   inputSlot?: ReactNode;
   toolbarSlot?: ReactNode;
   underbarPlacement?: SessionChatInputProps['underbarPlacement'];
@@ -157,6 +164,8 @@ export function ComposerChatInput({
   onAgentSelectionChange?: (agentName: string | null) => void;
   /** Pre-create sandbox-template chooser, rendered inside the overrides panel. */
   sandboxSlot?: SessionOverrideSlot;
+  /** Pre-create own-files chooser (flag `path_access`, AD84), the overrides panel's Files row. */
+  filesSlot?: SessionOverrideSlot;
   /** Persist the unsent draft under this scope — see `composer/draft/`. */
   draftScope?: DraftScope | null;
   draftHandoffScope?: import('react').RefObject<DraftScope | null>;
@@ -173,7 +182,12 @@ export function ComposerChatInput({
   const contextAutoFocus = useContext(ComposerAutoFocusContext);
   const { data: rosterAgents } = useRuntimeAgents({ projectId });
   const agents = useMemo(() => withChannelAgents(rosterAgents, channelAgentNames), [rosterAgents, channelAgentNames]);
-  const { data: providers, isLoading: providersLoading } = useRuntimeProviders();
+  const {
+    data: providers,
+    isLoading: providersLoading,
+    isError: providersFailed,
+    refetch: refetchProviders,
+  } = useRuntimeProviders();
   const { data: config } = useRuntimeConfig();
   const projectConfig = useProjectConfig(projectId);
   // A new chat starts on the place's agent (a channel's), else My Kortix when
@@ -184,6 +198,7 @@ export function ComposerChatInput({
     providers,
     config,
     sessionId,
+    // An agent pick in an existing session switches that session (KRTX-5912).
     projectSessionId: sessionId,
     boundAgentName,
     defaultAgentName: startAgent,
@@ -229,7 +244,8 @@ export function ComposerChatInput({
    */
   const agentResolution = resolveComposerAgent({
     agents,
-    boundAgent: boundAgentName,
+    // An existing session shows the agent it runs, also one outside this person's roster.
+    boundAgent: boundAgentName ?? (sessionId ? local.agent.current?.name : undefined),
     defaultAgent: startAgent,
     selectedAgent: lockAgent && boundAgentName ? null : (local.agent.current?.name ?? null),
   });
@@ -241,17 +257,31 @@ export function ComposerChatInput({
   // The slash menu lists only the commands the selected agent may run.
   const { data: runtimeCommands } = useRuntimeCommands({ agent: selectedAgentName ?? undefined });
   // Home has no session runtime. Project detail supplies its server-filtered catalog.
+  const configSkills = useMemo<Command[]>(
+    () =>
+      (projectConfig?.skills ?? []).map((skill): Command => ({
+        name: skill.name,
+        description: skill.description ?? undefined,
+        source: 'skill',
+        template: '',
+        hints: [],
+      })),
+    [projectConfig?.skills],
+  );
+  // A session lists the runtime's commands, its agent's granted skills among
+  // them. A runtime that lists no skill (not answered yet, or stopped) falls
+  // back to the workspace's skills, so `@skills:` is never empty on a session
+  // page while it lists them on the project home. A skill the runtime cannot
+  // run then sends as text naming it (`planDraftSubmission`).
+  const sessionCommands = useMemo(
+    () => withWorkspaceSkills(runtimeCommands, projectConfig?.skills),
+    [runtimeCommands, projectConfig?.skills],
+  );
   const commands: Command[] | undefined = sessionId
-    ? runtimeCommands
+    ? sessionCommands
     : projectConfig
       ? [
-          ...projectConfig.skills.map((skill): Command => ({
-            name: skill.name,
-            description: skill.description ?? undefined,
-            source: 'skill',
-            template: '',
-            hints: [],
-          })),
+          ...configSkills,
           ...projectConfig.commands.map((command): Command => ({
             name: command.name,
             description: command.description ?? undefined,
@@ -295,9 +325,10 @@ export function ComposerChatInput({
           onProviderSecretPoolsChange={setNewProviderSecretPools}
           selectedAgent={selectedAgentName}
           sandboxSlot={sandboxSlot}
+          filesSlot={filesSlot}
         />
       ) : null,
-    [handleCommittedScope, newProviderSecretPools, projectId, sandboxSlot, selectedAgentName, sessionId],
+    [filesSlot, handleCommittedScope, newProviderSecretPools, projectId, sandboxSlot, selectedAgentName, sessionId],
   );
 
   const combinedToolbarSlot = useMemo(
@@ -311,15 +342,28 @@ export function ComposerChatInput({
     [sessionScopeToolbar, toolbarSlot],
   );
 
-  // Read at send-time so the latest selections are captured.
-  const options = (): ComposerOptions => {
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // Read at send-time so the latest selections are captured. `left`: the composer
+  // left the screen while a pick switched the agent, so it still holds the old
+  // agent's default. It names only the session's own model then.
+  const options = (left = false): ComposerOptions => {
     const o: ComposerOptions = {};
-    // The resolved name, never `local.agent.current`: the composer must send
-    // the agent it is SHOWING, and an inaccessible default resolves to the
-    // first agent this user actually holds a grant on.
-    if (selectedAgentName) o.agent = selectedAgentName;
-    if (local.model.currentKey) o.model = local.model.currentKey;
-    if (local.model.variant.current) o.variant = local.model.variant.current;
+    // A new session starts on the resolved name, never `local.agent.current`:
+    // the composer must send the agent it is SHOWING, and an inaccessible
+    // default resolves to the first agent this user actually holds a grant on.
+    // An existing session runs the agent its row saves, which a pick switches
+    // first (`useSessionModelSelection`, KRTX-5912): its send names none.
+    if (selectedAgentName && !sessionId) o.agent = selectedAgentName;
+    if (!left || local.model.fromSession) {
+      if (local.model.currentKey) o.model = local.model.currentKey;
+      if (local.model.variant.current) o.variant = local.model.variant.current;
+    }
     const newSessionScope = newSessionScopeRef.current;
     if (!sessionId && newSessionScope && newSessionScope.agentName === selectedAgentName) {
       o.scope = newSessionScope.commit;
@@ -327,22 +371,35 @@ export function ComposerChatInput({
     if (!sessionId && Object.keys(newProviderSecretPools).length > 0) o.providerSecretPools = newProviderSecretPools;
     return o;
   };
+  // The newest render's selections: after a pick settled, the picked agent's model.
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
 
   return (
     <SessionChatInput
       // A first message has no session send to write the `@` mention blocks
       // (`session-chat.tsx` `handleSend`), so they go into the text here.
-      onSend={(text, files, mentions, attachments, placement) =>
-        onSend(appendMentionRefs(text, mentions, driveUploadsOf(files)), files, { ...options(), placement }, attachments)
-      }
+      onSend={(text, files, mentions, attachments, placement) => {
+        const send = (left = false) =>
+          onSend(appendMentionRefs(text, mentions, driveUploadsOf(files)), files, { ...optionsRef.current(left), placement }, attachments);
+        // A pick that is still switching the session runs this message, or keeps it as the draft.
+        const picked = local.agent.pendingSwitch();
+        if (!picked) return send();
+        return picked.then((ran) => {
+          if (!ran) throw new Error('The agent switch was refused');
+          return send(!mountedRef.current);
+        });
+      }}
       promptAttachments={promptAttachments}
-      onCommand={onCommand ? (cmd, args) => onCommand(cmd, args, options()) : undefined}
+      // A pick that is still switching the session keeps a command in the box.
+      onCommand={onCommand ? (cmd, args) => (local.agent.pendingSwitch() ? false : onCommand(cmd, args, options())) : undefined}
       clearOnSend={clearOnSend}
       isBusy={isBusy}
       sessionWorking={sessionWorking}
       runtimeReady={runtimeReady}
       stopDisabled={stopDisabled}
       isSending={isSending}
+      onCancelSend={onCancelSend}
       disabled={disabled}
       // A thread a space's chat opened by itself does not take the focus (`ComposerAutoFocusContext`).
       autoFocus={autoFocus ?? (contextAutoFocus ? undefined : false)}
@@ -351,6 +408,7 @@ export function ComposerChatInput({
       prefill={deliveredPrefill}
       onPrefillApplied={onPrefillApplied}
       aboveSlot={aboveSlot}
+      cardTab={cardTab}
       inputSlot={inputSlot}
       toolbarSlot={combinedToolbarSlot}
       underbarPlacement={underbarPlacement}
@@ -372,11 +430,15 @@ export function ComposerChatInput({
       inheritedModel={inheritedModelFor(local.model, selectedAgentName)}
       modelRequired
       modelsLoading={providersLoading}
+      onRetryModels={providersFailed && !providers ? refetchProviders : undefined}
       variants={local.model.variant.list}
       selectedVariant={local.model.variant.current ?? null}
       onVariantChange={(v) => local.model.variant.set(v ?? undefined)}
       commands={commands || []}
-      commandsResolved={commands !== undefined}
+      // Only the runtime's own list runs a chip as a command, and only its
+      // answer resolves the list (`planUnresolvedCommandChip`).
+      runnableCommands={sessionId ? (runtimeCommands ?? []) : undefined}
+      commandsResolved={sessionId ? runtimeCommands !== undefined : commands !== undefined}
       draftScope={draftScope}
       draftHandoffScope={draftHandoffScope}
       draftActive={draftActive}

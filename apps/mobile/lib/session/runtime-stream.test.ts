@@ -1,18 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import type { RuntimeStreamSignal } from '@kortix/sdk/react';
 import { createStreamSignalBridge } from './runtime-stream';
-import type { StreamHealthEvent } from './live-updates';
 
 function harness(foreground = true) {
-  let now = 1_000;
-  const health: StreamHealthEvent[] = [];
+  let answering = false;
   const cues: string[] = [];
   const deferred: Array<() => void> = [];
   const bridge = createStreamSignalBridge({
-    dispatch: (event) => health.push(event),
+    setRuntimeAnswering: (value) => {
+      answering = value;
+    },
     playCue: (cue) => cues.push(cue.sound),
     isForeground: () => foreground,
-    now: () => now,
     defer: (run) => {
       deferred.push(run);
       return () => {
@@ -25,12 +24,9 @@ function harness(foreground = true) {
     ({ type: 'event', event: { type, properties } }) as unknown as RuntimeStreamSignal;
   return {
     bridge,
-    health,
+    answering: () => answering,
     cues,
     event,
-    tick: (ms: number) => {
-      now += ms;
-    },
     flush: () => {
       for (const run of deferred.splice(0)) run();
     },
@@ -38,22 +34,33 @@ function harness(foreground = true) {
 }
 
 describe('createStreamSignalBridge', () => {
-  test('connection signals become stream-health events, with the last frame time on a loss', () => {
+  test('only a runtime event on an open connection says the computer answers; a heartbeat does not', () => {
     const h = harness();
     h.bridge({ type: 'connecting' });
     h.bridge({ type: 'open' });
-    h.tick(500);
+    expect(h.answering()).toBe(false);
     h.bridge(h.event('session.status', { sessionID: 's', status: { type: 'busy' } }));
-    h.tick(100);
-    h.bridge({ type: 'lost' });
-    h.bridge({ type: 'parked' });
-    expect(h.health).toEqual([
-      { type: 'connecting', at: 1_000 },
-      { type: 'open', at: 1_000 },
-      { type: 'lost', at: 1_600, lastEventAt: 1_500 },
-      { type: 'parked', at: 1_600, lastEventAt: 1_500 },
-    ]);
+    expect(h.answering()).toBe(true);
   });
+
+  for (const type of ['lost', 'parked', 'closed'] as const) {
+    test(`${type} forgets the answer until the next connection delivers an event`, () => {
+      const h = harness();
+      const event = h.event('session.status', { sessionID: 's', status: { type: 'busy' } });
+      h.bridge({ type: 'open' });
+      h.bridge(event);
+      h.bridge({ type });
+      expect(h.answering()).toBe(false);
+      // Buffered before the loss, delivered after it.
+      h.bridge(event);
+      expect(h.answering()).toBe(false);
+      h.bridge({ type: 'connecting' });
+      h.bridge({ type: 'open' });
+      expect(h.answering()).toBe(false);
+      h.bridge(event);
+      expect(h.answering()).toBe(true);
+    });
+  }
 
   test('a reply that completes on the live stream plays the completion cue once', () => {
     const h = harness();
@@ -70,12 +77,11 @@ describe('createStreamSignalBridge', () => {
     expect(h.cues).toEqual([]);
   });
 
-  test('a stream that closes for good reports stopped; turns it saw busy are forgotten', () => {
+  test('a stream that closes for good forgets the turns it saw busy', () => {
     const h = harness();
     h.bridge(h.event('session.status', { sessionID: 's', status: { type: 'busy' } }));
     h.bridge({ type: 'closed' });
     h.flush();
-    expect(h.health).toEqual([{ type: 'stopped' }]);
     // The next stream never saw this turn start: its end is history, not news.
     h.bridge(h.event('session.idle', { sessionID: 's' }));
     expect(h.cues).toEqual([]);
@@ -85,16 +91,10 @@ describe('createStreamSignalBridge', () => {
     const h = harness();
     h.bridge({ type: 'open' });
     h.bridge(h.event('session.status', { sessionID: 's', status: { type: 'busy' } }));
-    h.tick(50);
-    // A manual Reconnect, or the app returning: the SDK closes and re-opens.
+    // The app returning: the SDK closes and re-opens.
     h.bridge({ type: 'closed' });
     h.bridge({ type: 'connecting' });
     h.flush();
-    expect(h.health).toEqual([
-      { type: 'open', at: 1_000 },
-      { type: 'lost', at: 1_050, lastEventAt: 1_000 },
-      { type: 'connecting', at: 1_050 },
-    ]);
     // Same turn, still tracked: its end on the new connection is news.
     h.bridge(h.event('session.idle', { sessionID: 's' }));
     expect(h.cues).toEqual(['completion']);

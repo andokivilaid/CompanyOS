@@ -1,29 +1,14 @@
 'use client';
 
-import { useTranslations } from '../../../../i18n';
 /**
  * Routing — where a request goes when its model can't take it.
  *
- * This file owns the state: the editable draft of the project routing policy,
- * the fallback mode, the debounced provider-availability preview, save, and
- * reset. `routing-sentence-layout.tsx` renders the draft as plain sentences
- * (All requests, Images, Exceptions, Model defaults); `routing-parts.tsx`
- * holds the controls it is built from, including the floating save bar.
- *
- * The data contract is untouched: same props in, same `routing.set` /
- * `routing.reset` / `routing.preview` calls out, same exported helpers (which
- * `gateway-routing.test.ts` pins).
+ * This file owns the state: the workspace policy, saved on every edit
+ * (`use-saved-policy.ts`), the debounced provider-availability preview, and
+ * reset. `routing-roster.tsx` draws it; `routing-agents.tsx` draws and saves
+ * each agent's own route.
  */
 
-import { ArrowCounterClockwiseIcon as RotateCcw } from '@phosphor-icons/react';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-
-import { Badge } from '../../../../primitives/badge';
-import { Button } from '../../../../primitives/button';
-import { ConfirmDialog } from '../../../../primitives/confirm-dialog';
-import { Skeleton } from '../../../../primitives/skeleton';
-import { errorToast, successToast } from '../../../../primitives/toast';
-import type { GatewayProjectRoutingPolicy, GatewayRoutingRule } from '@kortix/sdk';
 import {
   modelKeyToWire,
   qk,
@@ -32,19 +17,28 @@ import {
   useProjectModelPickerCatalog,
   useProjectModels,
 } from '@kortix/sdk/react';
+import type { GatewayProjectRoutingPolicy } from '@kortix/sdk';
 import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { useTranslations } from '../../../../i18n';
+import { cn } from '../../../../internal/lib/utils';
+import { Button } from '../../../../primitives/button';
+import { ConfirmDialog } from '../../../../primitives/confirm-dialog';
+import { SettingsEmpty } from '../../../../primitives/settings-row';
+import { Skeleton } from '../../../../primitives/skeleton';
+import { dismissToast, errorToast, successToast, undoToast } from '../../../../primitives/toast';
 import { GenerationControlsPanel } from './generation-controls';
 import {
   type FallbackMode,
   isSelectableModel,
   MAX_FALLBACKS,
   MAX_RULES,
-  type RoutingLayoutProps,
+  ROUTING_TOAST,
   type RoutingModel,
-  RoutingSaveBar,
 } from './routing-parts';
-import { RoutingSentenceLayout } from './routing-sentence-layout';
+import { RoutingRoster } from './routing-roster';
+import { useSavedPolicy } from './use-saved-policy';
 
 export { moveFallback } from './routing-parts';
 export type { FallbackMode } from './routing-parts';
@@ -121,14 +115,25 @@ export function collectPreviewTargets(
   return [...targets];
 }
 
-function clonePolicy(policy: GatewayProjectRoutingPolicy): GatewayProjectRoutingPolicy {
+/**
+ * The policy without a chain that falls back to its own first model: a default
+ * changed after the chain was set can match one of its backups, and the API
+ * refuses that.
+ */
+export function withoutPrimary(
+  policy: GatewayProjectRoutingPolicy,
+  primaryModel: string,
+): GatewayProjectRoutingPolicy {
   return {
     ...policy,
-    defaultFallback: policy.defaultFallback
-      ? { ...policy.defaultFallback, models: [...policy.defaultFallback.models] }
-      : null,
-    rules: policy.rules.map((rule) => ({ ...rule, fallbackModels: [...rule.fallbackModels] })),
-    modelGenerationConfig: { ...(policy.modelGenerationConfig ?? {}) },
+    defaultFallback: policy.defaultFallback && {
+      ...policy.defaultFallback,
+      models: policy.defaultFallback.models.filter((wire) => wire !== primaryModel),
+    },
+    rules: policy.rules.map((rule) => ({
+      ...rule,
+      fallbackModels: rule.fallbackModels.filter((wire) => wire !== rule.model),
+    })),
   };
 }
 
@@ -161,39 +166,6 @@ export function hasAdvancedRoutingConfig(
   return Object.values(config).some((entry) => entry && Object.keys(entry).length > 0);
 }
 
-/**
- * Routing's heading band — a SECTION heading, in the page's own column.
- *
- * This was `CustomizeSectionWrapper`, which is the settings PANEL's shell: it
- * brings `mx-auto max-w-2xl` and its own `overflow-y-auto`. Routing is not
- * panel content any more — it is one tab of `/workspaces/[id]/models`, whose
- * column is `CapabilityPageShell`'s `max-w-5xl` — so the wrapper drew this tab
- * 320px narrower than the six tabs beside it, off the column's left edge, and
- * opened a second scroller inside the page's one. The heading and the Reset
- * action are all that was wanted from it, and they are cheaper written out:
- * same `h3`/`p` pair `gateway-access-tab.tsx` uses, so the two tabs that carry
- * section headings carry the same one.
- */
-function RoutingSection({ action, children }: { action?: ReactNode; children: ReactNode }) {
-  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  return (
-    <div className="w-full space-y-5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="space-y-0.5">
-          <h3 className="text-foreground text-sm font-medium">
-            {tI18nComplete.raw('textbcba696f3eb1')}
-          </h3>
-          <p className="text-muted-foreground text-xs text-pretty">
-            {tI18nComplete.raw('textafb9890f7c72')}
-          </p>
-        </div>
-        {action ? <div className="shrink-0">{action}</div> : null}
-      </div>
-      {children}
-    </div>
-  );
-}
-
 export function GatewayRouting({
   projectId,
   canWrite,
@@ -210,43 +182,50 @@ export function GatewayRouting({
   const modelDefaults = useModelDefaults(projectId);
   const catalogModels = useProjectModels(projectId);
   const pickerCatalog = useProjectModelPickerCatalog(projectId);
-  const [draft, setDraft] = useState<GatewayProjectRoutingPolicy | null>(null);
-  const [fallbackMode, setFallbackMode] = useState<FallbackMode>('inherit');
   const [resetOpen, setResetOpen] = useState(false);
   const [availability, setAvailability] = useState<Record<string, boolean>>({});
-  const [hydratedPolicySignature, setHydratedPolicySignature] = useState<string | null>(null);
   const previewRequestId = useRef(0);
 
-  // Effective routing also changes when the header's project default changes.
-  // Keep an in-progress fallback draft intact unless the persisted project
-  // policy itself changed (save, reset, or an external editor update).
-  const persistedProject = routing.data?.project;
-  const persistedSignature = persistedProject ? editablePolicySignature(persistedProject) : null;
-  if (persistedProject && persistedSignature !== hydratedPolicySignature) {
-    setHydratedPolicySignature(persistedSignature);
-    setDraft(clonePolicy(persistedProject));
-    setFallbackMode(fallbackModeForPolicy(persistedProject.defaultFallback));
-  }
+  const projectDefaultWire = modelDefaults.projectDefault
+    ? modelKeyToWire(modelDefaults.projectDefault)
+    : null;
+  const primaryModel = projectDefaultWire ?? routing.data?.effective.defaultModel ?? '';
+
+  const { draft, edit } = useSavedPolicy({
+    stored: routing.data?.project,
+    signature: editablePolicySignature,
+    save: async (policy) => {
+      // The shared header owns the default model: send the one it shows, never the draft's.
+      const defaultModel = modelDefaults.data ? projectDefaultWire : policy.defaultModel;
+      const next = withoutPrimary({ ...policy, defaultModel }, primaryModel);
+      const issue = validateRoutingDraft({ ...next, defaultModel: primaryModel });
+      if (issue) throw new Error(issue);
+      await routing.set.mutateAsync(next);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['model-defaults', projectId] }),
+        queryClient.invalidateQueries({ queryKey: qk.project.modelPicker(projectId) }),
+      ]);
+    },
+    onSaved: (undo) =>
+      undoToast(t('saved'), { id: ROUTING_TOAST, undoLabel: t('undo'), onUndo: undo }),
+    onError: (error) =>
+      errorToast(error instanceof Error ? error.message : tI18nComplete.raw('text4501be681694')),
+  });
+
+  // An Undo that outlives this tab could write over a change made somewhere else.
+  useEffect(() => () => dismissToast(ROUTING_TOAST), []);
 
   const previewRoute = routing.preview.mutateAsync;
 
   // Debounced availability preview: whenever the draft's referenced models
   // change, ask the gateway which of them currently have a connected
-  // provider so the chain editor can flag a dead fallback before save.
+  // provider so the route can say which backup would be skipped.
   useEffect(() => {
-    if (!draft || !routing.data) {
+    if (!draft || !primaryModel) {
       setAvailability({});
       return;
     }
-    const projectDefaultWire = modelDefaults.projectDefault
-      ? modelKeyToWire(modelDefaults.projectDefault)
-      : null;
-    const primary = projectDefaultWire ?? routing.data.effective.defaultModel;
-    const targets = collectPreviewTargets(draft, primary);
-    if (targets.length === 0) {
-      setAvailability({});
-      return;
-    }
+    const targets = collectPreviewTargets(draft, primaryModel);
     const requestId = ++previewRequestId.current;
     const timer = setTimeout(() => {
       Promise.all(
@@ -271,7 +250,7 @@ export function GatewayRouting({
       });
     }, 400);
     return () => clearTimeout(timer);
-  }, [draft, routing.data, modelDefaults.projectDefault, previewRoute]);
+  }, [draft, primaryModel, previewRoute]);
 
   const models = useMemo(() => {
     const byWire = new Map<string, RoutingModel>();
@@ -300,214 +279,96 @@ export function GatewayRouting({
 
   if (routing.isError) {
     return (
-      <RoutingSection>
-        <div className="bg-popover rounded-md border px-4 py-3">
-          <p className="text-destructive text-sm">{tI18nComplete.raw('textb728bd912cde')}</p>
-          <Button className="mt-3" variant="outline" size="sm" onClick={() => routing.refetch()}>
+      <SettingsEmpty
+        action={
+          <Button variant="outline" onClick={() => routing.refetch()}>
             {tI18nComplete.raw('text942087cc2d41')}
           </Button>
-        </div>
-      </RoutingSection>
+        }
+      >
+        {tI18nComplete.raw('textb728bd912cde')}
+      </SettingsEmpty>
     );
   }
 
   if (routing.isPending || !draft || !routing.data) {
     return (
-      <RoutingSection>
-        <div className="space-y-3">
-          <Skeleton className="h-40 rounded-md" />
-          <Skeleton className="h-12 rounded-md" />
-        </div>
-      </RoutingSection>
+      <div className="space-y-8">
+        {['h-14', 'h-40', 'h-14'].map((height, index) => (
+          <div key={index} className="space-y-3">
+            <Skeleton className="h-8 w-24 motion-reduce:animate-none" />
+            <Skeleton className={cn('rounded-xl motion-reduce:animate-none sm:-mx-4', height)} />
+          </div>
+        ))}
+      </div>
     );
   }
 
+  const { effective, platform, project } = routing.data;
   const writable = canWrite && routing.data.capabilities?.write !== false;
-  const controlsDisabled =
-    !writable ||
-    routing.set.isPending ||
-    routing.reset.isPending ||
-    projectDefaultPending ||
-    modelDefaults.isLoading;
-  const editableState = (policy: GatewayProjectRoutingPolicy) => ({
-    visionModel: policy.visionModel,
-    defaultFallback: policy.defaultFallback,
-    rules: policy.rules,
-    modelGenerationConfig: policy.modelGenerationConfig ?? {},
-  });
-  // The mode counts too: "try backups" with an empty chain serializes like
-  // "show the error", but it is an unsaved (and invalid) choice.
-  const dirty =
-    fallbackMode !== fallbackModeForPolicy(routing.data.project.defaultFallback) ||
-    JSON.stringify(editableState(draft)) !== JSON.stringify(editableState(routing.data.project));
-  const projectDefaultWire = modelDefaults.projectDefault
-    ? modelKeyToWire(modelDefaults.projectDefault)
-    : null;
-  const primaryModel = projectDefaultWire ?? routing.data.effective.defaultModel;
-  const validation = validateRoutingDraft({ ...draft, defaultModel: primaryModel }, fallbackMode);
-  const usedRuleModels = draft.rules.map((rule) => rule.model);
-  const usedRuleModelSet = new Set(usedRuleModels);
-  const selectableModels = models.filter(isSelectableModel);
-  const newRuleModel = selectableModels.find(
-    (model) =>
-      modelKeyToWire(model) !== primaryModel && !usedRuleModelSet.has(modelKeyToWire(model)),
-  );
-  const inheritedRoute = [
-    routing.data.effective.defaultModel,
-    ...routing.data.effective.defaultFallback.models,
-  ];
+  // Edits queue behind a save by themselves; only these change what an edit would be made of.
+  const busy = routing.reset.isPending || projectDefaultPending || modelDefaults.isLoading;
 
-  const setRule = (index: number, rule: GatewayRoutingRule) => {
-    setDraft((current) => {
-      if (!current) return current;
-      const rules = [...current.rules];
-      rules[index] = rule;
-      return { ...current, rules };
+  const setMode = (mode: FallbackMode) => {
+    if (mode === fallbackModeForPolicy(draft.defaultFallback)) return;
+    if (mode === 'inherit') return edit({ ...draft, defaultFallback: null });
+    if (mode === 'disabled') {
+      return edit({ ...draft, defaultFallback: { models: [], fallbackOn: 'transient' } });
+    }
+    const others = models
+      .filter(isSelectableModel)
+      .map((model) => modelKeyToWire(model))
+      .filter((wire) => wire !== primaryModel);
+    // No model id is hardcoded: the platform fallback already follows the
+    // served lineup; otherwise take the first other model.
+    const inherited = effective.defaultFallback.models.filter((wire) => others.includes(wire));
+    const start = inherited.length ? inherited.slice(0, MAX_FALLBACKS) : others.slice(0, 1);
+    if (!start.length) return errorToast(t('noModels'));
+    edit({
+      ...draft,
+      defaultFallback: { models: start, fallbackOn: effective.defaultFallback.fallbackOn },
     });
-  };
-
-  const changeFallbackMode = (mode: FallbackMode) => {
-    setFallbackMode(mode);
-    setDraft((current) => {
-      if (!current) return current;
-      if (mode === 'inherit') return { ...current, defaultFallback: null };
-      if (mode === 'disabled') {
-        return { ...current, defaultFallback: { models: [], fallbackOn: 'transient' } };
-      }
-      if (current.defaultFallback?.models.length) return current;
-      const runnable = new Set(selectableModels.map((model) => modelKeyToWire(model)));
-      const inherited = routing.data.effective.defaultFallback.models.filter(
-        (model) => model !== primaryModel && runnable.has(model),
-      );
-      // No model id is hardcoded: the platform fallback already follows the
-      // served lineup (`inherited`); otherwise take the first other model.
-      const preferred = selectableModels.find((model) => modelKeyToWire(model) !== primaryModel);
-      return {
-        ...current,
-        defaultFallback: {
-          models: inherited.length
-            ? inherited.slice(0, MAX_FALLBACKS)
-            : preferred
-              ? [modelKeyToWire(preferred)]
-              : [],
-          fallbackOn: routing.data.effective.defaultFallback.fallbackOn,
-        },
-      };
-    });
-  };
-
-  const removeRule = (index: number) =>
-    setDraft({ ...draft, rules: draft.rules.filter((_, itemIndex) => itemIndex !== index) });
-
-  const addRule =
-    newRuleModel && draft.rules.length < MAX_RULES
-      ? () => {
-          const model = modelKeyToWire(newRuleModel);
-          setDraft({
-            ...draft,
-            rules: [...draft.rules, { model, fallbackModels: [], fallbackOn: 'transient' }],
-          });
-          return model;
-        }
-      : null;
-
-  const generationControls = (
-    <GenerationControlsPanel
-      model={primaryModel}
-      catalogModel={pickerCatalog?.models?.[primaryModel]}
-      value={draft.modelGenerationConfig?.[primaryModel]}
-      disabled={controlsDisabled}
-      onChange={(next) =>
-        setDraft({
-          ...draft,
-          modelGenerationConfig: {
-            ...draft.modelGenerationConfig,
-            [primaryModel]: next,
-          },
-        })
-      }
-    />
-  );
-
-  const layoutProps: RoutingLayoutProps = {
-    draft,
-    setDraft,
-    setRule,
-    removeRule,
-    addRule,
-    fallbackMode,
-    changeFallbackMode,
-    models,
-    selectableModels,
-    availability,
-    primaryModel,
-    inheritedRoute,
-    inheritedFallbackOn: routing.data.effective.defaultFallback.fallbackOn,
-    // What "Auto" resolves to: the inherited model, not this project's own
-    // override (choosing Auto clears that override).
-    effectiveVisionModel:
-      (routing.data.project.visionModel
-        ? routing.data.platform.visionModel
-        : routing.data.effective.visionModel) ?? null,
-    generationControls,
-    controlsDisabled,
-    writable: Boolean(writable),
   };
 
   return (
-    <RoutingSection
-      action={
-        writable ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={controlsDisabled}
-            onClick={() => setResetOpen(true)}
-          >
-            <RotateCcw className="size-3.5" /> {tI18nComplete.raw('textdaee7606b339')}
-          </Button>
-        ) : (
-          <Badge variant="muted" size="sm">
-            {tI18nComplete.raw('text8ac767353080')}
-          </Badge>
-        )
-      }
-    >
-      <RoutingSentenceLayout {...layoutProps} />
-
-      {writable && (dirty || routing.set.isPending) ? (
-        <RoutingSaveBar
-          message={validation ?? t('unsaved')}
-          saving={routing.set.isPending}
-          canSave={dirty && !validation && !controlsDisabled}
-          onDiscard={() => {
-            setDraft(clonePolicy(routing.data.project));
-            setFallbackMode(fallbackModeForPolicy(routing.data.project.defaultFallback));
-          }}
-          onSave={() => {
-            const defaultModel = modelDefaults.data ? projectDefaultWire : draft.defaultModel;
-            routing.set.mutate(
-              { ...draft, defaultModel },
-              {
-                onSuccess: async () => {
-                  await Promise.all([
-                    queryClient.invalidateQueries({ queryKey: ['model-defaults', projectId] }),
-                    queryClient.invalidateQueries({
-                      queryKey: qk.project.modelPicker(projectId),
-                    }),
-                  ]);
-                  successToast(tI18nComplete.raw('text538f96979be7'));
+    <>
+      <RoutingRoster
+        projectId={projectId}
+        models={models}
+        availability={availability}
+        primaryModel={primaryModel}
+        mode={fallbackModeForPolicy(draft.defaultFallback)}
+        chain={draft.defaultFallback ?? effective.defaultFallback}
+        rules={draft.rules}
+        visionModel={draft.visionModel}
+        // What "Auto" resolves to: the inherited model, not this project's own
+        // override (choosing Auto clears that override).
+        autoVisionModel={(project.visionModel ? platform.visionModel : effective.visionModel) ?? null}
+        generationControls={
+          <GenerationControlsPanel
+            model={primaryModel}
+            catalogModel={pickerCatalog?.models?.[primaryModel]}
+            value={draft.modelGenerationConfig?.[primaryModel]}
+            disabled={!writable || busy}
+            onChange={(next) =>
+              edit(
+                {
+                  ...draft,
+                  modelGenerationConfig: { ...draft.modelGenerationConfig, [primaryModel]: next },
                 },
-                onError: (error) =>
-                  errorToast(
-                    error instanceof Error ? error.message : tI18nComplete.raw('text4501be681694'),
-                  ),
-              },
-            );
-          }}
-        />
-      ) : null}
+                { wait: 600 },
+              )
+            }
+          />
+        }
+        writable={Boolean(writable)}
+        busy={busy}
+        onMode={setMode}
+        onChain={(defaultFallback) => edit({ ...draft, defaultFallback })}
+        onRules={(rules) => edit({ ...draft, rules })}
+        onVisionModel={(visionModel) => edit({ ...draft, visionModel })}
+        onReset={() => setResetOpen(true)}
+      />
 
       <ConfirmDialog
         open={resetOpen}
@@ -521,6 +382,7 @@ export function GatewayRouting({
           routing.reset.mutate(undefined, {
             onSuccess: () => {
               setResetOpen(false);
+              dismissToast(ROUTING_TOAST);
               void queryClient.invalidateQueries({ queryKey: ['model-defaults', projectId] });
               successToast(tI18nComplete.raw('textd70047735b1c'));
             },
@@ -531,6 +393,6 @@ export function GatewayRouting({
           })
         }
       />
-    </RoutingSection>
+    </>
   );
 }

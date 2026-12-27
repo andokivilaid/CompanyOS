@@ -14,7 +14,7 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import * as realOwnership from '../../shared/preview-ownership';
 import * as realAuth from '../../middleware/auth';
-const RESOLVED = { provider: 'daytona', baseUrl: 'http://daemon.test', serviceKey: 'svc-key' };
+const RESOLVED = { provider: 'platinum', baseUrl: 'http://daemon.test', serviceKey: 'svc-key' };
 
 // ── knobs the tests flip ──
 let accessAllowed = true;

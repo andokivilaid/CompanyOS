@@ -11,12 +11,14 @@
  * a live turn and a dead-letter does not park the session, as with the direct
  * call (see `QueuedContinueSessionPayload.directFollowUp`).
  */
+import { markSessionUntrusted } from '../../shared/session-trust';
 import { projectSessions, sessionLifecycleCommands } from '@kortix/db';
 import { eq } from 'drizzle-orm';
 import { db } from '../../shared/db';
 import { drainSessionLifecycleQueue } from './drain';
 import { sessionIsTombstoned } from '../lib/session-visibility';
 import { enqueueContinueSessionCommand } from './enqueue-commands';
+import { mintWireMessageId } from '../wire-message-id';
 import { DELIVERY_FAILURE_COPY, type ContinueSessionCommand } from './types';
 
 /**
@@ -47,6 +49,8 @@ export async function deliverThroughQueue(
   // A parked session refuses delivery (`continueSession` → `unreachable`); the
   // caller shows its error rather than queueing behind a restart nobody asked for.
   if (session.status === 'failed') return 'failed';
+  // Before the row exists: the agent never reads the message while the session still reads as trusted.
+  if (command.senderTrust === 'untrusted') await markSessionUntrusted(command.sessionId, command.source);
 
   const { row } = await enqueueContinueSessionCommand({
     source: command.source,
@@ -58,6 +62,11 @@ export async function deliverThroughQueue(
     idempotencyKey: command.idempotencyKey,
     ...(command.parts ? { parts: command.parts } : {}),
     ...(command.overrides ? { overrides: command.overrides } : {}),
+    ...(command.checkSenderAgent ? { checkSenderAgent: true } : {}),
+    // Slack opened a plan before enqueuing. Give the plan a durable prompt
+    // identity while letting the drain place the message above the live log.
+    ...(command.source === 'slack' ? { wireMessageId: mintWireMessageId({ nowMs: Date.now() }).id, remintOnDelivery: true } : {}),
+    authorSessionId: command.authorSessionId,
     directFollowUp: true,
   });
   // `wait: false`: the row is durable now, so the caller answers at once and

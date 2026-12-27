@@ -6,6 +6,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { flow } from '../core/flow';
 import { subscribe } from '../fixtures/billing';
+import { createDatabaseProject } from '../fixtures/database-project';
 import { PASSWORD } from '../fixtures/principals';
 import { passwordGrantSession } from '../fixtures/supabase';
 
@@ -274,6 +275,80 @@ flow(
     await ctx.step('ANON → 401', async () => {
       const r = await ctx.client.as(ctx.P.ANON).post('/v1/billing/plan/preview', { account_id: team.id, monthly_usd: 300 });
       r.status(401);
+    });
+  },
+);
+
+flow(
+  'BILL-23',
+  {
+    domain: 'billing',
+    routes: ['POST /v1/billing/trial', 'GET /v1/billing/account-state'],
+  },
+  async (ctx) => {
+    // A team the OWNER made is never the workspace holding their free credits,
+    // so the trial is unavailable whether or not KORTIX_SIGNUP_TRIAL_ENABLED is on.
+    const team = await ctx.fixtures.team();
+    const owner = ctx.client.as(ctx.P.OWNER);
+    const body = { account_id: team.id, success_url: 'https://example.com/ok', cancel_url: 'https://example.com/cancel' };
+    await ctx.step('OWNER asks for the signup trial on a workspace that is not their first → 200 unavailable', async () => {
+      const r = await owner.post('/v1/billing/trial', body);
+      r.status(200).body().has('$.status', 'unavailable').has('$.checkout_url', undefined);
+    });
+    await ctx.step('nothing changed: the account is still on the free plan with no subscription, and offers no trial', async () => {
+      const r = await owner.get('/v1/billing/account-state', { query: { account_id: team.id } });
+      r.status(200).body().has('$.plan.family', 'free').has('$.subscription.subscription_id', null).has('$.signup_trial', null);
+    });
+    await ctx.step('MEMBER cannot start the trial → 403', async () => {
+      const member = await team.addMember('member');
+      const r = await ctx.client.as(member).post('/v1/billing/trial', body);
+      r.status(403);
+    });
+    await ctx.step('ANON → 401', async () => {
+      const r = await ctx.client.as(ctx.P.ANON).post('/v1/billing/trial', body);
+      r.status(401);
+    });
+  },
+);
+
+/**
+ * BILL-24 — a first workspace on the signup trial (`POST /v1/workspaces/trial`).
+ * The local profile has no Stripe and no trial, and the OWNER's first
+ * workspace already has a project: the route answers `unavailable`, creates
+ * nothing, and the client creates the usual way. Input and caller checks hold.
+ */
+flow(
+  'BILL-24',
+  {
+    domain: 'billing',
+    requires: ['database'],
+    routes: ['POST /v1/workspaces/trial', 'GET /v1/workspaces'],
+  },
+  async (ctx) => {
+    const person = await ctx.fixtures.user({ label: 'BILL24-OWNER' });
+    if (!person.accountId || !person.userId) throw new Error('BILL-24 requires a user with a first account');
+    const project = await createDatabaseProject(ctx.env, { accountId: person.accountId, userId: person.userId, name: ctx.fixtures.name('bill24') });
+    ctx.track('database-project', project.id);
+    const owner = ctx.client.as(person);
+    const body = { name: 'Trial probe', success_url: 'https://example.com/w/{WORKSPACE_ID}?ok={ACCOUNT_ID}', cancel_url: 'https://example.com/cancel' };
+    const assertOnlyFirstWorkspace = async () => {
+      const workspaces = (await owner.get('/v1/workspaces')).status(200).json<Array<{ workspace_id: string }>>();
+      if (workspaces.length !== 1 || workspaces[0]?.workspace_id !== project.id) {
+        throw new Error(`expected only the first workspace, got ${workspaces.length} workspaces`);
+      }
+    };
+    await ctx.step('the isolated owner lists only their first workspace', assertOnlyFirstWorkspace);
+    await ctx.step('OWNER whose first workspace has a project asks for a trial workspace → 200 unavailable', async () => {
+      const r = await owner.post('/v1/workspaces/trial', body);
+      r.status(200).body().has('$.status', 'unavailable').has('$.checkout_url', undefined).has('$.workspace_id', undefined);
+    });
+    await ctx.step('nothing was created: only the same first workspace is listed', assertOnlyFirstWorkspace);
+    await ctx.step('no name → 400; no return URLs → 400', async () => {
+      (await owner.post('/v1/workspaces/trial', { ...body, name: ' ' })).status(400);
+      (await owner.post('/v1/workspaces/trial', { name: 'Trial probe' })).status(400);
+    });
+    await ctx.step('ANON → 401', async () => {
+      (await ctx.client.as(ctx.P.ANON).post('/v1/workspaces/trial', body)).status(401);
     });
   },
 );

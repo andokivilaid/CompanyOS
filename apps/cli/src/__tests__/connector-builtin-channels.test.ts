@@ -25,7 +25,7 @@ afterEach(() => {
 
 describe('kortix connectors — built-in channel slugs', () => {
   test('add slack is rejected client-side and points at `kortix channels connect`', async () => {
-    const code = await runConnector(['add', 'slack', '--provider', 'pipedream', '--app', 'slack']);
+    const code = await runConnector(['add', 'slack', '--provider', 'composio', '--app', 'slack']);
     expect(code).toBe(1);
     const parsed = JSON.parse(stdout);
     expect(parsed.ok).toBe(false);
@@ -48,7 +48,7 @@ describe('kortix connectors — built-in channel slugs', () => {
       'add',
       'kortix_slack',
       '--provider',
-      'pipedream',
+      'composio',
       '--app',
       'slack',
     ]);

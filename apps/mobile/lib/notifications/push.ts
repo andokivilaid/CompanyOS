@@ -5,11 +5,12 @@
  *
  * The server sends `data = { notificationId, kind, type, projectId,
  * sessionId, triggerSlug, url }`, an iOS `sound`, and an Android `channelId`
- * (apps/api/src/notifications/push-payload.ts). `kind` is one of the inbox
+ * (apps/api/src/notifications/push-payload.ts). A yes/no question adds
+ * `categoryId: 'kortix_question_yesno'` and `data.answer = { askId, yes, no }`. `kind` is one of the inbox
  * kinds (KRTX-1742); `type` keeps the pre-inbox name of the 4 session kinds
  * (`completion`, `error`, `question`, `permission`), which a server from
- * before the inbox sends alone, with no `notificationId`. An automation alert
- * has no session: its tap opens the project.
+ * before the inbox sends alone, with no `notificationId`. An automation or a
+ * channel alert has no session: its tap opens the project.
  * This file holds the matching client side: the Android channels, the
  * kind → channel/sound map, the payload parser, the foreground rule, the
  * preference wire format, and this phone's per-kind switches.
@@ -76,16 +77,19 @@ export function deliveryForKind(
     case 'turn_done':
     case 'automation_recovered':
     case 'capture_device_recovered':
+    case 'channel_recovered':
       return { channelId: CHANNEL_COMPLETE, iosSound: 'kortix_complete.wav' };
     case 'turn_error':
     case 'automation_failed':
     case 'capture_device_down':
+    case 'channel_failed':
       return { channelId: CHANNEL_ERROR, iosSound: 'kortix_error.wav' };
     case 'question':
     case 'permission':
     case 'shared':
     case 'mention':
     case 'message':
+    case 'review_waiting':
       return { channelId: CHANNEL_ATTENTION, iosSound: 'kortix_attention.wav' };
   }
 }
@@ -123,6 +127,50 @@ export function parsePushData(raw: unknown): PushData | null {
   };
 }
 
+/**
+ * The notification category of a yes/no question (`QUESTION_YESNO_CATEGORY`
+ * in apps/api/src/notifications/push-payload.ts). iOS and Android show a
+ * category's buttons with titles fixed when the app registers it, so the
+ * server sends it only for a question whose two options read as yes and no.
+ * The labels the buttons send come from `data.answer`.
+ */
+export const QUESTION_YESNO_CATEGORY = 'kortix_question_yesno';
+export const ANSWER_YES_ACTION = 'answer_yes';
+export const ANSWER_NO_ACTION = 'answer_no';
+
+/** The buttons of `QUESTION_YESNO_CATEGORY`, in display order. */
+export const QUESTION_YESNO_ACTIONS: readonly { identifier: string; title: string }[] = [
+  { identifier: ANSWER_YES_ACTION, title: 'Yes' },
+  { identifier: ANSWER_NO_ACTION, title: 'No' },
+];
+
+/** An answer a notification button gives: the option label to post to the ask. */
+export interface PushAnswer {
+  projectId: string;
+  sessionId: string | null;
+  notificationId: string | null;
+  /** `question:<id>`, the id `answerSessionAsk` takes. */
+  askId: string;
+  label: string;
+}
+
+/**
+ * The answer a tapped notification button gives, or null when the action is
+ * not a Yes/No button (the default tap, a dismiss) or the push carries no
+ * `data.answer` (`{ askId, yes, no }`).
+ */
+export function pushAnswerFor(actionIdentifier: string, raw: unknown): PushAnswer | null {
+  if (actionIdentifier !== ANSWER_YES_ACTION && actionIdentifier !== ANSWER_NO_ACTION) return null;
+  const data = parsePushData(raw);
+  if (!data || data.kind !== 'question') return null;
+  const answer = (raw as Record<string, unknown>).answer;
+  if (!answer || typeof answer !== 'object') return null;
+  const { askId, yes, no } = answer as Record<string, unknown>;
+  const label = actionIdentifier === ANSWER_YES_ACTION ? yes : no;
+  if (!nonEmptyString(askId) || !askId.startsWith('question:') || !nonEmptyString(label)) return null;
+  return { projectId: data.projectId, sessionId: data.sessionId, notificationId: data.notificationId, askId, label };
+}
+
 function hostOf(url: string): string | null {
   try {
     return new URL(url).hostname.toLowerCase();
@@ -158,6 +206,22 @@ export function shouldPresentInForeground(input: {
   const data = parsePushData(input.data);
   if (!data?.sessionId || !input.appActive) return true;
   return input.viewingSessionId !== data.sessionId;
+}
+
+/**
+ * The Notification Center entries of one session, to clear when it opens: a
+ * session read on screen leaves no stale push behind. `presented` is
+ * expo-notifications' `getPresentedNotificationsAsync()` shape. Entries that
+ * are not a session push (an automation alert) stay.
+ */
+export function presentedForSession(
+  presented: ReadonlyArray<{ request: { identifier: string; content: { data?: unknown } } }>,
+  sessionId: string | null,
+): string[] {
+  if (!sessionId) return [];
+  return presented
+    .filter((entry) => parsePushData(entry.request.content.data)?.sessionId === sessionId)
+    .map((entry) => entry.request.identifier);
 }
 
 /**

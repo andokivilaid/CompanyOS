@@ -3,6 +3,7 @@ import type { SettingsNav } from '../../internal/layout/settings-nav-context';
 import { useSettingsPanelStore, type MembersTab } from '../../internal/stores/settings-panel-store';
 
 import { projectAdminHref, projectAdminNavTarget, type ProjectAdminSectionKey } from '../../customize/project-settings/project-admin-sections';
+import { settingsSectionHref } from './simple-settings';
 
 /**
  * The `SettingsNav` for panes mounted in Project admin. Panes still speak the
@@ -20,7 +21,11 @@ export function buildProjectAdminNav(state: {
   membersTab: MembersTab;
   accountId?: string;
   navigateTo: (href: string) => void;
+  /** The settings page is `/settings/<section>`. */
+  simple?: boolean;
 }): SettingsNav {
+  const href = (key: ProjectAdminSectionKey, extra?: Record<string, string>) =>
+    state.simple ? settingsSectionHref(state.projectId, key, extra) : projectAdminHref(state.projectId, key, extra);
   const fallback = buildStandaloneCapabilityNav({
     projectId: state.projectId,
     activeTab: state.section,
@@ -40,9 +45,9 @@ export function buildProjectAdminNav(state: {
         useSettingsPanelStore.setState({ membersTab: opts.membersTab as MembersTab });
       }
       if (tab === 'channels') {
-        state.navigateTo(projectAdminHref(state.projectId, 'connectors', { scope: 'channels' }));
+        state.navigateTo(href('connectors', { scope: 'channels' }));
       } else if (target !== state.section) {
-        state.navigateTo(projectAdminHref(state.projectId, target));
+        state.navigateTo(href(target));
       }
     },
   };

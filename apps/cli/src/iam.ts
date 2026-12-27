@@ -150,6 +150,31 @@ export async function resolveUserId(
 }
 
 /**
+ * Resolve agent names to their service accounts: an agent's identity, one per
+ * (workspace, agent). An unknown name prints the miss and returns null.
+ */
+export async function resolveAgentServiceAccountIds(
+  client: ApiClient,
+  projectId: string,
+  names: readonly string[],
+): Promise<string[] | null> {
+  if (names.length === 0) return [];
+  const { agents } = await client.get<{
+    agents: Array<{ service_account_id: string; agent_name: string | null }>;
+  }>(`/workspaces/${projectId}/agent-identities`);
+  const ids: string[] = [];
+  for (const name of names) {
+    const hit = agents.find((agent) => agent.agent_name === name);
+    if (!hit) {
+      process.stderr.write(`${status.err(`No agent "${name}" in this workspace. See: kortix agents ls`)}\n`);
+      return null;
+    }
+    ids.push(hit.service_account_id);
+  }
+  return ids;
+}
+
+/**
  * Resolve a group reference to a group id. A uuid passes through; anything else
  * is matched against the account's groups by name, ignoring case.
  */

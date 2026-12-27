@@ -7,7 +7,7 @@
  * `<GoalsView/>`, which knows nothing about the SDK.
  *
  * Writes, as the web does them:
- * - `n` new goal: `createProjectGoal` (`POST /goals`). The API sets up the
+ * - `n` new goal, only with `KORTIX_TUI_STANDALONE_GOALS_ENABLED=1`: `createProjectGoal` (`POST /goals`). The API sets up the
  *   folder, the owner session and its heartbeat. One `goal_id` per outcome:
  *   a retry of the same text after a failure makes the same goal, not a second.
  * - `a` answer, `s` stop, `p` pause / resume, `R` start again:
@@ -28,6 +28,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { standaloneGoalsEnabled } from '../../commands/registry.ts';
 import { openUrl } from '../../lib/open-url.ts';
 import { theme } from '../../theme.ts';
 import type { ScreenProps } from '../../screens.tsx';
@@ -112,7 +113,7 @@ export function GoalsScreen({
     [detailGoal, filesQuery.data, filesQuery.isLoading],
   );
 
-  const onCreate = useCallback<GoalsViewProps['onCreate']>(
+  const onCreate = useCallback<NonNullable<GoalsViewProps['onCreate']>>(
     (outcome) => {
       if (!projectId) return;
       const text = outcome.trim();
@@ -217,10 +218,9 @@ export function GoalsScreen({
       errorMessage={goalsQuery.isError ? errorText(goalsQuery.error) : null}
       busyMessage={busy}
       detail={detail}
-      emptyHint="n  start a goal"
       onOpenDetails={setDetailId}
       onOpenSession={onOpenSession}
-      onCreate={onCreate}
+      onCreate={standaloneGoalsEnabled ? onCreate : undefined}
       onReply={onReply}
       onStop={onStop}
       onPause={onPause}

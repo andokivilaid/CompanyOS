@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { configureKortix } from '../../http/config';
 import { type SavedCopyStore, setSavedCopyStore } from '../../session-sync/saved-copy-store';
 import { clearSessionFresh, isSessionFresh } from '../../http/fresh-sessions';
@@ -53,6 +53,7 @@ import {
   reloadWorkspaceSessionConfig,
   reloadWorkspaceSessionConfigStream,
   resolvePublicShareUrl,
+  resizeWorkspaceSession,
   restartWorkspaceSession,
   recoverWorkspaceSession,
   restoreWorkspaceSession,
@@ -253,6 +254,32 @@ test('setProjectSessionSharing PUTs the sharing intent', async () => {
   expect(last().url).toContain('/workspaces/P1/sessions/S1/sharing');
   expect(last().method).toBe('PUT');
   expect(last().body).toEqual({ mode: 'project' });
+});
+
+test('session sharing times out if the response stops after headers, without repeating the PUT', async () => {
+  jest.useFakeTimers();
+  try {
+    const { promise: readingBody, resolve: bodyStarted } = Promise.withResolvers<void>();
+    const fetch = mock(async () => {
+      const response = Response.json({});
+      response.json = () => {
+        bodyStarted();
+        return new Promise(() => {});
+      };
+      return response;
+    });
+    globalThis.fetch = Object.assign(fetch, { preconnect: globalThis.fetch.preconnect });
+    let failure: unknown;
+    void setWorkspaceSessionSharing('P1', 'S1', { mode: 'members', memberIds: ['U2'] })
+      .catch((error: unknown) => { failure = error; });
+    await readingBody;
+    jest.advanceTimersByTime(30_000);
+    for (let tick = 0; tick < 50; tick++) await Promise.resolve();
+    expect(failure).toMatchObject({ code: 'TIMEOUT' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 const OWNER = {
@@ -727,6 +754,22 @@ test('restartProjectSession sends no reset: persistent machines are gone, reset_
   expect(last().body).toEqual({});
 });
 
+test('resizeWorkspaceSession POSTs only the given fields to /resize and returns the size', async () => {
+  nextResponse = { status: 202, body: { size: { cpu: 8, memoryGb: 16, diskGb: 40 }, restarting: true } };
+  const result = await resizeWorkspaceSession('P1', 'S1', { memory: 16 });
+  expect(last().url).toContain('/workspaces/P1/sessions/S1/resize');
+  expect(last().method).toBe('POST');
+  expect(last().body).toEqual({ memory: 16 });
+  expect(result).toEqual({ size: { cpu: 8, memoryGb: 16, diskGb: 40 }, restarting: true });
+});
+
+test('resizeWorkspaceSession: a saved size answers restarted false', async () => {
+  nextResponse = { status: 200, body: { size: { cpu: 4, memoryGb: 8, diskGb: 20 }, restarted: false } };
+  const result = await resizeWorkspaceSession('P1', 'S1', { cpu: 4, memory: 8, disk: 20 });
+  expect(last().body).toEqual({ cpu: 4, memory: 8, disk: 20 });
+  expect(result.restarted).toBe(false);
+});
+
 test('getProjectSessionConfigState GETs /config', async () => {
   nextResponse = {
     status: 200,
@@ -1191,6 +1234,26 @@ test('getProjectSessionScope reads canonical session scope', async () => {
   expect(result.required_connectors).toBeNull();
 });
 
+test('getWorkspaceSessionScope refusal for an unreadable repository raises no error toast', async () => {
+  const onError = mock(() => {});
+  configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'tok', onError });
+  try {
+    nextResponse = {
+      status: 409,
+      body: {
+        error: 'This repository could not be read, so the session scope cannot be determined.',
+        code: 'AGENT_GRANT_UNRESOLVED',
+      },
+    };
+    await expect(getWorkspaceSessionScope('P1', 'S1')).rejects.toMatchObject({
+      code: 'AGENT_GRANT_UNRESOLVED',
+    });
+    expect(onError).not.toHaveBeenCalled();
+  } finally {
+    configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'tok' });
+  }
+});
+
 test('setProjectSessionScope clears a connector override with null', async () => {
   nextResponse = {
     status: 200,
@@ -1284,6 +1347,31 @@ test('createSessionPrompt POSTs the submission name, the wire id, the parts and 
     message_id: 'msg_a',
     deduped: false,
   });
+});
+
+test('createSessionPrompt sends save_model only when the caller opts in', async () => {
+  nextResponse = {
+    status: 202,
+    body: { prompt_id: 'cmd-1', state: 'queued', message_id: 'msg_a', deduped: false },
+  };
+  await createSessionPrompt('P1', 'S1', {
+    clientMessageId: 'q_1',
+    messageId: 'msg_a',
+    parts: [{ type: 'text', text: 'say hi' }],
+    overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+    saveModel: true,
+  });
+  expect(last().body).toMatchObject({
+    overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+    save_model: true,
+  });
+  await createSessionPrompt('P1', 'S1', {
+    clientMessageId: 'q_2',
+    messageId: 'msg_a',
+    parts: [{ type: 'text', text: 'say hi' }],
+    overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+  });
+  expect(last().body).not.toHaveProperty('save_model');
 });
 
 test('createSessionPrompt preserves explicit queue placement on the wire', async () => {
@@ -1673,7 +1761,7 @@ test('listProjectSessionsPage forwards parent, startedBy and q as parent, starte
   expect(url.searchParams.get('parent')).toBe('root');
   expect(url.searchParams.get('started_by')).toBe('automated');
   expect(url.searchParams.get('q')).toBe('nightly');
-  // KRTX-4705: the person-started default of the mobile Sessions page.
+  // KRTX-4705: every person-started session, the viewer's and others'.
   await listWorkspaceSessionsPage('P1', { startedBy: 'humans' });
   expect(new URL(last().url).searchParams.get('started_by')).toBe('humans');
 });

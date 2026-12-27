@@ -194,7 +194,7 @@ export function eventNextStep(
         word: 'needs connection',
         lines: [
           // An MCP connector signs in with OAuth (`authorize`, the project's
-          // default shared account); `connect` links are Composio/Pipedream only.
+          // default shared account); `connect` links are Composio only.
           (e.source ?? e.provider) === 'mcp'
             ? e.account
               ? `Needs the workspace-shared ${e.app ?? e.connector} account labelled "${e.account}" on ${e.connector}, signed in. A person signs in the default shared account: kortix connectors authorize ${e.connector}  (pin "${e.account}" as the default first: kortix connectors connections default <id>)`

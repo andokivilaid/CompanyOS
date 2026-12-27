@@ -78,7 +78,7 @@ function ForgotPasswordContent() {
             aria-invalid={!!errorMessage || undefined}
             name="email"
             type="email"
-            size="md"
+            size="lg"
             placeholder={t('request.emailPlaceholder')}
             required
             autoComplete="email"

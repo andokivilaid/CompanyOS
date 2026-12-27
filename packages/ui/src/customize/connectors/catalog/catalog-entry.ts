@@ -1,4 +1,5 @@
-import type { AdminConnector, ConnectToolkit, DiscoverConnector, PipedreamApp } from '@kortix/sdk';
+import { connectorStatusTone } from '@kortix/sdk';
+import type { AdminConnector, ConnectToolkit, DiscoverConnector } from '@kortix/sdk';
 
 import { faviconUrlForHostname } from '../../../lib/favicon';
 import { discoverLogoSource, type ConnectorLogoSource } from '../../../internal/connector-logo/connector-logo-source';
@@ -46,7 +47,21 @@ export function discoverEntryIcon(
   return connector.icon ?? faviconUrlForHostname(connector.domain);
 }
 
-export type EasyConnectApp = PipedreamApp & { provider?: 'composio' | 'pipedream' };
+/** A Composio toolkit, as Install and the app page read it. */
+export interface EasyConnectApp {
+  slug: string;
+  name: string;
+  description: string | null;
+  imgSrc: string | null;
+  /** `none`: the app connects without a sign-in. */
+  authType: 'oauth' | 'none';
+  categories: string[];
+  provider: 'composio';
+  /** The same app's API/MCP catalogue id (`ConnectToolkit.directId`). */
+  directId: string | null;
+  /** The app's hosted MCP server (`ConnectToolkit.directMcpUrl`). */
+  directMcpUrl: string | null;
+}
 
 /** A Composio toolkit as the card the Easy Connect grid renders. The paged
  *  catalogue and the browse sections both use this, so a card is identical in
@@ -59,9 +74,6 @@ export function connectToolkitApp(toolkit: ConnectToolkit): EasyConnectApp {
     imgSrc: toolkit.logo,
     authType: toolkit.isNoAuth ? 'none' : 'oauth',
     categories: toolkit.categories ?? [],
-    hasActions: true,
-    hasTriggers: false,
-    featuredWeight: 0,
     provider: 'composio',
     directId: toolkit.directId ?? null,
     directMcpUrl: toolkit.directMcpUrl ?? null,
@@ -151,25 +163,27 @@ export function foldKey(value: string): string {
 export function connectedCatalogKeys(connectors: readonly AdminConnector[]): ReadonlySet<string> {
   const keys = new Set<string>();
   for (const connector of connectors) {
-    // A connector ROW is not a working connection. `needs_auth` means the
-    // OAuth handshake never completed — no `connected_account_id`, so every
-    // tool call is refused by the gateway. Showing it as connected is the
-    // worst possible lie: the user sees a checkmark, the agent gets `needs_auth`
-    // on every call, and nothing in the product explains the contradiction.
-    // Prod 2026-08-28: all 6 GitHub connections had a null connected account
-    // and zero GitHub tool calls had ever executed, while the catalogue showed
-    // GitHub as connected.
-    //
-    // `error` stays connected-looking on purpose: the credential exists and the
-    // card's own error affordance is what surfaces the problem. Only the
-    // never-authorized case is a false checkmark.
-    if (connector.status === 'needs_auth') continue;
+    // A connector row is not a working connection. Read the same tone as the
+    // connector page: the server's `state`, which says `needs_account` even
+    // when the row's `status` is `error` (a tool sync that failed before
+    // anyone signed in). A real error with an account keeps its checkmark.
+    if (connectorStatusTone(connector) === 'account') continue;
     keys.add(`provider:${connector.provider}`);
     keys.add(foldKey(connector.slug));
     if (connector.name?.trim()) keys.add(foldKey(connector.name));
   }
   keys.delete('');
   return keys;
+}
+
+/** The workspace's connector a card stands for, by the same join as `connectedCatalogKeys`. */
+export function connectorForEntry<T extends Pick<AdminConnector, 'slug' | 'name' | 'status'>>(entry: CatalogEntry, connectors: readonly T[]): T | null {
+  const tokens = new Set([foldKey(entry.slug), foldKey(entry.name)]);
+  return (
+    connectors.find(
+      (c) => c.status !== 'needs_auth' && (tokens.has(foldKey(c.slug)) || (Boolean(c.name?.trim()) && tokens.has(foldKey(c.name)))),
+    ) ?? null
+  );
 }
 
 export function isCatalogEntryConnected(

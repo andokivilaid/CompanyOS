@@ -254,6 +254,22 @@ test('begin with an existing attachment_id re-signs the same row and inserts not
   ).rejects.toMatchObject({ status: 404, code: 'attachment_not_found' });
 });
 
+test('a duplicate direct upload must match the caller’s file before and after completion', async () => {
+  const handle = await attachments.beginPromptAttachment(scope, {
+    filename: 'a.txt',
+    mime: 'text/plain',
+    size: 5,
+  });
+  object = new TextEncoder().encode('hello');
+  const finish = (bytes: string) =>
+    attachments.completePromptAttachment(scope, handle.attachment_id, createHash('sha256').update(bytes).digest('hex'));
+  await expect(finish('other')).rejects.toMatchObject({ status: 409, code: 'attachment_failed' });
+  expect(row).toMatchObject({ status: 'uploading' });
+  await finish('hello');
+  await expect(finish('other')).rejects.toMatchObject({ status: 409, code: 'attachment_failed' });
+  expect(row).toMatchObject({ status: 'ready', sha256: createHash('sha256').update('hello').digest('hex') });
+});
+
 test('complete in direct mode never calls storage upload', async () => {
   const handle = await attachments.beginPromptAttachment(scope, {
     filename: 'a.txt',

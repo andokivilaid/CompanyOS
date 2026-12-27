@@ -7,10 +7,10 @@
  * component lives here and is unit-tested directly in `upload-batch.test.ts`.
  *
  * The size guard reuses `@kortix/shared`'s `UPLOAD_LIMITS.MAX_FILE_SIZE_BYTES`
- * (50 MB) rather than inventing a second number. It deliberately does NOT use
- * that module's `isAllowedFile`, because that helper also enforces an
- * extension allowlist — which would reject the extension-less files a coding
- * workspace is full of (`Dockerfile`, `Makefile`, `LICENSE`).
+ * (50 MB) rather than inventing a second number. The client checks no file
+ * type: the API's upload type policy decides that and answers 415 with a
+ * message to show. Extension-less files (`Dockerfile`, `Makefile`, `LICENSE`)
+ * pass it as text.
  */
 
 import { UPLOAD_LIMITS, formatFileSize } from '@kortix/shared/constants';

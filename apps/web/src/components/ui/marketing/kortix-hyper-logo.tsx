@@ -1,16 +1,16 @@
 'use client';
 
-import { m, type MotionProps, useReducedMotion } from 'motion/react';
 import { useEffect, useId, useRef, useState } from 'react';
 
 import { cn } from '@kortix/ui';
+import { useReducedMotion } from '@kortix/ui/internal/hooks/use-reduced-motion';
 
 import { buildCells, type Cell, CELL_FONT_SIZE, VIEW_H, VIEW_W } from './kortix-hyper-logo.cells';
 
 const LOGO_PATH =
   'M25.5614 24.916H29.8268C29.8268 19.6306 26.9378 15.0039 22.6171 12.4587C26.9377 9.91355 29.8267 5.28685 29.8267 0.00146484H25.5613C25.5613 5.00287 21.8906 9.18692 17.0654 10.1679V0.00146484H12.8005V10.1679C7.9526 9.20401 4.3046 5.0186 4.3046 0.00146484H0.0391572C0.0391572 5.28685 2.92822 9.91355 7.24884 12.4587C2.92818 15.0039 0.0390625 19.6306 0.0390625 24.916H4.30451C4.30451 19.8989 7.95259 15.7135 12.8005 14.7496V24.9206H17.0654V14.7496C21.9133 15.7134 25.5614 19.8989 25.5614 24.916Z';
 
-interface KortixHyperLogoProps extends Omit<MotionProps, 'children'> {
+interface KortixHyperLogoProps {
   className?: string;
   size?: number;
   duration?: number;
@@ -29,7 +29,6 @@ export function KortixHyperLogo({
   startOnView = true,
   animateOnHover = true,
   loop = false,
-  ...props
 }: KortixHyperLogoProps) {
   const clipId = useId();
   const [cells, setCells] = useState<Cell[]>(() => buildCells(false));
@@ -44,8 +43,8 @@ export function KortixHyperLogo({
    * `isAnimating`, so `progress` stays at its initial `1` and the solid mark
    * renders at rest: the logo is still there, it just does not dissolve.
    *
-   * `useReducedMotion()` is `null` on the server, so the server render is
-   * byte-identical either way and nothing can mismatch on hydration.
+   * `useReducedMotion()` is `false` on the server and while hydrating, so the
+   * server render is byte-identical either way and nothing can mismatch.
    */
   const reduceMotion = useReducedMotion();
 
@@ -128,7 +127,7 @@ export function KortixHyperLogo({
   const solidOpacity = progress <= 0.6 ? 0 : (progress - 0.6) / 0.4;
 
   return (
-    <m.svg
+    <svg
       ref={svgRef}
       width={size}
       height={size}
@@ -138,7 +137,6 @@ export function KortixHyperLogo({
       className={cn('shrink-0', className)}
       style={{ width: `${size}px`, height: `${size}px` }}
       onMouseEnter={handleAnimationTrigger}
-      {...props}
     >
       <defs>
         <clipPath id={clipId}>
@@ -170,6 +168,6 @@ export function KortixHyperLogo({
           );
         })}
       </g>
-    </m.svg>
+    </svg>
   );
 }

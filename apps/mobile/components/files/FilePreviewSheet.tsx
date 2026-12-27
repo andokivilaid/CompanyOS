@@ -11,10 +11,12 @@
  * image. **`FileViewer` (the full-screen modal) is not used for any of those
  * any more.**
  *
- * The body renders markdown, HTML, CSV, JSON, code, text and images. A file it
- * does not render — a PDF, an Office file, an archive, media
- * (`previewsInline`) — shows its file card and fetches nothing; Download saves it on the
- * device instead (`lib/files/save-to-device`).
+ * The body renders markdown, HTML, CSV, JSON, code, text, images, PDF, DOCX,
+ * XLSX, PPTX, zip archives and SQLite, and plays video and audio — every type
+ * web renders. A file it does not render — a legacy or non-Microsoft Office
+ * file, a tar or other archive (`previewsInline`) — shows its file card and
+ * fetches nothing; Download saves it on the device instead
+ * (`lib/files/save-to-device`).
  */
 import * as React from 'react';
 import { View } from 'react-native';
@@ -22,6 +24,9 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useColorScheme } from 'nativewind';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { isSessionAttachmentRef } from '@kortix/sdk';
+import * as FileSystem from 'expo-file-system/legacy';
+import { useSessionFileSource } from '@/components/session/SessionFileScope';
 import type { SandboxFile } from '@/api/types';
 import { FilePreview } from '@/components/files/FilePreviewRenderers';
 import { FilePreviewBottomInsetContext } from '@/components/files/file-preview-webview';
@@ -68,7 +73,7 @@ const CAPTION_TIMING = {
 
 /** Sandbox paths are absolute; a relative one is workspace-relative. */
 function toSandboxFile(file: PreviewFile): SandboxFile {
-  const path = file.path.startsWith('/') ? file.path : `/workspace/${file.path}`;
+  const path = file.path.startsWith('/') || isSessionAttachmentRef(file.path) ? file.path : `/workspace/${file.path}`;
   return { name: file.name, path, type: 'file' } as SandboxFile;
 }
 
@@ -92,6 +97,7 @@ interface FilePreviewSheetProps {
  */
 export const FilePreviewSheet = React.forwardRef<SheetRef, FilePreviewSheetProps>(
   ({ file, sandboxUrl, onAdd, onDismiss, pushed = false }, ref) => {
+    const source = useSessionFileSource();
     const modalRef = React.useRef<BottomSheetModal>(null);
     const insets = useSafeAreaInsets();
     const { colorScheme } = useColorScheme();
@@ -122,6 +128,7 @@ export const FilePreviewSheet = React.forwardRef<SheetRef, FilePreviewSheetProps
         }}>
         {file ? (
           <FilePreviewBody
+            key={JSON.stringify([source?.key ?? sandboxUrl, file.path])}
             file={file}
             sandboxUrl={sandboxUrl}
             onCopyTextChange={setCopyText}
@@ -167,17 +174,19 @@ export function FilePreviewBody({
   // so only the caption's own height moves when it opens or closes.
   const contentInset = file.caption ? 0 : barInset;
   const toast = useToast();
+  const source = useSessionFileSource();
+  const hasSource = Boolean(source || sandboxUrl || isSessionAttachmentRef(file.path));
   const sandboxFile = React.useMemo(() => toSandboxFile(file), [file]);
-  // A PDF, an Office file, an archive or media is not rendered here and nothing
-  // is fetched for it (Jay, 2026-09-22): the body is its file card.
+  // A file `previewsInline` refuses (a legacy Office file, a tar) is not
+  // rendered here and nothing is fetched for it: the body is its file card.
   // An SVG is never drawn (Jay, 2026-09-22, `lib/files/svg-policy`): it reads
   // as its markup, so the title row's Copy has something to put on the
   // clipboard and Download hands the real file to the device.
   const inline = previewsInline(file.name);
   const preview = useFilePreviewData(sandboxFile, sandboxUrl, { enabled: inline });
 
-  const failed = inline && (Boolean(preview.error) || !sandboxUrl);
-  const failure = failed ? previewFailure(preview.error, Boolean(sandboxUrl)) : null;
+  const failed = inline && (Boolean(preview.error) || !hasSource);
+  const failure = failed ? previewFailure(preview.error, hasSource, Boolean(source || isSessionAttachmentRef(file.path))) : null;
 
   const copyText =
     inline && !failed && typeof preview.textContent === 'string' ? preview.textContent : '';
@@ -187,15 +196,16 @@ export function FilePreviewBody({
 
   const [downloading, setDownloading] = React.useState(false);
   const handleDownload = async () => {
-    if (!sandboxUrl || downloading) return;
+    if (!hasSource || downloading) return;
     haptics.tap();
     setDownloading(true);
+    let uri: string | undefined;
     try {
       // The file as it is — same name, same extension, no PDF on mobile —
       // streamed to the cache natively (any size or type), then saved in a
       // folder on the device (`lib/files/save-to-device`), never opened in
       // another app.
-      const uri = await downloadSandboxFileToCache(sandboxUrl, sandboxFile.path, sandboxFile.name);
+      uri = await downloadSandboxFileToCache(sandboxUrl, sandboxFile.path, sandboxFile.name, source);
       const result = await saveFileToDevice(uri, sandboxFile.name);
       if (result.status === 'saved') {
         haptics.success();
@@ -205,6 +215,7 @@ export function FilePreviewBody({
       haptics.warning();
       toast.error('Unable to download the file. Try again.');
     } finally {
+      if (uri) void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
       setDownloading(false);
     }
   };
@@ -243,7 +254,7 @@ export function FilePreviewBody({
             <Text variant="muted" className="text-center">
               {failure.message}
             </Text>
-            {failure.canRetry && sandboxUrl ? (
+            {failure.canRetry && hasSource ? (
               <Button
                 variant="secondary"
                 size="lg"
@@ -263,7 +274,7 @@ export function FilePreviewBody({
             previewType={preview.previewType}
             blobUrl={preview.blobUrl}
             filePath={sandboxFile.path}
-            sandboxUrl={sandboxUrl}
+            sandboxUrl={source || isSessionAttachmentRef(file.path) ? undefined : sandboxUrl}
             size={preview.size}
             imageSource={preview.imageSource}
             imageRatio={preview.imageRatio}
@@ -293,7 +304,7 @@ export function FilePreviewBody({
         <Button
           variant="secondary"
           className="flex-1 rounded-full"
-          disabled={!sandboxUrl || downloading || failure?.kind === 'missing'}
+          disabled={!hasSource || downloading || failure?.kind === 'missing'}
           onPress={() => void handleDownload()}
           accessibilityLabel={downloading ? 'Downloading' : 'Download file'}>
           {downloading ? <KortixLoader size="small" /> : <Icon as={DownloadSimpleIcon} size={18} />}

@@ -74,6 +74,15 @@ describe('postTeamsReviewCard', () => {
     expect(finalized).toEqual([{ title: 'Waiting for your decision', unfinished: true }]);
   });
 
+  test('an output card leaves the live turn open: the agent still answers', async () => {
+    ownedRef = { serviceUrl: 'https://smba.trafficmanager.net/emea/', conversationId: '19:abc@thread.tacv2', tenantId: 'tenant-1', projectId: 'proj-1' };
+    const { postTeamsReviewCard } = await load();
+    const res = await postTeamsReviewCard(SESSION_ID, { ...ITEM, review_path: '/workspaces/proj-1/review?id=ri_1' } as never);
+    expect(res.ok).toBe(true);
+    expect(finalized).toEqual([]);
+    expect(ordered).toEqual(['reference', 'card']);
+  });
+
   test('a rejected card falls back to text instead of losing the review', async () => {
     // The turn is already closed and deleted by this point, so without the
     // fallback the user is left looking at "Waiting for your decision" with

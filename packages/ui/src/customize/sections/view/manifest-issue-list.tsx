@@ -9,6 +9,7 @@
 import { type ManifestIssue, type ProjectManifestHealth } from '@kortix/sdk';
 
 import { useTranslations } from '../../../i18n';
+import { InlineMeta } from '../../../primitives/inline-meta';
 
 function issueLocation(root: string, issue: ManifestIssue): string {
   const file = issue.file ?? root;
@@ -47,26 +48,37 @@ Rules for how the fix lands:
 6. If \`kortix validate\` reports no issues on the latest origin/main, say so and stop. Do not open an empty change request.`;
 }
 
-/** One line per issue: severity, `file:line:col`, key and message. */
+const SENTENCE_END = /(?<=[.?!])\s+(?=[A-Z`"(])/;
+/** What is wrong, then what to do: a message's first two sentences (pure). The fix session gets all of it. */
+export function briefIssueMessage(message: string): [problem: string, fix: string] {
+  const [problem = '', fix = ''] = message.trim().split(SENTENCE_END);
+  return [problem, fix];
+}
+
+/** Per issue: what is wrong, what to do, then the key and the line. The severity is named only when the list mixes both. */
 export function ManifestIssueList({ health }: { health: ProjectManifestHealth }) {
   const t = useTranslations('sidebar.manifestIssues');
-  const file = health.path ?? 'kortix.yaml';
+  const mixed = health.errors > 0 && health.warnings > 0;
   return (
-    <ul className="mt-2.5 max-h-60 space-y-2 overflow-y-auto">
-      {health.issues.map((issue, index) => (
-        <li key={`${index}:${issue.path}`} className="space-y-0.5 text-xs">
-          <p className="flex flex-wrap gap-x-1.5">
-            <span className="text-foreground font-medium">
-              {issue.severity === 'error' ? t('error') : t('warning')}
-            </span>
-            <span className="text-muted-foreground font-mono break-all">{issueLocation(file, issue)}</span>
-          </p>
-          <p className="text-muted-foreground text-pretty break-words">
-            {issue.path ? <span className="text-foreground font-mono">{issue.path} </span> : null}
-            {issue.message}
-          </p>
-        </li>
-      ))}
+    <ul className="mt-3 space-y-3">
+      {health.issues.map((issue, index) => {
+        const [problem, fix] = briefIssueMessage(issue.message);
+        // The sentence often names the key already.
+        const key = issue.path && !problem.includes(issue.path) ? issue.path : null;
+        return (
+          <li key={`${index}:${issue.path}`} className="space-y-0.5 break-words">
+            <p className="text-sm text-pretty">{problem}</p>
+            {fix ? <p className="text-muted-foreground text-xs text-pretty">{fix}</p> : null}
+            <InlineMeta className="pt-1 tabular-nums">
+              {mixed ? <span>{issue.severity === 'error' ? t('error') : t('warning')}</span> : null}
+              {key ? <span className="min-w-0 truncate">{key}</span> : null}
+              {/* The title names the manifest, so only another file is named here. */}
+              {issue.file && issue.file !== health.path ? <span className="min-w-0 truncate">{issue.file}</span> : null}
+              {issue.line ? <span>{t('line', { line: issue.line })}</span> : null}
+            </InlineMeta>
+          </li>
+        );
+      })}
     </ul>
   );
 }

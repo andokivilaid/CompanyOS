@@ -43,7 +43,7 @@ export function TerminalFrame({
   size?: 'lg' | 'sm';
 }) {
   return (
-    <div className="bg-background w-full overflow-hidden rounded-lg border">
+    <div className="bg-background w-full overflow-hidden rounded-xl border">
       <div className="flex items-center gap-4 border-b px-4 py-2.5">
         <WindowDots />
         <span className="text-muted-foreground flex-1 truncate text-center font-mono text-xs">{title}</span>
@@ -121,7 +121,7 @@ export function PhoneShot({ name }: { name: keyof typeof PHONE_SHOTS }) {
  */
 export function DesktopShot() {
   return (
-    <div className="bg-background relative w-full overflow-hidden rounded-lg border">
+    <div className="bg-background relative w-full overflow-hidden rounded-xl border">
       <ThemedShot
         src="/images/desktop-app/session-full"
         alt="The Kortix desktop app on macOS: the Arcadia project's sessions, and a session that fixed a billing bug, proved it with tests and opened a change request."

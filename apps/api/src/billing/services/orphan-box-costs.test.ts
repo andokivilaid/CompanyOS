@@ -39,7 +39,7 @@ describe('recordOrphanBoxCost', () => {
     expect(t.recorded).toEqual([]);
   });
 
-  test('another provider, or a box with no creation time, is not read', async () => {
+  test('a row on a removed provider, or a box with no creation time, is not read', async () => {
     const t = deps(async () => ({ cost_usd: 1 }));
     expect(await recordOrphanBoxCost({ provider: 'daytona', externalId: 'd1', createdAt }, t.deps)).toBeNull();
     expect(await recordOrphanBoxCost({ provider: 'platinum', externalId: 'p1', createdAt: null }, t.deps)).toBeNull();

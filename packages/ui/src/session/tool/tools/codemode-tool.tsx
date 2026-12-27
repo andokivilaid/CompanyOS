@@ -183,9 +183,26 @@ function CallList({ calls }: { calls: ScriptCall[] }) {
   );
 }
 
-/** The row's words stay ink: the outcome mark `BasicTool` draws carries a failure's hue. */
+/**
+ * The closed row's subject: the distinct tools the script called, in call
+ * order. More than three names keep the first three and count the rest, so the
+ * row says what the script touched without turning into a list.
+ */
+export function scriptSummary(calls: ScriptCall[]): string {
+  const names = [...new Set(calls.map((c) => c.name).filter(Boolean))];
+  if (names.length <= 3) return names.join(', ');
+  return `${names.slice(0, 3).join(', ')} +${names.length - 3}`;
+}
+
+/**
+ * Verb + subject, like every other row in the chain: the verb is meta ink when
+ * the tool names follow it, and the names are the bright text. Alone (the row
+ * is open, or the script called nothing), the verb keeps the ink. A failure's
+ * hue rides on the outcome mark `BasicTool` draws, not on these words.
+ */
 function ScriptTrigger({ title, live, summary }: { title: string; live: boolean; summary: string }) {
   const open = useToolOpen();
+  const subject = open ? '' : summary;
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-xs">
       {live ? (
@@ -193,9 +210,13 @@ function ScriptTrigger({ title, live, summary }: { title: string; live: boolean;
           {title}
         </TextShimmer>
       ) : (
-        <span className="text-foreground shrink-0">{title}</span>
+        <span className={cn('shrink-0', subject ? 'text-muted-foreground' : 'text-foreground')}>{title}</span>
       )}
-      {!open && summary && <span className="text-muted-foreground min-w-0 truncate">{summary}</span>}
+      {subject && (
+        <span className="text-foreground min-w-0 truncate" title={subject}>
+          {subject}
+        </span>
+      )}
     </div>
   );
 }
@@ -215,8 +236,7 @@ export function CodemodeTool({ call, defaultOpen, forceOpen, locked }: ToolProps
   const live = running && !failed && status !== 'completed';
   const result = scriptResult(failed ? (partError(call) ?? '') : partOutput(call));
   const cards = failed ? null : scriptCards(result);
-  const names = [...new Set(calls.map((c) => c.name))].join(' · ');
-  const summary = calls.length ? `${t('calls', { count: calls.length })}${names ? ` · ${names}` : ''}` : '';
+  const summary = scriptSummary(calls);
 
   return (
     <BasicTool
@@ -235,7 +255,7 @@ export function CodemodeTool({ call, defaultOpen, forceOpen, locked }: ToolProps
       <div className={cn(indent && 'mt-1.5', indent)}>
         <div className={cn('relative overflow-hidden', frame)}>
           {calls.length > 0 && (
-            <div className={cn(paneInset, 'border-border/60 border-b')}>
+            <div className={cn(paneInset, 'border-border border-b')}>
               <CallList calls={calls} />
             </div>
           )}
@@ -260,7 +280,7 @@ export function CodemodeTool({ call, defaultOpen, forceOpen, locked }: ToolProps
             </div>
           )}
           {(result || status === 'completed') && (
-            <div className="border-border/60 relative border-t">
+            <div className="border-border relative border-t">
               <div data-scrollable className="max-h-80 overflow-auto">
                 {cards ? (
                   <ul data-slot="script-card-lines" className={cn('text-foreground flex flex-col gap-2 text-sm', paneInset, 'pr-11')}>

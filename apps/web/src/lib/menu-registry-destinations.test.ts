@@ -181,9 +181,15 @@ describe('every account section has a palette row', () => {
     expect(VALID_TABS.length).toBeGreaterThan(0);
   });
 
+  // `members` has no account row: the one Members row (`proj-members`) opens
+  // the same section, /workspaces/<id>/settings/people.
+  const REACHED_BY_A_PROJECT_ROW: Record<string, string> = { members: 'proj-members' };
+
   for (const tab of VALID_TABS) {
     test(`?accountTab=${tab} is reachable`, () => {
-      expect({ tab, hasRow: paletteAccountTabs.has(tab) }).toEqual({ tab, hasRow: true });
+      const row = REACHED_BY_A_PROJECT_ROW[tab];
+      const hasRow = paletteAccountTabs.has(tab) || (!!row && paletteRows.some((item) => item.id === row));
+      expect({ tab, hasRow }).toEqual({ tab, hasRow: true });
     });
   }
 
@@ -287,10 +293,10 @@ describe('every palette row points at a live route', () => {
     expect(ROUTES.some((r) => r.join('/') === 'workspaces/[id]/files')).toBe(true);
   });
 
-  test('/workspaces/[id]/admin/general is live again, so its row may point at it', () => {
+  test('/workspaces/[id]/settings/general is live again, so its row may point at it', () => {
     // The route this test exists because of. It was deleted on 2026-09-02
     // and brought back on 2026-09-03 with the Customize bar's Settings tab.
-    expect(isLiveRoute('/workspaces/{projectId}/admin/general')).toBe(true);
+    expect(isLiveRoute('/workspaces/{projectId}/settings/general')).toBe(true);
   });
 
   for (const row of paletteRows.filter((item) => item.kind === 'navigate' && item.href)) {
@@ -310,7 +316,7 @@ describe('the project settings sections are reached through Project admin rows',
     // 2026-09-03 (Marko) when the overlay's Workspace group was removed;
     // Review stays a capability tab and has no `/config` row.
     const rows = paletteRows
-      .filter((item) => /\/admin\/(general|sandbox|feature-flags)\b/.test(item.href ?? ''))
+      .filter((item) => /\/settings\/(general|sandbox|feature-flags)\b/.test(item.href ?? ''))
       .map((item) => item.id)
       .sort();
     expect(rows).toEqual([

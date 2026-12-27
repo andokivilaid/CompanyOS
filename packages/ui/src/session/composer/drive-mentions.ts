@@ -44,12 +44,13 @@ export function withoutDriveChips(doc: JSONContent, path: string): JSONContent {
  * so the agent tells two `logo.png` apart.
  */
 export function driveUploadName(name: string, path: string, taken: readonly string[]): string {
-  if (!taken.includes(name)) return name;
+  const takenSet = new Set(taken);
+  if (!takenSet.has(name)) return name;
   const dot = name.lastIndexOf('.');
   const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
   const folder = path.split('/').slice(-2, -1)[0] || 'Drive';
   let candidate = `${stem} (${folder})${ext}`;
-  for (let n = 2; taken.includes(candidate); n++) candidate = `${stem} (${folder} ${n})${ext}`;
+  for (let n = 2; takenSet.has(candidate); n++) candidate = `${stem} (${folder} ${n})${ext}`;
   return candidate;
 }
 

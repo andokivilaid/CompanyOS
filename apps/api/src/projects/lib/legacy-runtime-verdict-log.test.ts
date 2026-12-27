@@ -100,7 +100,7 @@ describe('the verdict lines the KRTX-4754 tests leave open', () => {
     const calls: Calls = { execs: [], patches: [] };
     const lines: Array<{ message: string; context: unknown }> = [];
     const r = await bootstrapLegacyRuntime(
-      input({ [LEGACY_BOOTSTRAP_METADATA_KEY]: stagedRecord }, 'daytona'),
+      input({ [LEGACY_BOOTSTRAP_METADATA_KEY]: stagedRecord }, 'platinum'),
       verdictDeps({ health: [LEGACY_HEALTH] }, calls, lines),
     );
     expect(r.outcome).toBe('staged');

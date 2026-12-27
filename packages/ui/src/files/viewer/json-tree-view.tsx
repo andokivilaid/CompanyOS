@@ -107,7 +107,7 @@ function JsonNode({
           type="button"
           style={{ paddingLeft: depth * 20 }}
           aria-expanded={!isCollapsed}
-          className="hover:bg-muted/30 inline-flex cursor-pointer items-center gap-1 rounded-sm text-left transition-colors"
+          className="hover:bg-muted/30 inline-flex cursor-pointer items-center gap-1 rounded-md text-left transition-colors"
           onClick={() => setIsCollapsed((v) => !v)}
         >
           <span className="text-muted-foreground w-3.5 text-center text-xs select-none">
@@ -146,7 +146,7 @@ function JsonNode({
           type="button"
           style={{ paddingLeft: depth * 20 }}
           aria-expanded={!isCollapsed}
-          className="hover:bg-muted/30 inline-flex cursor-pointer items-center gap-1 rounded-sm text-left transition-colors"
+          className="hover:bg-muted/30 inline-flex cursor-pointer items-center gap-1 rounded-md text-left transition-colors"
           onClick={() => setIsCollapsed((v) => !v)}
         >
           <span className="text-muted-foreground w-3.5 text-center text-xs select-none">

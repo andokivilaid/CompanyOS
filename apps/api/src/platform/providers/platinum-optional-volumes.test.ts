@@ -290,13 +290,30 @@ describe('optional volumes held by Platinum (#2427)', () => {
     ]);
   });
 
-  test('a folder mounted, or still on its way in with no failure code, is not held; nor is a required mount', async () => {
-    for (const mount of [{ state: 'mounted', code: null }, { state: 'pending', code: null, retry_at: null }]) {
-      createCallCount = 0;
-      createSequence = [{ result: heldAnswer(mount) }];
-      const result = await new PlatinumProvider().create({ ...baseOpts, createAttempt: 1, volumes, optionalVolumes: ['/drives/company'] });
-      expect(result.metadata?.droppedVolumes).toBeUndefined();
-    }
+  // Dev 2026-12-17: a box on a host that serves no Files got its folder held
+  // `pending` with no code, no `retry_at` and 0 attempts, for good: a hot
+  // attach there answers 503 `sharedfs_unavailable`. A box on a host that
+  // serves Files answers the same create `mounted`. The session recorded the
+  // folder as mounted, and its agent saw nothing at /drives/me/Memory.
+  test('a folder held pending with no code and no retry (its host serves no Files) ⇒ held, named so the drive worker attaches it', async () => {
+    createSequence = [{ result: heldAnswer({ state: 'pending', code: null, retry_at: null, attempts: 0, error: null }) }];
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    const result = await new PlatinumProvider().create({ ...baseOpts, createAttempt: 1, volumes, optionalVolumes: ['/drives/company'] });
+    warn.mockRestore();
+    expect(createCalls()).toHaveLength(1);
+    expect(result.externalId).toBe('sbx_held');
+    expect(result.metadata?.droppedVolumes).toEqual([
+      { mountPath: '/drives/company', status: null, code: 'pending', reason: 'Platinum holds the mount pending with no reason: the box’s host does not mount it' },
+    ]);
+  });
+
+  test('a folder mounted, or pending in a box still booting (the wait timed out), is not held; nor is a required mount', async () => {
+    createSequence = [{ result: heldAnswer({ state: 'mounted', code: null }) }];
+    const mounted = await new PlatinumProvider().create({ ...baseOpts, createAttempt: 1, volumes, optionalVolumes: ['/drives/company'] });
+    expect(mounted.metadata?.droppedVolumes).toBeUndefined();
+    createSequence = [{ result: { ...heldAnswer({ state: 'pending', code: null, retry_at: null }), state: 'provisioning' } }];
+    const booting = await new PlatinumProvider().create({ ...baseOpts, createAttempt: 1, volumes, optionalVolumes: ['/drives/company'] });
+    expect(booting.metadata?.droppedVolumes).toBeUndefined();
     createSequence = [{ result: { id: 'sbx_held', state: 'running', volume_mounts: [{ mount_path: '/workspace', state: 'pending', code: 'unavailable', retry_at: 'x' }] } }];
     const result = await new PlatinumProvider().create({ ...baseOpts, createAttempt: 1, volumes, optionalVolumes: ['/drives/company'] });
     expect(result.metadata?.droppedVolumes).toBeUndefined();

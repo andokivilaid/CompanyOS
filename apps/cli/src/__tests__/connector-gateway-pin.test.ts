@@ -70,7 +70,9 @@ mock.module('../api/auth.ts', () => ({
     logged_in_at: '2026-01-01T00:00:00.000Z',
   }),
 }));
+import * as realClient from '../api/client.ts';
 mock.module('../api/client.ts', () => ({
+  ...realClient,
   ApiError: class extends Error {
     status: number;
     constructor(message: string, status = 500) {

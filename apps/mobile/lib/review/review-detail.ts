@@ -6,15 +6,15 @@
  * row whose value is unknown or still loading is left out, never shown empty.
  *
  * A change request is adapted by the API (`changeRequestToReviewItem`): its
- * `agent` is empty and its `risk` is a fixed "medium" placeholder, so neither
- * row shows for it. It gets its number, branch, size (from the diff) and merge
- * state (from the merge preview) instead.
+ * `agent` is empty, and its risk shows as the sheet's badge and reason line
+ * (`review-risk.ts`), so neither row shows for it. It gets its number, branch,
+ * size (from the diff) and merge state (from the merge preview) instead.
  *
  * Pure data: unit-tested under `bun test`.
  */
 import type { ReviewItem } from '@kortix/sdk';
 
-import { KORTIX_WEB_URL } from '@/lib/kortix-web';
+import { KORTIX_WEB_URL, sessionWebUrl } from '@/lib/kortix-web';
 
 import { formatReviewAge } from './review-meta';
 
@@ -59,7 +59,7 @@ export function reviewDetailRows(item: ReviewItem, extras: ReviewDetailExtras = 
     if (item.status === 'approved' || item.status === 'done') {
       rows.push({ label: 'Merge', value: 'Merged' });
     } else if (item.status === 'rejected' || item.status === 'dismissed') {
-      rows.push({ label: 'Merge', value: 'Closed' });
+      rows.push({ label: 'Merge', value: 'Dismissed' });
     } else if (extras.preview) {
       const { conflicts, is_up_to_date, can_merge } = extras.preview;
       if (conflicts.length > 0) {
@@ -87,7 +87,7 @@ export function reviewDetailRows(item: ReviewItem, extras: ReviewDetailExtras = 
 export function changeRequestWebUrl(projectId: string, item: ReviewItem): string {
   const crId = item.kind === 'change' ? item.detail.crId : undefined;
   if (item.sessionId && crId) {
-    return `${KORTIX_WEB_URL}/workspaces/${projectId}/sessions/${item.sessionId}?cr=${crId}`;
+    return `${sessionWebUrl(projectId, item.sessionId)}?cr=${crId}`;
   }
   return `${KORTIX_WEB_URL}/workspaces/${projectId}/review`;
 }

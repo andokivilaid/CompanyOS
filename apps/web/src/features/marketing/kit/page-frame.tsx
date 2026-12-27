@@ -130,26 +130,6 @@ export function Heading({
   );
 }
 
-/** Short facts as cells: the term muted on top, the value under it. Sits in a Band. */
-export function SpecGrid({
-  items,
-  cols,
-}: {
-  items: readonly { k: string; v: string }[];
-  cols: string;
-}) {
-  return (
-    <dl className={`bg-border grid grid-cols-1 gap-px sm:grid-cols-2 ${cols}`}>
-      {items.map((item) => (
-        <div key={item.k} className="bg-background flex flex-col gap-2 p-6 lg:p-8">
-          <dt className="text-muted-foreground text-sm">{item.k}</dt>
-          <dd className="text-foreground text-base font-medium text-pretty">{item.v}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 /** A band whose hairlines cross the page, its content between the rails. */
 export function Band({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn('kx-rail-fade border-y px-4 lg:px-17', className)}>{children}</div>;
@@ -175,24 +155,6 @@ export function CellGrid({
         </li>
       ))}
     </ul>
-  );
-}
-
-/** Key / value rows on hairlines, aligned with the section copy. */
-export function KeyRows({
-  rows,
-}: {
-  rows: readonly { id?: string; k: ReactNode; v: ReactNode }[];
-}) {
-  return (
-    <dl className="divide-y px-8 lg:px-28">
-      {rows.map((row, i) => (
-        <div key={row.id ?? i} className="grid grid-cols-1 gap-y-2 py-6 lg:grid-cols-3 lg:gap-x-8">
-          <dt className="text-foreground text-base font-medium text-pretty">{row.k}</dt>
-          <dd className="text-muted-foreground text-sm text-pretty lg:col-span-2">{row.v}</dd>
-        </div>
-      ))}
-    </dl>
   );
 }
 

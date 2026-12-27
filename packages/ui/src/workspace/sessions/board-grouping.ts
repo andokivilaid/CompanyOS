@@ -3,8 +3,13 @@
  * project grouped by what it needs from the person, as Claude Code's agent view
  * groups background sessions. Pure functions; the board component renders them.
  */
+import { canonicalAgentName } from '@kortix/shared';
+import { matchesAgentFilter } from './sessions-url-state';
 import { agentDisplayName } from '../../internal/components/agent-mark';
+import { resolveSessionTitle, UNTITLED_SESSION_LABEL } from '../../internal/lib/session-summary';
+import { visibleSessionLabels } from '../sidebar/modal/session-labels';
 import type { ProjectSession, SessionBoardState } from '@kortix/sdk';
+import { shortRelative } from '../../session/actions/project-session-list-helpers';
 
 /** The board's groups, top to bottom. */
 export const BOARD_GROUPS = ['pinned', 'needs_input', 'working', 'review', 'completed', 'ended'] as const;
@@ -80,14 +85,26 @@ export interface BoardFilters {
   text?: string;
 }
 
+/** Human-readable title for a board row: resolved session name, else a concise
+ *  snippet from the latest answer, else "New session". Never a raw UUID prefix. */
+export function boardSessionTitle(session: ProjectSession): string {
+  const title = resolveSessionTitle(session);
+  if (title) return title;
+  const excerpt = session.result_excerpt?.replace(/\s+/g, ' ').trim();
+  if (excerpt) {
+    return excerpt.length > 64 ? `${excerpt.slice(0, 61).trimEnd()}…` : excerpt;
+  }
+  return UNTITLED_SESSION_LABEL;
+}
+
 /** The agent a row names: the handle an agent gave it, else the agent it runs. */
 export function boardAgentOf(session: ProjectSession): string | null {
-  return session.agent_handle || session.agent_name || null;
+  return canonicalAgentName(session.agent_handle || session.agent_name || null);
 }
 
 /** The agent a row shows: the handle an agent gave it, else the agent it runs as a person reads it ("My Kortix"). */
 export function boardAgentLabel(session: ProjectSession): string | null {
-  if (session.agent_handle) return session.agent_handle;
+  if (session.agent_handle) return agentDisplayName(session.agent_handle);
   return session.agent_name ? agentDisplayName(session.agent_name) : null;
 }
 
@@ -99,11 +116,26 @@ export function matchesBoardFilters(
 ): boolean {
   if (filters.states?.length && !filters.states.includes(boardStateOf(session, needsYouCount))) return false;
   if (filters.agents?.length) {
-    const names = [session.agent_handle, session.agent_name].filter((name): name is string => !!name);
-    if (!filters.agents.some((agent) => names.some((name) => name.toLowerCase() === agent.toLowerCase()))) return false;
+    if (!filters.agents.some((agent) => matchesAgentFilter(session, agent))) return false;
   }
   const text = filters.text?.trim().toLowerCase();
-  if (text && !`${title}\n${session.result_excerpt ?? ''}`.toLowerCase().includes(text)) return false;
+  if (text) {
+    const haystack = [
+      title,
+      session.result_excerpt ?? '',
+      session.session_id,
+      session.runtime_session_id ?? '',
+      session.branch_name ?? '',
+      session.agent_name ?? '',
+      boardAgentLabel(session) ?? '',
+      session.owner_name ?? '',
+      session.owner_email ?? '',
+      ...visibleSessionLabels(session.labels),
+    ]
+      .join('\n')
+      .toLowerCase();
+    if (!haystack.includes(text)) return false;
+  }
   return true;
 }
 
@@ -160,14 +192,15 @@ export function boardRowOrder(groups: readonly BoardGroup[]): string[] {
   return groups.flatMap((group) => group.sessions.map((session) => session.session_id));
 }
 
-/** The row's age as Claude Code prints it: `now`, `3m`, `2h`, `4d`. */
-export function compactAge(fromIso: string, nowMs: number): string {
+/** The row's age as Claude Code prints it: `now`, `3m`, `2h`, `4d`, `2y`; in German `jetzt`, `3 Min.`. */
+export function compactAge(fromIso: string, nowMs: number, locale = 'en'): string {
   const then = Date.parse(fromIso);
   if (!Number.isFinite(then)) return '';
   const minutes = Math.floor(Math.max(0, nowMs - then) / 60_000);
-  if (minutes < 1) return 'now';
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1) return shortRelative('0 seconds', locale);
+  if (minutes < 60) return shortRelative(`${minutes} minutes`, locale);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+  if (hours < 24) return shortRelative(`${hours} hours`, locale);
+  const days = Math.floor(hours / 24);
+  return shortRelative(days < 365 ? `${days} days` : `${Math.floor(days / 365)} years`, locale);
 }

@@ -122,13 +122,13 @@ flow(
   },
   async (ctx) => {
     const p = await ctx.fixtures.sharedProject();
-    await ctx.step("pipedream connect on unknown connector → 404/501", async () => {
+    await ctx.step("connect on an unknown connector → 404/501", async () => {
       const r = await ctx.client
         .as(ctx.P.OWNER)
         .post("/v1/connectors/workspaces/:projectId/connectors/:slug/connect", {}, { params: { projectId: p.id, slug: "nope" } });
       r.status([404, 501, 403, 400]);
     });
-    await ctx.step("pipedream finalize on unknown connector → 404/501", async () => {
+    await ctx.step("finalize on an unknown connector → 404/501", async () => {
       const r = await ctx.client
         .as(ctx.P.OWNER)
         .post("/v1/connectors/workspaces/:projectId/connectors/:slug/connect/finalize", {}, { params: { projectId: p.id, slug: "nope" } });
@@ -136,13 +136,6 @@ flow(
     });
   },
 );
-
-flow("CONN-11", { domain: "connectors", routes: ["POST /v1/connectors/webhook/pipedream"] }, async (ctx) => {
-  await ctx.step("pipedream webhook — bad/unsigned payload rejected, or feature disabled", async () => {
-    const r = await ctx.client.as(ctx.P.ANON).post("/v1/connectors/webhook/pipedream", { event: "x" });
-    r.status([200, 400, 401, 404, 501]);
-  });
-});
 
 // Session sub-routes — covered via the non-UUID / unknown-session boundary
 // (the handlers validate the session id before any sandbox work, so these run

@@ -209,7 +209,7 @@ export default function DebugApprovalsPage() {
   const docked = rows.some((r) => r.decision === null);
 
   const pill = (active: boolean) =>
-    `cursor-pointer rounded-md border px-2.5 py-1 text-xs ${
+    `cursor-pointer rounded-lg border px-2.5 py-1 text-xs ${
       active
         ? 'border-foreground bg-foreground text-background'
         : 'border-border text-muted-foreground hover:text-foreground'
@@ -259,13 +259,13 @@ export default function DebugApprovalsPage() {
       <div className="mx-auto grid w-full max-w-210 gap-3 px-4 pt-6 sm:grid-cols-2">
         <ApprovalParameters
           argsPreview={{ draft_id: 'r-draft-1' }}
-          className="overflow-hidden rounded-md border"
+          className="overflow-hidden rounded-lg border"
         />
         <ApprovalParameters
           action="gmail.send_draft"
           argsPreview={{ draft_id: 'r-draft-1' }}
           resolvedPreview={RESOLVED_DRAFT}
-          className="overflow-hidden rounded-md border"
+          className="overflow-hidden rounded-lg border"
         />
       </div>
 
@@ -275,7 +275,7 @@ export default function DebugApprovalsPage() {
           <div
             key={details.execution_id}
             data-testid={`decision-${details.execution_id === 'deny-only' ? 'deny-only' : details.connector}`}
-            className="bg-popover border-border overflow-hidden rounded-xl border shadow-md"
+            className="bg-popover border-border overflow-hidden rounded-2xl border shadow-md"
           >
             <ApprovalDecisionPanel
               details={details}

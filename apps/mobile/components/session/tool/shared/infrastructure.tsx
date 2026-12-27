@@ -35,9 +35,9 @@
  *   ToolOutputFallback / JsonFailureOutputCard / RawOutputBlock / ToolEmptyState /
  *   StatusIcon / DiffStat
  *                               here — ported
- *   ToolCodeCard / ToolCode / ToolMarkdownCard / MD_FLUSH_CLASSES
- *                               `./code-card` — ported (Shiki); `MD_FLUSH_CLASSES`
- *                               is '' — use `ToolMarkdown` for markdown bodies
+ *   ToolCodeCard / ToolCode / ToolMarkdownCard
+ *                               `./code-card` — ported (Shiki)
+ *                               Use `ToolMarkdown` for markdown bodies
  *   InlineDiffView              `./inline-diff-view` — ported (frameless, wrap in
  *                               `ToolResultCard` as web does)
  *   StructuredOutput            `./structured-output` — ported
@@ -82,9 +82,11 @@ import {
 import { Pressable, View } from 'react-native';
 import type { ToolCallBlock, ToolOutcome } from '@kortix/sdk';
 import { RunningLoader, TextShimmer, ToolMotionContext } from '@/components/kortix/text-shimmer';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { DisclosureContent } from '@/components/session/chain-of-thought';
 import { Text } from '@/components/ui/text';
-import { CheckIcon, MagnifyingGlassIcon, WarningCircleIcon, WarningIcon } from '@/lib/icons';
+import { MagnifyingGlassIcon, WarningCircleIcon, WarningIcon } from '@/lib/icons';
+import { FONT_FAMILY } from '@/lib/utils/fonts';
 import { useDisclosureState } from '@/lib/session/disclosure-store';
 import {
   cleanErrorMessage,
@@ -105,64 +107,46 @@ import { ToolDetailContext, ToolIconSlot, useToolRowVariant, type ToolIcon } fro
 // ─── Re-exports (web import parity) ──────────────────────────────────────────
 
 export {
-  cleanErrorMessage,
-  firstMeaningfulLine,
-  formatJsonFailureOutput,
-  getAgentCardLabel,
   isErrorOutput,
   isLocalSandboxFilePath,
   looksLikeError,
-  parseJsonFailure,
-  parsePartialJSON,
   partError,
   partInput,
   partMetadata,
-  partOutcome,
   partOutput,
   partRawOutput,
   partStatus,
   partStreamingInput,
-  type ParsedJsonFailure,
   type ToolOutcome,
 } from '@/lib/session/tool-part-accessors';
 export {
-  TOOL_INDENT,
   ToolCaret,
   ToolCopyButton,
   ToolDetailContext,
   ToolIconSlot,
-  ToolRowVariantContext,
   ToolScroll,
   useToolCardFrame,
   useToolCardPad,
   useToolIndent,
   useToolRowVariant,
-  type ToolDetailLevel,
-  type ToolIcon,
 } from './surface';
 export {
   InlineServicePreview,
   ServicePreviewActions,
   ServicePreviewRow,
-  ToolFilePreviewHost,
-  ToolNavigationContext,
-  useProxyUrl,
   useServicePreview,
-  useToolFilePreviewStore,
   useToolNavigation,
   type ServicePreviewState,
 } from './navigation';
 export {
   HighlightedCode,
-  MD_FLUSH_CLASSES,
   MarkdownFrontmatterCard,
   ToolCode,
   ToolCodeCard,
   ToolMarkdown,
   ToolMarkdownCard,
-  ToolOutputCard,
 } from './code-card';
-export { DiffView, InlineDiffView } from './inline-diff-view';
+export { InlineDiffView } from './inline-diff-view';
 export { StructuredOutput } from './structured-output';
 export { DiagnosticsDisplay, getToolDiagnostics } from './diagnostics';
 export { ToolResultCard } from './result-card';
@@ -204,7 +188,7 @@ export function useToolOpen(): boolean {
 
 // ─── Trigger ─────────────────────────────────────────────────────────────────
 
-export interface TriggerTitle {
+interface TriggerTitle {
   title: string;
   subtitle?: string;
   args?: string[];
@@ -498,23 +482,6 @@ function BasicToolRow({ icon, trigger, running, outcome, triggerAction, onSubtit
   );
 }
 
-// ─── Status icon ─────────────────────────────────────────────────────────────
-
-export function StatusIcon({ status }: { status: string }) {
-  const palette = useTurnPalette();
-  switch (status) {
-    case 'completed':
-      return <CheckIcon size={TURN_SPACE.statusIcon} color={palette.success} />;
-    case 'error':
-      return <WarningCircleIcon size={TURN_SPACE.statusIcon} color={palette.mutedForeground} />;
-    case 'running':
-    case 'pending':
-      return <RunningLoader size={TURN_SPACE.statusIcon} />;
-    default:
-      return null;
-  }
-}
-
 // ─── Empty state ─────────────────────────────────────────────────────────────
 
 /** Web: `text-muted-foreground/40 flex items-center justify-center gap-1.5 px-3 py-3`, `size-3` search glyph, `text-xs`. */
@@ -552,7 +519,8 @@ function JsonFailureOutputCard({ failure }: { failure: ParsedJsonFailure; toolNa
   const palette = useTurnPalette();
   const summary = cleanErrorMessage(failure.errorSummary);
   const detail = failure.nestedMessage ? cleanErrorMessage(failure.nestedMessage) : undefined;
-  const body = TURN_TYPE.xsRelaxed;
+  // The font `font-roobert` gave the old `Text`: iOS's native text view reads no `className`.
+  const body = [TURN_TYPE.xsRelaxed, { fontFamily: FONT_FAMILY.regular }];
 
   return (
     <View
@@ -579,18 +547,18 @@ function JsonFailureOutputCard({ failure }: { failure: ParsedJsonFailure; toolNa
         <WarningCircleIcon size={TURN_SPACE.caret} color={palette.destructive} />
       </View>
       <View style={{ flex: 1, minWidth: 0, rowGap: webSpace(1) }}>
-        <Text variant="muted" selectable style={[body, { color: palette.foreground90 }]}>
+        <MarkdownText selectable style={[body, { color: palette.foreground90 }]}>
           {summary}
-        </Text>
+        </MarkdownText>
         {detail && detail !== summary ? (
-          <Text variant="muted" selectable style={[body, { color: palette.mutedForeground }]}>
+          <MarkdownText selectable style={[body, { color: palette.mutedForeground }]}>
             {detail}
-          </Text>
+          </MarkdownText>
         ) : null}
         {failure.hint ? (
-          <Text variant="muted" selectable style={[body, { color: palette.muted80 }]}>
+          <MarkdownText selectable style={[body, { color: palette.muted80 }]}>
             {failure.hint.trim()}
-          </Text>
+          </MarkdownText>
         ) : null}
       </View>
       {typeof failure.status === 'number' ? (
@@ -624,13 +592,12 @@ export function RawOutputBlock({ output, maxChars = RAW_OUTPUT_MAX_CHARS }: { ou
       {isMarkdown ? (
         <ToolMarkdown content={text} />
       ) : (
-        <Text
-          variant="muted"
+        <MarkdownText
           selectable
           style={[TURN_TYPE.xsRelaxed, { fontFamily: monoFont, color: palette.mutedForeground }]}
         >
           {text}
-        </Text>
+        </MarkdownText>
       )}
       {truncatedChars > 0 ? (
         <Text variant="muted" style={[TURN_TYPE.xs, { marginTop: TURN_SPACE.gap2, color: palette.muted40 }]}>

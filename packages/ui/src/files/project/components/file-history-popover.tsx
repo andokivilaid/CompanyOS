@@ -1,6 +1,6 @@
 'use client';
 
-import { useTranslations } from '../../../i18n';
+import { useLocale, useTranslations } from '../../../i18n';
 
 import { DiffView } from '../../../diff/diff-view';
 import { Button } from '../../../primitives/button';
@@ -10,6 +10,7 @@ import { Skeleton } from '../../../primitives/skeleton';
 import type { GitCommit } from '../../../internal/files/types';
 import { Copy } from '../../../icons/copy';
 import { SolidCheckIcon } from '../../../internal/icons/solid-check-icon';
+import { timeAgo } from '../../../internal/lib/relative-time';
 import { cn } from '../../../lib/utils';
 import {
   WarningCircleIcon as AlertCircle,
@@ -18,15 +19,15 @@ import {
 } from '@phosphor-icons/react';
 import { createTwoFilesPatch } from 'diff';
 import { useCallback, useState } from 'react';
+import { isConfigVersionId } from '../config-version';
 import { useFileExplorerSource } from '../explorer-source';
+import { VersionAuthorName } from './version-author';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Shared formatters, hoisted so render does not rebuild the Intl machinery
- *  per call. Same options as the old `toLocale*` calls — identical output. */
-const shortDateFormatter = new Intl.DateTimeFormat();
+/** Hoisted so render does not rebuild the Intl machinery per call. */
 const fullDateFormatter = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
   month: 'short',
@@ -34,25 +35,6 @@ const fullDateFormatter = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit',
   minute: '2-digit',
 });
-
-function formatRelativeDate(timestamp: number): string {
-  const now = Date.now();
-  const diff = now - timestamp;
-  const seconds = Math.floor(diff / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-  const weeks = Math.floor(days / 7);
-  const months = Math.floor(days / 30);
-
-  if (seconds < 60) return 'just now';
-  if (minutes < 60) return `${minutes}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  if (days < 7) return `${days}d ago`;
-  if (weeks < 5) return `${weeks}w ago`;
-  if (months < 12) return `${months}mo ago`;
-  return shortDateFormatter.format(timestamp);
-}
 
 function formatFullDate(timestamp: number): string {
   return fullDateFormatter.format(timestamp);
@@ -98,7 +80,7 @@ function CompactCommitDiff({ filePath, commitHash }: { filePath: string; commitH
         </span>
       </div>
       {patchContent ? (
-        <div className="border-border bg-background max-h-[220px] overflow-auto rounded-md border">
+        <div className="border-border bg-background max-h-[220px] overflow-auto rounded-lg border">
           <DiffView patch={patchContent} layout="unified" hideFileHeader />
         </div>
       ) : (
@@ -118,6 +100,7 @@ function CompactCommitDiff({ filePath, commitHash }: { filePath: string; commitH
 
 function CompactCommitRow({ commit, filePath }: { commit: GitCommit; filePath: string }) {
   const tHardcodedUi = useTranslations('hardcodedUi');
+  const locale = useLocale();
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -132,11 +115,13 @@ function CompactCommitRow({ commit, filePath }: { commit: GitCommit; filePath: s
   );
 
   const toggle = () => setExpanded((v) => !v);
+  // An open config volume version shows the rest of its message. A git row stays as it was.
+  const body = expanded && isConfigVersionId(commit.hash) ? commit.body.trim() : '';
   return (
-    <li className={cn('relative rounded-md', expanded && 'bg-muted')}>
+    <li className={cn('relative rounded-lg', expanded && 'bg-muted')}>
       <div
         className={cn(
-          'group/row has-[button[aria-expanded]:focus-visible]:ring-ring flex w-full items-start gap-3 rounded-md has-[button[aria-expanded]:focus-visible]:ring-1',
+          'group/row has-[button[aria-expanded]:focus-visible]:ring-ring flex w-full items-start gap-3 rounded-lg has-[button[aria-expanded]:focus-visible]:ring-1',
           !expanded && 'hover:bg-muted',
         )}
       >
@@ -148,13 +133,16 @@ function CompactCommitRow({ commit, filePath }: { commit: GitCommit; filePath: s
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 py-2 pl-2 text-left outline-none"
         >
           {/* Timeline dot; the rail behind it is drawn by the list. */}
-          <span className="border-muted-foreground bg-background relative z-10 mt-[5px] size-2.5 shrink-0 rounded-full border" />
+          <span className="border-muted-foreground bg-background relative z-10 mt-1.5 size-2.5 shrink-0 rounded-full border" />
           <div className="min-w-0 flex-1">
             <p className="text-foreground truncate text-sm font-medium">{commit.subject}</p>
+            {body ? (
+              <p className="text-muted-foreground mt-0.5 text-xs break-words whitespace-pre-wrap">{body}</p>
+            ) : null}
             <InlineMeta className="mt-0.5">
-              {commit.author}
+              <VersionAuthorName kind={commit.authorKind} name={commit.author} />
               <time title={formatFullDate(commit.timestamp)}>
-                {formatRelativeDate(commit.timestamp)}
+                {timeAgo(commit.timestamp, locale)}
               </time>
             </InlineMeta>
           </div>
@@ -162,7 +150,7 @@ function CompactCommitRow({ commit, filePath }: { commit: GitCommit; filePath: s
         <button
           type="button"
           onClick={handleCopyHash}
-          className="text-muted-foreground hover:text-foreground my-2 mr-2 flex shrink-0 items-center gap-1 rounded-sm px-1 font-mono text-xs leading-5"
+          className="text-muted-foreground hover:text-foreground my-2 mr-2 flex shrink-0 items-center gap-1 rounded-md px-1 font-mono text-xs leading-5"
           title={tHardcodedUi.raw(
             'featuresProjectFilesComponentsFileHistoryPopover.line160JsxAttrTitleCopyCheckpointId',
           )}
@@ -208,7 +196,7 @@ export function FileHistoryPopoverContent({ filePath, onClose }: FileHistoryPopo
             {totalCheckpoints !== 1 ? 's' : ''}
           </span>
         )}
-        <Button variant="secondary" size="icon-sm" className="shrink-0" onClick={onClose}>
+        <Button variant="secondary" size="icon" className="shrink-0" onClick={onClose}>
           <X className="size-3.5" />
         </Button>
       </div>
@@ -218,7 +206,7 @@ export function FileHistoryPopoverContent({ filePath, onClose }: FileHistoryPopo
         {isLoading && (
           <div className="space-y-2 p-3">
             {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-12 w-full rounded-lg" />
+              <Skeleton key={i} className="h-12 w-full rounded-xl" />
             ))}
           </div>
         )}

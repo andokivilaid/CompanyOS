@@ -5,7 +5,8 @@
  * other non-IdP) sign-in: the API answers every request for that account with
  * the coded 403 `sso_required`, and the SDK dispatches `kortix:sso-required`.
  * The remedy is a new sign-in through the company's IdP, so this offers to
- * sign out. `/auth` routes a work email to its IdP.
+ * sign out. `/auth` routes a work email to its IdP. The first event loads and
+ * mounts it (`SecurityPromptHosts` in the root layout).
  */
 import { useEffect, useState } from 'react';
 
@@ -21,12 +22,12 @@ import {
 import Loading from '@kortix/ui/loading';
 import { useTranslations } from '@/i18n/use-translations';
 import { performSignOut } from '@/lib/auth/perform-sign-out';
+import { SSO_REQUIRED_EVENT } from '@kortix/ui/internal/auth/mfa-pending-action';
 
-const SSO_REQUIRED_EVENT = 'kortix:sso-required';
-
-export function SsoRequiredProvider({ children }: { children?: React.ReactNode }) {
+/** Opens as it mounts, for the event that loaded it, and again on each later event. */
+export function SsoRequiredPrompt() {
   const t = useTranslations('ssoRequired');
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
@@ -36,31 +37,28 @@ export function SsoRequiredProvider({ children }: { children?: React.ReactNode }
   }, []);
 
   return (
-    <>
-      {children}
-      <Dialog open={open} onOpenChange={(next) => !signingOut && setOpen(next)}>
-        <DialogContent className="sm:max-w-md" data-sso-required>
-          <DialogHeader>
-            <DialogTitle>{t('title')}</DialogTitle>
-            <DialogDescription>{t('description')}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" disabled={signingOut} onClick={() => setOpen(false)}>
-              {t('notNow')}
-            </Button>
-            <Button
-              disabled={signingOut}
-              onClick={() => {
-                setSigningOut(true);
-                void performSignOut();
-              }}
-            >
-              {signingOut ? <Loading /> : null}
-              {t('signOut')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
+    <Dialog open={open} onOpenChange={(next) => !signingOut && setOpen(next)}>
+      <DialogContent className="sm:max-w-md" data-sso-required>
+        <DialogHeader>
+          <DialogTitle>{t('title')}</DialogTitle>
+          <DialogDescription>{t('description')}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="ghost" disabled={signingOut} onClick={() => setOpen(false)}>
+            {t('notNow')}
+          </Button>
+          <Button
+            disabled={signingOut}
+            onClick={() => {
+              setSigningOut(true);
+              void performSignOut();
+            }}
+          >
+            {signingOut ? <Loading /> : null}
+            {t('signOut')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -12,6 +12,9 @@ import {
   XIcon as X,
 } from '@phosphor-icons/react';
 import { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+
+import { dialogContentZ, useDialogLayerDepth } from '../../../lib/z-stack';
 import { PresentationExportMenu } from './presentation-export-menu';
 import { SlideIframe } from './slide-iframe';
 import { usePresentationMetadata } from './use-presentation-metadata';
@@ -64,6 +67,10 @@ export function FullScreenPresentationViewer({
 
   const currentSlideData = slides.find((slide) => slide.number === currentSlide);
 
+  // A full-window layer: on the dialogs' scale and portaled to <body>, so the
+  // page's isolated stacking context (`SidebarInset`) cannot put the sidebar over it.
+  const layerDepth = useDialogLayerDepth(isOpen);
+
   if (!isOpen) return null;
 
   // Render slide iframe with proper scaling
@@ -80,8 +87,8 @@ export function FullScreenPresentationViewer({
       />
     );
 
-  return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-black/90 backdrop-blur-sm">
+  return createPortal(
+    <div className="fixed inset-0 flex flex-col bg-black/90 backdrop-blur-sm" style={{ zIndex: dialogContentZ(layerDepth) }}>
       {/* Top Controls Bar */}
       <div className="shrink-0 border-b border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
         <div
@@ -89,7 +96,7 @@ export function FullScreenPresentationViewer({
           data-sidebar-collapsed=""
         >
           <div className="flex items-center gap-3">
-            <div className="relative shrink-0 rounded-2xl border border-zinc-300 bg-zinc-200/60 p-2 dark:border-zinc-700 dark:bg-zinc-900">
+            <div className="relative shrink-0 rounded-3xl border border-zinc-300 bg-zinc-200/60 p-2 dark:border-zinc-700 dark:bg-zinc-900">
               <Presentation className="h-5 w-5 text-zinc-500 dark:text-zinc-400" />
             </div>
 
@@ -110,8 +117,7 @@ export function FullScreenPresentationViewer({
             {/* Edit button */}
             <Button
               variant="ghost"
-              size="sm"
-              className="w-8 p-0"
+              size="icon"
               title={
                 showEditor
                   ? tHardcodedUi.raw('i18nComplete.textbd0b7be215ce')
@@ -137,9 +143,8 @@ export function FullScreenPresentationViewer({
             {/* Close button */}
             <Button
               variant="ghost"
-              size="sm"
+              size="icon"
               onClick={onClose}
-              className="h-8 w-8 p-0"
               title={tHardcodedUi.raw(
                 'componentsThreadToolViewsPresentationToolsFullscreenpresentationviewer.line529JsxAttrTitleCloseFullScreen',
               )}
@@ -165,7 +170,7 @@ export function FullScreenPresentationViewer({
           <div className="flex h-full w-full flex-col">
             {/* Presentation Container */}
             <div
-              className="flex-1 overflow-hidden rounded-xl bg-transparent"
+              className="flex-1 overflow-hidden rounded-2xl bg-transparent"
               style={{ aspectRatio: '16 / 9' }}
             >
               {renderSlide}
@@ -177,20 +182,18 @@ export function FullScreenPresentationViewer({
               <div className="flex items-center gap-2">
                 <Button
                   variant="ghost"
-                  size="sm"
+                  size="icon"
                   onClick={() => setCurrentSlide(1)}
                   disabled={currentSlide <= 1}
-                  className="h-8 w-8 p-0 disabled:opacity-50"
                 >
                   <SkipBack className="h-3.5 w-3.5" />
                 </Button>
 
                 <Button
                   variant="ghost"
-                  size="sm"
+                  size="icon"
                   onClick={goToPreviousSlide}
                   disabled={currentSlide <= 1}
-                  className="h-8 w-8 p-0 disabled:opacity-50"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </Button>
@@ -219,20 +222,18 @@ export function FullScreenPresentationViewer({
               <div className="flex items-center gap-2">
                 <Button
                   variant="ghost"
-                  size="sm"
+                  size="icon"
                   onClick={goToNextSlide}
                   disabled={currentSlide >= totalSlides}
-                  className="h-8 w-8 p-0 disabled:opacity-50"
                 >
                   <ChevronRight className="h-4 w-4" />
                 </Button>
 
                 <Button
                   variant="ghost"
-                  size="sm"
+                  size="icon"
                   onClick={() => setCurrentSlide(totalSlides)}
                   disabled={currentSlide >= totalSlides}
-                  className="h-8 w-8 p-0 disabled:opacity-50"
                 >
                   <SkipForward className="h-3.5 w-3.5" />
                 </Button>
@@ -249,6 +250,7 @@ export function FullScreenPresentationViewer({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

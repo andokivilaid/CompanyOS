@@ -7,10 +7,11 @@
  * Drive is agent-first: there is no project-wide Company layer, and a public
  * channel's folder is granted to nobody (project admins reach it by role).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { accounts, memoryThreadLoads, projectSessions, projectSpaces, projects, sessionSandboxes } from '@kortix/db';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { accountMembers, accounts, memoryThreadLoads, projectSessions, projectSpaces, projects, sessionSandboxes } from '@kortix/db';
 import { eq, sql } from 'drizzle-orm';
 import { ensurePersonalFolder, ensureProjectDrive } from '../drives/service';
+import { DriveStorageError } from '../drives/volumes';
 import { pageIdOf } from '../memory/files';
 import { resolveLayer, type Viewer } from '../memory/layers';
 import { searchMemory } from '../memory/search';
@@ -19,6 +20,7 @@ import { memoryTurnContext } from '../memory/turn-context';
 import { setVolumeOpsForTests } from '../memory/volume-ops';
 import { config } from '../config';
 import { db } from '../shared/db';
+import { insertIntoView } from './helpers/compat-views';
 import { FakeVolume } from './helpers/memory-fake-volume';
 
 // This lane has no Platinum key; the fake volume stands in for the Drive, which needs one.
@@ -35,7 +37,7 @@ const PRIYA_DM = crypto.randomUUID();
 const PRIYA_DM2 = crypto.randomUUID();
 const THREAD = crypto.randomUUID();
 const PRIVATE_THREAD = crypto.randomUUID();
-const project = { projectId: PROJECT, accountId: ACCOUNT, metadata: { experimental: { chat: true, drives: true } } };
+const project = { projectId: PROJECT, accountId: ACCOUNT, metadata: { experimental: { channels: true, drives: true } } };
 /** A project member; `admin` may change the project. */
 const person = (userId: string, admin = false, member = true): Viewer => ({ userId, may: async (action) => (action === 'write' ? admin : member) });
 const volume = new FakeVolume();
@@ -48,6 +50,11 @@ beforeAll(async () => {
   await db.execute(sql`INSERT INTO auth.users (id, email, instance_id, aud, role) VALUES ${sql.join([PRIYA, SAM, OUTSIDER].map(user), sql`, `)}`);
   await db.insert(accounts).values({ accountId: ACCOUNT, name: 'memory-files' });
   await db.insert(projects).values({ projectId: PROJECT, accountId: ACCOUNT, name: 'memory-files', repoUrl: 'https://example.test/m.git', metadata: project.metadata });
+  // A DM's person is a member: the DM's folder lies in their own folder, which no one who left takes (`memberPersonalFolder`).
+  await insertIntoView(db, accountMembers, [
+    { accountId: ACCOUNT, userId: PRIYA, accountRole: 'member' },
+    { accountId: ACCOUNT, userId: SAM, accountRole: 'member' },
+  ]);
   await db.insert(projectSpaces).values([
     { spaceId: MARKETING, accountId: ACCOUNT, projectId: PROJECT, kind: 'channel', slug: 'marketing', name: 'marketing' },
     { spaceId: OLD, accountId: ACCOUNT, projectId: PROJECT, kind: 'channel', slug: 'old', name: 'old', archivedAt: new Date() },
@@ -140,6 +147,26 @@ describe('the turn list and "Used memory"', () => {
     expect(turn.system).not.toContain('MEMORY.md');
     // Another prompter (a manager) never gets the owner's DM.
     expect((await memoryTurnContext(PROJECT, PRIVATE_THREAD, SAM))!.system).not.toContain('Your memory with');
+  });
+
+  test('a personal page that cannot be read stays listed and drops nothing else; a page longer than a delete receipt is not read', async () => {
+    volume.put(`${priyaFolder}/Memory/writer/unreadable.md`, '# Unreadable\n');
+    volume.put(`${priyaFolder}/Memory/writer/long.md`, `# Long\n\n${'x'.repeat(2_000)}\n`);
+    const reads: string[] = [];
+    const read = spyOn(volume, 'read').mockImplementation(async (_drive, path) => {
+      reads.push(path);
+      throw new DriveStorageError(503, 'storage is down');
+    });
+    try {
+      const { system } = (await memoryTurnContext(PROJECT, PRIVATE_THREAD, PRIYA))!;
+      expect(system).toContain('- pricing (decisions/pricing.md)');
+      expect(system).toContain('- unreadable (writer/unreadable.md)');
+      expect(system).toContain('- long (writer/long.md)');
+      expect(reads).not.toContain(`${priyaFolder}/Memory/writer/long.md`);
+    } finally {
+      read.mockRestore();
+      for (const name of ['unreadable', 'long']) volume.files.delete(`${priyaFolder}/Memory/writer/${name}.md`);
+    }
   });
 
   test('a thread with no recorded mounts is told the folders are not mounted', async () => {

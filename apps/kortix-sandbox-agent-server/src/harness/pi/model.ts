@@ -203,6 +203,8 @@ function gatewayModel(id: string, entry: CatalogModel | undefined, target: Gatew
   }
 }
 
+const NO_MODEL_ERROR = 'pi harness has no model: no KORTIX_MODEL and no live model catalog'
+
 export async function createPiModels(input: {
   env?: NodeJS.ProcessEnv
   defaultModelRef?: string | null
@@ -210,6 +212,8 @@ export async function createPiModels(input: {
   catalog?: Record<string, CatalogModel> | null
   /** Where Claude subscription models keep their state and run. Omitted: there are none. */
   claude?: ClaudeProviderOptions
+  /** True for a program agent's session: it boots with no model; only `select` of none then throws. */
+  modelOptional?: boolean
 }): Promise<PiModels> {
   const env = input.env ?? process.env
   const credentials = new InMemoryCredentialStore()
@@ -252,7 +256,7 @@ export async function createPiModels(input: {
   }
   await credentials.modify(KORTIX_PROVIDER_ID, async () => ({ type: 'api_key', key: target.apiKey }))
   const fallback = nativeModelId(input.defaultModelRef) ?? Object.keys(catalog)[0] ?? null
-  if (!fallback) throw new Error('pi harness has no model: no KORTIX_MODEL and no live model catalog')
+  if (!fallback && !input.modelOptional) throw new Error(NO_MODEL_ERROR)
   logger.info('[pi] gateway models ready', { baseUrl: target.baseUrl, catalog: Object.keys(catalog).length, live: live !== null, fallback })
 
   return {
@@ -261,6 +265,7 @@ export async function createPiModels(input: {
     live: live !== null,
     select(modelId) {
       const id = modelId ?? fallback
+      if (!id) throw new Error(NO_MODEL_ERROR)
       const claudeId = claudeAgentModelId(id)
       if (claudeId && input.claude) {
         const model = models.getModel(CLAUDE_AGENT_PROVIDER_ID, claudeId) ?? claudeModelFor(claudeId)

@@ -333,23 +333,18 @@ describe('a sign-out that the server refuses still signs the user out', () => {
     expect(sequence).toContain('if (!sessionRemoved) {');
   });
 
-  test('the wiring expires the REAL cookie, chunk variants included', () => {
-    // SLICED to the function. Asserting against the whole file made
-    // `KORTIX_SUPABASE_AUTH_COOKIE` satisfiable by the import line alone and
-    // `path=/` a generic substring with no anchor to the cookie write — the
-    // same false-green shape this file has already produced three times.
+  test('the wiring has the server expire the HttpOnly cookie, outliving the page', () => {
+    // The session cookie is HttpOnly (CASA ASVS 2.3.2): `document.cookie`
+    // cannot expire it. The drop is a server request (`scope=none`: no revoke,
+    // only the cookie), sent `keepalive` so the document load after it cannot
+    // abort it.
     const expire = slice(wiring, 'function expireSupabaseAuthCookie', '\n}\n');
-
-    expect(expire).toContain('KORTIX_SUPABASE_AUTH_COOKIE');
-    // `@supabase/ssr` splits an oversized session across `<name>.0`, `<name>.1`,
-    // … so clearing only the base name leaves a signed-in browser whenever the
-    // JWT is large.
-    expect(expire).toContain('`${KORTIX_SUPABASE_AUTH_COOKIE}.${index}`');
-    expect(expire).toContain('Max-Age=0');
-    // Same path the client writes it with; a mismatched path expires nothing.
-    expect(expire).toContain('path=/');
-
-    expect(wiring).toContain("from '@/lib/supabase/constants'");
+    expect(expire).toContain('dropServerSessionCookie()');
+    const api = code('lib/auth/session-api.ts');
+    const drop = slice(api, 'export function dropServerSessionCookie', '\n}\n');
+    expect(drop).toContain("'/api/auth/session?scope=none'");
+    expect(drop).toContain("method: 'DELETE'");
+    expect(drop).toContain('keepalive: true');
     expect(wiring).toContain('dropAuthCookie: expireSupabaseAuthCookie');
   });
 

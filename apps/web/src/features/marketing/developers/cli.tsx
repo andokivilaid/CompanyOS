@@ -166,7 +166,7 @@ export function DevelopersCli() {
 
         <div
           ref={paletteRef}
-          className="smooth-shadow-ring bg-card mt-14 w-full max-w-3xl overflow-hidden rounded-2xl text-left"
+          className="smooth-shadow-ring bg-card mt-14 w-full max-w-3xl overflow-hidden rounded-3xl text-left"
         >
           <div className="border-border flex items-center gap-3 border-b px-5 py-4">
             <MagnifyingGlassIcon aria-hidden className="text-muted-foreground size-4.5 shrink-0" />
@@ -229,7 +229,7 @@ export function DevelopersCli() {
                       onMouseEnter={() => setActive(i)}
                       onClick={() => pick(cmd)}
                       className={cn(
-                        'flex h-11 w-full cursor-pointer items-center gap-4 rounded-lg px-3 text-left transition-colors',
+                        'flex h-11 w-full cursor-pointer items-center gap-4 rounded-xl px-3 text-left transition-colors',
                         isActive && 'bg-muted',
                       )}
                     >
@@ -258,7 +258,7 @@ export function DevelopersCli() {
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => pick(promptCmd)}
-                  className="bg-muted flex h-11 w-full cursor-pointer items-center gap-4 rounded-lg px-3 text-left"
+                  className="bg-muted flex h-11 w-full cursor-pointer items-center gap-4 rounded-xl px-3 text-left"
                 >
                   <span className="text-foreground min-w-0 flex-1 truncate font-mono text-sm font-medium tracking-normal">
                     {promptCmd}

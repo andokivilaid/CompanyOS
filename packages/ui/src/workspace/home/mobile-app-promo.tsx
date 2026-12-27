@@ -82,7 +82,7 @@ export function MobileAppPromo() {
         <div className="grid sm:grid-cols-[11fr_9fr] lg:min-h-128">
           <div
             style={{ backgroundImage: PROMO_GRADIENT }}
-            className="relative hidden overflow-hidden rounded-tr-xl border-l sm:order-last sm:block lg:rounded-br-xl"
+            className="relative hidden overflow-hidden rounded-tr-2xl border-l sm:order-last sm:block lg:rounded-br-2xl"
           >
             {/* The App Store screenshot as a card: centered, its top
                 corners rounded, its bottom edge flush with the panel's, so it
@@ -93,7 +93,7 @@ export function MobileAppPromo() {
                 its own shadow paints outside it. */}
             <div
               style={{ boxShadow: SMOOTH_SHADOW_LG }}
-              className="border-border absolute inset-x-0 top-16 bottom-0 mx-auto w-[68%] overflow-hidden rounded-t-xl border-x-[3px] border-t-[3px]"
+              className="border-border absolute inset-x-0 top-16 bottom-0 mx-auto w-[68%] overflow-hidden rounded-t-2xl border-x-[3px] border-t-[3px]"
             >
               <Image
                 src="/images/mobile-app/store-01.webp"
@@ -109,7 +109,7 @@ export function MobileAppPromo() {
           </div>
           <div className="flex min-w-0 flex-col gap-4 p-5 sm:gap-5 lg:p-8">
             <header className="space-y-1.5 pr-10 sm:pr-0">
-              <Badge variant="info" size="xs" className="text-kortix-blue mb-2 ring-0">
+              <Badge variant="info" size="xs" className="text-kortix-blue mb-2">
                 {t('badge')}
               </Badge>
               <ModalTitle className="text-lg font-medium text-balance">{t('title')}</ModalTitle>
@@ -119,7 +119,7 @@ export function MobileAppPromo() {
             <ul className="divide-border divide-y">
               {FEATURES.map(({ key, icon: FeatureIcon }) => (
                 <li key={key} className="flex items-center gap-3 py-2.5 sm:py-3">
-                  <span className="bg-muted text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-sm sm:size-10">
+                  <span className="bg-muted text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-md sm:size-10">
                     <FeatureIcon className="size-5" />
                   </span>
                   <div className="min-w-0 flex-1 space-y-0.5">
@@ -153,7 +153,7 @@ export function MobileAppPromo() {
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={close}
-                    className="focus-visible:ring-ring rounded-md transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:outline-none"
+                    className="focus-visible:ring-ring rounded-lg transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:outline-none"
                   >
                     <Image src={badge} alt={t(key)} width={135} height={40} className="h-11 w-auto" />
                   </Link>

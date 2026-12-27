@@ -35,6 +35,7 @@ const stored: Array<string | null> = [];
 let bound = true;
 mock.module('../channels/slack/selection', () => ({
   currentChannelSelection: async () => selection,
+  listProjectAgents: async () => [],
   setChannelAgent: async () => ({ ok: true }),
   setChannelConversationPolicy: async () => true,
   setChannelModel: async (_ctx: unknown, model: string | null) => {

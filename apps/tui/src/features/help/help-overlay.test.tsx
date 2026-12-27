@@ -65,10 +65,10 @@ describe('helpLines', () => {
 describe('commandLines', () => {
   test('lists every slash command once, under its group heading', async () => {
     const { commandLines } = await import('./help-overlay.tsx');
-    const { COMMANDS } = await import('../../commands/registry.ts');
+    const { COMMANDS, standaloneGoalsEnabled } = await import('../../commands/registry.ts');
     const lines = commandLines();
     const commands = lines.filter((line) => line.kind === 'command');
-    expect(commands).toHaveLength(COMMANDS.length);
+    expect(commands).toHaveLength(COMMANDS.length - (standaloneGoalsEnabled ? 0 : 1));
     expect(lines[0]).toMatchObject({ kind: 'section', title: 'Commands · Session' });
     expect(
       commands.some((line) => line.kind === 'command' && line.usage === '/rename <title>'),

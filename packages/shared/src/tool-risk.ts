@@ -8,7 +8,8 @@
 export type InferredToolRisk = 'read' | 'write' | 'unknown';
 
 const READ = new Set(['get', 'list', 'read', 'search', 'fetch', 'find', 'query', 'describe', 'lookup']);
-const WRITE = new Set(['create', 'update', 'delete', 'send', 'post', 'remove', 'archive', 'set', 'add']);
+// `save` and `use` (a code, a coupon, a credit) consume or store: `save_recovery_codes`, `use_recovery_code`.
+const WRITE = new Set(['create', 'update', 'delete', 'send', 'post', 'remove', 'archive', 'set', 'add', 'save', 'use']);
 
 function verbRisk(word: string | undefined): InferredToolRisk {
   if (word && READ.has(word)) return 'read';
@@ -33,8 +34,8 @@ export function inferToolRisk(name: string): InferredToolRisk {
 }
 
 /**
- * The gate's risk for a tool whose source sends no risk annotation (Composio,
- * Pipedream): `read` or `write`, never `unknown`. Unlike `inferToolRisk`, the
+ * The gate's risk for a tool whose source sends no risk annotation (Composio):
+ * `read` or `write`, never `unknown`. Unlike `inferToolRisk`, the
  * gateway enforces this answer, so it is reviewed and fails closed:
  *
  *   1. The name starts with a read verb (`list_`, `get_`, `fetch_`, …; a

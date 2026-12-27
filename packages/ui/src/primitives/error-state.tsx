@@ -15,7 +15,7 @@
  *   <ErrorState
  *     title="Failed to load"
  *     description={error.message}
- *     action={<Button variant="outline" size="sm" onClick={refetch}>Retry</Button>}
+ *     action={<Button variant="outline" onClick={refetch}>Retry</Button>}
  *   />
  */
 

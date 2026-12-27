@@ -11,7 +11,7 @@ Kortix managed models are a provider like any other, Platinum Inference, paid fr
 3. The gateway sends `x-platinum-session` (the Kortix session, else the API key, else the user). Platinum keys upstream prompt caches by it.
 4. Platinum reports its charge as `usage.cost` (USD). The gateway bills that cost × `KORTIX_LLM_MARKUP` (default `1.055`). The listed price applies only to a response without `usage.cost`.
 5. `usage_events.metadata.upstreamProvider` is `platinum`. The client sees only Kortix.
-6. The platform default is `LLM_GATEWAY_DEFAULT_MODEL` when Platinum serves it, else the first model Platinum lists. Model-level fallback (`LLM_GATEWAY_FALLBACK_POLICIES`, `policy-config.ts`) is unchanged.
+6. The platform default is `LLM_GATEWAY_DEFAULT_MODEL` when Platinum serves it, else DeepSeek V4.1 Flash, then GLM 5.3 Flash, then another served model; never a Kimi model unless it is configured or a person picks it. Model-level fallback (`LLM_GATEWAY_FALLBACK_POLICIES`, `policy-config.ts`) is unchanged.
 7. Every client treats a bare model id under the gateway provider (`kortix/<id>`) as managed. No client holds a list of managed ids.
 
 Retired ids that stored sessions may still carry (`LEGACY_MANAGED_IDS`, `RETIRED_MANAGED_MODEL_IDS`) stay in the API, so an old session moves to its successor.

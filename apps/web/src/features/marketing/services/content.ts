@@ -277,7 +277,7 @@ export const faq = {
     {
       id: 'security',
       q: 'Is our data safe?',
-      a: 'Kortix is open source and SOC 2 Type I verified. Secrets are encrypted per project, and you choose where it runs: Kortix Cloud, your VPC or your own on-prem network.',
+      a: 'Kortix is open source. SOC 2 Type II verified. You choose where it runs: Kortix Cloud, your VPC or your own on-prem network.',
     },
     {
       id: 'data',

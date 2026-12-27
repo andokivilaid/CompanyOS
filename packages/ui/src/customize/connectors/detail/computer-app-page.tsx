@@ -40,13 +40,13 @@ export function ComputerHero({ projectId }: { projectId: string }) {
         actions={
           connected ? (
             <>
-              <Button size="sm" asChild>
+              <Button asChild>
                 <Link href={connectorHref(projectId, connectorAlias)}>
                   {t('computerManage')}
                   <CaretRightIcon className="size-3.5 shrink-0" />
                 </Link>
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => setConnectOpen(true)}>
+              <Button variant="secondary" onClick={() => setConnectOpen(true)}>
                 {t('computerAddAnother')}
               </Button>
             </>
@@ -73,7 +73,7 @@ export function ComputerAppPage({ projectId }: { projectId: string }) {
 
   return (
     <DetailPageShell>
-      <Button asChild variant="text" size="sm" className="-ml-1 w-fit px-0 has-[>svg]:px-0">
+      <Button asChild variant="link" className="-ml-1 w-fit px-0 has-[>svg]:px-0">
         <Link href={connectorsHref(projectId)}>
           <CaretLeftIcon className="size-3.5 shrink-0" />
           {tI18nComplete.raw('textc3d2e79ebdd0')}
@@ -84,7 +84,7 @@ export function ComputerAppPage({ projectId }: { projectId: string }) {
 
       <section className="space-y-3">
         <h2 className="text-foreground text-sm font-medium">{t('computerHowTitle')}</h2>
-        <ol className="bg-popover divide-y overflow-hidden rounded-md border">
+        <ol className="bg-popover divide-y overflow-hidden rounded-lg border">
           {HOW_IT_WORKS.map((key, index) => (
             <li key={key} className="flex gap-3 px-4 py-3">
               <span className="text-muted-foreground w-4 shrink-0 text-sm tabular-nums">{index + 1}</span>
@@ -96,7 +96,7 @@ export function ComputerAppPage({ projectId }: { projectId: string }) {
 
       <section className="space-y-3">
         <h2 className="text-foreground text-sm font-medium">{t('computerCanDoTitle')}</h2>
-        <div className="bg-popover rounded-md border px-4">
+        <div className="bg-popover rounded-lg border px-4">
           <ComputerCapabilities />
         </div>
       </section>

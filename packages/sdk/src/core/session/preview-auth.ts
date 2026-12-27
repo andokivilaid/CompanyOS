@@ -23,6 +23,7 @@ import { getAuthToken } from '../http/auth';
 import { platformConfig } from '../http/config';
 import { buildPreviewAuthEndpoint, isSubdomainPreviewUrl } from './preview';
 import { shouldAttachPreviewToken } from './preview-origin-trust';
+import { kortixWebSocketProtocols, WS_URL_CREDENTIAL_PARAMS } from './websocket-auth';
 
 /**
  * Mint the `__preview_session` cookie for `previewUrl`'s proxy origin.
@@ -107,4 +108,93 @@ export async function authorizePreviewUrl(
   }
   await ensurePreviewSessionCookie(previewUrl, options);
   return previewUrl;
+}
+
+/** `/p/{sandboxId}/{port}` in a path-form sandbox port URL, or null. */
+function sandboxPortOf(pathname: string): { sandboxId: string; port: number } | null {
+  const match = pathname.match(/\/p\/([^/]+)\/(\d+)(?:\/|$)/);
+  if (!match) return null;
+  const port = Number(match[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  try {
+    return { sandboxId: decodeURIComponent(match[1]!), port };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a WebSocket to a sandbox port dials: `new WebSocket(target.url, target.protocols)`.
+ * The URL carries no credential; the subprotocols carry it.
+ */
+export interface SandboxWebSocketTarget {
+  /** The socket URL, with no credential in it. */
+  url: string;
+  /** The subprotocols to offer: `kortix.v1` and the single-use ticket. Empty without a credential. */
+  protocols: string[];
+}
+
+/**
+ * The URL and subprotocols a WebSocket to a sandbox port
+ * (`…/p/{sandbox}/{port}/…`, `ws:` or `wss:`) dials, with a credential the API
+ * accepts on the upgrade.
+ *
+ * A browser cannot put an `Authorization` header on a WebSocket, and a
+ * credential in a URL reaches proxy logs and history (CASA ADA 2.1.1). So the
+ * bearer goes to the configured backend in a `POST /p/ws-ticket` header, and
+ * the socket offers the answer as a subprotocol (`kortix.ws-ticket.<ticket>`,
+ * valid 60 seconds, for this sandbox and port, ONE socket). The API selects
+ * `kortix.v1` and refuses any credential in the URL with 426. Call this once
+ * per dial, never cache the result.
+ *
+ * - `options.daemonTicket`: the sandbox daemon's own ticket for a path that
+ *   needs one (the Kortix in Chrome bridge), offered as a subprotocol too.
+ * - No token: the URL with no protocols; the API answers 401.
+ * - A URL that names no sandbox port is returned as it is, with no protocols.
+ * - A refused mint, or an API without the ticket route, rejects. A credential
+ *   never goes in the URL.
+ */
+export async function authorizeSandboxWebSocket(
+  socketUrl: string,
+  options: { daemonTicket?: string } = {},
+): Promise<SandboxWebSocketTarget> {
+  let url: URL;
+  try {
+    url = new URL(socketUrl);
+  } catch {
+    return { url: socketUrl, protocols: [] };
+  }
+  const target = sandboxPortOf(url.pathname);
+  if (!target) return { url: socketUrl, protocols: [] };
+
+  for (const name of WS_URL_CREDENTIAL_PARAMS) url.searchParams.delete(name);
+  const token = await getAuthToken();
+  if (!token) return { url: url.toString(), protocols: [] };
+
+  const response = await backendApi.post<{ ticket: string }>(
+    '/p/ws-ticket',
+    { sandbox_id: target.sandboxId, port: target.port },
+    { showErrors: false },
+  );
+  const ticket = response.data?.ticket;
+  if (!response.success || typeof ticket !== 'string' || !ticket) {
+    throw response.error ?? new Error('WebSocket authorization failed');
+  }
+  return {
+    url: url.toString(),
+    protocols: kortixWebSocketProtocols({ wsTicket: ticket, daemonTicket: options.daemonTicket }),
+  };
+}
+
+/**
+ * @deprecated Use `authorizeSandboxWebSocket(url)` and dial
+ * `new WebSocket(target.url, target.protocols)`. The API refuses every
+ * credential in a WebSocket URL with 426 (CASA ADA 2.1.1), so this name
+ * rejects and mints nothing. Kept permanently.
+ */
+export async function authorizeSandboxWebSocketUrl(_socketUrl: string): Promise<string> {
+  throw new Error(
+    'authorizeSandboxWebSocketUrl: the Kortix API refuses a credential in a WebSocket URL. ' +
+      'Use authorizeSandboxWebSocket(url) and dial new WebSocket(target.url, target.protocols).',
+  );
 }

@@ -1,6 +1,5 @@
-import { config } from '../../config';
 import { accountRoleMap, isAccountManagerRole } from '../../iam/read-models';
-import { notifyProjectAccessRequestManagers } from '../../projects/lib/access-requests';
+import { joinRequestReviewUrl, notifyProjectAccessRequestManagers } from '../../projects/lib/access-requests';
 import { lookupEmailsByUserIds } from '../../projects/lib/access';
 import { lookupChatUserForKortixUser } from '../core/identity';
 import { openDirectConversation, sendCard, updateCard } from '../teams-api';
@@ -101,7 +100,7 @@ export async function notifyAdminsOfTeamsAccessRequest(input: {
     const email = (await lookupEmailsByUserIds([input.requesterUserId]).catch(() => null))?.get(input.requesterUserId);
     const notice = buildAccessRequestNoticeCard({
       requester: email ? `**${email}**` : 'A teammate',
-      reviewUrl: `${(config.FRONTEND_URL || 'https://kortix.com').replace(/\/+$/, '')}/workspaces/${input.projectId}/customize/members`,
+      reviewUrl: joinRequestReviewUrl(input.projectId),
     });
     for (const admin of admins) {
       const teamsId = await lookupChatUserForKortixUser('teams', input.tenantId, admin);

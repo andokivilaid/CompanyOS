@@ -128,8 +128,9 @@ export default function SubprocessorsPage() {
                 Kortix AI Corp engages the third parties below to process customer personal data
                 when we provide the managed cloud Services. Each is bound by written data protection
                 terms no less protective than our Data Processing Addendum. We host the Services
-                mainly in the United Kingdom and the European Union; agent sandboxes also run in the
-                United States.
+                mainly in the European Union: the API and database in Germany, agent sandboxes in
+                the Netherlands. Sandboxes on our secondary provider and in the optional US region
+                run in the United States.
               </p>
               <p className={PROSE}>
                 We give at least 30 days&apos; notice before a new subprocessor processes customer

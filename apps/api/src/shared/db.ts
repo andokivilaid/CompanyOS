@@ -3,6 +3,7 @@ import { createDb, type Database } from '@kortix/db';
 import { config } from '../config';
 import { contextualDatabase } from './db-context';
 import { beginStage } from '../lib/server-timing';
+import { trackDbOperation } from './db-holders';
 
 const globalForDb = globalThis as typeof globalThis & {
   __kortixApiDb?: Database;
@@ -47,10 +48,18 @@ function getDb(): Database {
   }
 
   // Every statement on the request pool feeds `Server-Timing: db;dur=…;desc="n=…"`
-  // (lib/server-timing.ts). Outside a request the hook is a no-op.
+  // (lib/server-timing.ts; a no-op outside a request) and the pool-holder log
+  // (shared/db-holders.ts; requests and background work alike).
   const trace = config.KORTIX_SQL_TRACE;
   globalForDb.__kortixApiDb = createDb(config.DATABASE_URL, trace ? { debug: sqlTraceTo(trace) } : undefined, {
-    onQuery: () => beginStage('db'),
+    onQuery: (kind) => {
+      const endStage = beginStage('db');
+      const release = trackDbOperation(kind);
+      return () => {
+        endStage();
+        release();
+      };
+    },
   });
   globalForDb.__kortixApiDbUrl = config.DATABASE_URL;
   return globalForDb.__kortixApiDb;

@@ -65,16 +65,17 @@ export function controlRuntimeWorkflowRun(
 
 /**
  * The runtime URL of a session that runs: the one this process already
- * resolved, else the one its row names. Null for a session that does not run.
+ * resolved, else the one its row names. Distinguish a confirmed stop from a row not ready yet.
  * Never starts a session.
  */
-export async function runningSessionRuntimeUrl(projectId: string, sessionId: string): Promise<string | null> {
+export async function runningSessionRuntimeUrl(projectId: string, sessionId: string): Promise<string | null | undefined> {
   const known = getSessionRuntime(projectId, sessionId)?.runtimeUrl;
   if (known) return known;
   const key = rowRuntimeKey(projectId, sessionId);
   const cached = rowRuntimeUrls.get(key);
   if (cached) return cached;
   const row = await getWorkspaceSession(projectId, sessionId, { showErrors: false }).catch(() => null);
+  if (row?.status === 'stopped') return undefined;
   const externalId = row ? projectSessionStartSeed(row)?.sandbox?.external_id : undefined;
   const url = externalId ? getSandboxUrlForExternalId(externalId) : null;
   if (url) rowRuntimeUrls.set(key, url);
@@ -133,8 +134,9 @@ export async function controlSessionWorkflowRun(
 export async function readSessionWorkflowRuns(
   projectId: string,
   sessionId: string,
-): Promise<{ runs: WorkflowRunMetadata[] }> {
+): Promise<{ runs: WorkflowRunMetadata[]; stopped?: boolean }> {
   const runtimeUrl = await runningSessionRuntimeUrl(projectId, sessionId);
+  if (runtimeUrl === undefined) return { runs: [], stopped: true };
   if (!runtimeUrl) return { runs: [] };
   try {
     const answer = await listRuntimeWorkflowRuns(runtimeUrl);

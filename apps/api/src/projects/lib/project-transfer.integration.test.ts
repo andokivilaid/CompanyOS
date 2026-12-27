@@ -44,6 +44,7 @@ import {
   projectTriggerEventPolls,
   projects,
   roleAssignments,
+  serviceAccounts,
   usageEvents,
 } from '@kortix/db';
 import { and, eq, getTableName, getTableColumns, is, isNull, sql } from 'drizzle-orm';
@@ -52,6 +53,7 @@ import { db } from '../../shared/db';
 import { archiveProjectRow } from '../../workspaces/lifecycle';
 import { decryptAccountSecret, encryptAccountSecret } from '../../secrets/account-resource';
 import { authorize } from '../../iam/authorize';
+import { assertMayBringAgentsInto } from '../../iam/assignments';
 import { getAccountModelDefaults } from '../../repositories/model-preferences';
 import { decryptProjectSecret, encryptProjectSecret } from '../secrets/envelope';
 import {
@@ -464,6 +466,98 @@ withDb('project transfer', () => {
     expect(retained).toEqual([]);
   });
 
+  test("an agent whose only permanent role is a custom one: the transfer asks mayEndAgentRoles first, and moves nothing when it refuses", async () => {
+    const { ensureAgentServiceAccount } = await import('../../repositories/service-accounts');
+    const [role] = await db.insert(iamRoles).values({
+      accountId: SOURCE_ACCOUNT, key: 'transfer_agent_custom', name: 'Transfer agent custom', scopeType: 'project',
+    }).returning();
+    if (!role) throw new Error('custom role fixture missing');
+    const agent = (agentName: string) => ensureAgentServiceAccount({ accountId: SOURCE_ACCOUNT, projectId: PROJECT_ID, agentName });
+    const [scribe, keeper, temp, idle] = [await agent('scribe'), await agent('keeper'), await agent('temp'), await agent('idle')];
+    const memberProject = await systemRoleId('member', 'project');
+    const agentDefault = await systemRoleId('agent-default', 'project');
+    const row = (principalId: string, roleId: string, expiresAt: Date | null = null) => ({
+      accountId: SOURCE_ACCOUNT, principalType: 'service_account', principalId, roleId, scopeType: 'project', scopeId: PROJECT_ID, expiresAt,
+    });
+    await db.insert(roleAssignments).values([
+      // Only the custom role: the move leaves it with none.
+      row(scribe, role.roleId),
+      // A permanent system role moves with the project: it keeps a role.
+      row(keeper, role.roleId),
+      row(keeper, memberProject),
+      // A system role that lapses in an hour keeps none for long.
+      row(temp, role.roleId),
+      row(temp, memberProject, new Date(Date.now() + 3_600_000)),
+      // `agent-default` is no role: nothing ends.
+      row(idle, agentDefault),
+    ]);
+    const asked: string[][] = [];
+    const refusal = new Error('refused: a caller without every agent action');
+    await expect(
+      transferProjectOwnership(
+        { projectId: PROJECT_ID, fromAccountId: SOURCE_ACCOUNT, toAccountId: TARGET_ACCOUNT },
+        { mayEndAgentRoles: async (agents) => { asked.push(agents.map((a) => a.agentName).sort()); throw refusal; } },
+      ),
+    ).rejects.toBe(refusal);
+    expect(asked).toEqual([['scribe', 'temp']]);
+    // Nothing moved: the project and the custom-role rows stay in the source.
+    const [kept] = await db.select({ accountId: projects.accountId }).from(projects).where(eq(projects.projectId, PROJECT_ID));
+    expect(kept?.accountId).toBe(SOURCE_ACCOUNT);
+    expect((await db.select().from(roleAssignments).where(eq(roleAssignments.roleId, role.roleId))).length).toBe(3);
+
+    // A check that lets it pass runs before the copy and again inside the move, under the lock; then the rows go.
+    asked.length = 0;
+    await transferProjectOwnership(
+      { projectId: PROJECT_ID, fromAccountId: SOURCE_ACCOUNT, toAccountId: TARGET_ACCOUNT },
+      { mayEndAgentRoles: async (agents) => { asked.push(agents.map((a) => a.agentName).sort()); } },
+    );
+    expect(asked).toEqual([['scribe', 'temp'], ['scribe', 'temp']]);
+    const [moved] = await db.select({ accountId: projects.accountId }).from(projects).where(eq(projects.projectId, PROJECT_ID));
+    expect(moved?.accountId).toBe(TARGET_ACCOUNT);
+    expect(await db.select().from(roleAssignments).where(eq(roleAssignments.roleId, role.roleId))).toEqual([]);
+  });
+
+  test("path_access on in a marked workspace: an agent left with no role is a member, so the transfer asks only about My Kortix, which never falls back", async () => {
+    const { ensureAgentServiceAccount } = await import('../../repositories/service-accounts');
+    const { MY_KORTIX_AGENT_NAME } = await import('@kortix/shared');
+    const { config } = await import('../../config');
+    // `path_access` builds on `config_volume`, which is available with a Platinum key.
+    const saved = { platinum: config.PLATINUM_API_KEY, configVolumes: config.KORTIX_CONFIG_VOLUMES, pathAccess: config.KORTIX_PATH_ACCESS };
+    config.PLATINUM_API_KEY = 'pt_synthetic_transfer';
+    config.KORTIX_CONFIG_VOLUMES = '';
+    config.KORTIX_PATH_ACCESS = '';
+    try {
+      await db
+        .update(projects)
+        .set({ metadata: { experimental: { config_volume: true, path_access: true }, agent_roles_backfilled_at: '2026-12-01T00:00:00Z' } })
+        .where(eq(projects.projectId, PROJECT_ID));
+      const [role] = await db.insert(iamRoles).values({
+        accountId: SOURCE_ACCOUNT, key: 'transfer_agent_custom_on', name: 'Transfer agent custom (on)', scopeType: 'project',
+      }).returning();
+      if (!role) throw new Error('custom role fixture missing');
+      const scribe = await ensureAgentServiceAccount({ accountId: SOURCE_ACCOUNT, projectId: PROJECT_ID, agentName: 'scribe' });
+      const [myKortix] = await db
+        .insert(serviceAccounts)
+        .values({ accountId: SOURCE_ACCOUNT, name: 'sa-my-kortix', secretHash: `h-${crypto.randomUUID()}`, publicPrefix: 'kortix_sa_mk', projectId: PROJECT_ID, agentName: MY_KORTIX_AGENT_NAME })
+        .returning({ id: serviceAccounts.serviceAccountId });
+      const row = (principalId: string) => ({ accountId: SOURCE_ACCOUNT, principalType: 'service_account', principalId, roleId: role.roleId, scopeType: 'project', scopeId: PROJECT_ID });
+      await db.insert(roleAssignments).values([row(scribe), row(myKortix!.id)]);
+      const asked: string[][] = [];
+      const refusal = new Error('refused: a caller without every agent action');
+      await expect(
+        transferProjectOwnership(
+          { projectId: PROJECT_ID, fromAccountId: SOURCE_ACCOUNT, toAccountId: TARGET_ACCOUNT },
+          { mayEndAgentRoles: async (agents) => { asked.push(agents.map((a) => a.agentName).sort()); throw refusal; } },
+        ),
+      ).rejects.toBe(refusal);
+      expect(asked).toEqual([[MY_KORTIX_AGENT_NAME]]);
+    } finally {
+      config.PLATINUM_API_KEY = saved.platinum;
+      config.KORTIX_CONFIG_VOLUMES = saved.configVolumes;
+      config.KORTIX_PATH_ACCESS = saved.pathAccess;
+    }
+  });
+
   test('a caller who is not a member of the target account cannot trigger the transfer', async () => {
     // The real engine, the real accounts: OWNER_A owns the source and is NOT
     // a member of the target. The route gates the transfer on `project.create`
@@ -486,6 +580,25 @@ withDb('project transfer', () => {
     const actor = { userId: OWNER_A, accountId: TARGET_ACCOUNT, credential: { kind: 'jwt' as const }, ctx: {} };
     const verdict = await authorize(actor, 'project.create');
     expect(verdict.allowed).toBe(true);
+  });
+
+  test("the target gate for the moved workspace's agents: it becomes the target's one workspace, so an agent at the default reach acts on that account; a target admin (no member.super_admin.grant) → 403 grant_exceeds_own_access, a target owner passes", async () => {
+    await db.insert(accountMemberships).values({ userId: OWNER_A, accountId: TARGET_ACCOUNT });
+    await db.insert(roleAssignments).values({
+      accountId: TARGET_ACCOUNT, principalType: 'user', principalId: OWNER_A, roleId: await systemRoleId('admin', 'account'), scopeType: 'account',
+    });
+    const targetAdmin = { userId: OWNER_A, accountId: TARGET_ACCOUNT, credential: { kind: 'jwt' as const }, ctx: {} };
+    // The admin passes the route's gate 2 (project.create in the target)...
+    expect((await authorize(targetAdmin, 'project.create')).allowed).toBe(true);
+    // ...and is refused here, before anything moves.
+    const refused = await assertMayBringAgentsInto(targetAdmin).then(() => null, (error: unknown) => error as { status: number; getResponse(): Response });
+    expect(refused?.status).toBe(403);
+    expect(await refused!.getResponse().json()).toMatchObject({ code: 'grant_exceeds_own_access', action: 'member.super_admin.grant' });
+
+    const targetOwner = { userId: OWNER_B, accountId: TARGET_ACCOUNT, credential: { kind: 'jwt' as const }, ctx: {} };
+    await expect(assertMayBringAgentsInto(targetOwner)).resolves.toBeUndefined();
+    const [project] = await db.select().from(projects).where(eq(projects.projectId, PROJECT_ID));
+    expect(project?.accountId).toBe(SOURCE_ACCOUNT);
   });
 
   test('refuses a same-account transfer and a missing target', async () => {
@@ -658,8 +771,19 @@ withDb('project transfer', () => {
     expect(moved?.accountId).toBe(TARGET_ACCOUNT);
   });
 
+  test('an access request follows the project', async () => {
+    const { accessGrantRequests } = await import('@kortix/db');
+    const [asked] = await db.insert(accessGrantRequests).values({
+      accountId: SOURCE_ACCOUNT, projectId: PROJECT_ID, requesterType: 'agent', agentName: 'synthetic-agent', sessionId: SESSION_ID,
+      resourceType: 'app', resourceId: 'synthetic-app', level: 'use', expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    }).returning();
+    await transferProjectOwnership({ projectId: PROJECT_ID, fromAccountId: SOURCE_ACCOUNT, toAccountId: TARGET_ACCOUNT });
+    const [moved] = await db.select().from(accessGrantRequests).where(eq(accessGrantRequests.id, asked!.id));
+    expect(moved?.accountId).toBe(TARGET_ACCOUNT);
+  });
+
   test('App hosting rows follow the project by app_id and the site blobs are copied to the target prefix', async () => {
-    const { apps, appDeployments, appSiteFiles, appSiteBlobs, appVolumes, appRuntimes } = await import('@kortix/db');
+    const { apps, appDeployments, appDomains, appSiteFiles, appSiteBlobs, appVolumes, appRuntimes } = await import('@kortix/db');
     const [app] = await db.insert(apps).values({
       accountId: SOURCE_ACCOUNT, projectId: PROJECT_ID, slug: 'transfer-site', name: 'Transfer site', routeKey: 'xfer0001',
     }).returning();
@@ -683,6 +807,10 @@ withDb('project transfer', () => {
       deploymentId: deployment!.deploymentId, accountId: SOURCE_ACCOUNT, provider: 'platinum',
       externalId: 'synthetic-runtime-xfer', controlTokenHash: 'h'.repeat(64),
     }).returning();
+    const [domain] = await db.insert(appDomains).values({
+      appId: app!.appId, projectId: PROJECT_ID, accountId: SOURCE_ACCOUNT, hostname: 'transfer.shop.example',
+      status: 'active', verificationToken: 'synthetic-token', chargedPeriods: 1,
+    }).returning();
     const objects = new Map<string, string>([[`${SOURCE_ACCOUNT}/${sha}`, 'hello'], [`${SOURCE_ACCOUNT}/${sharedSha}`, 'css']]);
     const storage = {
       put: async (key: string, body: Blob) => { objects.set(key, await body.text()); },
@@ -697,6 +825,9 @@ withDb('project transfer', () => {
       const [movedRuntime] = await db.select().from(appRuntimes).where(eq(appRuntimes.runtimeId, runtime!.runtimeId));
       expect(movedVolume?.accountId).toBe(TARGET_ACCOUNT);
       expect(movedRuntime?.accountId).toBe(TARGET_ACCOUNT);
+      // Its custom domain follows: the target's caps count it and the target pays its next period.
+      const [movedDomain] = await db.select().from(appDomains).where(eq(appDomains.domainId, domain!.domainId));
+      expect(movedDomain?.accountId).toBe(TARGET_ACCOUNT);
       const targetBlobs = await db.select().from(appSiteBlobs).where(eq(appSiteBlobs.accountId, TARGET_ACCOUNT));
       expect(targetBlobs.map((b) => b.sha256).sort()).toEqual([sha, sharedSha]);
       // The source rows and objects stay for the source's other Apps and reclaim.

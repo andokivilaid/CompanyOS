@@ -1,7 +1,7 @@
 'use client';
 
 import { LLM_PROVIDERS, type LlmProviderEntry } from '../../../internal/lib/llm-providers';
-import { isProviderAuthSatisfied } from '@kortix/llm-catalog';
+import { isProviderAuthSatisfied } from '@kortix/llm-catalog/lite';
 import { listProjectSecrets } from '@kortix/sdk';
 import { useUiHostConfig } from '../../../providers/ui-provider';
 import { contract, qk, useProjectModelPickerCatalog, useRuntimeProviders } from '@kortix/sdk/react';

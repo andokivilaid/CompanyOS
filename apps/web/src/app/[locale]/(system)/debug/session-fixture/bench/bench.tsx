@@ -220,7 +220,10 @@ function SessionBackedChat() {
 }
 
 export function SessionFixtureBench() {
-  const params = useMemo(() => new URLSearchParams(window.location.search), []);
+  const params = useMemo(
+    () => new URLSearchParams(typeof window !== 'undefined' ? window.location.search : ''),
+    [],
+  );
   const messageCount = Number(params.get('messages') ?? 100);
   const deltaCount = Number(params.get('deltas') ?? 200);
   const autorun = params.get('autorun') === '1';
@@ -382,7 +385,7 @@ export function SessionFixtureBench() {
               data-testid="bench-run"
               disabled={phase !== 'ready'}
               onClick={run}
-              className="border-border text-muted-foreground hover:text-foreground w-fit rounded-md border px-3 py-1.5 text-xs"
+              className="border-border text-muted-foreground hover:text-foreground w-fit rounded-lg border px-3 py-1.5 text-xs"
             >
               {phase}
             </button>

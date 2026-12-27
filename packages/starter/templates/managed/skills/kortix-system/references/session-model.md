@@ -7,13 +7,11 @@
 The durable pin takes precedence over the default agent/project model when pi initializes or reconfigures. For a turn, an explicit prompt model wins; otherwise an explicitly selected agent's configured model wins, then the current session selection applies. A per-prompt override does not rewrite the durable pin. `switchModel` queues its continuation with the requested model explicitly, so that continuation uses the switch model even if the agent has a model default. The running turn keeps its model; the new selection applies to a later turn.
 
 ```ts
-await session.switchModel({
-  model: 'kortix/glm-5.3-flash',
-  prompt: 'Continue verification with the new model.',
-  idempotency_key: 'verification-model-1',
-});
+await session.switchModel({ model: 'kortix/glm-5.3-flash', prompt: 'Continue verification with the new model.', idempotency_key: 'verification-model-1' });
 ```
 
 The switch saves the pin and queues the continuation in one database transaction. Reuse the same key and payload after a transport failure. A different payload with the same key is refused. Self-switches are limited to three per hour. A queued continuation waits for the current turn. The response contains `prompt_id` and `deduped`; inspect `push_failed` before reporting live application.
 
 CLI: `kortix sessions model get [session-id]`, `set [session-id] <model>`, and `switch [session-id] <model> --prompt "Continue verification" --idempotency-key verification-model-1`. The new verbs default to `KORTIX_SESSION_ID`. The existing `sessions model <session-id> <model>` remains supported. Never send a peer message to yourself to continue a model switch.
+
+**Which sessions a session token reads.** `sessions info|log|files` and `sessions cp <id>:<path> .` with your token read your own session, the sessions you started, the sessions that started you, sessions shared with the workspace, and every session you may message (`sessions reachable --scope workspace`, `can_receive: true`) that your person sees as its own, shared or granted. A trigger run your person sees only as a manager, and another API-started root, stay closed: message them. `sessions start` wakes such a session. Reading is not prompting: a direct prompt to a session you do not own answers `403 session_read_only`; use `sessions message`. A session your person may see but you may not read answers `403 session_not_readable_by_agent` with the reason. **Parent and root markers.** `parent_session_id` names the session that started a session. `metadata.spawned_by_session` is set when a session's own agent started it (the `agent` tool, `sessions new` from a sandbox), and `metadata.agent_handle` is the name its starter gave it. A root has `parent_session_id: null`.

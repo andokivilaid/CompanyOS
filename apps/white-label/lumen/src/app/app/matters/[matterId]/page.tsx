@@ -19,7 +19,7 @@ import { useState } from 'react';
 
 function Section({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="rounded-xl border border-border bg-card p-5">
+    <section className="rounded-2xl border border-border bg-card p-5">
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="text-sm font-medium">{title}</h2>
         {action}
@@ -44,7 +44,7 @@ export default function MatterOverview() {
         <section>
           <div className="mb-3 flex items-center justify-between gap-2">
             <h2 className="text-sm font-medium">Recent activity</h2>
-            <Button asChild size="sm" variant="secondary">
+            <Button asChild variant="secondary">
               <Link href={`/app/matters/${matter._id}/assistant`}>
                 <ChatCircleTextIcon className="size-4" /> Ask Lumen
               </Link>
@@ -61,7 +61,7 @@ export default function MatterOverview() {
         <Section
           title="Details"
           action={
-            <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+            <Button variant="ghost" onClick={() => setEditing(true)}>
               <PencilSimpleIcon className="size-4" /> Edit
             </Button>
           }
@@ -99,7 +99,7 @@ export default function MatterOverview() {
           title="Who can see it"
           action={
             canManage && (
-              <Button size="sm" variant="ghost" onClick={() => setAccess(true)}>
+              <Button variant="ghost" onClick={() => setAccess(true)}>
                 <UsersThreeIcon className="size-4" /> Manage
               </Button>
             )

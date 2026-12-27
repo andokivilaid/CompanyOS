@@ -470,6 +470,75 @@ describe('daemon file write routes', () => {
     expect([...out]).toEqual([...bytes])
   })
 
+  it('GET /file/raw serves exact ranges for playback and seeking', async () => {
+    await fs.writeFile(`${WORKSPACE}/range.mp4`, new Uint8Array([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]))
+    const url = `${base}/file/raw?path=range.mp4`
+    for (const [range, contentRange, bytes] of [
+      ['bytes=0-1', 'bytes 0-1/6', [0x00, 0x11]],
+      ['bytes=3-', 'bytes 3-5/6', [0x33, 0x44, 0x55]],
+      ['bytes=-2', 'bytes 4-5/6', [0x44, 0x55]],
+      ['bytes=4-99', 'bytes 4-5/6', [0x44, 0x55]],
+    ] as const) {
+      const res = await fetch(url, { headers: authHeaders({ Range: range }) })
+      expect(res.status).toBe(206)
+      expect(res.headers.get('accept-ranges')).toBe('bytes')
+      expect(res.headers.get('content-range')).toBe(contentRange)
+      expect(res.headers.get('content-type')).toBe('video/mp4')
+      expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([...bytes])
+    }
+
+    const unsatisfiable = await fetch(url, { headers: authHeaders({ Range: 'bytes=6-' }) })
+    expect(unsatisfiable.status).toBe(416)
+    expect(unsatisfiable.headers.get('content-range')).toBe('bytes */6')
+    expect((await unsatisfiable.arrayBuffer()).byteLength).toBe(0)
+
+    const head = await fetch(url, { method: 'HEAD', headers: authHeaders({ Range: 'bytes=0-1' }) })
+    expect(head.status).toBe(200)
+    expect(head.headers.get('content-length')).toBe('6')
+    expect(head.headers.get('accept-ranges')).toBe('bytes')
+    expect(head.headers.get('content-range')).toBeNull()
+    const stat = await fs.stat(`${WORKSPACE}/range.mp4`)
+    expect(head.headers.get('last-modified')).toBe(stat.mtime.toUTCString())
+    expect(head.headers.get('etag')).toBe(`W/"${stat.ino}-${stat.size}-${stat.mtimeMs}"`)
+    // A same-size replacement within the same second is a new revision.
+    await fs.writeFile(`${WORKSPACE}/range.next`, new Uint8Array([9, 9, 9, 9, 9, 9]))
+    await fs.rename(`${WORKSPACE}/range.next`, `${WORKSPACE}/range.mp4`)
+    const replaced = await fetch(url, { method: 'HEAD', headers: authHeaders() })
+    expect(replaced.headers.get('content-length')).toBe('6')
+    expect(replaced.headers.get('etag')).not.toBe(head.headers.get('etag'))
+    await fs.writeFile(`${WORKSPACE}/range.mp4`, new Uint8Array([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]))
+    expect((await head.arrayBuffer()).byteLength).toBe(0)
+
+    const inverted = await fetch(url, { headers: authHeaders({ Range: 'bytes=3-1' }) })
+    expect(inverted.status).toBe(200)
+    expect(inverted.headers.get('content-range')).toBeNull()
+    expect((await inverted.arrayBuffer()).byteLength).toBe(6)
+
+    const missing = await fetch(`${base}/file/raw?path=gone.mp4`, { headers: authHeaders({ Range: 'bytes=0-1' }) })
+    expect(missing.status).toBe(404)
+
+    const stale = await fetch(url, { headers: authHeaders({ Range: 'bytes=0-1', 'If-Range': '"stale"' }) })
+    expect(stale.status).toBe(200)
+    expect(stale.headers.get('content-range')).toBeNull()
+    expect((await stale.arrayBuffer()).byteLength).toBe(6)
+  })
+
+  it('GET /file/raw streams a multi-chunk file whole and a mid-file range exactly', async () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(3 * 1024 * 1024 + 7))
+    await fs.writeFile(`${WORKSPACE}/big.mp4`, bytes)
+    const url = `${base}/file/raw?path=big.mp4`
+
+    const whole = await fetch(url, { headers: authHeaders() })
+    expect(whole.status).toBe(200)
+    expect(Buffer.from(await whole.arrayBuffer()).equals(Buffer.from(bytes))).toBe(true)
+
+    const start = 2 * 1024 * 1024 - 3
+    const mid = await fetch(url, { headers: authHeaders({ Range: `bytes=${start}-${start + 65535}` }) })
+    expect(mid.status).toBe(206)
+    expect(mid.headers.get('content-range')).toBe(`bytes ${start}-${start + 65535}/${bytes.length}`)
+    expect(Buffer.from(await mid.arrayBuffer()).equals(Buffer.from(bytes.subarray(start, start + 65536)))).toBe(true)
+  })
+
   it('GET /file/raw resolves a workspace-relative path', async () => {
     await fs.writeFile(`${WORKSPACE}/deck.pptx`, new Uint8Array([1, 2, 3]))
     const res = await fetch(`${base}/file/raw?path=deck.pptx`, { headers: authHeaders() })

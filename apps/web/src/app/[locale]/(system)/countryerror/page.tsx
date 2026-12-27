@@ -60,7 +60,7 @@ export default function CountryError() {
               asChild
               size="lg"
               variant="outline"
-              className="h-12 w-full rounded-lg font-medium"
+              className="h-12 w-full rounded-xl font-medium"
             >
               <Link
                 href="mailto:support@kortix.ai"

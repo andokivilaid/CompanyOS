@@ -1,4 +1,9 @@
 import { spawn } from 'bun';
+import { spawn as spawnChild } from 'node:child_process';
+import { constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { cp, rename, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { run, which } from './exec';
 
 export async function ensureRuntimeArtifacts(worktreePath: string): Promise<number> {
@@ -7,6 +12,10 @@ export async function ensureRuntimeArtifacts(worktreePath: string): Promise<numb
     ['CLI', '@kortix/cli'],
   ];
   for (const [label, filter] of packageBuilds) {
+    if (filter === 'kortixd' && agentArtifactCurrent(worktreePath)) {
+      console.log(`  ${label} runtime artifact is current — not rebuilt`);
+      continue;
+    }
     console.log(`  building ${label} runtime artifact`);
     const code = await run(['pnpm', '--filter', filter, 'build'], { cwd: worktreePath });
     if (code !== 0) return code;
@@ -22,6 +31,43 @@ export async function ensureRuntimeArtifacts(worktreePath: string): Promise<numb
   const code = await run(['bash', script], { cwd: worktreePath });
   if (code !== 0) return code;
   return 0;
+}
+
+/** The sandbox agent package, and the bun metafile its scripts/build.sh writes next to the binary: every module the bundle read. */
+const AGENT_PKG = 'apps/kortix-sandbox-agent-server';
+const AGENT_META = 'dist/kortix-agent.meta.json';
+
+/**
+ * True when the sandbox agent binary is newer than every input of its last build, so `pnpm --filter kortixd build`
+ * would only reproduce it. `pnpm worktree start` runs right after `create` built it, and again on every restart:
+ * 7.2 s each time on a 6 vCPU Kortix session (2026-11-26), almost all of it `bun build --compile`.
+ *
+ * Inputs: every module the bundle read, as the build's metafile lists them (one that is gone reads as a change), the
+ * package's package.json and tsconfig.json, and the root pnpm-lock.yaml, package.json and tsconfig.base.json, which
+ * move on a dependency bump. A file the bundle never read does not count: the CLI build that runs next rewrites
+ * packages/starter/src/embedded.generated.json. A new file enters the bundle only through an edit to a file already
+ * in it, which counts. No metafile (a Bun without --metafile, or a build from before it) means rebuild.
+ */
+export function agentArtifactCurrent(worktreePath: string): boolean {
+  const pkg = join(worktreePath, AGENT_PKG);
+  let built = Infinity;
+  let modules: string[];
+  try {
+    for (const out of ['dist/kortixd', 'dist/kortix-agent']) built = Math.min(built, statSync(join(pkg, out)).mtimeMs);
+    const meta = JSON.parse(readFileSync(join(pkg, AGENT_META), 'utf8')) as { inputs?: Record<string, unknown> };
+    modules = Object.keys(meta.inputs ?? {}).filter((m) => !/^[a-z]+:/.test(m)); // not bun: builtins
+  } catch {
+    return false;
+  }
+  if (modules.length === 0) return false;
+  const required = [...modules.map((m) => resolve(pkg, m)), join(pkg, 'package.json'), join(pkg, 'tsconfig.json')];
+  for (const file of required) {
+    try { if (statSync(file).mtimeMs >= built) return false; } catch { return false; }
+  }
+  for (const file of ['pnpm-lock.yaml', 'package.json', 'tsconfig.base.json'].map((f) => join(worktreePath, f))) {
+    try { if (statSync(file).mtimeMs >= built) return false; } catch { /* optional at the root */ }
+  }
+  return true;
 }
 
 // Spawn `cmd`, drain its stdout+stderr and resolve the first regex match (the
@@ -64,7 +110,7 @@ export async function spawnForFirstMatch(
   return null;
 }
 
-export interface Tunnel { url: string; proc: ReturnType<typeof Bun.spawn>; }
+export interface Tunnel { url: string; proc: ReturnType<typeof Bun.spawn>; mintedAtMs: number; }
 
 /** True when the quick tunnel's public URL answers the API health route. */
 export async function tunnelAnswers(url: string, apiPath = '/v1/health', timeoutMs = 8000): Promise<boolean> {
@@ -76,6 +122,41 @@ export async function tunnelAnswers(url: string, apiPath = '/v1/health', timeout
   }
 }
 
+/**
+ * A new quick-tunnel hostname can take about 80 s to resolve on a slow resolver (2026-12-03 probes: 1.1.1.1 at
+ * ~40 s, the home router at ~61 s, the macOS system resolver at ~81 s). The watchdog therefore never probes a
+ * tunnel younger than TUNNEL_GRACE_MS, and it needs two failed probes at least TUNNEL_FAILURE_GAP_MS apart.
+ */
+export const TUNNEL_GRACE_MS = 150_000;
+export const TUNNEL_FAILURE_GAP_MS = 60_000;
+/**
+ * How long a tunnel that has never answered may live. Its cloudflared runs and is registered, and only the
+ * hostname is not in DNS yet. Rotating it starts that wait again on a new hostname, so a slow day never ends:
+ * 2026-12-17, hostnames took about 4 min to resolve, the watchdog rotated at 244 s, and three tunnels in a row
+ * died before one answered. Every session start was refused meanwhile.
+ */
+export const TUNNEL_BIRTH_MAX_MS = 600_000;
+
+/** True while the watchdog must not probe the tunnel yet. */
+export function tunnelInGrace(nowMs: number, mintedAtMs: number): boolean {
+  return nowMs - mintedAtMs < TUNNEL_GRACE_MS;
+}
+
+/**
+ * The watchdog's verdict. `failuresMs` holds the times of the consecutive failed probes (cleared on a success).
+ * `everAnswered`: a probe of this tunnel succeeded once. One that never did is still being born until
+ * TUNNEL_BIRTH_MAX_MS; one that did and then fails twice is dead.
+ * Returns why the tunnel is dead, or null when it is alive or too young to judge.
+ */
+export function tunnelDeadReason(o: { nowMs: number; mintedAtMs: number; procExited: boolean; failuresMs: number[]; everAnswered: boolean }): 'cloudflared exited' | 'no health' | null {
+  if (o.procExited) return 'cloudflared exited';
+  if (tunnelInGrace(o.nowMs, o.mintedAtMs)) return null;
+  if (!o.everAnswered && o.nowMs - o.mintedAtMs < TUNNEL_BIRTH_MAX_MS) return null;
+  const late = o.failuresMs.filter((t) => t - o.mintedAtMs >= TUNNEL_GRACE_MS);
+  if (late.length >= 2 && late[late.length - 1] - late[0] >= TUNNEL_FAILURE_GAP_MS) return 'no health';
+  return null;
+}
+
 export async function startTunnel(apiPort: number): Promise<Tunnel | null> {
   // `--protocol http2`: quick tunnels default to QUIC, and on a UDP-hostile or
   // congested path the single QUIC connection drops and never re-registers —
@@ -84,7 +165,7 @@ export async function startTunnel(apiPort: number): Promise<Tunnel | null> {
   // quic_client_congestion_state 3 on every one). HTTP/2 rides TCP/443 and
   // reconnects like any HTTPS client. The watchdog still covers a real death.
   const hit = await spawnForFirstMatch(['cloudflared', 'tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', `http://localhost:${apiPort}`], /https:\/\/[a-z0-9.-]+\.trycloudflare\.com/, 30);
-  return hit && { url: hit.match, proc: hit.proc };
+  return hit && { url: hit.match, proc: hit.proc, mintedAtMs: Date.now() };
 }
 
 export interface StripeListen { secret: string; proc: ReturnType<typeof Bun.spawn>; }
@@ -99,4 +180,137 @@ export async function startStripeListen(apiPort: number): Promise<StripeListen |
   const forwardTo = `http://localhost:${apiPort}/v1/billing/webhooks/stripe`;
   const hit = await spawnForFirstMatch(['stripe', 'listen', '--forward-to', forwardTo], /whsec_[A-Za-z0-9]+/, 20);
   return hit && { secret: hit.match, proc: hit.proc };
+}
+
+/**
+ * Start the web app's /docs build (apps/web/scripts/blume-docs.mjs) in a detached child, from `worktree create`
+ * right after the install, so it is done before the first page compiles instead of running beside it. next.config.ts builds /docs
+ * whenever public/docs/ is stale, which it always is in a new worktree, and on a 6 vCPU Kortix session
+ * (2026-11-26) that build cost the first page 28 s when it ran synchronously and still slowed the compile when it
+ * ran beside it. Its lock makes a later next.config.ts build wait for this one and then find the output fresh.
+ * Returns false, starting nothing, when the worktree has no docs build or public/docs/ already exists.
+ */
+export function startDocsBuild(worktreePath: string, logPath: string): boolean {
+  const mod = join(worktreePath, 'apps', 'web', 'scripts', 'blume-docs.mjs');
+  if (!existsSync(mod) || existsSync(join(worktreePath, 'apps', 'web', 'public', 'docs', 'index.html'))) return false;
+  const node = which('node') ? 'node' : process.execPath;
+  try {
+    mkdirSync(dirname(logPath), { recursive: true });
+    const log = openSync(logPath, 'w');
+    const child = spawnChild(node, ['-e', `import(${JSON.stringify(pathToFileURL(mod).href)}).then((m) => m.buildBlumeDocs())`], {
+      cwd: join(worktreePath, 'apps', 'web'), detached: true, stdio: ['ignore', log, log],
+    });
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false; // next.config.ts still builds /docs itself.
+  }
+}
+
+/**
+ * Native packages for this Mac that pnpm skipped and that are not on disk. An optional dependency whose download
+ * fails is dropped with exit code 0, stays in `skipped`, and no later `pnpm install` retries it: without Tailwind's
+ * native every page answers 500 (2026-12-22). `--force` refetches them. pnpm also lists packages that ARE installed,
+ * so the list alone proves nothing. macOS only: on Linux it legitimately holds the other libc's builds.
+ */
+export function skippedNativePackages(worktreePath: string, platform: string = process.platform, arch: string = process.arch): string[] {
+  if (platform !== 'darwin') return [];
+  const modules = join(worktreePath, 'node_modules');
+  let yaml: string;
+  try { yaml = readFileSync(join(modules, '.modules.yaml'), 'utf8'); } catch { return []; }
+  const from = yaml.search(/^\s*"?skipped"?:/m);
+  if (from < 0) return [];
+  const entries = yaml.slice(from).matchAll(new RegExp(`/((?:@[\\w.-]+/)?(?:[\\w.-]+-)?darwin-${arch})/([\\w.-]+)`, 'g'));
+  const missing = [...entries].filter(([, name, version]) =>
+    !existsSync(join(modules, '.pnpm', `${name!.replace('/', '+')}@${version}`, 'node_modules', name!)));
+  return [...new Set(missing.map(([, name]) => name!))];
+}
+
+/** A package's own `dev` script without `pnpm run` around it: pnpm keeps three processes and ~65 MB alive per server. */
+export function devCommand(checkout: string, pkg: string): string[] {
+  return ['sh', '-c', JSON.parse(readFileSync(join(checkout, pkg, 'package.json'), 'utf8')).scripts.dev];
+}
+
+export function devPath(checkout: string, pkg: string): { PATH: string } {
+  return { PATH: [join(checkout, pkg, 'node_modules', '.bin'), join(checkout, 'node_modules', '.bin'), process.env.PATH].join(':') };
+}
+
+const TURBOPACK_CACHE = join('apps', 'web', '.next', 'dev', 'cache');
+
+/**
+ * Newest write of a checkout's Turbopack dev cache: the mtime of its newest `turbopack/<version>/CURRENT`
+ * whose folder holds data besides it, or 0. A dev server writes a bare CURRENT at once and the data later. With `next`, only
+ * folders of that Next.js version count (`v16.5.3-…`): another version ignores them.
+ */
+function turbopackCacheWrittenAt(checkout: string, next: string | null): number {
+  const root = join(checkout, TURBOPACK_CACHE, 'turbopack');
+  let newest = 0;
+  try {
+    for (const version of readdirSync(root)) {
+      if (next && version !== `v${next}` && !version.startsWith(`v${next}-`)) continue;
+      try {
+        if (readdirSync(join(root, version)).length < 2) continue;
+        newest = Math.max(newest, statSync(join(root, version, 'CURRENT')).mtimeMs);
+      } catch { /* not written yet */ }
+    }
+  } catch { /* no cache */ }
+  return newest;
+}
+
+/** The exact Next.js version a checkout pins, or null. */
+function pinnedNext(checkout: string): string | null {
+  try {
+    const version = JSON.parse(readFileSync(join(checkout, 'apps', 'web', 'package.json'), 'utf8')).dependencies?.next;
+    return /^\d/.test(version ?? '') ? version : null;
+  } catch { return null; }
+}
+
+function readCurrents(cache: string): string {
+  try {
+    return readdirSync(join(cache, 'turbopack')).sort().map((v) => {
+      try { return `${v}:${readFileSync(join(cache, 'turbopack', v, 'CURRENT'), 'utf8')}`; } catch { return `${v}:`; }
+    }).join('|');
+  } catch { return ''; }
+}
+
+/**
+ * Give a new worktree's web app the newest Turbopack dev cache among `sources` (other checkouts of the
+ * repository), so its first page compiles warm. Measured on a 6 vCPU Kortix session (2026-11-27): the
+ * first page after the API took 64-66 s cold and 33.2 s from a cache copied in 4.7-7.2 s. It works
+ * because next.config.ts passes Turbopack relative loader paths (apps/web/src/config/turbopack-portable-loaders.ts).
+ * Turbopack writes the cache only after a dev server has run for a while (about 20 s to 5 min measured),
+ * so a source qualifies once it has a `CURRENT`.
+ *
+ * The copy goes to a temporary folder and is renamed into place, so an interrupted create leaves no
+ * half cache for `next dev` to fail restoring. It is dropped when the source's `CURRENT` changed during
+ * the copy (a running dev server wrote it). Returns the source used, or null when the worktree already
+ * has a cache, no source has one, or the copy failed.
+ */
+export async function seedTurbopackCache(worktreePath: string, sources: string[]): Promise<string | null> {
+  const target = join(worktreePath, TURBOPACK_CACHE);
+  if (existsSync(target)) return null;
+  const self = resolve(worktreePath);
+  const next = pinnedNext(self);
+  const best = [...new Set(sources.map((s) => resolve(s)))]
+    .filter((s) => s !== self)
+    .map((s) => ({ s, at: turbopackCacheWrittenAt(s, next) }))
+    .filter((c) => c.at > 0)
+    .sort((a, b) => b.at - a.at)[0];
+  if (!best) return null;
+  const source = join(best.s, TURBOPACK_CACHE);
+  const staging = `${target}.seeding-${process.pid}`;
+  try {
+    const before = readCurrents(source);
+    await rm(staging, { recursive: true, force: true });
+    mkdirSync(dirname(target), { recursive: true });
+    await cp(source, staging, { recursive: true, mode: fsConstants.COPYFILE_FICLONE, preserveTimestamps: true });
+    if (readCurrents(source) !== before) throw new Error('source cache changed during the copy');
+    if (existsSync(target)) throw new Error('target cache appeared during the copy');
+    await rename(staging, target);
+    return best.s;
+  } catch {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    return null; // next dev compiles cold, as before.
+  }
 }

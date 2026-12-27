@@ -83,6 +83,7 @@ export function ProjectIconField({
   onClear,
   disabled,
   triggerClassName,
+  ariaLabel,
   fallbackLabel,
   align = 'start',
 }: {
@@ -92,6 +93,8 @@ export function ProjectIconField({
    * beside a `size="sm"` input and keeps the `size-9` default that matches it.
    */
   triggerClassName?: string;
+  /** Accessible name when this picker edits an entity other than a workspace. */
+  ariaLabel?: string;
   /**
    * What the unset face shows instead of the generic smiley: the workspace's
    * own initial, through `EntityAvatar`, chalk colour and all — the same tile
@@ -210,17 +213,15 @@ export function ProjectIconField({
           // that it stays live after a pick, so you reopen it and switch.
           disabled={disabled}
           aria-label={
-            emoji
+            ariaLabel ?? (emoji
               ? tI18nComplete('text13447731697e', { value0: emoji })
               : glyphFace
                 ? tI18nComplete('text13447731697e', { value0: glyphFace.name })
-                : tI18nComplete.raw('text39a1c11af6d3')
+                : tI18nComplete.raw('text39a1c11af6d3'))
           }
-          // size-9 matches the sibling name Input (`size="sm"` => h-9), which is
-          // what the field has to line up with. That is 33.11px, under the 40px
-          // a pointer target wants, so hit-area-1 pads the target out to 40.47
-          // without moving anything: the gap to the input is 7.36px, so the two
-          // targets still do not touch.
+          // `icon` (29px) matches the sibling name Input (the default `sm`, h-8) it
+          // lines up with. hit-area-1 pads
+          // the pointer target past 36px without moving anything.
           //
           // The transition list replaces Button's base `transition-all`
           // (button.tsx:8), which both the Kortix polish rules and the animation
@@ -248,9 +249,9 @@ export function ProjectIconField({
           // at all, so `hover:brightness-110` lifts the tile instead. No icon
           // tile draws a border or ring.
           className={cn(
-            'hit-area-1 size-9 shrink-0 transition-[color,background-color,filter,scale] duration-150 active:scale-[0.96]',
+            'hit-area-1 shrink-0 transition-[color,background-color,filter,scale] duration-normal active:scale-[0.96]',
             // Last, so `cn`'s tailwind-merge lets a caller's own `size-*` beat
-            // the `size-9` default rather than both landing in the class list.
+            // the `icon` size rather than both landing in the class list.
             triggerClassName,
             emoji && [emojiTint(emoji), emojiTintHover(emoji), 'hover:brightness-110'],
             glyphFace && [glyphTint(glyphFace.color), glyphTintHover(glyphFace.color), 'hover:brightness-110'],
@@ -304,7 +305,7 @@ export function ProjectIconField({
                   <EntityAvatar
                     label={fallbackLabel}
                     size="md"
-                    className="size-full rounded-md text-lg"
+                    className="size-full rounded-lg text-lg"
                   />
                 ) : (
                   <SmileyIcon className="text-muted-foreground size-4" />

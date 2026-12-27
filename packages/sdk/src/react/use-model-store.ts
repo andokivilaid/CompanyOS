@@ -60,8 +60,10 @@ interface ModelStore {
   projectAgentName?: Record<string, string | undefined>;
   /** Per-session model selection — keyed by sessionId so each session remembers its own model across reloads */
   sessionModel?: Record<string, ModelKey | undefined>;
-  /** The server's `atMs` of the fallback switch each `sessionModel` pick was made over. A newer switch outranks the pick. */
+  /** The server's `atMs` of the model switch each `sessionModel` pick was made over (0: none). A newer switch outranks the pick. A seed has no entry. */
   sessionModelFallbackAt?: Record<string, number>;
+  /** Picks no prompt has carried yet. A gateway fallback is about a model that ran, so it does not outrank them. */
+  sessionModelUnsent?: Record<string, true>;
   /**
    * User-chosen global default model (set during onboarding setup wizard).
    * Takes priority over agent.model but yields to per-session and per-agent selections.
@@ -119,6 +121,7 @@ export function sanitizeModelStore(raw: unknown): ModelStore {
   if (isObj(raw.projectAgentName)) out.projectAgentName = raw.projectAgentName as ModelStore['projectAgentName'];
   if (isObj(raw.sessionModel)) out.sessionModel = raw.sessionModel as ModelStore['sessionModel'];
   if (isObj(raw.sessionModelFallbackAt)) out.sessionModelFallbackAt = raw.sessionModelFallbackAt as ModelStore['sessionModelFallbackAt'];
+  if (isObj(raw.sessionModelUnsent)) out.sessionModelUnsent = raw.sessionModelUnsent as ModelStore['sessionModelUnsent'];
   if (isObj(raw.globalDefault)) out.globalDefault = raw.globalDefault as ModelStore['globalDefault'];
   return out;
 }
@@ -155,6 +158,7 @@ function setStore(next: ModelStore) {
     ...next,
     sessionModel: capSessionMap(next.sessionModel),
     sessionModelFallbackAt: capSessionMap(next.sessionModelFallbackAt),
+    sessionModelUnsent: capSessionMap(next.sessionModelUnsent),
     sessionAgentName: capSessionMap(next.sessionAgentName),
     projectAgentName: capSessionMap(next.projectAgentName),
   };
@@ -205,6 +209,7 @@ function clearPerSessionSelections(model: ModelKey | undefined): ModelStore {
     selectedModel: {},
     sessionModel: {},
     sessionModelFallbackAt: {},
+    sessionModelUnsent: {},
   };
 }
 
@@ -235,6 +240,20 @@ export function seedGlobalDefaultFromServer(model: ModelKey | undefined): void {
 export function setGlobalDefaultModel(model: ModelKey | undefined): void {
   setStore(clearPerSessionSelections(model));
 }
+
+/**
+ * Non-hook API: the agent the next new composer of `projectId` opens on (the
+ * same per-workspace pick a choice in a new composer writes). The agent rail
+ * sets it when a person picks an agent; `undefined` clears it.
+ */
+export function setWorkspaceAgentPick(projectId: string, name: string | undefined): void {
+  const s = getStore();
+  if (s.projectAgentName?.[projectId] === name) return;
+  setStore({ ...s, projectAgentName: mapEntry(s.projectAgentName, projectId, name ? name : undefined) });
+}
+
+/** @deprecated Use `setWorkspaceAgentPick`. Kept permanently. */
+export const setProjectAgentPick = setWorkspaceAgentPick;
 
 // The default-visibility rule is framework-free (`createModelVisibility`), so
 // every host resolves the picker's default view identically.
@@ -434,11 +453,36 @@ export function useModelStore(
     [store.sessionModelFallbackAt],
   );
 
-  /** `fallbackAtMs`: the `atMs` of the fallback switch the composer showed when this pick was made, if any. */
+  /** True until a prompt carried the session's pick. */
+  const isSessionModelUnsent = useCallback(
+    (sessionId: string): boolean => store.sessionModelUnsent?.[sessionId] === true,
+    [store.sessionModelUnsent],
+  );
+
+  /**
+   * `fallbackAtMs`: the `atMs` of the switch the composer showed when a person made this pick
+   * (0: none). Omit it for a seed.
+   */
   const setSessionModel = useCallback((sessionId: string, model: ModelKey | undefined, fallbackAtMs?: number) => {
     const s = getStore();
-    const stamp = model && fallbackAtMs !== undefined ? fallbackAtMs : undefined;
-    setStore({ ...s, sessionModel: mapEntry(s.sessionModel, sessionId, model), sessionModelFallbackAt: mapEntry(s.sessionModelFallbackAt, sessionId, stamp) });
+    const stamp = model ? fallbackAtMs : undefined;
+    setStore({
+      ...s,
+      sessionModel: mapEntry(s.sessionModel, sessionId, model),
+      sessionModelFallbackAt: mapEntry(s.sessionModelFallbackAt, sessionId, stamp),
+      sessionModelUnsent: mapEntry(s.sessionModelUnsent, sessionId, stamp !== undefined ? true : undefined),
+    });
+  }, []);
+
+  /** Restamp `pick` and record whether a prompt carried it. Does nothing once another pick replaced it. */
+  const settleSessionModel = useCallback((sessionId: string, pick: ModelKey, atMs: number | undefined, sent: boolean) => {
+    const s = getStore();
+    if (s.sessionModel?.[sessionId] !== pick) return;
+    setStore({
+      ...s,
+      sessionModelFallbackAt: mapEntry(s.sessionModelFallbackAt, sessionId, atMs),
+      sessionModelUnsent: mapEntry(s.sessionModelUnsent, sessionId, sent ? undefined : true),
+    });
   }, []);
 
   // Global default model (set during onboarding setup wizard)
@@ -469,7 +513,9 @@ export function useModelStore(
     setProjectAgentName,
     getSessionModel,
     getSessionModelFallbackAt,
+    isSessionModelUnsent,
     setSessionModel,
+    settleSessionModel,
     globalDefault,
     setGlobalDefault,
     /** All user visibility preferences (for manage models dialog) */

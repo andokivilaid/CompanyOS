@@ -15,6 +15,7 @@ import { projectSecretRowNotMoved } from '../../secrets/llm-credential-ledger';
 import { sessionRestoreUntil } from '../session-log-purge';
 import { type SandboxProviderName, config } from '../../config';
 import { mayManageSessionSharing, type SecretGrant, visibilityToIntent } from '../../connectors/share';
+import { triggerSessionReaders } from '../trigger-reader-policy';
 import { buildFeatureFlagCatalog, resolveFeatureFlag, resolveFeatureFlags } from '../../feature-flags/registry';
 // The request reader `requestAuditContext` lives in `middleware/request-audit.ts`.
 // Re-exported here so every importer and mock keeps working.
@@ -37,9 +38,9 @@ import { parseGitHubRepoUrl } from './git';
 import { isPlaceholderSessionTitle, runtimeRootTitleFromSnapshot } from './session-title-placeholder';
 import { normalizeProjectGlyph } from './project-glyph';
 import { normalizeProjectIcon } from './project-icon';
-import { probeProjectSecret } from '../secrets/envelope';
+import { inspectProjectSecret } from '../secrets/envelope';
+import { secretIsEnvDelivered } from './secret-env-budget';
 import { secretStrategyLockHolds } from '../../secrets/strategy';
-import { isDeprecatedProvider } from '../../platform/providers/deprecated';
 import { isPlatinumConfigured } from '../../shared/platinum';
 import { workspaceVolumesEnabled } from '../../platform/services/workspace-volume';
 import { projectsView } from '../../workspaces/rows';
@@ -91,6 +92,8 @@ export const LIST_OMITTED_SESSION_METADATA_KEYS = [
   // Same class as `initial_prompt`: a heavy write-only blob no client reads
   // off the list (verified 2026-10-08 across apps/web, apps/mobile, packages/sdk).
   'initial_context',
+  // The first prompt's words, kept for a title retry; no client reads it.
+  'title_source',
   'payload_summary',
   'session_start_timeline',
   'audit_v2',
@@ -259,6 +262,8 @@ export function serializeSession(
       row.visibility as 'private' | 'project' | 'restricted',
       ctx?.grants ?? [],
     ),
+    // Who else reads a trigger's run, on top of `sharing` (trigger-reader-policy.ts).
+    trigger_readers: canAccess ? triggerSessionReaders(row.metadata) : null,
     is_owner: isOwner,
     // Two different questions, deliberately not one flag: changing WHO CAN OPEN
     // a session is the owner's call, while stopping/restarting/deleting it
@@ -370,8 +375,12 @@ export function serializeProject(
     // and mobile builds show the bell, Web Push and session follow only while they read true.
     // `pooled_provider_secrets` graduated on 2026-11-12 and stays `true`: older web, SDK,
     // CLI and terminal UI builds show named keys and session key selection only while they read true.
+    // `secrets_egress` (Network-Enforced Secrets) graduated on 2026-11-23 and stays `true`:
+    // older web, SDK and CLI builds offer the enforced exposure only while they read true.
     // `workspace_volume` (stateless sandboxes) graduated on 2026-11-23 and stays, equal to
     // whether new sessions get a /workspace volume, for older web, SDK and CLI builds.
+    // `chrome` (Kortix in Chrome) graduated on 2026-11-24 and stays, equal to whether the API
+    // serves /v1/chrome: older web, SDK and CLI builds show its surfaces only while they read true.
     experimental: {
       ...resolveFeatureFlags(row.metadata),
       apps: true,
@@ -385,12 +394,19 @@ export function serializeProject(
       meta_agent: true,
       notification_center: true,
       pooled_provider_secrets: true,
+      secrets_egress: true,
+      desktop_toolbar: true,
+      artifact_feature_flag: true,
+      desktop_tabs: true,
+      review_home: true,
+      simple_workspace: true,
       warm_sessions: false,
       volumes: isPlatinumConfigured(),
       drives: isPlatinumConfigured(),
       artifacts: isPlatinumConfigured(),
       artifact_comments: false,
       workspace_volume: workspaceVolumesEnabled(),
+      chrome: config.KORTIX_CHROME_ENABLED,
       project_channels: resolveFeatureFlag(row.metadata, 'chat'),
     },
     experimental_features: buildFeatureFlagCatalog(row.metadata),
@@ -402,22 +418,22 @@ export function serializeProject(
     // Surface the pin only when it's still USABLE (allowed + key) — mirrors the
     // create path (which ignores a disabled/removed pin and falls back), so the
     // picker never shows a value with no matching option.
-    default_sandbox_provider: ((): SandboxProviderName | null => {
+    default_sandbox_provider: ((): Exclude<SandboxProviderName, 'managed_pi'> | null => {
       const pin = (row.metadata as Record<string, unknown> | null | undefined)
         ?.default_sandbox_provider;
       if (
         typeof pin !== 'string' ||
-        isDeprecatedProvider(pin) ||
         !(config.ALLOWED_SANDBOX_PROVIDERS as readonly string[]).includes(pin)
       ) {
         return null;
       }
 
-      const provider = pin as SandboxProviderName;
+      const provider = pin as Exclude<SandboxProviderName, 'managed_pi'>;
       return config.isProviderEnabled(provider) ? provider : null;
     })(),
+    // Managed PI is never in the list: the `managed_pi` flag chooses it.
     available_sandbox_providers: config.ALLOWED_SANDBOX_PROVIDERS.filter(
-      (p) => config.isProviderEnabled(p) && !isDeprecatedProvider(p),
+      (p): p is Exclude<SandboxProviderName, 'managed_pi'> => p !== 'managed_pi' && config.isProviderEnabled(p),
     ),
     // Per-project default reasoning effort (Settings → General). Re-validated
     // on read so a value written before the validator existed, or written
@@ -623,6 +639,11 @@ export function buildSecretView(input: {
     strategy !== 'runtime' &&
     (!deliveryRow?.rotatedAt || deliveryRow.rotatedAt < deliveryRow.updatedAt);
   const consumer = secretConsumerFor(deliveryRow, strategy);
+  // One decrypt per stored value; the plaintext is discarded. An issue is
+  // reported only where the value would enter the sandbox environment.
+  const envDelivered = secretIsEnvDelivered(strategy, consumer);
+  const sharedInspect = shared ? inspectProjectSecret(shared.projectId, shared.valueEnc, name) : undefined;
+  const mineInspect = personal ? inspectProjectSecret(personal.projectId, personal.valueEnc, name) : undefined;
   return {
     identifier,
     name,
@@ -645,7 +666,8 @@ export function buildSecretView(input: {
       ? {
           active: personal.active,
           updated_at: personal.updatedAt.toISOString(),
-          status: probeProjectSecret(personal.projectId, personal.valueEnc),
+          status: mineInspect!.status,
+          value_issue: mineInspect!.envIssue,
         }
       : null,
     // What actually gets injected into my sessions for this identifier.
@@ -683,7 +705,8 @@ export function buildSecretView(input: {
     requires_rotation: requiresRotation,
     // One decrypt of the SHARED value, the one a shared write replaces; the
     // plaintext is discarded. No shared value, no status: `mine.status` says it.
-    status: shared ? probeProjectSecret(shared.projectId, shared.valueEnc) : undefined,
+    status: sharedInspect?.status,
+    value_issue: envDelivered ? (sharedInspect?.envIssue ?? null) : null,
   };
 }
 
@@ -927,6 +950,7 @@ export function serializeTemplate(t: Awaited<ReturnType<typeof listSandboxTempla
     snapshot_name: t.snapshotName,
     content_hash: t.contentHash,
     built_from_commit: t.builtFromCommit,
+    // Deprecated wire alias of `provider_state`: `@kortix/sdk` keeps it permanently.
     daytona_state: t.daytonaState,
     provider_state: t.providerState,
     ready: t.ready,

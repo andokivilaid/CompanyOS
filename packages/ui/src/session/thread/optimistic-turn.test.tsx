@@ -31,11 +31,11 @@ const render = (el: React.ReactElement) =>
   );
 
 describe('OptimisticTurn', () => {
-  test('a paste is a PASTED tile, never raw XML, and Copy carries its body', () => {
+  test('a paste is its document card, never raw XML', () => {
     const block = '<pasted_content id="abcd1234" chars="11">\npasted body\n</pasted_content>';
     const markup = render(<OptimisticTurn text={`${block}\n\nsummarize`} />);
     expect(markup).toContain('summarize');
-    expect(markup).toContain('pasted body');
+    expect(markup).toContain('pasted-abcd1234.txt');
     expect(markup).toContain('title="Pasted text"');
     expect(markup).not.toContain('pasted_content');
   });
@@ -64,12 +64,14 @@ describe('OptimisticTurn', () => {
     expect(markup).toContain('aria-label="Copy"');
   });
 
-  test('waits with a Thinking shimmer — no logomark, no boot copy', () => {
+  test('is the bubble alone: no waiting row, no logomark, no boot copy', () => {
+    // No model thinks while the computer boots, and the row this drew sat 13px below the
+    // turn's own, so it jumped at the handover (KRTX-6060).
     const markup = render(<OptimisticTurn text="d" />);
-    expect(markup).toContain('Thinking');
-    // The Kortix logomark used to sit above this row and then vanish the moment
-    // a real turn landed. It is gone for good.
-    expect(markup).not.toContain('kortix-logomark');
+    // bg-clip-text is TextShimmer's fingerprint.
+    for (const mark of ['Thinking', 'bg-clip-text', 'session-busy-indicator', 'kortix-logomark']) {
+      expect(markup).not.toContain(mark);
+    }
     // None of the boot checklist's step labels may reach the thread.
     for (const label of [
       'Reserving your computer',
@@ -79,16 +81,6 @@ describe('OptimisticTurn', () => {
     ]) {
       expect(markup).not.toContain(label);
     }
-  });
-
-  test('the waiting row shimmers rather than counting up', () => {
-    const markup = render(<OptimisticTurn text="d" />);
-    // bg-clip-text is TextShimmer's fingerprint.
-    expect(markup).toContain('bg-clip-text');
-    // No elapsed timer before a turn exists — the boot clock and the turn clock
-    // are different clocks, and swapping one for the other ran the number
-    // backwards across the crossfade.
-    expect(markup).not.toContain('tabular-nums');
   });
 
   test('unfolds upload refs into file cards, never raw XML', () => {
@@ -179,17 +171,15 @@ describe('OptimisticTurn', () => {
     ]);
     const shell = render(<OptimisticTurn text={text} deferPreview />);
     const chat = render(<OptimisticTurn text={text} />);
-    // `size-28` + `rounded-md border` is what `TILE_SURFACE` (`../attachment-tile`) ships.
-    for (const box of ['size-28', 'max-w-md', 'rounded-md border']) {
+    // `size-28` + `rounded-lg border` is what `TILE_SURFACE` (`../attachment-tile`) ships.
+    for (const box of ['size-28', 'max-w-md', 'rounded-lg border']) {
       expect(shell).toContain(box);
       expect(chat).toContain(box);
     }
-    // Both still open with the same bubble and close with the same waiting row.
+    // Both still open with the same bubble.
     expect(shell.slice(0, shell.indexOf('size-28'))).toBe(
       chat.slice(0, chat.indexOf('size-28')),
     );
-    expect(shell).toContain('Thinking');
-    expect(chat).toContain('Thinking');
   });
 
   test('an agent mention renders the same with or without a click target', () => {
@@ -200,7 +190,9 @@ describe('OptimisticTurn', () => {
     const shell = render(<OptimisticTurn {...props} onFileClick={() => {}} />);
     const chat = render(<OptimisticTurn {...props} onFileClick={() => {}} />);
     expect(shell).toBe(chat);
-    expect(shell).toContain('@builder');
+    // The agent's face stands in for the `@`.
+    expect(shell).toContain('>builder<');
+    expect(shell).toContain('data-slot="pixel-bot-avatar"');
   });
 });
 

@@ -19,6 +19,7 @@ import {
   PROMPT_RESERVE_ROWS,
   type SessionFocus,
   SessionView,
+  type SessionViewProps,
   TRANSCRIPT_MIN_ROWS,
   composerReserve,
   focusHints,
@@ -26,6 +27,7 @@ import {
   terminalWidth,
   transcriptRows,
 } from './session-view.tsx';
+import type { runFullTerminal } from '../terminal/full-screen.ts';
 import { lastReplyText, transcriptMarkdown } from './transcript-export.ts';
 import { fakeSession, message, textPart } from './transcript/test-session.ts';
 
@@ -87,12 +89,15 @@ describe('phaseGlyph and focusHints', () => {
     expect(phaseGlyph('ready')).toBe('●');
     expect(phaseGlyph('starting')).toBe('○');
     expect(phaseGlyph('error')).toBe('!');
+    expect(phaseGlyph('error', 'stopped')).toBe('○');
   });
 
   test('the hints name the keys of the focused region', () => {
     expect(focusHints('composer')).toContain('Enter send');
     expect(focusHints('composer')).toContain('Alt+m model');
     expect(focusHints('terminal')).toContain('Alt+X close');
+    expect(focusHints('terminal')).toContain('Alt+J chat');
+    expect(focusHints('terminal')).toContain('Alt+K full screen');
     expect(focusHints('transcript')).toContain('Esc composer');
     expect(focusHints('sidebar')).toContain('Enter open');
   });
@@ -100,7 +105,11 @@ describe('phaseGlyph and focusHints', () => {
 
 const PI_CAPABILITIES = ['file.import', 'session.subagents'];
 
-async function mount(focus: SessionFocus | null, overrides: Record<string, unknown> = {}) {
+async function mount(
+  focus: SessionFocus | null,
+  overrides: Record<string, unknown> = {},
+  props: Partial<SessionViewProps> = {},
+) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const session = fakeSession({
     messages: [message('m1', 'assistant', [textPart('t1', 'TRANSCRIPT-MARKER')])],
@@ -137,6 +146,7 @@ async function mount(focus: SessionFocus | null, overrides: Record<string, unkno
         onToast={() => {}}
         useSessionImpl={useSessionImpl as never}
         readHealth={readHealth as never}
+        {...props}
       />
     </QueryClientProvider>,
     { width: 120, height: 25 },
@@ -151,6 +161,78 @@ async function mount(focus: SessionFocus | null, overrides: Record<string, unkno
   await setup.flush();
   return { ...setup, useSessionImpl, readHealth };
 }
+
+describe('the full-screen terminal request', () => {
+  test('starts one run on the ready runtime and reports how it ended', async () => {
+    const outcome = { kind: 'exited', code: 5, signal: null } as const;
+    const run = mock(async () => outcome);
+    const ended = mock(() => {});
+    const { renderer } = await mount(
+      'composer',
+      { runtimeUrl: 'http://api.test/v1/p/box-1/8000' },
+      { fullTerminal: true, runFullTerminalImpl: run as never, onFullTerminalEnd: ended },
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+    // Picked by field: the argument also holds the renderer, and a failed
+    // match on it prints the whole render tree.
+    const [request] = run.mock.calls[0] as unknown as [Parameters<typeof runFullTerminal>[0]];
+    expect({
+      runtimeUrl: request.runtimeUrl,
+      projectId: request.projectId,
+      sessionId: request.sessionId,
+      label: request.label,
+      renderer: typeof request.renderer.suspend,
+    }).toEqual({
+      runtimeUrl: 'http://api.test/v1/p/box-1/8000',
+      projectId: 'p1',
+      sessionId: 's1',
+      label: 'Casual greeting',
+      renderer: 'function',
+    });
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect((ended.mock.calls[0] as unknown[])[0]).toEqual(outcome);
+    renderer.destroy();
+  });
+
+  test('waits while the session boots: nothing takes the tty without a runtime', async () => {
+    const run = mock(async () => ({ kind: 'left' }) as const);
+    const toast = mock(() => {});
+    const { renderer } = await mount(
+      'composer',
+      { switched: false, runtimeUrl: null },
+      { fullTerminal: true, runFullTerminalImpl: run as never, onToast: toast },
+    );
+    expect(run).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith('The terminal opens when the session is ready.');
+    renderer.destroy();
+  });
+
+  test('a session that failed to start gives the request back with the reason', async () => {
+    const run = mock(async () => ({ kind: 'left' }) as const);
+    const ended = mock(() => {});
+    const { renderer } = await mount(
+      'composer',
+      { switched: false, runtimeUrl: null, phase: 'error' },
+      { fullTerminal: true, runFullTerminalImpl: run as never, onFullTerminalEnd: ended },
+    );
+    expect(run).not.toHaveBeenCalled();
+    expect(ended.mock.calls as unknown[][]).toEqual([
+      [{ kind: 'failed', message: 'the session did not start.' }],
+    ]);
+    renderer.destroy();
+  });
+
+  test('is not started unless asked for', async () => {
+    const run = mock(async () => ({ kind: 'left' }) as const);
+    const { renderer } = await mount(
+      'composer',
+      { runtimeUrl: 'http://api.test/v1/p/box-1/8000' },
+      { runFullTerminalImpl: run as never },
+    );
+    expect(run).not.toHaveBeenCalled();
+    renderer.destroy();
+  });
+});
 
 describe('SessionView', () => {
   test('calls useSession exactly once per render pass', async () => {

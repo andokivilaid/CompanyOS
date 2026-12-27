@@ -48,6 +48,13 @@ export interface ObjectStoreTarget {
    * the explicit pair. Used by the per-account capture store in role mode.
    */
   credentials?: S3ClientConfig['credentials'];
+  /**
+   * Send and check flexible checksums only where the operation requires one.
+   * The SDK default adds a CRC32 to every PutObject, which a presigned PUT
+   * then carries for an empty body, and which not every S3-compatible store
+   * accepts. Unset = the SDK default.
+   */
+  checksumsWhenRequired?: boolean;
 }
 
 export type PutOutcome = 'created' | 'exists';
@@ -173,6 +180,9 @@ export class ObjectStore {
       forcePathStyle: opts.forcePathStyle ?? Boolean(t.forcePathStyle),
       ...(endpoint ? { endpoint } : {}),
       ...(opts.useAccelerateEndpoint ? { useAccelerateEndpoint: true } : {}),
+      ...(t.checksumsWhenRequired
+        ? { requestChecksumCalculation: 'WHEN_REQUIRED' as const, responseChecksumValidation: 'WHEN_REQUIRED' as const }
+        : {}),
     };
     const accessKeyId = (t.accessKeyId ?? '').trim();
     const secretAccessKey = (t.secretAccessKey ?? '').trim();
@@ -347,6 +357,19 @@ export class ObjectStore {
       return res.Body ? await res.Body.transformToByteArray() : new Uint8Array();
     } catch (err) {
       if (isMissing(err)) return null;
+      throw err;
+    }
+  }
+
+  /** The first `bytes` bytes of one object (all of a shorter one), or null when it is missing. */
+  async getHead(key: string, bytes: number): Promise<Uint8Array | null> {
+    try {
+      const res = await this.client().send(new GetObjectCommand({ Bucket: this.bucket, Key: key, Range: `bytes=0-${bytes - 1}` }));
+      return res.Body ? await res.Body.transformToByteArray() : new Uint8Array();
+    } catch (err) {
+      if (isMissing(err)) return null;
+      // A range of an empty object is not satisfiable.
+      if (errorName(err) === 'InvalidRange' || httpStatus(err) === 416) return new Uint8Array();
       throw err;
     }
   }

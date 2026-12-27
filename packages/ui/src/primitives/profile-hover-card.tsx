@@ -47,7 +47,7 @@ export function ProfileHoverCard({
   const label = profileLabel(person);
   const email = person.email?.trim() || null;
   return (
-    <HoverCard openDelay={300} closeDelay={100}>
+    <HoverCard>
       <HoverCardTrigger asChild>{children}</HoverCardTrigger>
       <HoverCardContent side={side} align={align} sideOffset={8} animated={false} className={cn('w-64 p-3', className)}>
         {/* The picture is exactly as tall as the two lines beside it (size-9 = 17.5 + 15 px of tight leading, rounded up). */}

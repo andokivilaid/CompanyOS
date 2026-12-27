@@ -1,9 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT = '11111111-1111-4111-8111-111111111111';
 const SESSION = '22222222-2222-4222-8222-222222222222';
 const BASE = `/v1/workspaces/${PROJECT}/sessions/${SESSION}/reminders`;
@@ -44,9 +44,13 @@ function startServer(): string {
       if (url.pathname === BASE && req.method === 'POST') {
         if ((body as { prompt?: string }).prompt === 'FLAG_OFF') {
           return Response.json(
-            { error: 'Loops is not enabled for this project. Enable it in Settings → Feature flags.', code: 'feature_disabled', feature: 'reminders' },
+            { error: 'Scheduled session triggers is not enabled for this workspace. Enable it in Workspace settings → Feature flags.', code: 'feature_disabled', feature: 'reminders' },
             { status: 403 },
           );
+        }
+        if ((body as { prompt?: string }).prompt === 'PAUSED') {
+          const scheduling = { paused: true, account_paused: false, project_paused: true, exempt: false, can_resume_account: false, can_resume_project: false, can_exempt: false };
+          return Response.json({ ...REMINDER, scheduling }, { status: 201 });
         }
         if ((body as { every?: string }).every === '1m') {
           return Response.json({ error: 'every must be at least 5m' }, { status: 400 });
@@ -55,7 +59,7 @@ function startServer(): string {
       }
       if (url.pathname === BASE && req.method === 'GET') return Response.json({ reminders: [REMINDER, DONE, NAMED] });
       if (url.pathname === `${BASE}/reminder.bad` && (req.method === 'PATCH' || req.method === 'DELETE')) {
-        return Response.json({ error: 'Loop not found' }, { status: 404 });
+        return Response.json({ error: 'Trigger not found' }, { status: 404 });
       }
       if (url.pathname === `${BASE}/${DONE.id}` && req.method === 'PATCH') return Response.json(DONE);
       if (url.pathname === `${BASE}/${REMINDER.id}` && req.method === 'PATCH') {
@@ -86,7 +90,7 @@ async function runCli(args: string[], extraEnv: Record<string, string | undefine
     BASH_ENV: undefined,
     ...extraEnv,
   };
-  const proc = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd: tmp, env, stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn({ cmd: [...cliCommand, ...args], cwd: tmp, env, stdout: 'pipe', stderr: 'pipe' });
   const timeout = setTimeout(() => proc.kill(), 15_000);
   const [code, stdout, stderr] = await Promise.all([
     proc.exited,
@@ -126,9 +130,31 @@ describe('kortix reminders — inside a session', () => {
         auth: 'Bearer kortix_pat_session_token',
       },
     ]);
-    expect(r.stdout).toContain('Loop set reminder.0123456789ab');
+    expect(r.stdout).toContain('Trigger set reminder.0123456789ab');
     expect(r.stdout).toContain('every 1h');
-    expect(r.stdout).toContain('kortix loops rm reminder.0123456789ab');
+    expect(r.stdout).toMatch(/kortix reminders rm reminder\.0123456789ab\n/);
+  }, 60_000);
+
+  test('a trigger on another session prints a remove command that names it', async () => {
+    const r = await runCli(['remind', 'Check it', '--in', '1h', '--session', SESSION], { KORTIX_SESSION_ID: '33333333-3333-4333-8333-333333333333' });
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain(`kortix reminders rm reminder.0123456789ab --session ${SESSION}`);
+  }, 60_000);
+
+  test('a loop set while triggers are paused prints one warning; --json keeps stdout one document with `scheduling`', async () => {
+    const warning = 'Saved, but triggers are paused for this workspace: it will not run until someone resumes them.';
+    const text = await runCli(['loop', 'PAUSED', '--in', '30m']);
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain('Trigger set reminder.0123456789ab');
+    expect(text.stdout.split(warning).length - 1).toBe(1);
+
+    const json = await runCli(['loop', 'PAUSED', '--in', '30m', '--json']);
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.stdout).scheduling).toMatchObject({ paused: true, project_paused: true, exempt: false });
+    expect(json.stderr).toContain(warning);
+
+    const running = await runCli(['loop', 'Did the email arrive?', '--in', '30m']);
+    expect(running.stdout + running.stderr).not.toContain(warning);
   }, 60_000);
 
   test('reminders add --cron --timezone --name --json maps every flag', async () => {
@@ -190,7 +216,7 @@ describe('kortix reminders — inside a session', () => {
   test('flag off: the server message plus the command that turns reminders on, exit 1', async () => {
     const r = await runCli(['remind', 'FLAG_OFF', '--in', '1h']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('Loops is not enabled for this project');
+    expect(r.stderr).toContain('Scheduled session triggers is not enabled for this workspace');
     expect(r.stderr).toContain('kortix workspaces features enable reminders');
   }, 60_000);
 
@@ -215,7 +241,7 @@ describe('kortix reminders — inside a session', () => {
   test('a 404 from a bad reminder id keeps the server text, not the session hint', async () => {
     const r = await runCli(['reminders', 'pause', 'reminder.bad']);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('Loop not found');
+    expect(r.stderr).toContain('Trigger not found');
     expect(r.stderr).not.toContain('$KORTIX_SESSION_ID');
   }, 60_000);
 

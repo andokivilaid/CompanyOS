@@ -63,7 +63,7 @@ flow(
       await ctx.step('bad schedules → 400 with the reason, nothing stored', async () => {
         for (const [body, reason] of [
           [{ prompt: 'x', every: '1m' }, 'every must be at least 5m'],
-          [{ prompt: 'x' }, 'Say when the loop fires'],
+          [{ prompt: 'x' }, 'Say when the trigger fires'],
           [{ prompt: 'x', at: '2020-01-01T00:00:00Z' }, 'at must be in the future'],
           [{ every: '1h' }, 'prompt is required'],
           [{ prompt: 'x', in: '99999999999d' }, 'in must be at most 366d'],
@@ -172,6 +172,23 @@ flow(
         if (removed.exitCode !== 0) throw new Error(`rm exit ${removed.exitCode}: ${removed.all.slice(0, 600)}`);
         const after = (await own.client.get(REMINDERS, { params })).json<{ reminders: Reminder[] }>().reminders;
         if (after.some((r) => r.id === reminder.id)) throw new Error('rm did not delete the reminder');
+      });
+
+      await ctx.step('real CLI: a legacy one-shot keeps its id through Triggers pause and resume', async () => {
+        const created = await sandbox.run(['loop', 'Check the synthetic result', '--in', '2h', '--json'], { env: cliEnv });
+        if (created.exitCode !== 0) throw new Error(created.all.slice(0, 600));
+        const { id } = JSON.parse(created.stdout) as Reminder;
+        const list = await sandbox.run(['loops', 'ls', '--json'], { env: cliEnv });
+        if (list.exitCode !== 0 || !list.stdout.includes(id)) throw new Error(list.all.slice(0, 600));
+        for (const [action, state] of [['pause', 'paused'], ['resume', 'active']] as const) {
+          const changed = await sandbox.run(['triggers', action, id, '--json'], { env: cliEnv });
+          if (changed.exitCode !== 0) throw new Error(changed.all.slice(0, 600));
+          const row = JSON.parse(changed.stdout) as Reminder;
+          if (row.id !== id || row.state !== state) throw new Error(`expected ${id} ${state}, got ${changed.stdout}`);
+        }
+        const removed = await sandbox.run(['loops', 'rm', id], { env: cliEnv });
+        if (removed.exitCode !== 0) throw new Error(removed.all.slice(0, 600));
+        (await own.client.get(REMINDER, { params: { ...params, reminderId: id } })).status(404);
       });
 
       await ctx.step('real CLI: a named reminder lists its prompt in TEXT and its name in NAME (dogfood regression)', async () => {
@@ -492,5 +509,167 @@ flow(
         },
       );
     });
+  },
+);
+
+const SCHEDULING_ROUTES = {
+  state: 'GET /v1/workspaces/:projectId/triggers/scheduling-state',
+  readReminder: 'GET /v1/workspaces/:projectId/sessions/:sessionId/reminders/:reminderId',
+  createRuntime: 'POST /v1/workspaces/:projectId/triggers/runtime',
+  readRuntime: 'GET /v1/workspaces/:projectId/triggers/runtime/:id',
+  updateRuntime: 'PATCH /v1/workspaces/:projectId/triggers/runtime/:id',
+  accountPause: 'PATCH /v1/workspaces/:projectId/automations',
+  projectPause: 'PATCH /v1/workspaces/:projectId/triggers/activation',
+};
+
+type Scheduling = {
+  paused: boolean;
+  account_paused: boolean;
+  project_paused: boolean;
+  exempt: boolean;
+  can_resume_account: boolean;
+  can_resume_project: boolean;
+  can_exempt: boolean;
+};
+
+function expectScheduling(actual: Partial<Scheduling> | undefined, expected: Partial<Scheduling>, what: string) {
+  for (const [key, value] of Object.entries(expected)) {
+    if (actual?.[key as keyof Scheduling] !== value) throw new Error(`${what}: scheduling.${key} is ${actual?.[key as keyof Scheduling]}, expected ${value} (${JSON.stringify(actual)})`);
+  }
+}
+
+function expectCode(r: { statusCode: number; json<T>(): T; text(): string }, status: number, code: string) {
+  if (r.statusCode !== status) throw new Error(`expected ${status} ${code}, got ${r.statusCode}: ${r.text()}`);
+  if (r.json<{ code?: string }>().code !== code) throw new Error(`expected ${code}, got ${r.text()}`);
+}
+
+flow(
+  'REM-7',
+  {
+    domain: 'reminders',
+    requires: ['database'],
+    timeoutMs: 180_000,
+    routes: [ROUTES.create, ROUTES.update, ...Object.values(SCHEDULING_ROUTES)],
+  },
+  async (ctx) => {
+    const { team, project, world } = await openWorld(ctx, { manifest: 'reminders', features: ['reminders'] });
+    const owner = ctx.client.as(ctx.P.OWNER);
+    const workspace = { params: { projectId: project.id } };
+    try {
+      const session = await world.mintAgentSession({ agent: 'kortix', launcher: ctx.P.OWNER });
+      const params = { projectId: project.id, sessionId: session.sessionId };
+      let loopId = '';
+
+      await ctx.step('the owner pauses all triggers of the account and of the project → 200 each', async () => {
+        (await owner.patch(SCHEDULING_ROUTES.accountPause.split(' ')[1]!, { paused: true }, workspace)).status(200).body().has('$.paused', true);
+        (await owner.patch(SCHEDULING_ROUTES.projectPause.split(' ')[1]!, { paused: true }, workspace)).status(200);
+      });
+
+      await ctx.step('a loop set while paused → 201 with scheduling.paused true, both switches on, and the owner may resume and exempt', async () => {
+        const r = await owner.post(REMINDERS, { prompt: 'Did the deploy finish?', every: '1h' }, { params });
+        r.status(201).body().has('$.state', 'active').has('$.pause_exempt', false);
+        const body = r.json<{ id: string; scheduling?: Scheduling }>();
+        expectScheduling(body.scheduling, {
+          paused: true, account_paused: true, project_paused: true, exempt: false,
+          can_resume_account: true, can_resume_project: true, can_exempt: true,
+        }, 'owner create');
+        loopId = body.id;
+      });
+
+      await ctx.step("an agent's session credential sets a loop: still paused, and it reads every right as false", async () => {
+        const r = await session.client.post(REMINDERS, { prompt: 'Recheck the build', every: '30m' }, { params });
+        r.status(201);
+        expectScheduling(r.json<{ scheduling?: Scheduling }>().scheduling, {
+          paused: true, can_resume_account: false, can_resume_project: false, can_exempt: false,
+        }, 'agent create');
+        const state = (await session.client.get(SCHEDULING_ROUTES.state.split(' ')[1]!, workspace)).status(200).json<Scheduling>();
+        expectScheduling(state, { paused: true, can_resume_account: false, can_resume_project: false, can_exempt: false }, 'agent state');
+      });
+
+      await ctx.step("the agent's credential asks to run the owner's loop while paused → 403 pause_exempt_person_only, nothing stored", async () => {
+        expectCode(await session.client.patch(REMINDER, { pause_exempt: true }, { params: { ...params, reminderId: loopId } }), 403, 'pause_exempt_person_only');
+        (await owner.get(SCHEDULING_ROUTES.readReminder.split(' ')[1]!, { params: { ...params, reminderId: loopId } }))
+          .status(200).body().has('$.pause_exempt', false).has('$.scheduling.paused', true);
+      });
+
+      await ctx.step("the agent's credential asks to resume the account or the project → 403 resume_person_only each, both stay paused; it may pause → 200", async () => {
+        expectCode(await session.client.patch(SCHEDULING_ROUTES.accountPause.split(' ')[1]!, { paused: false }, workspace), 403, 'resume_person_only');
+        expectCode(await session.client.patch(SCHEDULING_ROUTES.projectPause.split(' ')[1]!, { paused: false }, workspace), 403, 'resume_person_only');
+        (await owner.get(SCHEDULING_ROUTES.state.split(' ')[1]!, workspace)).status(200).body().has('$.account_paused', true).has('$.project_paused', true);
+        (await session.client.patch(SCHEDULING_ROUTES.accountPause.split(' ')[1]!, { paused: true }, workspace)).status(200).body().has('$.paused', true).has('$.can_change', false);
+      });
+
+      await ctx.step('a member without account.write asks to run their own loop while paused → 403 pause_exempt_forbidden', async () => {
+        const member = await team.addMember('member');
+        await team.grantProjectRole(project.id, member.userId!, 'member');
+        await world.grantRun('kortix', member);
+        const own = await world.mintAgentSession({ agent: 'kortix', launcher: member });
+        const memberParams = { projectId: project.id, sessionId: own.sessionId };
+        const created = await ctx.client.as(member).post(REMINDERS, { prompt: 'Check my inbox', every: '1h' }, { params: memberParams });
+        created.status(201);
+        const body = created.json<{ id: string; scheduling?: Scheduling }>();
+        expectScheduling(body.scheduling, { paused: true, can_resume_account: false, can_exempt: false }, 'member create');
+        expectCode(
+          await ctx.client.as(member).patch(REMINDER, { pause_exempt: true }, { params: { ...memberParams, reminderId: body.id } }),
+          403,
+          'pause_exempt_forbidden',
+        );
+      });
+
+      await ctx.step('the owner lets the loop run while paused → 200, exempt and no longer paused; a single read and the state agree', async () => {
+        const r = await owner.patch(REMINDER, { pause_exempt: true }, { params: { ...params, reminderId: loopId } });
+        r.status(200).body().has('$.pause_exempt', true).has('$.state', 'active');
+        expectScheduling(r.json<{ scheduling?: Scheduling }>().scheduling, { exempt: true, paused: false, account_paused: true, project_paused: true }, 'owner exempt');
+        const read = (await owner.get(SCHEDULING_ROUTES.readReminder.split(' ')[1]!, { params: { ...params, reminderId: loopId } })).status(200);
+        read.body().has('$.pause_exempt', true).has('$.scheduling.exempt', true).has('$.scheduling.paused', false);
+        const state = (await owner.get(SCHEDULING_ROUTES.state.split(' ')[1]!, workspace)).status(200).json<Scheduling & { exempt?: unknown }>();
+        expectScheduling(state, { paused: true, account_paused: true, project_paused: true, can_resume_account: true, can_resume_project: true, can_exempt: true }, 'owner state');
+        if ('exempt' in state) throw new Error('the workspace state carries a per-trigger exempt');
+      });
+
+      await ctx.step('a runtime schedule into the session: created paused, exempted through the runtime route, read back exempt; both fields at once → 400', async () => {
+        const created = await owner.post(SCHEDULING_ROUTES.createRuntime.split(' ')[1]!, {
+          prompt: 'Look at the queue', source: { type: 'schedule', every: '1h' }, target: { session_id: session.sessionId },
+        }, workspace);
+        created.status(201);
+        const runtime = created.json<{ id: string; scheduling?: Scheduling }>();
+        expectScheduling(runtime.scheduling, { paused: true, exempt: false, can_exempt: true }, 'runtime create');
+        const one = { params: { projectId: project.id, id: runtime.id } };
+        const path = SCHEDULING_ROUTES.updateRuntime.split(' ')[1]!;
+        (await owner.patch(path, { enabled: true, pause_exempt: true }, one)).status(400);
+        (await owner.patch(path, { pause_exempt: true }, one)).status(200).body().has('$.scheduling.exempt', true).has('$.scheduling.paused', false);
+        (await owner.get(SCHEDULING_ROUTES.readRuntime.split(' ')[1]!, one)).status(200).body().has('$.pause_exempt', true).has('$.scheduling.exempt', true);
+        (await owner.patch(path, { pause_exempt: false }, one)).status(200).body().has('$.scheduling.exempt', false).has('$.scheduling.paused', true);
+      });
+
+      await ctx.step('the owner resumes both switches: the loop reads not paused, its exemption kept', async () => {
+        (await owner.patch(SCHEDULING_ROUTES.accountPause.split(' ')[1]!, { paused: false }, workspace)).status(200).body().has('$.paused', false);
+        (await owner.patch(SCHEDULING_ROUTES.projectPause.split(' ')[1]!, { paused: false }, workspace)).status(200);
+        (await owner.get(SCHEDULING_ROUTES.state.split(' ')[1]!, workspace)).status(200).body().has('$.paused', false);
+        (await owner.get(SCHEDULING_ROUTES.readReminder.split(' ')[1]!, { params: { ...params, reminderId: loopId } }))
+          .status(200).body().has('$.pause_exempt', true).has('$.scheduling.paused', false);
+      });
+
+      await ctx.step('pausing the account again takes the exemption back: the loop reads not exempt and paused', async () => {
+        (await owner.patch(SCHEDULING_ROUTES.accountPause.split(' ')[1]!, { paused: true }, workspace)).status(200).body().has('$.paused', true);
+        (await owner.get(SCHEDULING_ROUTES.readReminder.split(' ')[1]!, { params: { ...params, reminderId: loopId } }))
+          .status(200).body().has('$.pause_exempt', false).has('$.scheduling.exempt', false).has('$.scheduling.paused', true);
+        (await owner.patch(SCHEDULING_ROUTES.accountPause.split(' ')[1]!, { paused: false }, workspace)).status(200);
+      });
+
+      await ctx.step('the same for the project: exempt under its pause, resume, pause again → not exempt', async () => {
+        const one = { params: { ...params, reminderId: loopId } };
+        (await owner.patch(SCHEDULING_ROUTES.projectPause.split(' ')[1]!, { paused: true }, workspace)).status(200);
+        (await owner.patch(REMINDER, { pause_exempt: true }, one)).status(200).body().has('$.pause_exempt', true);
+        (await owner.patch(SCHEDULING_ROUTES.projectPause.split(' ')[1]!, { paused: false }, workspace)).status(200);
+        (await owner.patch(SCHEDULING_ROUTES.projectPause.split(' ')[1]!, { paused: true }, workspace)).status(200);
+        (await owner.get(SCHEDULING_ROUTES.readReminder.split(' ')[1]!, one))
+          .status(200).body().has('$.pause_exempt', false).has('$.scheduling.paused', true);
+      });
+    } finally {
+      await owner.patch(SCHEDULING_ROUTES.accountPause.split(' ')[1]!, { paused: false }, workspace).catch(() => undefined);
+      await owner.patch(SCHEDULING_ROUTES.projectPause.split(' ')[1]!, { paused: false }, workspace).catch(() => undefined);
+      await world.close();
+    }
   },
 );

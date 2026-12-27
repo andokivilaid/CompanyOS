@@ -20,6 +20,7 @@ import type { ReactNode } from 'react';
 import { useTranslations as useI18nTranslations } from '../../i18n';
 import { cn } from '../../internal/lib/utils';
 import { Disclosure, DisclosureContent, DisclosureTrigger } from '../../primitives/disclosure';
+import { SETTINGS_ROW_GROUP_CLASS } from '../../primitives/settings-row';
 import { Switch } from '../../primitives/switch';
 import { EditorList } from '../sections/view/agent-editor-primitives';
 import { useCapabilityShellEmbed } from './capability-page-shell';
@@ -77,12 +78,13 @@ function AccessText({ item, quiet }: { item: AccessItem; quiet: boolean }) {
 
 /**
  * The agent page's rail layout: one filled, bordered card, a divider between rows; a row that is
- * switched off reads muted; the row's rule sits left of its switch.
+ * switched off reads muted; the row's rule sits left of its switch. The card hangs so its names
+ * start under the page title, as on every settings page.
  */
 function CardAccessList({ items }: { items: AccessItem[] }) {
   const t = useI18nTranslations('agentCapabilities');
   return (
-    <ul className="bg-popover divide-border divide-y overflow-hidden rounded-lg border">
+    <ul className={SETTINGS_ROW_GROUP_CLASS}>
       {items.map((item) => {
         const off = item.onCheckedChange !== undefined && !item.checked;
         return (
@@ -96,7 +98,7 @@ function CardAccessList({ items }: { items: AccessItem[] }) {
               <button
                 type="button"
                 onClick={item.onOpen}
-                className="group/open focus-visible:ring-ring min-w-0 flex-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none"
+                className="group/open focus-visible:ring-ring min-w-0 flex-1 rounded-md text-left focus-visible:ring-2 focus-visible:outline-none"
               >
                 <AccessText item={item} quiet={off} />
               </button>
@@ -141,7 +143,7 @@ export function AccessList({ items, quiet = false }: { items: AccessItem[]; quie
             <button
               type="button"
               onClick={item.onOpen}
-              className="group/open focus-visible:ring-ring min-w-0 flex-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none"
+              className="group/open focus-visible:ring-ring min-w-0 flex-1 rounded-md text-left focus-visible:ring-2 focus-visible:outline-none"
             >
               <AccessText item={item} quiet={quiet} />
             </button>
@@ -193,7 +195,7 @@ export function BuiltinGroup({ items, defaultOpen }: { items: AccessItem[]; defa
       <DisclosureTrigger>
         <button
           type="button"
-          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex items-center gap-1.5 rounded-sm text-sm focus-visible:ring-2 focus-visible:outline-none"
+          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex items-center gap-1.5 rounded-md text-sm focus-visible:ring-2 focus-visible:outline-none"
         >
           <CaretRightIcon aria-hidden className="size-3.5 shrink-0 group-data-[state=open]/builtin:rotate-90" />
           {t('groups.builtin')}

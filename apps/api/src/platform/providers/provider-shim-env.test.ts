@@ -1,6 +1,6 @@
 /**
  * The in-guest egress shim is the delivery mechanism for egress-enforced
- * secrets on EVERY provider, and it arms itself
+ * secrets on every provider (Platinum today), and it arms itself
  * purely from what provisioning put in the sandbox environment. Four variables
  * decide it: three ride the caller's `opts.envVars` (the capability catalog,
  * the project id, the session credential) and the fourth — `KORTIX_API_URL` —
@@ -56,29 +56,15 @@ const SESSION_ENV = {
 /** The env map the provider under test actually handed to its runtime SDK. */
 let deliveredEnv: Record<string, string> | undefined;
 
-mock.module('../../shared/daytona', () => ({
-  getDaytona: () => ({
-    create: async (params: { envVars: Record<string, string> }) => {
-      deliveredEnv = params.envVars;
-      return {
-        id: 'sbx-shim',
-        getPreviewLink: async () => ({ url: 'https://sbx-shim.daytona.test' }),
-      };
-    },
-  }),
-  // Disk-quota-guard deps: unused by create() here, but imported at module load
-  // so they must exist as named exports for the mock to satisfy daytona.ts.
-  archiveDaytonaSandboxById: async () => ({ ok: true }),
-  isDaytonaDiskQuotaError: () => false,
-  listStoppedDaytonaSandboxesOldestFirst: async function* () {},
-}));
-
-mock.module('../../projects/disk-quota-guard', () => ({
-  triggerEmergencyDiskArchiveSweep: () => {},
-}));
-
+// Spread the real module: a hand-listed stub loses every export added later.
+const realPlatinum = await import('../../shared/platinum');
 mock.module('../../shared/platinum', () => ({
+  ...realPlatinum,
   isPlatinumConfigured: () => true,
+  // The file reads of the App diagnosis (`platinum.ts`): never reached here.
+  platinumFetch: async () => {
+    throw new Error('unexpected Platinum file request');
+  },
   platinumJsonResponse: async () => {
     throw new Error('unexpected Platinum materialization request');
   },
@@ -98,7 +84,6 @@ mock.module('../sandbox-frontend-url', () => ({
   sandboxFrontendBaseUrl: () => 'https://app.example.com',
 }));
 
-const { DaytonaProvider } = await import('./daytona');
 const { PlatinumProvider } = await import('./platinum');
 
 const CREATE_OPTS = {
@@ -110,7 +95,6 @@ const CREATE_OPTS = {
 };
 
 const PROVIDERS = [
-  { name: 'daytona', create: () => new DaytonaProvider().create({ ...CREATE_OPTS }) },
   { name: 'platinum', create: () => new PlatinumProvider().create({ ...CREATE_OPTS }) },
 ] as const;
 

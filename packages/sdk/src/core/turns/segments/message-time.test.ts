@@ -57,6 +57,33 @@ describe('formatMessageDay — recent reads as distance', () => {
   });
 });
 
+describe('formatMessageDay — the age follows `locale`, as the dates do', () => {
+  const ages = [0, 60_000, 5 * 60_000, 3 * 3_600_000, 86_400_000, 5 * 86_400_000];
+  const read = (locale?: string) => ages.map((age) => formatMessageDay(NOW - age, NOW, { timeZone: 'UTC', locale }));
+
+  test('German and French', () => {
+    expect(read('de')).toEqual(['jetzt', 'vor 1 Minute', 'vor 5 Minuten', 'vor 3 Stunden', 'vor 1 Tag', 'vor 5 Tagen']);
+    expect(read('fr')[3]).toBe('il y a 3 heures');
+  });
+
+  test('no locale, and every English one, keeps the English text', () => {
+    const english = ['just now', '1 minute ago', '5 minutes ago', '3 hours ago', '1 day ago', '5 days ago'];
+    expect(read()).toEqual(english);
+    expect(read('en')).toEqual(english);
+    expect(read('en-GB')).toEqual(english);
+  });
+
+  test('a runtime without Intl.RelativeTimeFormat (Hermes) keeps the English text', () => {
+    const { RelativeTimeFormat } = Intl;
+    Reflect.deleteProperty(Intl, 'RelativeTimeFormat');
+    try {
+      expect(read('it')[3]).toBe('3 hours ago');
+    } finally {
+      Object.defineProperty(Intl, 'RelativeTimeFormat', { value: RelativeTimeFormat, configurable: true, writable: true });
+    }
+  });
+});
+
 describe('formatMessageDay — past a week, distance stops helping', () => {
   test('at exactly a week the date takes over', () => {
     // Nobody counts to "23 days ago". The handover is the point of the ladder.

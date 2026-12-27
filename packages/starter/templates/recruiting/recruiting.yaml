@@ -5,10 +5,17 @@
 # Remove the template: delete this file, `recruiting.json`, `agents/recruiting.md`, the `skills/recruiting-*/` folders,
 # and its line under `imports:` in kortix.yaml.
 
+# The machine this template's agent works on. Every session starts with the
+# repository cloned on its own branch; the network is open (no `network` key).
+environments:
+  recruiting:
+    repos:
+      - path: /workspace
+
 agents:
   recruiting:
     description: "The Recruiting Factory: screens every applicant and referral against the role rubric, drafts interview kits, scheduling and candidate updates, keeps the pipeline clean. A person decides every step and sends every message."
-    mode: primary
+    primary: true
     prompt_file: agents/recruiting.md
     skills:
       - recruiting-loop
@@ -23,10 +30,6 @@ agents:
     secrets: "*"
     connectors: "*"
     tools: "*"
-    # Every session starts with the repository cloned on its own branch.
-    workspace:
-      repos:
-        - path: /workspace
     kortix_permissions:
       - workspace.gitops.read
       - workspace.read
@@ -35,6 +38,7 @@ agents:
       - workspace.connector.read
       - workspace.review.read
       - workspace.review.submit
+    environment: recruiting
 
 skills:
   recruiting-loop: skills/recruiting-loop
@@ -118,7 +122,7 @@ triggers:
         Load the `recruiting-loop` skill and read recruiting.json, then run one
         pass of references/sources/ats-poll.md. Write nothing when nothing is new.
 
-  # ── Loops: the work that keeps the pipeline moving ───────────────────────────
+  # ── Scheduled triggers: the work that keeps the pipeline moving ──────────────
 
   - slug: recruiting-decisions
     name: "Recruiting: act on the decisions a person made"

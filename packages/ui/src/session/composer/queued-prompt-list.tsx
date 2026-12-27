@@ -141,7 +141,7 @@ function QueuedMessageText({ row }: { row: QueueRow }) {
       {expandable ? (
         <button
           type="button"
-          className="focus-visible:outline-ring flex w-full min-w-0 items-start gap-2 rounded-sm text-left focus-visible:outline-2"
+          className="focus-visible:outline-ring flex w-full min-w-0 items-start gap-2 rounded-md text-left focus-visible:outline-2"
           aria-expanded={open}
           aria-controls={contentId}
           onClick={() => setOpen((value) => !value)}
@@ -247,7 +247,7 @@ export function QueuedPromptList({
   const editingRow = (text: string) => (
     <li
       data-queued-editing
-      className="flex min-h-8 items-center gap-2 rounded-md border border-dashed px-2 py-0.5"
+      className="flex min-h-8 items-center gap-2 rounded-lg border border-dashed px-2 py-0.5"
     >
       <PencilSimpleIcon className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
       <p className="text-muted-foreground min-w-0 flex-1 truncate text-sm">{text}</p>
@@ -256,7 +256,7 @@ export function QueuedPromptList({
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon"
           className="text-muted-foreground shrink-0"
           aria-label={common('cancel')}
           onClick={onCancelEdit}
@@ -271,7 +271,6 @@ export function QueuedPromptList({
     <Button
       type="button"
       variant="ghost"
-      size="xs"
       className="h-6 gap-1 px-2 text-xs"
       disabled={resumePending}
       onClick={onResume}
@@ -284,7 +283,7 @@ export function QueuedPromptList({
   return (
     <section
       aria-label={t('queueList')}
-      className="bg-background border-border flex w-full flex-col rounded-lg border p-1"
+      className="bg-background border-border flex w-full flex-col rounded-xl border p-1"
     >
       {/* Paused with nothing listed: the pause is the whole card. With rows,
           the header below carries it instead. */}
@@ -314,7 +313,7 @@ export function QueuedPromptList({
             <Button
               type="button"
               variant="ghost"
-              size="icon-xs"
+              size="icon"
               className={cn(!collapsed ? 'rotate-180' : 'rotate-0')}
               aria-label={collapsed ? t('expandQueue') : t('collapseQueue')}
               aria-expanded={!collapsed}
@@ -344,7 +343,7 @@ export function QueuedPromptList({
                   <li
                     data-queued-prompt-id={row.id}
                     data-queued-state={row.state}
-                    className="group/queued hover:bg-hover flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-transparent px-2 py-0.5"
+                    className="group/queued hover:bg-hover flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-transparent px-2 py-0.5"
                   >
                     <div className="text-foreground min-w-0 flex-1 text-sm break-words">
                       <QueuedMessageText row={row} />
@@ -402,7 +401,7 @@ export function QueuedPromptList({
                           <Button
                             type="button"
                             variant="ghost"
-                            size="icon-xs"
+                            size="icon"
                             data-queued-actions
                             aria-label={t('queuedActions')}
                             className={cn(
@@ -423,7 +422,6 @@ export function QueuedPromptList({
                               <DropdownMenuItem
                                 variant={action.key === 'remove' ? 'destructive' : 'default'}
                                 onSelect={action.run}
-                                className="gap-2"
                               >
                                 {ACTION_ICON[action.key]}
                                 {actionLabel[action.key]}

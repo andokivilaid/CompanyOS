@@ -15,6 +15,7 @@ const GIF = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0xff, 0xfe]);
 const realSdk = await import('@kortix/sdk');
 mock.module('@kortix/sdk', () => ({
   ...realSdk,
+  getWorkspaceVolume: async () => { throw new realSdk.ApiError('no volume', { status: 404, code: 'no_workspace_volume' }); },
   readDriveFile: async (driveId: string, path: string) => {
     driveReads.push({ driveId, path });
     return { blob: new Blob([GIF], { type: 'application/octet-stream' }), version: '"v1"' };
@@ -30,7 +31,7 @@ mock.module('@kortix/sdk', () => ({
 }));
 
 const { qk } = await import('@kortix/sdk/react');
-const { resolveSessionDriveFile, setSessionDriveFilesScope } = await import('./session-drive-files');
+const { blobToFileContent, resolveSessionDriveFile, sessionDriveFileFor, setSessionDriveFilesScope } = await import('./session-drive-files');
 const { readFile, readFileAsBlob } = await import('./runtime-files');
 
 const mounts = [
@@ -65,7 +66,7 @@ describe('session drive files', () => {
     expect(resolveSessionDriveFile('/workspace/drives/me/a.gif', mounts)).toBeNull();
   });
 
-  test('the viewer reads a drive file from the drive, everything else from the box', async () => {
+  test('the viewer reads a drive mount from the drive and other files in a legacy session from the box', async () => {
     openSession();
     const blob = await readFileAsBlob('/drives/me/dancing.gif');
     expect(blob.type).toBe('image/gif');
@@ -80,6 +81,30 @@ describe('session drive files', () => {
     await readFile('/drives/unmounted/a.txt');
     expect(sandboxReads).toEqual(['/workspace/report.md', '/drives/unmounted/a.txt']);
     expect(driveReads).toHaveLength(2);
+  });
+
+  test('mounts the page knows read with no session, and before its session', async () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(qk.drives.session('p1', 's1'), { drives: mounts, personal: true });
+    const knownMounts = async () => [{ driveId: 'known', mountPath: '/drives/me', subdir: '/Users/alex' }];
+    undo = setSessionDriveFilesScope({ projectId: 'p1', sessionId: null, queryClient, knownMounts });
+    await readFileAsBlob('/drives/me/a.gif');
+    await readFileAsBlob('/drives/company/b.gif');
+    expect(driveReads).toEqual([{ driveId: 'known', path: '/Users/alex/a.gif' }]);
+    expect(sandboxReads).toEqual(['/drives/company/b.gif']);
+    undo();
+    // A failed read of them falls back to the session's own.
+    undo = setSessionDriveFilesScope({ projectId: 'p1', sessionId: 's1', queryClient, knownMounts: () => Promise.reject(new Error('offline')) });
+    await readFileAsBlob('/drives/me/c.gif');
+    expect(driveReads.at(-1)).toEqual({ driveId: DRIVE, path: '/Users/ana/c.gif' });
+  });
+
+  test('the published one-argument call resolves against the open session', async () => {
+    expect(await sessionDriveFileFor('/drives/me/report.txt')).toBeNull();
+    openSession();
+    expect(await sessionDriveFileFor('/drives/me/report.txt')).toEqual({ driveId: DRIVE, path: '/Users/ana/report.txt' });
+    // An explicit owner still wins: a read that captured no session stays off the drive.
+    expect(await sessionDriveFileFor('/drives/me/report.txt', null)).toBeNull();
   });
 
   test("closing a scope opened over a session page restores the page's scope", async () => {
@@ -98,5 +123,18 @@ describe('session drive files', () => {
       { driveId: 'review', path: '/a.gif' },
       { driveId: DRIVE, path: '/Users/ana/b.gif' },
     ]);
+  });
+
+  test('a page over 2 MiB still reads as text, so the viewer renders it', async () => {
+    // A "self-contained" HTML clone inlines its images: 2.5 MB of markup.
+    const page = `<!doctype html><title>clone</title>${'<p>x</p>'.repeat(320_000)}`;
+    const content = await blobToFileContent(new Blob([page], { type: 'text/html' }));
+    expect(content.type).toBe('text');
+    expect(content.content.length).toBe(page.length);
+  });
+
+  test('bytes that are not text still come back as base64', async () => {
+    const content = await blobToFileContent(new Blob([GIF], { type: 'image/gif' }));
+    expect(content.type).toBe('binary');
   });
 });

@@ -47,10 +47,10 @@ test("resolved metadata replaces a raw URL and preserves a custom label", () => 
     updated_at: "2026-11-14T00:00:00Z",
     content_url: "https://example.invalid/content",
   });
-  expect(render(href, client)).toContain("Project brief");
+  expect(render(href, client).replace(/<[^>]+>/g, "")).toContain("Project brief");
   expect(render(href, client)).not.toContain(`>${href}</a>`);
   expect(render(href, client)).toContain('data-slot="hover-card-trigger"');
-  expect(render("Read the brief", client)).toContain("Read the brief");
+  expect(render("Read the brief", client).replace(/<[^>]+>/g, "")).toContain("Read the brief");
   expect(render("Read the brief", client)).toContain(`href="${href}"`);
   client.clear();
 });
@@ -76,7 +76,7 @@ test("workspace metadata enriches relative links", () => {
       </IntlTestProvider>
     </QueryClientProvider>,
   );
-  expect(html).toContain("Private brief");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("Private brief");
   expect(html).toContain(`href="${url}"`);
   expect(html).toContain('data-slot="hover-card-trigger"');
   client.clear();

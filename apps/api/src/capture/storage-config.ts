@@ -16,6 +16,7 @@ import { captureTenants } from '@kortix/db';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { config } from '../config';
+import { masterKeysForReading, openWithMasterKeys } from '../shared/master-key';
 import { db } from '../shared/db';
 
 // ─── secret envelope (AES-256-GCM, key derived per account) ──────────────────
@@ -23,10 +24,10 @@ import { db } from '../shared/db';
 const ENVELOPE_VERSION = 'v1';
 const GCM_AUTH_TAG_LENGTH = 16;
 
-function storageKey(accountId: string): Buffer {
-  if (!config.API_KEY_SECRET) throw new Error('API_KEY_SECRET not configured; cannot encrypt capture storage secret');
+function storageKey(accountId: string, masterKey: string = config.API_KEY_SECRET): Buffer {
+  if (!masterKey) throw new Error('API_KEY_SECRET not configured; cannot encrypt capture storage secret');
   return Buffer.from(
-    hkdfSync('sha256', Buffer.from(config.API_KEY_SECRET, 'utf8'), Buffer.from(accountId, 'utf8'), Buffer.from('kortix-capture-storage-v1', 'utf8'), 32),
+    hkdfSync('sha256', Buffer.from(masterKey, 'utf8'), Buffer.from(accountId, 'utf8'), Buffer.from('kortix-capture-storage-v1', 'utf8'), 32),
   );
 }
 
@@ -37,10 +38,26 @@ export function encryptStorageSecret(accountId: string, value: string): string {
   return `${ENVELOPE_VERSION}:${iv.toString('base64url')}:${cipher.getAuthTag().toString('base64url')}:${ciphertext.toString('base64url')}`;
 }
 
+/** Current master key first, then the previous one during a rotation (shared/master-key.ts). */
 export function decryptStorageSecret(accountId: string, enc: string): string {
+  return openWithMasterKeys((masterKey) => decryptStorageSecretWith(accountId, enc, masterKey));
+}
+
+/** Re-encrypted under the current key when only the previous key opens it; null when current already does. */
+export function rewriteStorageSecretForCurrentKey(accountId: string, enc: string): string | null {
+  const [current] = masterKeysForReading();
+  try {
+    decryptStorageSecretWith(accountId, enc, current!);
+    return null;
+  } catch {
+    return encryptStorageSecret(accountId, decryptStorageSecret(accountId, enc));
+  }
+}
+
+function decryptStorageSecretWith(accountId: string, enc: string, masterKey: string): string {
   const [version, ivB64, tagB64, ctB64] = enc.split(':');
   if (version !== ENVELOPE_VERSION || !ivB64 || !tagB64 || ctB64 === undefined) throw new Error('Unsupported capture storage secret envelope');
-  const decipher = createDecipheriv('aes-256-gcm', storageKey(accountId), Buffer.from(ivB64, 'base64url'), { authTagLength: GCM_AUTH_TAG_LENGTH });
+  const decipher = createDecipheriv('aes-256-gcm', storageKey(accountId, masterKey), Buffer.from(ivB64, 'base64url'), { authTagLength: GCM_AUTH_TAG_LENGTH });
   decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
   return Buffer.concat([decipher.update(Buffer.from(ctB64, 'base64url')), decipher.final()]).toString('utf8');
 }

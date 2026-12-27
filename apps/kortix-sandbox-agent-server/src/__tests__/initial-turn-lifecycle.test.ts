@@ -67,8 +67,58 @@ describe('daemon-delivered initial turn lifecycle', () => {
       });
       expect(observed as unknown).toEqual({
         authorization: 'Bearer session-token',
-        body: { session_id: 'session-1', kind: 'initial_turn_claim' },
+        body: { session_id: 'session-1', kind: 'initial_turn_claim', prompt_body: true },
       });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  // A composer's first prompt arrives as the turn route body apps/api built:
+  // pi admits it as the route would, with its picks, author and system text.
+  test('admits a claimed turn route body as the route would', async () => {
+    const body = {
+      message_id: 'msg_0193a1b2c3d4AbCdEfGhIjKlMn',
+      parts: [{ type: 'text', text: 'Run uname -r' }],
+      agent: 'mykortix',
+      model: 'kortix/claude-sonnet-4-5',
+      variant: 'high',
+      system: '## Where you are\n- a session started from the web',
+      author: { name: 'Ada Example' },
+      // A client value apps/api never sends; the route ignores it too.
+      directory: '/workspace',
+    };
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => Response.json({
+        ok: true,
+        initial_turn: { prompt: 'Run uname -r', turn_token: 'turn-token', message_id: 'msg_0193a1b2c3d4AbCdEfGhIjKlMn', body },
+      }),
+    });
+    try {
+      process.env.KORTIX_PROJECT_ID = 'project-1';
+      process.env.KORTIX_SESSION_ID = 'session-1';
+      process.env.KORTIX_TOKEN = 'session-token';
+      process.env.KORTIX_API_URL = `http://127.0.0.1:${server.port}/v1`;
+      const claim = await claimInitialTurn();
+      expect(claim).toMatchObject({ turnToken: 'turn-token', messageId: 'msg_0193a1b2c3d4AbCdEfGhIjKlMn', body });
+      const { initialPromptInput } = await import('@/harness/pi/boot');
+      expect(initialPromptInput(claim!)).toMatchObject({
+        messageID: 'msg_0193a1b2c3d4AbCdEfGhIjKlMn',
+        text: 'Run uname -r',
+        files: [],
+        agent: 'mykortix',
+        model: { providerID: 'kortix', modelID: 'claude-sonnet-4-5' },
+        variant: 'high',
+        system: '## Where you are\n- a session started from the web',
+        author: { name: 'Ada Example' },
+      });
+      // A CLI prompt stays plain text with its context appended.
+      expect(initialPromptInput({ prompt: 'cli prompt', context: 'contract', turnToken: 't', messageId: 'msg_0193a1b2c3d5AbCdEfGhIjKlMn' }))
+        .toEqual({ messageID: 'msg_0193a1b2c3d5AbCdEfGhIjKlMn', text: 'cli prompt\n\ncontract', files: [] });
+      // A malformed body is refused, never admitted half-parsed.
+      expect(() => initialPromptInput({ ...claim!, body: { parts: [] } })).toThrow('initial turn body refused');
     } finally {
       server.stop(true);
     }

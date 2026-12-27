@@ -2,9 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import { json } from "./http";
 
-export type AuthEmailAction =
-  | { kind: "link"; value: string }
-  | { kind: "code"; value: string };
+/** Auth emails carry a link only: sign-in and sign-up by email have no code. */
+export type AuthEmailAction = { kind: "link"; value: string };
 
 interface DisposableInbox {
   email: string;
@@ -57,11 +56,9 @@ interface ResendInboxSummary {
 function extractAuthAction(text: string): AuthEmailAction | null {
   const decoded = text.replaceAll("&amp;", "&");
   const urls = decoded.match(/https?:\/\/[^\s<>"')]+/g) ?? [];
-  const verifyLink = urls.find((url) => url.includes("/auth/v1/verify?"));
-  if (verifyLink) return { kind: "link", value: verifyLink };
-
-  const code = decoded.match(/(?:^|\D)(\d{6})(?:\D|$)/)?.[1];
-  return code ? { kind: "code", value: code } : null;
+  // The signup confirmation links to the web callback with a token hash.
+  const verifyLink = urls.find((url) => url.includes("/auth/v1/verify?") || /[?&]token_hash=/.test(url));
+  return verifyLink ? { kind: "link", value: verifyLink } : null;
 }
 
 function extractInviteLink(text: string): string | null {

@@ -7,10 +7,9 @@
  * This file proves, on the live route table (`app.routes`):
  *   1. every `aliasOf` pair dispatches the SAME handler function, so an old
  *      and a new URL can never drift apart;
- *   2. every canonical route has its legacy alias, and every legacy route under
- *      an aliased prefix has its canonical twin, except the merged routes (the
- *      canonical name is another route), the legacy-only routes (no canonical
- *      name, K3) and the retired 410 routes;
+ *   2. canonical routes keep their legacy aliases where a predecessor existed;
+ *      legacy routes under an aliased prefix keep their canonical twin, except
+ *      merged routes, legacy-only routes (K3) and retired 410 routes;
  *   4. every route that names projects or accounts has a workspace name, or a
  *      written reason (the naming rule, below);
  *   3. the committed manifest's `aliasOf` rows are exactly what the name map
@@ -61,6 +60,8 @@ const CANONICAL_PREFIX = /^(\/v1\/workspaces|\/v1\/me(\/|$)|\/v1\/invites|\/v1\/
 const merged = new Set(WORKSPACE_MERGED_LEGACY_ROUTES);
 const legacyOnly = new Set(WORKSPACE_LEGACY_ONLY_ROUTES);
 const retired = new Set(RETIRED_ROUTES.map(([m, p]) => `${m} ${p}`));
+// Added after the workspace rename (#14133); no project endpoint ever served it.
+const canonicalOnly = new Set(['POST /v1/workspaces/trial']);
 
 describe('workspace route aliases', () => {
   const aliasRows = manifest.routes.filter((r) => r.aliasOf);
@@ -89,12 +90,12 @@ describe('workspace route aliases', () => {
     expect(different).toEqual([]);
   });
 
-  test('every canonical route has a legacy alias, and every legacy route a canonical twin', () => {
+  test('every canonical route with a legacy predecessor keeps it, and every legacy route has a canonical twin', () => {
     const aliased = new Set(aliasRows.map((r) => `${r.method} ${r.aliasOf}`));
     const canonicalWithoutAlias = manifest.routes
       .filter((r) => CANONICAL_PREFIX.test(r.path) && !aliased.has(`${r.method} ${r.path}`))
       .map((r) => `${r.method} ${r.path}`)
-      .filter((key) => ![...merged].some((m) => `${m.split(' ')[0]} ${canonicalWorkspaceRoute(m.split(' ')[1]!)}` === key));
+      .filter((key) => !canonicalOnly.has(key) && ![...merged].some((m) => `${m.split(' ')[0]} ${canonicalWorkspaceRoute(m.split(' ')[1]!)}` === key));
     expect(canonicalWithoutAlias).toEqual([]);
 
     const legacyWithoutCanonical = manifest.routes
@@ -104,6 +105,12 @@ describe('workspace route aliases', () => {
       // GET/PATCH /v1/accounts/:workspaceId: the account record, its own route.
       .filter((key) => !/^(GET|PATCH) \/v1\/accounts\/:workspaceId$/.test(key));
     expect(legacyWithoutCanonical).toEqual([]);
+  });
+
+  test('workspace trial is served without a legacy project endpoint', () => {
+    expect(endpoints.has('POST /v1/workspaces/trial')).toBe(true);
+    expect(endpoints.has('POST /v1/projects/trial')).toBe(false);
+    expect(aliasRows.some((row) => row.method === 'POST' && row.aliasOf === '/v1/workspaces/trial')).toBe(false);
   });
 
   test('the committed aliasOf rows match the shared name map', () => {

@@ -6,6 +6,7 @@
  * before accounts; they act on the default inbox.
  */
 import { createRoute, z } from '@hono/zod-openapi';
+import { type ChannelDeliveryHealth, readChannelDeliveryHealth } from '../../channels/core/delivery-health';
 import type { Context } from 'hono';
 import {
   type ResendDomain,
@@ -23,6 +24,7 @@ import {
 } from '../../channels/resend-email-api';
 import { deleteEmailInbox } from '../../channels/email/inbox-delete';
 import { compileEmailSenderRegex } from '../../channels/email/sender-policy-regex';
+import { emailInboxSpendRefusal, managedEmailPrice, startEmailInboxRent } from '../../channels/email/billing';
 import { managedInboxLocalPart, managedInboxSuffix } from '../../channels/email/managed-address';
 import {
   type EmailInboxAccount,
@@ -30,8 +32,9 @@ import {
   emailConnectorState,
   insertEmailInboxAccount,
   listEmailInboxAccounts,
+  emailInboxVisibleTo,
+  loadDefaultVisibleEmailInboxAccount,
   listProjectsForWorkspace,
-  loadDefaultEmailInboxAccount,
   loadEmailInboxAccount,
   normalizeSenderPolicy,
   releaseEmailInbox,
@@ -50,6 +53,7 @@ import { normalizeJsonObject } from '../../shared/json';
 import { loadProjectAgents } from '../agents';
 import { assertProjectCapability, loadProjectForUser } from '../lib/access';
 import { AnyObject, projectsApp } from '../lib/app';
+import { assertMayRunAgent } from '../lib/http-agent-access';
 import type { AppEnv } from '../../types';
 import { workspaceIdParam } from '../../shared/route-params';
 
@@ -61,6 +65,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/channels/email/inboxes',
+      operationId: 'channels.email.inboxes.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'List the email inboxes (accounts of the email connector)',
       ...auth,
@@ -72,8 +79,11 @@ export function registerChannelEmailRoutes(): void {
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
       if (!emailChannelOn(loaded.row.metadata)) return c.json({ inboxes: [] });
-      const accounts = (await listEmailInboxAccounts(projectId)).filter((a) => visibleTo(a, loaded.userId));
-      return c.json({ inboxes: accounts.map(inboxView) });
+      const [accounts, health] = await Promise.all([
+        listEmailInboxAccounts(projectId).then((all) => all.filter((a) => emailInboxVisibleTo(a, loaded.userId))),
+        readChannelDeliveryHealth(projectId),
+      ]);
+      return c.json({ inboxes: accounts.map((a) => inboxView(a, health.get(`email:${a.inboxId}`))) });
     },
   );
 
@@ -81,6 +91,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/channels/email/inboxes',
+      operationId: 'channels.email.inboxes.create',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Add an email inbox (a new account of the email connector)',
       ...auth,
@@ -88,7 +101,7 @@ export function registerChannelEmailRoutes(): void {
         params: z.object({ workspaceId: z.string() }),
         body: { content: { 'application/json': { schema: AnyObject } } },
       },
-      responses: { 201: json(z.any(), 'Created'), ...errors(400, 403, 404, 409, 502, 503, 504) },
+      responses: { 201: json(z.any(), 'Created'), ...errors(400, 402, 403, 404, 409, 502, 503, 504) },
     }),
     async (c: Context<AppEnv>) => {
       const added = await addEmailInbox(c);
@@ -102,6 +115,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/channels/email/inboxes/{connectionId}',
+      operationId: 'channels.email.inboxes.update',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Update an email inbox: who may email it, its agent, its names',
       ...auth,
@@ -129,7 +145,7 @@ export function registerChannelEmailRoutes(): void {
         }
       }
       if (body.agent_name !== undefined) {
-        const agent = await checkAgent(target.loaded, body.agent_name);
+        const agent = await checkAgent(c, target.loaded, body.agent_name);
         if ('response' in agent) return c.json(agent.response.body, agent.response.status);
         patch.agentName = agent.agentName;
       }
@@ -145,6 +161,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/channels/email/inboxes/{connectionId}',
+      operationId: 'channels.email.inboxes.delete',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Remove an email inbox; deletes it on Resend when Kortix created it',
       ...auth,
@@ -165,6 +184,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/channels/email/installation',
+      operationId: 'channels.email.installation.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Get the email channel installation (the default inbox)',
       ...auth,
@@ -176,7 +198,7 @@ export function registerChannelEmailRoutes(): void {
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
       if (!emailChannelOn(loaded.row.metadata)) return c.json(null);
-      const account = await defaultVisibleInbox(projectId, loaded.userId);
+      const account = await loadDefaultVisibleEmailInboxAccount(projectId, loaded.userId);
       return c.json(account ? legacyInstallationView(account) : null);
     },
   );
@@ -185,6 +207,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/channels/email/mode',
+      operationId: 'channels.email.mode.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Get the email channel mode',
       ...auth,
@@ -196,7 +221,7 @@ export function registerChannelEmailRoutes(): void {
         ...errors(404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -213,6 +238,8 @@ export function registerChannelEmailRoutes(): void {
         managed_domain: managed,
         // `.dev`, `.staging`, `.preview` outside prod; '' in prod.
         managed_suffix: managedInboxSuffix(config.INTERNAL_KORTIX_ENV),
+        // What a managed inbox costs in credits, at Resend's price; null where it is free (self-host).
+        managed_price: managed ? managedEmailPrice() : null,
       });
     },
   );
@@ -221,6 +248,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/channels/email/connect',
+      operationId: 'channels.email.connect',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Connect an email channel (adds a shared inbox)',
       ...auth,
@@ -228,7 +258,7 @@ export function registerChannelEmailRoutes(): void {
         params: z.object({ workspaceId: z.string() }),
         body: { content: { 'application/json': { schema: AnyObject } } },
       },
-      responses: { 200: json(z.any(), 'OK'), ...errors(400, 403, 404, 409, 502, 503, 504) },
+      responses: { 200: json(z.any(), 'OK'), ...errors(400, 402, 403, 404, 409, 502, 503, 504) },
     }),
     async (c: Context<AppEnv>) => {
       const added = await addEmailInbox(c, { share: 'project' });
@@ -244,6 +274,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/channels/email/domains',
+      operationId: 'channels.email.domains.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'List the email domains a Resend key can use',
       ...auth,
@@ -286,6 +319,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/channels/email/domains/add',
+      operationId: 'channels.email.domains.add',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Add a custom email domain to a Resend team',
       ...auth,
@@ -318,6 +354,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/channels/email/domains/verify',
+      operationId: 'channels.email.domains.verify',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Check a custom email domain\'s DNS records again',
       ...auth,
@@ -347,6 +386,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/channels/email/installation',
+      operationId: 'channels.email.installation.update',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Update the email channel (the default inbox)',
       ...auth,
@@ -374,7 +416,7 @@ export function registerChannelEmailRoutes(): void {
       } catch (err) {
         return c.json({ error: (err as Error).message }, 400);
       }
-      const account = await loadDefaultEmailInboxAccount(projectId);
+      const account = await loadDefaultVisibleEmailInboxAccount(projectId, loaded.userId);
       if (!account) return c.json({ error: 'Email connection not found' }, 404);
       const updated = await updateEmailInboxAccount(account, { senderPolicy });
       return updated ? c.json(legacyInstallationView(updated)) : c.json({ error: 'Email connection not found' }, 404);
@@ -385,6 +427,9 @@ export function registerChannelEmailRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/channels/email/installation',
+      operationId: 'channels.email.disconnect',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['channels'],
       summary: 'Disconnect the email channel (removes the default inbox)',
       ...auth,
@@ -396,7 +441,7 @@ export function registerChannelEmailRoutes(): void {
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
       await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE);
-      const account = await loadDefaultEmailInboxAccount(projectId);
+      const account = await loadDefaultVisibleEmailInboxAccount(projectId, loaded.userId);
       if (account) {
         const removed = await removeEmailInbox(c, account);
         if (removed) return removed as never;
@@ -409,7 +454,8 @@ export function registerChannelEmailRoutes(): void {
 // ─── Inbox accounts ─────────────────────────────────────────────────────────
 
 /** An inbox on the wire (snake_case, like the connection routes). */
-function inboxView(a: EmailInboxAccount) {
+/** `delivery`: the inbox's last outcome and open failure streak (channels/core/delivery-health.ts); null before its first email. */
+function inboxView(a: EmailInboxAccount, delivery?: ChannelDeliveryHealth) {
   return {
     connection_id: a.connectionId,
     inbox_id: a.inboxId,
@@ -429,6 +475,7 @@ function inboxView(a: EmailInboxAccount) {
     },
     agent_name: a.agentName,
     created_at: a.createdAt,
+    delivery: delivery ?? null,
   };
 }
 
@@ -447,15 +494,6 @@ function legacyInstallationView(a: EmailInboxAccount) {
   };
 }
 
-/** A shared inbox is listed to every member; a private one to its owner only. */
-function visibleTo(account: EmailInboxAccount, userId: string): boolean {
-  return account.ownerType === 'project' || account.ownerId === userId;
-}
-
-async function defaultVisibleInbox(projectId: string, userId: string): Promise<EmailInboxAccount | null> {
-  return (await listEmailInboxAccounts(projectId)).find((a) => visibleTo(a, userId)) ?? null;
-}
-
 /**
  * The inbox a PATCH/DELETE names, if the caller may manage it: a shared inbox
  * needs `connector.write`; a private one is its owner's.
@@ -468,7 +506,7 @@ async function manageableInbox(
   if (!loaded) return { response: c.json({ error: 'Not found' }, 404) };
   if (!emailChannelOn(loaded.row.metadata)) return { response: c.json(featureDisabledBody('email_channel'), 403) };
   const account = await loadEmailInboxAccount(projectId, c.req.param('connectionId') ?? '');
-  if (!account || !visibleTo(account, loaded.userId)) {
+  if (!account || !emailInboxVisibleTo(account, loaded.userId)) {
     return { response: c.json({ error: 'Inbox not found', code: 'email_inbox_not_found' }, 404) };
   }
   if (account.ownerType === 'project') {
@@ -498,6 +536,7 @@ async function removeEmailInbox(c: Context<AppEnv>, account: EmailInboxAccount):
 }
 
 async function checkAgent(
+  c: Context<AppEnv>,
   loaded: LoadedProject,
   requested: unknown,
 ): Promise<{ agentName: string | null } | { response: { body: Record<string, unknown>; status: 400 } }> {
@@ -515,6 +554,8 @@ async function checkAgent(
       },
     };
   }
+  // The inbox's email starts this agent, so the caller must be one who may run it, as for a channel binding.
+  await assertMayRunAgent(c, loaded.row.accountId, loaded.row.projectId, agentName, PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE);
   return { agentName };
 }
 
@@ -568,8 +609,13 @@ async function addEmailInbox(
   if (!ownKey && !managedDomain()) return { response: c.json(keyRequiredBody(), 400) };
   const apiKey = ownKey ?? resolveEmailApiKey(null);
   if (!apiKey) return { response: c.json(keyRequiredBody(), 400) };
+  if (!ownKey) {
+    // A managed inbox is paid from the workspace's credits (channels/email/billing.ts).
+    const refusal = await emailInboxSpendRefusal(projectId);
+    if (refusal) return { response: c.json({ error: refusal, code: 'insufficient_credits', provider: 'resend' }, 402) };
+  }
 
-  const agent = await checkAgent(loaded, body.agent_name ?? body.agentName);
+  const agent = await checkAgent(c, loaded, body.agent_name ?? body.agentName);
   if ('response' in agent) return { response: c.json(agent.response.body, agent.response.status) };
   const displayName = (body.display_name ?? body.displayName ?? loaded.row.name ?? 'Kortix Agent').trim();
   let senderPolicy: EmailSenderPolicy;
@@ -706,6 +752,9 @@ async function addEmailInbox(
     await undoCreate();
     throw err;
   });
+  if (account.managed) {
+    await startEmailInboxRent({ projectId, connectionId: account.connectionId, email: account.email });
+  }
   return { account };
 }
 

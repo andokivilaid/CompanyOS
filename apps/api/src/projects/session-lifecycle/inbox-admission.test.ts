@@ -309,6 +309,18 @@ describe('one delivery mode: every row steers a live turn', () => {
     }
   });
 
+  test('a sender that is no person (a trigger fire, an email) never steers a person\'s turn: it starts its own', async () => {
+    for (const source of ['trigger:webhook', 'trigger:cron', 'email']) {
+      const { deps, fallbacks } = steerDeps();
+      const admitted = await admitInboxPrompt(liveRow({}, { source }), deps);
+      expect(admitted).not.toMatchObject({ admit: true, steerInto: expect.any(String) });
+      expect(fallbacks).toEqual([]);
+    }
+    // A person's own reminder keeps the session's identity: it steers.
+    const { deps } = steerDeps();
+    expect(await admitInboxPrompt(liveRow({}, { source: 'trigger:reminder' }), deps)).toEqual({ admit: true, steerInto: 'msg_1' });
+  });
+
   test("a row from the session's own subagent or another session of the turn's identity steers", async () => {
     // Prod 2026-11-04: three subagent results waited `not_prompter` behind the turn that started the subagent.
     // Dev 2026-11-10: a parent's message into its child's first turn (no prompt row) waited the whole turn.

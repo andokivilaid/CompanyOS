@@ -103,7 +103,7 @@ export function DeviceSearch({
         </InputGroupSearchIcon>
         <InputGroupSearchInput
           ref={inputRef}
-          size="sm"
+          size="md"
           className="h-8"
           aria-label={t('search.label')}
           placeholder={t('search.placeholder')}
@@ -117,11 +117,11 @@ export function DeviceSearch({
         {input ? <InputGroupSearchClear onClick={() => setInput('')} /> : null}
       </InputGroupSearch>
       {open && q ? (
-        <div className="bg-popover absolute top-full right-0 z-40 mt-1 max-h-96 w-md max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border p-1 shadow-md">
+        <div className="bg-popover absolute top-full right-0 z-40 mt-1 max-h-96 w-md max-w-[calc(100vw-2rem)] overflow-y-auto rounded-lg border p-1 shadow-md">
           {search.isLoading ? (
             <div className="space-y-1 p-1">
               {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-12 rounded-md" />
+                <Skeleton key={i} className="h-12 rounded-lg" />
               ))}
             </div>
           ) : hits.length === 0 ? (
@@ -135,7 +135,7 @@ export function DeviceSearch({
                   <button
                     type="button"
                     onClick={() => pick(hit)}
-                    className="hover:bg-hover focus-visible:bg-hover flex w-full items-start gap-3 rounded-sm px-2 py-2 text-left outline-none"
+                    className="hover:bg-hover focus-visible:bg-hover flex w-full items-start gap-3 rounded-md px-2 py-2 text-left outline-none"
                   >
                     <Badge variant="outline" size="xs" className="mt-0.5 shrink-0">
                       {t(`search.kind.${hit.kind}`)}

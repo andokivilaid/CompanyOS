@@ -3,7 +3,9 @@ import { configureKortix } from "../../http/config";
 import {
   getGatewayRoutingPolicy,
   previewGatewayRoute,
+  resetGatewayAgentFallback,
   resetGatewayRoutingPolicy,
+  setGatewayAgentFallback,
   setGatewayRoutingPolicy,
 } from "./gateway";
 
@@ -77,5 +79,22 @@ test("routing policy transport supports get, whole-document set, reset, and prev
   expect(last()).toMatchObject({
     url: expect.stringContaining("/workspaces/P1/gateway/routing-policy"),
     method: "DELETE",
+  });
+});
+
+test("one agent's own chain is set and reset on that agent's path", async () => {
+  const chain = { models: ["glm-5.3-flash"], fallbackOn: "any-error" as const };
+  await setGatewayAgentFallback("P1", "code reviewer", chain);
+  expect(last()).toEqual({
+    url: "http://test.local/workspaces/P1/gateway/routing-policy/agents/code%20reviewer",
+    method: "PUT",
+    body: chain,
+  });
+
+  await resetGatewayAgentFallback("P1", "code reviewer");
+  expect(last()).toEqual({
+    url: "http://test.local/workspaces/P1/gateway/routing-policy/agents/code%20reviewer",
+    method: "DELETE",
+    body: undefined,
   });
 });

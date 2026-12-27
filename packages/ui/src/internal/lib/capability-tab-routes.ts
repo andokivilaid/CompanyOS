@@ -1,4 +1,4 @@
-import { adminPath, customizePath, uiRoutes } from '../../lib/routes';
+import { adminPath, customizePath, SETTINGS_PAGE_OF_SECTION, uiRoutes } from '../../lib/routes';
 
 /**
  * The capability pages that graduated out of the Customize overlay. Commands
@@ -68,7 +68,7 @@ export interface CapabilityTab {
  * Every tab lives under `/workspaces/<id>/customize/<segment>` (Marko,
  * 2026-09-03); `CAPABILITY_SEGMENT` maps a key to its segment. The Agents key
  * stays singular for stability, its segment is `agents`, and one agent lives
- * one level deeper, at `agentHref` (`/workspaces/<id>/admin/agents/<name>`).
+ * one level deeper, at `agentHref` (`/workspaces/<id>/settings/agents/<name>`).
  *
  * There is no Settings tab. `/workspaces/<id>/config` — the bar's trailing
  * "Settings" tab, a sub-nav over General / Sandbox templates / Review /
@@ -95,7 +95,7 @@ export const CAPABILITY_TABS: readonly CapabilityTab[] = [
   { key: 'skills', label: 'Skills' },
   { key: 'connectors', label: 'Connectors' },
   { key: 'triggers', label: 'Triggers' },
-  { key: 'reminders', label: 'Loops' },
+  { key: 'reminders', label: 'Triggers' },
   { key: 'models', label: 'Models' },
   { key: 'secrets', label: 'Secrets' },
   { key: 'files', label: 'Repo' },
@@ -140,7 +140,7 @@ export function customizeHref(projectId: string): string {
 }
 
 /**
- * The libraries and settings that live in Project admin (`/workspaces/<id>/admin/<section>`),
+ * The libraries and settings that live in Project admin (`/workspaces/<id>/settings/<section>`),
  * by Customize key. Customize keeps only Agents and Review; every other tab is
  * one place, Project admin (Marko, 2026-10-27: "no duplications").
  */
@@ -242,10 +242,10 @@ export function channelsHref(projectId: string): string {
 /**
  * The tab a pathname is on, matched against the shape `capabilityTabHref`
  * builds — `/workspaces/<id>/customize/<segment>` exactly — plus the deeper
- * shapes this group owns: `agentHref`'s `/workspaces/<id>/admin/agents/<name>`,
+ * shapes this group owns: `agentHref`'s `/workspaces/<id>/settings/agents/<name>`,
  * which lights the Agents tab (an agent's page is the Agents tab, opened on
  * one agent), and the app and connector pages under
- * `/workspaces/<id>/admin/connectors`, which light Connectors.
+ * `/workspaces/<id>/settings/connectors`, which light Connectors.
  *
  * The shape check is load-bearing, not defensive tidying. This used to match on
  * the LAST segment alone, which was harmless while every key was unique to this
@@ -265,12 +265,12 @@ export function activeCapabilityTab(pathname: string): CapabilityTab['key'] | nu
   const start = all.findIndex((s) => s === 'workspaces' || s === 'projects');
   if (start === -1) return null;
   const segments = all.slice(start);
-  // A Project admin library (`/admin/<section>`, and below Connectors an app
+  // A Project admin library (`/settings/<section>`, and below Connectors an app
   // or a connector page) is that tab.
-  if (segments[2] === 'admin' && segments.length >= 4) {
-    const key = (Object.keys(ADMIN_SECTION) as CapabilityTab['key'][]).find((k) => ADMIN_SECTION[k] === segments[3]);
+  if ((segments[2] === 'settings' || segments[2] === 'admin') && segments.length >= 4) {
+    const key = (Object.keys(ADMIN_SECTION) as CapabilityTab['key'][]).find((k) => ADMIN_SECTION[k] === segments[3] || SETTINGS_PAGE_OF_SECTION[ADMIN_SECTION[k] ?? ''] === segments[3]);
     if (!key) return null;
-    // One agent (`/admin/agents/<name>`) and one connector app or connector sit below their section.
+    // One agent (`/settings/agents/<name>`) and one connector app or connector sit below their section.
     return segments.length === 4 || (key === 'agent' && segments.length === 5) || (key === 'connectors' && segments.length <= 6)
       ? key
       : null;

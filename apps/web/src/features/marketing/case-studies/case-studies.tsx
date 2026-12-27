@@ -43,7 +43,7 @@ const LOGO_TILE_INK = 'text-black';
 function Mark({ item }: { item: CaseStudy }) {
   return (
     <div
-      className={`${LOGO_TILE_BACKGROUND} ${LOGO_TILE_INK} flex h-40 items-center justify-center rounded-md border`}
+      className={`${LOGO_TILE_BACKGROUND} ${LOGO_TILE_INK} flex h-40 items-center justify-center rounded-lg border`}
     >
       {item.logo ? (
         <Image

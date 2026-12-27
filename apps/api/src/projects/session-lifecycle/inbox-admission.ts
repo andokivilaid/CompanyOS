@@ -11,6 +11,7 @@ import type { InboxAdmissionReason, SessionLifecycleCommandRow } from './store';
 import { recordSteerFallback } from './command-transitions';
 import { notHeldSql } from './delivery-state';
 import { wireMessageIdMatches } from './wire-id-match';
+import { deliveryPrompter } from './turn-reach';
 
 /**
  * The inbox's admission gate.
@@ -367,8 +368,9 @@ export const liveInboxAdmissionDeps: InboxAdmissionDeps = {
 /**
  * Any row and a running turn. Admitted as a steer into the newest active turn
  * when the runtime lists `session.steer` and the row's sender is the identity
- * the turn runs as (`turnIdentity`). Another sender returns `fallback`: the
- * row starts the next turn, nothing is recorded.
+ * the turn runs as (`turnIdentity`). Another sender, or a sender that is no
+ * person (`deliveryPrompter` null), returns `fallback`: the row starts the
+ * next turn, nothing is recorded.
  *
  * - A runtime without `session.steer` records `unsupported` once and returns
  *   `fallback`: the caller holds the row for the turn's end.
@@ -392,6 +394,12 @@ async function admitSteer(
   }
   const refusedTurn = (row.payload as { steerRefusedTurn?: unknown } | null)?.steerRefusedTurn;
   if (refusedTurn === active.messageId) return 'fallback';
+  // A sender that is no person (a trigger fire, an email, an unlinked channel
+  // sender) starts its own turn, which clears `on_behalf_of` before it runs
+  // (continue-session.ts). Steered into a person's turn, it would run as that
+  // person: their accounts, their right to call other agents.
+  const bindTurnIdentity = (row.payload as { bindTurnIdentity?: boolean } | null)?.bindTurnIdentity;
+  if (deliveryPrompter({ source: row.source, userId: row.actorUserId ?? null, bindTurnIdentity }) === null) return 'fallback';
   const [capabilities, identity, stopped] = await Promise.all([
     steer.capabilities(sandbox?.externalId, row.actorUserId),
     steer.turnIdentity(row.sessionId!),

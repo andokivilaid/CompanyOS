@@ -1,5 +1,14 @@
 const MIN_WIDTH = 720;
 const MIN_HEIGHT = 480;
+const DEFAULT_ZOOM_FACTOR = 0.94;
+const MIN_ZOOM_FACTOR = 0.5;
+const MAX_ZOOM_FACTOR = 3;
+
+function normalizeZoomFactor(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_ZOOM_FACTOR;
+  return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, n));
+}
 
 function contains(outer, inner) {
   return (
@@ -70,4 +79,4 @@ function restoreWindowState(saved, displays, primaryDisplay, fallbackBounds) {
   };
 }
 
-module.exports = { MIN_WIDTH, MIN_HEIGHT, restoreWindowState };
+module.exports = { MIN_WIDTH, MIN_HEIGHT, DEFAULT_ZOOM_FACTOR, normalizeZoomFactor, restoreWindowState };

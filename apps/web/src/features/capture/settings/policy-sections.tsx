@@ -78,7 +78,7 @@ export function Group({
         <Label>{title}</Label>
         {description ? <p className="text-muted-foreground text-xs">{description}</p> : null}
       </div>
-      <div className="bg-popover divide-border divide-y rounded-md border">{children}</div>
+      <div className="bg-popover divide-border divide-y rounded-lg border">{children}</div>
     </section>
   );
 }
@@ -114,7 +114,7 @@ function SelectRow<T extends number | string>({
           onChange(options.find((option) => String(option.value) === next)?.value ?? null)
         }
       >
-        <SelectTrigger size="sm" aria-labelledby={id} className="w-56 shrink-0">
+        <SelectTrigger size="md" aria-labelledby={id} className="w-56 shrink-0">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -250,7 +250,7 @@ export function IncludedSection({
               }))
             }
           />
-          <div className="bg-popover mt-3 rounded-md border">
+          <div className="bg-popover mt-3 rounded-lg border">
             <SwitchRow
               title={t('included.memberInclusions')}
               description={t('included.memberInclusionsHint')}

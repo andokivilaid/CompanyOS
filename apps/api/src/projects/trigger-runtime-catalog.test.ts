@@ -28,6 +28,35 @@ function trigger(slug: string, pinnedSessionId: string | null = null): GitTrigge
 }
 
 describe('reconcileProjectTriggerRuntime', () => {
+  test('reconciles capacity opt-in, replacement and removal into the stored scheduler spec', async () => {
+    let persisted: GitTriggerSpec = { ...trigger('capacity'), model: 'claude-agent/opus' };
+    let revision = triggerScheduleRevision(persisted);
+    const originalRevision = revision;
+    const store: TriggerRuntimeCatalogStore = {
+      list: async () => [{ slug: persisted.slug, scheduleRevision: revision }],
+      upsert: async (_projectId, spec, nextRevision) => {
+        persisted = spec;
+        revision = nextRevision;
+      },
+      remove: async () => {},
+    };
+    const policies = [
+      ['claude-agent/sonnet', 'codex/gpt-6.1-sol'],
+      ['codex/gpt-6.1-sol'],
+      ['claude-agent/sonnet', 'codex/gpt-6.1-sol'],
+      undefined,
+    ];
+    for (const capacityFallbackModels of policies) {
+      const desired = { ...trigger('capacity'), model: 'claude-agent/opus', capacityFallbackModels };
+      expect(await reconcileProjectTriggerRuntimeWithStore('project-1', [desired], store))
+        .toEqual({ upserted: 1, removed: 0, created: [] });
+      expect(persisted.capacityFallbackModels).toEqual(capacityFallbackModels);
+      expect(await reconcileProjectTriggerRuntimeWithStore('project-1', [desired], store))
+        .toEqual({ upserted: 0, removed: 0, created: [] });
+    }
+    expect(revision).toBe(originalRevision);
+  });
+
   test('upserts every readable trigger and removes only proven stale rows', async () => {
     const upserted: Array<{ slug: string; sessionId: string | null }> = [];
     const removed: string[] = [];
@@ -56,7 +85,9 @@ describe('reconcileProjectTriggerRuntime', () => {
 
     expect(upserted).toEqual([{ slug: 'new-pinned', sessionId: 'session-1' }]);
     expect(removed).toEqual(['stale']);
-    expect(result).toEqual({ upserted: 1, removed: 1 });
+    expect({ upserted: result.upserted, removed: result.removed }).toEqual({ upserted: 1, removed: 1 });
+    // Only a trigger with no runtime row is new: `keep` existed, `new-pinned` did not.
+    expect(result.created.map((spec) => spec.slug)).toEqual(['new-pinned']);
   });
 
   test('records a pinned session of another project as no pin', async () => {
@@ -100,6 +131,7 @@ describe('reconcileProjectTriggerRuntime', () => {
     await expect(reconcileProjectTriggerRuntimeWithStore('project-1', [], store)).resolves.toEqual({
       upserted: 0,
       removed: 1,
+      created: [],
     });
     expect(removed).toEqual(['existing']);
   });
@@ -116,7 +148,7 @@ describe('reconcileProjectTriggerRuntime', () => {
 
     await expect(
       reconcileProjectTriggerRuntimeWithStore('project-1', [], store, { pruneStale: false }),
-    ).resolves.toEqual({ upserted: 0, removed: 0 });
+    ).resolves.toEqual({ upserted: 0, removed: 0, created: [] });
     expect(removed).toEqual([]);
   });
 });

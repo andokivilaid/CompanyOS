@@ -1,7 +1,7 @@
 'use client';
 
 import type { AgentCapabilityGrant, ProjectConfigSummary } from '@kortix/sdk';
-import { KeyIcon, PlugsConnectedIcon, TerminalWindowIcon } from '@phosphor-icons/react';
+import { KeyIcon, PlugsConnectedIcon, ShieldIcon } from '@phosphor-icons/react';
 
 import { useTranslations as useI18nTranslations } from '../../i18n';
 import { agentAccess } from './agent-access';
@@ -27,7 +27,7 @@ export function useGrantLabel(): (value: AgentCapabilityGrant | number | undefin
   };
 }
 
-const KIND_ICON = { connectors: PlugsConnectedIcon, secrets: KeyIcon, actions: TerminalWindowIcon } as const;
+const KIND_ICON = { connectors: PlugsConnectedIcon, secrets: KeyIcon, actions: ShieldIcon } as const;
 
 /**
  * What an agent's configuration grants (KRTX-3025), in the agent page's words

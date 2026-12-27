@@ -12,10 +12,10 @@ import { loadVisibleSession, assertProjectCapability, sessionIsTombstoned } from
 import { AnyObject, projectsApp } from '../lib/app';
 import { readJsonObject } from '../../shared/http-body';
 import { callerKortixSessionId } from '../../middleware/caller-session';
-import { assertAgentScope } from '../../iam/agent-scope';
 import { mayChangeSessionModel } from '../lib/session-model-change';
 import { resolveDesiredRelease } from '../../config-releases/desired';
 import { ownerMayUseAgent } from '../../config-releases/repoint';
+import { switchSessionAgentForRequest } from '../lib/http-agent-access';
 import { recordDaemonConfigReport } from '../../config-releases/quarantine';
 import { isReleaseStale, toSessionConfigRelease } from '../lib/session-config-release';
 import { repositoryAccessFromSessionMetadata } from '../lib/session-sandbox-metadata';
@@ -114,13 +114,16 @@ export function registerSessionConfigRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/config',
+      operationId: 'sessions.config.get',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: "Whether a session's agent config is the latest",
       ...auth,
       request: { params: z.object({ workspaceId: z.string(), sessionId: z.string() }) },
       responses: { 200: json(z.any(), 'Config freshness'), ...errors(400, 403, 404) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const sessionId = c.req.param('sessionId');
       // The mirror-work budget is spent across this whole request: the later
@@ -154,6 +157,8 @@ export function registerSessionConfigRoutes(): void {
         defaultBranch: loaded.row.defaultBranch,
         manifestPath: loaded.row.manifestPath ?? 'kortix.yaml',
         gitAuthToken: null,
+        // The `config_volume` flag resolves from it with no query (`servedConfigVolumeHead`, the config store).
+        metadata: loaded.row.metadata,
       };
       const [running, latest] = await Promise.all([
         timeConfigStage('sandbox_state', () =>
@@ -202,6 +207,7 @@ export function registerSessionConfigRoutes(): void {
               project,
               baseRef,
               sessionAgent: visible.row.agentName ?? null,
+              sessionOwner: visible.row.createdBy ?? null,
               repositoryAccess: repositoryAccessFromSessionMetadata(visible.row.metadata),
               ownerMayUseAgent: (agent) => ownerMayUseAgent(repointSubject, agent),
               // The etag stage above already refreshed this mirror in THIS
@@ -283,6 +289,9 @@ export function registerSessionConfigRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/sessions/{sessionId}/reload',
+      operationId: 'sessions.reload',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_STOP,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: "Reload a running session's agent config from git",
       ...auth,
@@ -292,7 +301,7 @@ export function registerSessionConfigRoutes(): void {
       },
       responses: { 200: json(z.any(), 'Reload result'), ...errors(400, 403, 404, 409) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const sessionId = c.req.param('sessionId');
       const binding = await resolveSessionBinding(c, projectId, sessionId, 'session');
@@ -305,7 +314,6 @@ export function registerSessionConfigRoutes(): void {
         projectId,
         PROJECT_ACTIONS.PROJECT_SESSION_STOP,
       );
-      assertAgentScope(c, PROJECT_ACTIONS.PROJECT_SESSION_STOP);
       const visible = await loadVisibleSession(loaded, sessionId, callerKortixSessionId(c), callerKortixSessionId(c));
       if (!visible || sessionIsTombstoned(visible.row)) return c.json({ error: 'Not found' }, 404);
       // Same gate as re-scoping and changing the model: seeing a session is not
@@ -327,6 +335,7 @@ export function registerSessionConfigRoutes(): void {
         defaultBranch: loaded.row.defaultBranch,
         manifestPath: loaded.row.manifestPath,
         baseRef: visible.row.baseRef ?? loaded.row.defaultBranch,
+        projectMetadata: loaded.row.metadata,
         refreshRepo: body.refresh_repo !== false,
         force: body.force === true,
       });
@@ -355,6 +364,59 @@ export function registerSessionConfigRoutes(): void {
     },
   );
 
+  // PUT /v1/workspaces/:workspaceId/sessions/:sessionId/agent
+  // Switch a session's agent in place: the conversation stays, the next turns
+  // run the new agent with its own prompt, tools, connectors and secrets. The
+  // same verified runtime swap as /reload loads the new agent into the box; a
+  // stopped box takes it at its next start.
+  projectsApp.openapi(
+    createRoute({
+      method: 'put',
+      path: '/{workspaceId}/sessions/{sessionId}/agent',
+      operationId: 'sessions.agent.set',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_STOP,
+      'x-kortix-exposure': 'agent',
+      tags: ['sessions'],
+      summary: "Switch a session's agent and keep the conversation",
+      ...auth,
+      request: {
+        params: z.object({ workspaceId: z.string(), sessionId: z.string() }),
+        body: {
+          content: { 'application/json': { schema: z.object({ agent_name: z.string().trim().min(1).max(128) }) } },
+          required: true,
+        },
+      },
+      responses: {
+        200: json(
+          z.object({
+            agent_name: z.string(),
+            previous_agent: z.string().nullable(),
+            /** True when the running box loaded the agent now; false when it applies at the next start. */
+            applied_live: z.boolean(),
+            detail: z.string().optional(),
+          }),
+          'Agent switched',
+        ),
+        ...errors(400, 403, 404, 409),
+      },
+    }),
+    async (c) => {
+      const projectId = workspaceIdParam(c);
+      const sessionId = c.req.param('sessionId');
+      const binding = await resolveSessionBinding(c, projectId, sessionId, 'session');
+      if (binding.kind === 'error') return binding.response as never;
+      const { loaded } = binding;
+      const visible = await loadVisibleSession(loaded, sessionId, callerKortixSessionId(c), callerKortixSessionId(c));
+      if (!visible || sessionIsTombstoned(visible.row)) return c.json({ error: 'Not found' }, 404);
+      const body = await readJsonObject(c);
+      const to = typeof body.agent_name === 'string' ? body.agent_name : '';
+      const result = await switchSessionAgentForRequest(c, loaded, visible, projectId, sessionId, to);
+      if (!result.ok) return c.json(result.body, result.status);
+      const { ok: _ok, ...switched } = result;
+      return c.json(switched);
+    },
+  );
+
   // POST /v1/projects/:projectId/sessions/:sessionId/reload-stream
   // Same reload as POST /reload. This sibling route preserves the JSON contract
   // used by the CLI while letting web clients render real operation phases.
@@ -362,6 +424,9 @@ export function registerSessionConfigRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/sessions/{sessionId}/reload-stream',
+      operationId: 'sessions.reload_stream',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_STOP,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: "Reload a running session's agent config with live progress",
       ...auth,
@@ -377,7 +442,7 @@ export function registerSessionConfigRoutes(): void {
         ...errors(400, 403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const sessionId = c.req.param('sessionId');
       const binding = await resolveSessionBinding(c, projectId, sessionId, 'session');
@@ -390,7 +455,6 @@ export function registerSessionConfigRoutes(): void {
         projectId,
         PROJECT_ACTIONS.PROJECT_SESSION_STOP,
       );
-      assertAgentScope(c, PROJECT_ACTIONS.PROJECT_SESSION_STOP);
       const visible = await loadVisibleSession(loaded, sessionId, callerKortixSessionId(c), callerKortixSessionId(c));
       if (!visible || sessionIsTombstoned(visible.row)) return c.json({ error: 'Not found' }, 404);
       if (!mayChangeSessionModel(visible)) {
@@ -425,6 +489,7 @@ export function registerSessionConfigRoutes(): void {
                 defaultBranch: loaded.row.defaultBranch,
                 manifestPath: loaded.row.manifestPath,
                 baseRef: visible.row.baseRef ?? loaded.row.defaultBranch,
+                projectMetadata: loaded.row.metadata,
                 refreshRepo: body.refresh_repo !== false,
                 force: body.force === true,
                 onPhase: (phase) => write({ type: 'phase', phase }),

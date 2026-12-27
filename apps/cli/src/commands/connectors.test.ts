@@ -179,6 +179,58 @@ describe('oauth2AuthorizeSteps', () => {
     });
   });
 
+  test('a server that reads Client ID Metadata Documents (tldraw) registers with no endpoint and no input', () => {
+    const steps = oauth2AuthorizeSteps(
+      {
+        resource_url: 'https://mcp.tldraw.com/mcp',
+        requires_authorization: true,
+        resource: 'https://mcp.tldraw.com/mcp',
+        authorization_server: 'https://clerk.tldraw.com',
+        metadata: {
+          discovery_url: 'https://clerk.tldraw.com/.well-known/oauth-authorization-server',
+          authorization_url: 'https://clerk.tldraw.com/oauth/authorize',
+          token_url: 'https://clerk.tldraw.com/oauth/token',
+        },
+        client_id_metadata_document: true,
+        scopes: ['openid', 'offline_access'],
+        warnings: [],
+      },
+      {},
+    );
+    expect(steps).toEqual({
+      register: {
+        issuer: 'https://clerk.tldraw.com',
+        discovery_url: 'https://clerk.tldraw.com/.well-known/oauth-authorization-server',
+        authorization_url: 'https://clerk.tldraw.com/oauth/authorize',
+        token_url: 'https://clerk.tldraw.com/oauth/token',
+        scopes: ['openid', 'offline_access'],
+        resource: 'https://mcp.tldraw.com/mcp',
+      },
+      scopes: ['openid', 'offline_access'],
+    });
+  });
+
+  test('--device on a Client ID Metadata Document server stops before saving anything: Kortix\'s document has no device grant', () => {
+    const steps = oauth2AuthorizeSteps(
+      {
+        resource_url: 'https://mcp.tldraw.com/mcp',
+        requires_authorization: true,
+        authorization_server: 'https://clerk.tldraw.com',
+        metadata: {
+          authorization_url: 'https://clerk.tldraw.com/oauth/authorize',
+          token_url: 'https://clerk.tldraw.com/oauth/token',
+        },
+        client_id_metadata_document: true,
+        scopes: [],
+        warnings: [],
+      },
+      { device: true },
+    );
+    expect(steps).toEqual({
+      error: 'https://clerk.tldraw.com signs Kortix in through the browser only — run the command again without --device.',
+    });
+  });
+
   test('a server that needs no authorization says so instead of registering', () => {
     expect(
       oauth2AuthorizeSteps(

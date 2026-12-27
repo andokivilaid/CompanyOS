@@ -29,8 +29,6 @@ function warnIfConnectorRouteMissing(err: unknown): void {
 
 interface ShipConnector {
   slug: string;
-  name: string;
-  provider: 'pipedream' | 'mcp' | 'openapi' | 'postman' | 'graphql' | 'http';
   status: 'active' | 'disabled' | 'needs_auth' | 'error';
   authSecret: string | null;
   secretSet: boolean;
@@ -38,9 +36,8 @@ interface ShipConnector {
 
 /**
  * After a successful push, reconcile the connector catalog from the just-shipped
- * manifest and walk the user through connecting anything that still needs auth —
- * Pipedream apps via an auto-finalizing one-click connection URL, and
- * HTTP/OpenAPI/GraphQL/MCP connectors via their credential secret. Mirrors
+ * manifest and walk the user through connecting anything that still needs auth:
+ * HTTP/OpenAPI/GraphQL/MCP connectors get their credential secret. Mirrors
  * `ensureProjectEnv` so a single `kortix ship` leaves the project ready to run.
  * Skipped with --no-connect; non-interactive / --yes only nags with the slugs
  * left to connect. Never hard-fails the ship.
@@ -87,11 +84,8 @@ export async function ensureConnectorsConnected(
     `\n  ${C.bold}connectors${C.reset}  ${C.dim}${pending.length} need setup — connect ${pending.length === 1 ? 'it' : 'them'} now (blank = skip):${C.reset}\n`,
   );
   let connected = 0;
-  let connectionLinks = 0;
   for (const c of pending) {
-    if (c.provider === 'pipedream') {
-      if (await connectPipedreamApp(client, projectId, c)) connectionLinks += 1;
-    } else if (c.authSecret) {
+    if (c.authSecret) {
       if (await setConnectorCredential(client, ex, c)) connected += 1;
     } else {
       process.stdout.write(`    ${C.dim}${c.slug}: no auth flow to run — skipped${C.reset}\n`);
@@ -100,11 +94,6 @@ export async function ensureConnectorsConnected(
   if (connected > 0) {
     process.stdout.write(
       `  ${C.dim}${connected} connector${connected === 1 ? '' : 's'} connected.${C.reset}\n`,
-    );
-  }
-  if (connectionLinks > 0) {
-    process.stdout.write(
-      `  ${C.dim}${connectionLinks} auto-finalizing connection URL${connectionLinks === 1 ? '' : 's'} created.${C.reset}\n`,
     );
   }
 }
@@ -125,30 +114,6 @@ export async function reconcileShippedManifest(
     // The rotating server discovery sweep retries the project — except on a
     // 404, which no retry can fix. See warnIfConnectorRouteMissing.
     warnIfConnectorRouteMissing(err);
-  }
-}
-
-/** Mint one auto-finalizing Pipedream connection URL for the user. */
-async function connectPipedreamApp(
-  client: ApiClient,
-  projectId: string,
-  c: ShipConnector,
-): Promise<boolean> {
-  try {
-    const resp = await client.post<{ url: string; expires_at: string }>(
-      `/workspaces/${projectId}/connect-requests`,
-      { slug: c.slug },
-    );
-    process.stdout.write(`\n    ${C.bold}${c.slug}${C.reset} ${C.faded}(${c.name})${C.reset}\n`);
-    process.stdout.write(
-      `    ${C.dim}Authorize:${C.reset} ${C.cyan}${resp.url}${C.reset}\n` +
-        `    ${C.dim}Expires ${resp.expires_at}. The connection finalizes automatically.${C.reset}\n`,
-    );
-    return true;
-  } catch (err) {
-    const msg = err instanceof ApiError ? err.message : (err as Error).message;
-    process.stderr.write(`    ${status.err(`connect ${c.slug} failed: ${msg}`)}\n`);
-    return false;
   }
 }
 

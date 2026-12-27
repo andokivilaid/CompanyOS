@@ -94,10 +94,11 @@ export function allowBrowserNavigation(request: { url: string }): boolean {
 }
 
 /**
- * The ONLY origin that may receive the live Supabase `Authorization` header:
- * the sandbox-proxy / API origin a preview URL is built from. Any other origin
- * (a typed URL, an external link followed inside the WebView, a redirect
- * off-host) must not, or the session token leaks to a third-party server.
+ * The ONLY URLs that may receive the live Supabase `Authorization` header and
+ * the shared cookie jar: a sandbox-preview proxy URL on the backend origin,
+ * `<backend path>/p/<sandbox>/<port>[/...]`. Any other path on the same host
+ * (artifact content, API routes) and any other origin must not, or the session
+ * token reaches content the agent controls.
  *
  * Pure so the in-app Browser and the in-session preview sheet share one guard
  * (`apps/mobile/components/pages/BrowserPage.tsx`, `SandboxPreviewSheet`).
@@ -106,7 +107,11 @@ export function isTrustedProxyUrl(url: string, backendUrl: string): boolean {
   try {
     const target = new URL(url);
     const trusted = new URL(backendUrl);
-    return target.protocol === trusted.protocol && target.host === trusted.host;
+    if (target.protocol !== trusted.protocol || target.host !== trusted.host) return false;
+    const basePath = trusted.pathname.replace(/\/+$/, '');
+    if (!target.pathname.startsWith(`${basePath}/p/`)) return false;
+    const [sandbox, port] = target.pathname.slice(basePath.length + 3).split('/');
+    return Boolean(sandbox) && /^\d{1,5}$/.test(port ?? '');
   } catch {
     return false;
   }

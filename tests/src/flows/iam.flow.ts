@@ -1732,7 +1732,7 @@ flow(
     const member = await team.addMember('member');
     const project = await team.project();
 
-    await ctx.step('system roles come from the seeded DB rows, all six of them', async () => {
+    await ctx.step('system roles come from the seeded DB rows, all seven of them (AD86 adds agent-default)', async () => {
       const r = await ctx.client
         .as(ctx.P.OWNER)
         .get('/v1/accounts/:accountId/iam/roles', { params: { accountId: team.id } });
@@ -1743,6 +1743,7 @@ flow(
         'account:admin',
         'account:member',
         'account:owner',
+        'project:agent-default',
         'project:agent-user',
         'project:manager',
         'project:member',

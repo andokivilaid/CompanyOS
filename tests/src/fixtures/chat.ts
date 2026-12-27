@@ -6,9 +6,10 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { Client as PgClient } from "pg";
 import type { FlowContext } from "../core/types";
+import { dbSsl } from "./db-ssl";
 
 export async function withDb<T>(ctx: FlowContext, run: (db: PgClient) => Promise<T>): Promise<T> {
-  const db = new PgClient({ connectionString: ctx.env.databaseUrl! });
+  const db = new PgClient({ connectionString: ctx.env.databaseUrl!, ssl: dbSsl(ctx.env.databaseUrl) });
   // A dropped connection must fail the next query, not crash the runner.
   db.on("error", () => {});
   await db.connect();

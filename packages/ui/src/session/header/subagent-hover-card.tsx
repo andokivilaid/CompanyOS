@@ -4,7 +4,7 @@ import type { ProjectRuntimeSession, ProjectSession } from '@kortix/sdk';
 import { formatDistanceToNowStrict } from 'date-fns';
 import { Slot } from '../../lib/base-ui-compat';
 import { useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
-import { useTranslations } from '../../i18n';
+import { useLocale, useTranslations } from '../../i18n';
 import { HoverPrefetchLink } from '../../internal/components/hover-prefetch-link';
 import { uiRoutes } from '../../lib/routes';
 import { FadedScrollArea } from '../../primitives/faded-scroll-area';
@@ -51,6 +51,7 @@ export function SubagentHoverCard({
   const titleRef = useRef<HTMLElement>(null);
   const t = useTranslations('sidebar.sessionList');
   const tContext = useTranslations('hardcodedUi.componentsSessionSessionContextModal');
+  const locale = useLocale();
   const [open, setOpen] = useState(false);
   const [keyboard, setKeyboard] = useState(false);
   const close = () => {
@@ -104,6 +105,7 @@ export function SubagentHoverCard({
                       formatDistanceToNowStrict(new Date(child.updated_at), {
                         addSuffix: false,
                       }),
+                      locale,
                     )}
                   </time>
                 ) : null}

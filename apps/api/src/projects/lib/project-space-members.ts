@@ -104,9 +104,9 @@ export async function listSpaceMembers(space: SpaceRow, project: ProjectRef, vie
     })
     .sort((a, b) => Number(b.is_viewer) - Number(a.is_viewer) || a.name.localeCompare(b.name));
   const viewerIsMember = space.isDefault || listed.some((row) => row.userId === viewer.userId);
-  // A manager outside a private channel adds other people (so a channel its
-  // last member left is never stuck), never themself: that would read it.
-  const canAdd = canSeeSpace(space, viewer.access) ? canAddSpaceMembers(space, viewer, viewerIsMember) : viewer.manager;
+  // A manager under session oversight outside a private channel adds other
+  // people (so a channel its last member left is never stuck), never themself.
+  const canAdd = canSeeSpace(space, viewer.access) ? canAddSpaceMembers(space, viewer, viewerIsMember) : viewer.overseesPrivate;
   return { members, implicit: space.isDefault, can_add: canAdd };
 }
 
@@ -120,7 +120,7 @@ function notProjectMembers(ids: string[]): { error: MembersError } {
 }
 
 /** Rows for `userIds`; one already in the channel stays as it was. The caller checked the ids. */
-export async function insertSpaceMembers(spaceId: string, userIds: readonly string[], addedBy: string): Promise<void> {
+export async function insertSpaceMembers(projectId: string, spaceId: string, userIds: readonly string[], addedBy: string): Promise<void> {
   const unique = [...new Set(userIds)];
   if (unique.length === 0) return;
   const added = await db
@@ -130,7 +130,7 @@ export async function insertSpaceMembers(spaceId: string, userIds: readonly stri
     .returning({ userId: projectSpaceMembers.userId });
   // A watched channel's feed (`spaces_proactive`): who joined. Off the request's path.
   void import('./space-watch/act')
-    .then(({ recordMembersJoined }) => recordMembersJoined(spaceId, added.map((row) => row.userId)))
+    .then(({ recordMembersJoined }) => recordMembersJoined(projectId, spaceId, added.map((row) => row.userId)))
     .catch(() => undefined);
 }
 
@@ -170,7 +170,7 @@ export async function addSpaceMembers(
   }
   const outsiders = await nonProjectMembers(project, userIds);
   if (outsiders.length > 0) return notProjectMembers(outsiders);
-  await insertSpaceMembers(space.spaceId, userIds, viewer.userId);
+  await insertSpaceMembers(project.projectId, space.spaceId, userIds, viewer.userId);
   bustSpaceAccess(project.projectId);
   return { list: await listSpaceMembers(space, project, viewer) };
 }
@@ -217,7 +217,7 @@ export async function joinSpace(
   viewer: SpaceViewer,
 ): Promise<{ error: MembersError } | { list: SpaceMemberList }> {
   if (space.isDefault) return defaultChannel();
-  await insertSpaceMembers(space.spaceId, [viewer.userId], viewer.userId);
+  await insertSpaceMembers(project.projectId, space.spaceId, [viewer.userId], viewer.userId);
   bustSpaceAccess(project.projectId);
   return { list: await listSpaceMembers(space, project, viewer) };
 }

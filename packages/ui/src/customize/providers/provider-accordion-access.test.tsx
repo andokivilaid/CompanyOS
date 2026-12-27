@@ -16,8 +16,9 @@ mock.module('../sections/llm-provider/use-live-catalog', () => ({
   useLlmProviderCatalogRevision: () => 0,
 }));
 let showUpgradeOption = true;
+let trialOffer: { href: string | null; line: string } | null = null;
 mock.module('../../session/models/use-model-connection-gate', () => ({
-  useModelConnectionGate: () => ({ openUpgrade: () => {}, showUpgradeOption }),
+  useModelConnectionGate: () => ({ openUpgrade: () => {}, showUpgradeOption, trialOffer }),
 }));
 const panel = await import('../sections/view/account-secret-resources-panel');
 mock.module('../sections/view/account-secret-resources-panel', () => ({
@@ -52,4 +53,15 @@ test('the managed row says its line once with Upgrade inline, and is absent wher
   expect(markup).not.toContain('Included with a paid plan');
   expect(markup).not.toContain('data-accordion-row="kortix"');
   showUpgradeOption = true;
+});
+
+test('the managed row offers the signup trial instead of a paid plan while the person can start it', () => {
+  models = {};
+  trialOffer = { href: null, line: 'Try Kortix models free for 7 days. A card is required.' };
+  const markup = renderToStaticMarkup(<ProviderAccordion projectId="synthetic-project" />);
+  expect(markup).toContain('Try Kortix models free for 7 days. A card is required.');
+  expect(markup).toContain('Start free trial');
+  expect(markup).not.toContain('Included with a paid plan');
+  expect(markup).not.toContain('Upgrade');
+  trialOffer = null;
 });

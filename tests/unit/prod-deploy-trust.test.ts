@@ -93,7 +93,7 @@ describe('ecs-scale', () => {
 });
 
 describe('prod access is reachable only through the prod role (phase 2)', () => {
-  it('the broad repo:* role holds no prod ECS, PassRole, or secret grant', () => {
+  it('the broad deploy role holds no prod ECS, PassRole, or secret grant', () => {
     const tf = read('infra/terraform/security-baseline/iam-gha-ecs-deploy.tf');
     const broad = tf
       .slice(0, tf.indexOf('# ── kortix-gha-ecs-deploy-prod'))
@@ -111,11 +111,76 @@ describe('prod access is reachable only through the prod role (phase 2)', () => 
     for (const file of readdirSync(dir).filter((f) => f.endsWith('.yml'))) {
       for (const [name, text] of jobsOf(readWorkflow(file))) {
         const code = text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
-        const touchesProd = /kortix-prod-env|kortix-prod-web-env|ecs-deploy\.sh\s+prod|ecs-deploy\.sh\s+\\\s*\n\s*prod\b/.test(code);
+        const touchesProd = /kortix-prod-env|ecs-deploy\.sh\s+prod|ecs-deploy\.sh\s+\\\s*\n\s*prod\b/.test(code);
         const ownRole = code.includes('kortix-gha-prod-use2-terraform');
         if (touchesProd && !ownRole && !/^ {4}environment: prod\s*$/m.test(code)) offenders.push(`${file}:${name}`);
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+describe('broad deploy role trust is pinned to deploying subjects (KRTX-6027)', () => {
+  function broadRoleTrust(): string {
+    const tf = read('infra/terraform/security-baseline/iam-gha-ecs-deploy.tf');
+    const broad = tf.slice(0, tf.indexOf('# ── kortix-gha-ecs-deploy-prod'));
+    const start = broad.indexOf('resource "aws_iam_role" "gha_ecs_deploy"');
+    expect(start).toBeGreaterThan(-1);
+    const end = broad.indexOf('\nresource "aws_iam_role_policy"', start);
+    const resource = broad.slice(start, end > -1 ? end : undefined);
+    const trust = resource.slice(resource.indexOf('assume_role_policy'), resource.indexOf('tags = {'));
+    expect(trust).toContain('token.actions.githubusercontent.com:sub');
+    return trust;
+  }
+
+  it('the broad role trusts only the deploying subjects and default-branch pull_request_target jobs, never a wildcard', () => {
+    const trust = broadRoleTrust();
+    expect(trust).toContain('StringEquals');
+    expect(trust).not.toContain('StringLike');
+    expect(trust).not.toContain('*');
+
+    const statement = (sid: string) => {
+      const at = trust.indexOf(`Sid    = "${sid}"`);
+      expect(at, sid).toBeGreaterThan(-1);
+      const rest = trust.slice(at);
+      const next = rest.slice(1).search(/Sid\s+= "/);
+      return next === -1 ? rest : rest.slice(0, next + 1);
+    };
+
+    const deploying = statement('DeployingBranchesAndDevEnvironment');
+    const subjects = [...deploying.matchAll(/"repo:\$\{repo\}:([^"]+)"/g)].map((m) => m[1]);
+    expect(subjects.sort()).toEqual(
+      ['ref:refs/heads/dev', 'ref:refs/heads/staging', 'ref:refs/heads/prod', 'environment:dev'].sort(),
+    );
+    expect(deploying).not.toContain('pull_request');
+
+    // pull_request_target runs the base/default-branch workflow (PR previews);
+    // a pull_request event carries event_name=pull_request and matches nothing.
+    const target = statement('DefaultBranchPullRequestTarget');
+    expect(target).toContain(
+      '"token.actions.githubusercontent.com:event_name" = "pull_request_target"',
+    );
+    expect([...target.matchAll(/"repo:\$\{repo\}:([^"]+)"/g)].map((m) => m[1])).toEqual([
+      'pull_request',
+    ]);
+    expect(target).not.toContain('ref:refs');
+  });
+
+  it('PR jobs that need no AWS credentials carry no id-token: write', () => {
+    const ci = jobsOf(readWorkflow('ci.yml'));
+    expect(ci.get('self-host-schema')).not.toContain('id-token');
+    const nonPr = ci.get('self-host-schema-non-pr');
+    expect(nonPr, 'non-PR self-host job').toBeDefined();
+    expect(nonPr).toContain('id-token: write');
+    expect(nonPr).toContain('docker-hub-cache');
+
+    const drata = jobsOf(readWorkflow('drata-compliance.yml'));
+    const prScan = [...drata].filter(([, text]) =>
+      /^ {4}if: github\.event_name == 'pull_request'\s*$/m.test(text),
+    );
+    expect(prScan.length).toBe(1);
+    expect(prScan[0][1]).toContain('drata/compliance-as-code-action');
+    expect(prScan[0][1]).not.toContain('id-token');
+    expect(prScan[0][1]).toContain('DRATA_API_TOKEN: ${{ env.DRATA_API_TOKEN || secrets.DRATA_IAC_PIPELINE_KEY }}');
   });
 });

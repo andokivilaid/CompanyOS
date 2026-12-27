@@ -70,6 +70,8 @@ interface PtyTerminalProps {
   onStatusChange?: (status: ConnectionStatus) => void;
   /** Called when reconnecting this ID can never work (daemon no longer owns it). */
   onUnavailable?: () => void;
+  /** The shell exited and the daemon did not start a new one in its place (an older daemon). */
+  onShellExited?: () => void;
 }
 
 // ============================================================================
@@ -172,7 +174,7 @@ function usePtyTerminalXterm(
 }
 
 export const PtyTerminal = forwardRef<PtyTerminalHandle, PtyTerminalProps>(function PtyTerminal(
-  { pty, className, hidden, serverUrl, onStatusChange, onUnavailable },
+  { pty, className, hidden, serverUrl, onStatusChange, onUnavailable, onShellExited },
   ref,
 ) {
   const xtermRef = useRef<XTerm | null>(null);
@@ -185,7 +187,11 @@ export const PtyTerminal = forwardRef<PtyTerminalHandle, PtyTerminalProps>(funct
     kill,
     sendResize,
     handleData,
-  } = usePtyConnection(pty, serverUrl, xtermRef, { onStatusChange, onUnavailable });
+  } = usePtyConnection(pty, serverUrl, xtermRef, {
+    onStatusChange,
+    onUnavailable,
+    onShellExited,
+  });
   const { terminalRef, fitAddonRef } = usePtyTerminalXterm(
     pty,
     serverUrl,

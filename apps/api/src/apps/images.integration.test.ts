@@ -436,7 +436,7 @@ withDb('Shared App images — claim, reference count, release', () => {
     expect(deleted).toEqual([OTHER_SHARED]);
   });
 
-  test('an image on a provider not configured here never takes a reclaim slot', async () => {
+  test('an image on a removed provider (a stored daytona row) never takes a reclaim slot', async () => {
     await db.insert(appImages).values([
       { imageName: SHARED, provider: 'daytona', status: 'ready', updatedAt: new Date(Date.now() - 120_000) },
       { imageName: OTHER_SHARED, provider: 'platinum', status: 'ready', updatedAt: new Date(Date.now() - 60_000) },

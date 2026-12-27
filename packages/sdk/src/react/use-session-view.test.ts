@@ -125,6 +125,19 @@ describe('useSessionView: a read-only view of a session, from the API alone', ()
     expect(runtimeSwitches).toEqual([]);
   });
 
+  test('with an inbox, a prompt the log does not hold yet shows as the newest message', async () => {
+    const sent = { prompt_id: 'pr_1', client_message_id: 'c_1', message_id: 'msg_pending', state: 'queued', text: 'Make it blue', full_text: 'Make it blue' };
+    const plain = mount();
+    await flush();
+    const held = plain.view!.thread!.messages.length;
+    act(() => renderer?.unmount());
+
+    const seen = mount({ prompts: { prompts: [sent as never], sent: [] } });
+    await flush();
+    expect(seen.view!.thread!.messages).toHaveLength(held + 1);
+    expect(seen.view!.thread!.messages.at(-1)).toMatchObject({ message_id: 'msg_pending', role: 'user' });
+  });
+
   test('a session with no log yet is empty, and so is a log whose root thread has no message', async () => {
     answer = async () => {
       throw failure(404, 'session_log_missing');

@@ -1,7 +1,8 @@
 'use client';
 
-import { sessionLogAgentRuns, type SessionLogAgentRun, type SessionLogTurn } from '@kortix/sdk';
+import { hostAgentRuns, sessionLogAgentRuns, type SessionLogAgentRun, type SessionLogTurn } from '@kortix/sdk';
 import { useMemo, useState } from 'react';
+import { sessionTurnDurationMs } from './session-turn-meta-rows';
 
 /** What one transcript row receives from its agent run (KRTX-4732). */
 export interface AgentRunRowProps {
@@ -11,14 +12,16 @@ export interface AgentRunRowProps {
 }
 
 export interface AgentRunLayout {
-  /** The turns the transcript draws no row for: they fold into their run's anchor. */
+  /** The turns the transcript draws no row for: they fold into their run's host turn. */
   absorbed: ReadonlySet<string>;
+  /** The turn whose row draws an absorbed turn. */
+  anchorOf: ReadonlyMap<string, string>;
   /** A row's run props; the same object while nothing about the run changed. */
   propsOf: (turnId: string) => AgentRunRowProps;
 }
 
 const NONE: AgentRunRowProps = Object.freeze({});
-const EMPTY: AgentRunLayout = { absorbed: new Set(), propsOf: () => NONE };
+const EMPTY: AgentRunLayout = { absorbed: new Set(), anchorOf: new Map(), propsOf: () => NONE };
 
 const sameRun = (a: SessionLogAgentRun, b: SessionLogAgentRun) =>
   a.anchor === b.anchor &&
@@ -39,12 +42,17 @@ const sameTurns = (a: readonly SessionLogTurn[] | undefined, b: readonly Session
  * the turn list; a row whose run did not change keeps its props object, so its memoized row
  * still bails out. `disabled` (a messages-only thread): no runs.
  */
-export function useAgentRunLayout(turns: readonly SessionLogTurn[], disabled: boolean): AgentRunLayout {
+export function useAgentRunLayout(
+  turns: readonly SessionLogTurn[],
+  disabled: boolean,
+  /** The agents whose sessions ended (`SessionLogAgentRunsOptions.ended`): one that ended with no notice no longer holds its run live. */
+  ended?: ReadonlySet<string>,
+): AgentRunLayout {
   // The props each row got last time. A cache, not state: writing it never renders.
   const [previous] = useState(() => new Map<string, AgentRunRowProps>());
   return useMemo(() => {
     if (disabled) return EMPTY;
-    const layout = sessionLogAgentRuns(turns);
+    const layout = hostAgentRuns(turns, sessionLogAgentRuns(turns, { ended }), sessionTurnDurationMs);
     if (layout.runs.size === 0 && layout.settledLaunches.size === 0) {
       previous.clear();
       return EMPTY;
@@ -54,7 +62,9 @@ export function useAgentRunLayout(turns: readonly SessionLogTurn[], disabled: bo
     const ids = new Set([...layout.runs.keys(), ...layout.settledLaunches]);
     for (const id of ids) {
       const run = layout.runs.get(id);
-      const runTurns = run?.turns.slice(0, -1).map((turnId) => byId.get(turnId)!);
+      // A hosted run's turns are all reports; a run left on its own anchor draws the others.
+      const members = run ? (run.anchor === run.turns.at(-1) ? run.turns.slice(0, -1) : run.turns) : [];
+      const runTurns = run ? members.map((turnId) => byId.get(turnId)!) : undefined;
       const fresh: AgentRunRowProps = {
         ...(run ? { agentRun: run, runTurns } : {}),
         ...(layout.settledLaunches.has(id) ? { foldStartedWork: true } : {}),
@@ -69,6 +79,6 @@ export function useAgentRunLayout(turns: readonly SessionLogTurn[], disabled: bo
     }
     previous.clear();
     for (const [id, props] of next) previous.set(id, props);
-    return { absorbed: layout.absorbed, propsOf: (turnId: string) => next.get(turnId) ?? NONE };
-  }, [turns, disabled, previous]);
+    return { absorbed: layout.absorbed, anchorOf: layout.anchorOf, propsOf: (turnId: string) => next.get(turnId) ?? NONE };
+  }, [turns, disabled, ended, previous]);
 }

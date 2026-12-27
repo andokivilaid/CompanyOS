@@ -32,6 +32,9 @@ export function registerSessionParticipantsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/participants',
+      operationId: 'sessions.participants.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: 'List who can open a session',
       ...auth,
@@ -54,7 +57,7 @@ export function registerSessionParticipantsRoutes(): void {
       if (!loaded) return c.json({ error: 'Not found' }, 404);
       const { accountId } = loaded.row;
       await assertProjectCapability(c, loaded.userId, accountId, projectId, PROJECT_ACTIONS.PROJECT_SESSION_READ);
-      const visible = await loadVisibleSession(loaded, sessionId, callerKortixSessionId(c), callerKortixSessionId(c));
+      const visible = await loadVisibleSession(loaded, sessionId, callerKortixSessionId(c), callerKortixSessionId(c), { oversight: true });
       if (!visible || sessionIsTombstoned(visible.row)) return c.json({ error: 'Not found' }, 404);
 
       const visibility = visible.row.visibility as 'private' | 'project' | 'restricted';

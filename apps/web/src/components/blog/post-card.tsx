@@ -26,7 +26,7 @@ export function PostCard({ post, cover }: { post: Post; cover: ReactNode }) {
     <article>
       <Link
         href={post.url}
-        className="group outline-ring flex flex-col rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4"
+        className="group outline-ring flex flex-col rounded-md focus-visible:outline-2 focus-visible:outline-offset-4"
       >
         {cover}
         <h3 className="text-foreground mt-5 text-base font-medium text-pretty">

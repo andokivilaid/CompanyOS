@@ -13,7 +13,7 @@ import { ModelsTabRow, type ModelContext } from './models-tab-row';
 import type { ModelGroup } from './model-rows';
 
 export function ModelsTabGroup({
-  group, access, enablement, defaults, canWrite, platformFee,
+  group, access, disabledModelSet, enablement, defaults, canWrite, platformFee,
 }: ModelContext & { group: ModelGroup; platformFee: number | undefined }) {
   const tAccess = useTranslations('modelAccess');
   const tList = useTranslations('modelsList');
@@ -30,7 +30,7 @@ export function ModelsTabGroup({
     <section
       key={group.providerID}
       data-provider-group={group.providerID}
-      className="bg-popover overflow-hidden rounded-lg border"
+      className="bg-popover overflow-hidden rounded-xl border"
     >
       <header className="border-border flex items-center gap-3 border-b px-4 py-3">
         <ProviderLogoStatus
@@ -86,6 +86,7 @@ export function ModelsTabGroup({
           group={group}
           providerDisabled={providerDisabled}
           access={access}
+          disabledModelSet={disabledModelSet}
           enablement={enablement}
           defaults={defaults}
           canWrite={canWrite}

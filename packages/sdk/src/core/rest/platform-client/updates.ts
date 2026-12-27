@@ -13,7 +13,12 @@ export interface ChangelogChange {
 
 export interface ChangelogArtifact {
   name: string;
-  target: 'npm' | 'docker-hub' | 'github-release' | 'daytona';
+  target:
+    | 'npm'
+    | 'docker-hub'
+    | 'github-release'
+    /** @deprecated Daytona was removed (2026-12-06); no release publishes to it. Kept permanently. */
+    | 'daytona';
 }
 
 export interface ChangelogEntry {

@@ -29,7 +29,7 @@
  * throw into a caller.
  */
 
-import { requiresTls } from '@kortix/db';
+import { requiresTls, supabaseTls } from '@kortix/db';
 import postgres from 'postgres';
 import { config } from '../config';
 import { PG_BROADCAST_POOL_MAX } from './database-capacity';
@@ -124,6 +124,12 @@ export const CHROME_COMMAND_CHANNEL = 'kortix_chrome_cmd';
  * (audit finding F-004).
  */
 export const BILLING_BUST_CHANNEL = 'kortix_billing_bust';
+
+/**
+ * "This workspace's event log has new rows" (events/log.ts). Payload: the
+ * project id. Wakes the live tails (`GET /events/stream`); they also poll.
+ */
+export const WORKSPACE_EVENT_CHANNEL = 'kortix_workspace_event';
 
 let listener: postgres.Sql | null = null;
 // `bun --hot` re-evaluates this module but keeps globalThis. The last evaluation's
@@ -272,6 +278,8 @@ const CHANNELS = {
   sessionListBust: { channel: SESSION_LIST_BUST_CHANNEL, parse: parseUuid, ...slot<string>() },
   // The payload is an account id and nothing else.
   billingBust: { channel: BILLING_BUST_CHANNEL, parse: parseUuid, ...slot<string>() },
+  // The payload is a project id and nothing else. One subscriber per open tail.
+  workspaceEvent: { channel: WORKSPACE_EVENT_CHANNEL, parse: parseUuid, ...slot<string>() },
 };
 
 /** The drain worker registers on start. Kept across stop/start of the LISTEN. */
@@ -367,6 +375,16 @@ export function publishBillingBust(accountId: string): void {
   if (isUuid(accountId)) notify(BILLING_BUST_CHANNEL, accountId);
 }
 
+/** Tell every replica that a workspace's event log grew. Without the LISTEN it is a no-op: tails poll. */
+export function publishWorkspaceEvent(projectId: string): void {
+  if (isUuid(projectId)) notify(WORKSPACE_EVENT_CHANNEL, projectId);
+}
+
+/** Subscribe to new rows of any workspace's log. Returns the unsubscribe. */
+export function onWorkspaceEvent(handler: (projectId: string) => void): () => void {
+  return CHANNELS.workspaceEvent.subscribe(handler);
+}
+
 /** The forwarder registers once, at import. Kept across stop/start. */
 export function onTunnelForwardNotify(handler: (payload: string) => void): void {
   CHANNELS.tunnelForward.set(handler);
@@ -407,13 +425,17 @@ export async function startConfigBaseMoveBroadcast(): Promise<boolean> {
   const previous = hot.__kortixPgBroadcastStop;
   hot.__kortixPgBroadcastStop = stopConfigBaseMoveBroadcast;
   if (previous && previous !== stopConfigBaseMoveBroadcast) await previous();
+  let sql: ReturnType<typeof postgres> | null = null;
   try {
-    const sql = postgres(config.DATABASE_URL, {
-      ...(requiresTls(config.DATABASE_URL) ? { ssl: 'require' as const } : {}),
+    sql = postgres(config.DATABASE_URL, {
+      ...(requiresTls(config.DATABASE_URL) ? { ssl: supabaseTls() } : {}),
       max: PG_BROADCAST_POOL_MAX,
-      // A subscription connection runs no statements of its own, so the
-      // request pool's statement timeout would only be a way to lose it.
-      idle_timeout: 0,
+      // This pool only sends NOTIFY; postgres.js holds the LISTEN on its own
+      // connection, which never idles out whatever this says. 0 kept the
+      // NOTIFY connection open for the life of the task, one connection per
+      // task the capacity budget does not count. It now closes after 30 s idle,
+      // as the request pool's do, and reopens on the next NOTIFY.
+      idle_timeout: 30,
       connect_timeout: 10,
       prepare: false,
       onnotice: () => {},
@@ -431,12 +453,21 @@ export async function startConfigBaseMoveBroadcast(): Promise<boolean> {
     await sql.listen(CHANNELS.spaceAccessBust.channel, wired(CHANNELS.spaceAccessBust));
     await sql.listen(CHANNELS.sessionListBust.channel, wired(CHANNELS.sessionListBust));
     await sql.listen(CHANNELS.billingBust.channel, wired(CHANNELS.billingBust));
+    await sql.listen(CHANNELS.workspaceEvent.channel, wired(CHANNELS.workspaceEvent));
     listener = sql;
     console.log(
-      `[config-releases] base-move broadcast listening on ${BASE_MOVE_CHANNEL}, ${TUNNEL_FORWARD_CHANNEL}, ${LIFECYCLE_COMMAND_SETTLED_CHANNEL}, ${LIFECYCLE_COMMAND_DUE_CHANNEL}, ${SESSION_PROMPTS_CHANGED_CHANNEL}, ${SESSION_CHANGED_CHANNEL}, ${IAM_CACHE_BUST_CHANNEL}, ${SPACE_ACCESS_BUST_CHANNEL}, ${SESSION_LIST_BUST_CHANNEL}, ${CHROME_COMMAND_CHANNEL}, ${BILLING_BUST_CHANNEL}`,
+      `[config-releases] base-move broadcast listening on ${BASE_MOVE_CHANNEL}, ${TUNNEL_FORWARD_CHANNEL}, ${LIFECYCLE_COMMAND_SETTLED_CHANNEL}, ${LIFECYCLE_COMMAND_DUE_CHANNEL}, ${SESSION_PROMPTS_CHANGED_CHANNEL}, ${SESSION_CHANGED_CHANNEL}, ${IAM_CACHE_BUST_CHANNEL}, ${SPACE_ACCESS_BUST_CHANNEL}, ${SESSION_LIST_BUST_CHANNEL}, ${CHROME_COMMAND_CHANNEL}, ${BILLING_BUST_CHANNEL}, ${WORKSPACE_EVENT_CHANNEL}`,
     );
     return true;
   } catch (error) {
+    // End the client that failed. postgres.js keeps a LISTEN client that has
+    // registered a channel reconnecting on its own after its first connect
+    // failed (about 130 attempts a second against a pooler that refused it),
+    // and it keeps the first connection it gets, forever: `idle_timeout` 0.
+    // Abandoned, one such client per retry below took every slot a session
+    // pooler freed. Dev, 2026-12-07: two API tasks held all 50 slots of the
+    // dev database pooler until they were stopped.
+    await sql?.end({ timeout: 0 }).catch(() => {});
     // A transaction pooler multiplexes connections and cannot hold a LISTEN.
     // Say so once; the TTL is the backstop.
     console.warn(

@@ -49,6 +49,9 @@ function deps(overrides: Partial<LoginFlowDeps> = {}): Partial<LoginFlowDeps> {
     remove: () => ({ removed: true }),
     now: () => new Date('2026-09-17T12:00:00.000Z'),
     validate: async () => ({ valid: false, error: undefined }),
+    // Never a real callback server or browser in a test.
+    beginBrowserLogin: async () => ({ url: 'http://dash.test/cli/authorize', token: new Promise<string>(() => {}), cancel: () => {} }),
+    openBrowser: () => {},
     ...overrides,
   };
 }
@@ -131,8 +134,11 @@ describe('<LoginScreen/> — the host list', () => {
     renderer.destroy();
   });
 
-  test('Enter on a host with no token opens the token form instead of erroring', async () => {
+  test('Enter on a host with no token signs in with the browser: the callback token logs in', async () => {
     const loggedIn: ResolvedHost[] = [];
+    const opened: string[] = [];
+    const begun: Array<{ apiBase: string; cancelled: boolean }> = [];
+    let deliver: (token: string) => void = () => {};
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(
       <LoginScreen
         hosts={HOSTS}
@@ -140,7 +146,19 @@ describe('<LoginScreen/> — the host list', () => {
         height={14}
         onLoggedIn={(resolved) => loggedIn.push(resolved)}
         onQuit={() => {}}
-        deps={deps()}
+        deps={deps({
+          beginBrowserLogin: async (apiBase) => {
+            const call = { apiBase, cancelled: false };
+            begun.push(call);
+            return {
+              url: 'http://dash.test/cli/authorize?state=s',
+              token: new Promise<string>((resolve) => (deliver = resolve)),
+              cancel: () => (call.cancelled = true),
+            };
+          },
+          openBrowser: (url) => opened.push(url),
+          validate: async () => ({ valid: true, identity: { user_id: 'u', email: 'e@kortix.test', accounts: [] } }),
+        })}
       />,
       { width: 72, height: 14 },
     );
@@ -149,8 +167,46 @@ describe('<LoginScreen/> — the host list', () => {
     await flush();
     await act(async () => mockInput.pressEnter());
     await flush();
+    expect(captureCharFrame()).toContain('Sign in to cloud');
+    expect(begun.map((call) => call.apiBase)).toEqual(['https://api.kortix.com']);
+    expect(opened).toEqual(['http://dash.test/cli/authorize?state=s']);
     expect(loggedIn).toHaveLength(0);
-    expect(captureCharFrame()).toContain('Replace the token for cloud');
+    await act(async () => deliver('kortix_pat_from_the_browser'));
+    await flush();
+    await flush();
+    expect(loggedIn.map((resolved) => resolved.name)).toEqual(['cloud']);
+    expect(begun[0]!.cancelled).toBe(false);
+    renderer.destroy();
+  });
+
+  test('t while signing in leaves the browser for the token form, and closes the callback server', async () => {
+    let cancelled = 0;
+    const { captureCharFrame, flush, mockInput, renderer } = await testRender(
+      <LoginScreen
+        hosts={HOSTS}
+        width={72}
+        height={14}
+        onLoggedIn={() => {}}
+        onQuit={() => {}}
+        deps={deps({
+          beginBrowserLogin: async () => ({
+            url: 'http://dash.test/cli/authorize',
+            token: new Promise<string>(() => {}),
+            cancel: () => (cancelled += 1),
+          }),
+        })}
+      />,
+      { width: 72, height: 14 },
+    );
+    await flush();
+    await act(async () => mockInput.pressKey('k'));
+    await flush();
+    await act(async () => mockInput.pressEnter());
+    await flush();
+    await act(async () => mockInput.pressKey('t'));
+    await flush();
+    expect(captureCharFrame()).toContain('Paste a token for cloud');
+    expect(cancelled).toBe(1);
     renderer.destroy();
   });
 
@@ -436,7 +492,7 @@ describe('<HostForm/>', () => {
       { width: 62, height: 10 },
     );
     await flush();
-    expect(captureCharFrame()).toContain('Replace the token for local-dev');
+    expect(captureCharFrame()).toContain('Paste a token for local-dev');
     // No `<input>` is mounted, so the first printable key is already token input.
     await act(async () => mockInput.typeText('abc'));
     await flush();

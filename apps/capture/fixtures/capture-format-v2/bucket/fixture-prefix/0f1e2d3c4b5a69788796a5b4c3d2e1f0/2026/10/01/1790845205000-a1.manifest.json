@@ -14,9 +14,9 @@
   "objects": {
     "audio": {
       "key": "0f1e2d3c4b5a69788796a5b4c3d2e1f0/2026/10/01/1790845205000-a1.m4a",
-      "plain_sha256": "f1eb9648d9e9fc87b09b77f5fe1e6d5e387bb4ab202a7e67f89e06d04a6344a6",
+      "plain_sha256": "ab8020caad7218e9bf6ee204612c8c20e92757468bcf85360deb4d536cda4d8e",
       "plain_size": 1024,
-      "sha256": "f1eb9648d9e9fc87b09b77f5fe1e6d5e387bb4ab202a7e67f89e06d04a6344a6",
+      "sha256": "ab8020caad7218e9bf6ee204612c8c20e92757468bcf85360deb4d536cda4d8e",
       "size": 1024
     }
   },

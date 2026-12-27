@@ -115,7 +115,6 @@ export function AppConnectDialog({
               </TabsList>
               <Button
                 type="button"
-                size="sm"
                 variant="secondary"
                 className="shrink-0"
                 onClick={() => void copy(connectPrompt(heading, tabLabels[tab].description, steps(tab)))}

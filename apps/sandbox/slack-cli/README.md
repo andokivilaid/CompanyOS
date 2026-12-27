@@ -109,6 +109,7 @@ both minted per session by apps/api at sandbox spawn. A non-2xx answer throws a
 
 ### Relay outcomes are never silent
 
+A session’s final text is not a Slack reply. Use `slack send` to deliver it.
 `slack step` and the answer form of `slack send` relay through
 `POST /projects/:id/turn-stream`. The API answers `{ok: true}` or
 `{ok: false, reason}` (`no_open_turn`, `turn_finalized`, `finalize_lost_race`,

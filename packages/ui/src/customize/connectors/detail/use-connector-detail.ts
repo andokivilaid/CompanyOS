@@ -11,11 +11,11 @@ import { useProjectAccountId } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 
-import { connectorDisplayName } from '../connector-filter';
+import { useConnectorDisplayName } from '../connector-filter';
 import { isManagedConnectorProvider } from '../provider-label';
 import { connectorSetupStatus } from '../../sections/connector-connection-form';
-import { usePipedreamConnectMember } from '../../../internal/hooks/connectors/use-pipedream-connect-member';
-import { usePipedreamConnectProject } from '../../../internal/hooks/connectors/use-pipedream-connect-project';
+import { useConnectMemberAccount } from '../../../internal/hooks/connectors/use-connect-member-account';
+import { useConnectProjectAccount } from '../../../internal/hooks/connectors/use-connect-project-account';
 import { useFinishSignIn } from '../../../internal/hooks/connectors/use-finish-sign-in';
 import { useNewProjectSession } from '../../../internal/hooks/projects/use-new-project-session';
 import { PROJECT_ACTIONS } from '../../../internal/lib/project-actions';
@@ -47,7 +47,7 @@ export function useConnectorDetail({
   // like any connector, so only the single-install channels count here.
   const isChannel = connector.provider === 'channel' && connector.platform !== 'email';
   const isComputer = connector.provider === 'computer';
-  const displayName = connectorDisplayName(connector);
+  const displayName = useConnectorDisplayName()(connector);
 
   const [credentialTarget, setCredentialTarget] = useState<CredentialTarget | null>(null);
   const [computerOpen, setComputerOpen] = useState(false);
@@ -78,8 +78,8 @@ export function useConnectorDetail({
     void connectionsQuery.refetch();
     onChanged();
   };
-  const connectShared = usePipedreamConnectProject(projectId, connector.slug, refreshAccounts);
-  const connectMine = usePipedreamConnectMember(projectId, connector.slug, refreshAccounts);
+  const connectShared = useConnectProjectAccount(projectId, connector.slug, refreshAccounts);
+  const connectMine = useConnectMemberAccount(projectId, connector.slug, refreshAccounts);
   const finishSignIn = useFinishSignIn(projectId, connector.slug, refreshAccounts);
 
   // `accountId` rides the qk.project.detail(id) cache the connectors page

@@ -2,12 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { kortixEventForComposioTrigger, mcpAppForMovedApp, moveTargetApp, rewriteComposioTriggers } from './connector-move';
 
 describe('mcpAppForMovedApp', () => {
-  test('maps Pipedream slugs that differ from the catalogue slug', () => {
-    expect(mcpAppForMovedApp('pipedream', 'linear_app')?.slug).toBe('linear');
-    expect(mcpAppForMovedApp('pipedream', 'jira')?.slug).toBe('atlassian');
-    expect(mcpAppForMovedApp('pipedream', 'airtable_oauth')?.slug).toBe('airtable');
-  });
-
   test('maps Composio toolkit slugs, including the *_mcp editions', () => {
     expect(mcpAppForMovedApp('composio', 'linear')?.slug).toBe('linear');
     expect(mcpAppForMovedApp('composio', 'atlassian_mcp')?.slug).toBe('atlassian');
@@ -16,32 +10,27 @@ describe('mcpAppForMovedApp', () => {
 
   test('Slack, read-only and bundle editions, and other providers move nowhere', () => {
     expect(mcpAppForMovedApp('composio', 'slack')).toBeNull();
-    expect(mcpAppForMovedApp('pipedream', 'slack_v2')).toBeNull();
     expect(mcpAppForMovedApp('composio', 'supabase_read_mcp')).toBeNull();
     expect(mcpAppForMovedApp('composio', 'googlesuper')).toBeNull();
     expect(mcpAppForMovedApp('mcp', 'linear')).toBeNull();
   });
 
   test('an app with no Kortix equivalent, or a non-string, maps to nothing', () => {
-    expect(mcpAppForMovedApp('pipedream', 'jira_data_center')).toBeNull();
-    expect(mcpAppForMovedApp('pipedream', 'slack_bot')).toBeNull();
-    expect(mcpAppForMovedApp('pipedream', undefined)).toBeNull();
+    expect(mcpAppForMovedApp('composio', 'jira_data_center')).toBeNull();
+    expect(mcpAppForMovedApp('composio', 'slack_bot')).toBeNull();
+    expect(mcpAppForMovedApp('composio', undefined)).toBeNull();
   });
 });
 
 describe('moveTargetApp', () => {
-  test('a Pipedream connector moves to the catalogue app for its app', () => {
-    expect(moveTargetApp('pipedream', { app: 'linear_app' })?.url).toBe('https://mcp.linear.app/mcp');
-  });
-
-  test('a Composio connector moves too; another provider has no move target', () => {
+  test('a Composio connector moves to the catalogue app; another provider has no move target', () => {
     expect(moveTargetApp('composio', { app: 'linear' })?.url).toBe('https://mcp.linear.app/mcp');
     expect(moveTargetApp('mcp', { app: 'linear_app' })).toBeNull();
     expect(moveTargetApp('http', { app: 'linear' })).toBeNull();
   });
 
   test('the URL comes from the catalogue, never from stored data', () => {
-    expect(moveTargetApp('pipedream', { app: 'linear_app', url: 'https://evil.example/mcp' })?.url).toBe(
+    expect(moveTargetApp('composio', { app: 'linear', url: 'https://evil.example/mcp' })?.url).toBe(
       'https://mcp.linear.app/mcp',
     );
   });
@@ -106,3 +95,6 @@ describe('rewriteComposioTriggers', () => {
   });
 });
 
+test('a Figma connector has no MCP server to move to: Figma refuses Kortix sign-in there', () => {
+  expect(mcpAppForMovedApp('composio', 'figma')).toBeNull();
+});

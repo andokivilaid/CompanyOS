@@ -27,9 +27,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { getAuthToken } from '../core/http/auth';
-import { appendPreviewToken, isSubdomainPreviewUrl } from '../core/session/preview';
-import { shouldAttachPreviewToken } from '../core/session/preview-origin-trust';
+import { isSubdomainPreviewUrl } from '../core/session/preview';
+import { authorizePreviewUrl } from '../core/session/preview-auth';
 import { probePreviewPort } from '../core/session/preview-probe';
 import {
   STATIC_FILE_HEALTH_RETRY_MS,
@@ -105,16 +104,17 @@ export function useStaticFilePreview(
       }
 
       // A subdomain preview never receives the host-only `/v1/p` session
-      // cookie, so its first request has to carry a one-shot `?token` — the
-      // same bargain `useAuthenticatedPreviewUrl` strikes for the frame itself.
+      // cookie, so its first request has to carry a credential — the same
+      // bargain `useAuthenticatedPreviewUrl` strikes for the frame itself.
       // Without it this probe 401s forever, and since the frame only renders
       // once the probe passes, nothing ever authenticates the subdomain: the
-      // "starting" state deadlocks.
+      // "starting" state deadlocks. The credential is a single-use preview
+      // ticket, never the session token (CASA ADA 2.1.1); a failed mint probes
+      // bare, and the 401 it gets is retried like any other.
       let url = targets.healthUrl;
-      if (isSubdomainPreviewUrl(url) && (await shouldAttachPreviewToken(url))) {
-        const token = await getAuthToken();
+      if (isSubdomainPreviewUrl(url)) {
+        url = await authorizePreviewUrl(url).catch(() => targets.healthUrl);
         if (cancelled) return;
-        if (token) url = appendPreviewToken(url, token);
       }
 
       // `probePreviewPort` classifies rather than trusting `res.ok`: `401/403`

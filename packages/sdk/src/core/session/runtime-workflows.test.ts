@@ -67,7 +67,7 @@ test('readSessionWorkflowRuns uses the resolved runtime and never starts a stopp
 
   clearSessionRuntime('p1', 's1');
   routes['GET http://test.local/workspaces/p1/sessions/s1'] = { body: { session_id: 's1', status: 'stopped' } };
-  expect(await readSessionWorkflowRuns('p1', 's1')).toEqual({ runs: [] });
+  expect(await readSessionWorkflowRuns('p1', 's1')).toEqual({ runs: [], stopped: true });
   expect(requests.some((r) => r.url.endsWith('/start'))).toBe(false);
 });
 
@@ -137,6 +137,6 @@ test('readSessionWorkflowRuns reads a runner row once, then only its box; a fail
   routes[`GET ${BOX}/kortix/runtime/workflows`] = { status: 503, body: { error: 'sandbox not ready' } };
   await expect(readSessionWorkflowRuns('p1', 'runner_cache')).rejects.toThrow();
   routes['GET http://test.local/workspaces/p1/sessions/runner_cache'] = { body: { session_id: 'runner_cache', status: 'stopped' } };
-  expect(await readSessionWorkflowRuns('p1', 'runner_cache')).toEqual({ runs: [] });
+  expect(await readSessionWorkflowRuns('p1', 'runner_cache')).toEqual({ runs: [], stopped: true });
   expect(rowReads()).toBe(2);
 });

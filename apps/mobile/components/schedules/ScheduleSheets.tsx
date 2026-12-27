@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { View, Pressable } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SheetScrollView, SheetRawTextInput } from '@/components/kortix/sheet-parts';
 import { type TriggerControls } from '@kortix/sdk';
 import {
@@ -8,13 +7,15 @@ import {
   PlayIcon as Play,
   PauseIcon as Pause,
   TrashIcon as Trash2,
-  CaretRightIcon as ChevronRight,
-  CheckIcon as Check,
 } from '@/lib/icons';
 import { Text } from '@/components/ui/text';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
+import { SheetSelectField } from '@/components/kortix/sheet-select-field';
+import { useSheetBottomPadding } from '@/hooks/useSheetKeyboard';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { NATIVE_DATE_PICKER_AVAILABLE, NativeDatePicker } from '@/components/schedules/NativeDatePicker';
 import { PinnedBar, usePinnedBarInset } from '@/components/kortix/pinned-bar';
 import { useThemeColors } from '@/lib/theme-colors';
 import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
@@ -34,9 +35,14 @@ import {
   CRON_PRESETS,
   DEFAULT_CRON,
   RUN_AT_PRESETS,
+  cronTimeOfDay,
+  defaultRunAt,
   describeCron,
   describeRunAt,
+  isFutureRunAt,
   relativeTime,
+  sameCronDays,
+  withCronTimeOfDay,
 } from '@/lib/projects/triggers-format';
 import {
   deviceTimezone,
@@ -66,7 +72,7 @@ export function ScheduleCreateSheet({
   isDark: boolean;
 }) {
   const theme = useThemeColors();
-  const insets = useSafeAreaInsets();
+  const footerPadding = useSheetBottomPadding();
   const create = useCreateProjectTrigger(projectId);
 
   const [mode, setMode] = useState<'recurring' | 'once'>('recurring');
@@ -77,9 +83,12 @@ export function ScheduleCreateSheet({
   // The device's zone, not UTC (COR-155). The picker lists it first when the
   // fixed list lacks it.
   const [timezone, setTimezone] = useState(deviceTimezone);
-  const zones = useMemo(() => timezoneOptions(deviceTimezone()), []);
+  const zones = useMemo(() => timezoneOptions(deviceTimezone()).map((tz) => ({ value: tz, label: tz })), []);
   const cronResult = useMemo(() => normalizeCron(cron), [cron]);
-  const [tzOpen, setTzOpen] = useState(false);
+  // A daily or weekly schedule: its time of day, set by the native picker.
+  const timeOfDay = cronResult.ok ? cronTimeOfDay(cronResult.cron) : null;
+  // The one-off picker offers nothing before the sheet opened.
+  const [openedAt] = useState(() => new Date());
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [agent, setAgent] = useState<string | null>(null);
@@ -89,14 +98,13 @@ export function ScheduleCreateSheet({
   const fg = isDark ? THEME.dark.foreground : THEME.light.foreground;
   const muted = isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground;
   const destructiveColor = isDark ? THEME.dark.destructive : THEME.light.destructive;
-  const border = withAlpha(fg, isDark ? 0.1 : 0.12);
-  const inputBg = withAlpha(fg, isDark ? 0.05 : 0.03);
-  const input = { height: 44, borderRadius: 11, borderWidth: 1, borderColor: border, backgroundColor: inputBg, paddingHorizontal: 12, fontSize: 14, color: fg, fontFamily: 'Roobert' as const };
+  const inputBg = withAlpha(fg, isDark ? 0.08 : 0.05);
+  const input = { height: 44, borderRadius: 11, backgroundColor: inputBg, paddingHorizontal: 12, fontSize: 14, color: fg, fontFamily: 'Roobert' as const };
 
   const canSave =
     name.trim().length > 0 &&
     prompt.trim().length > 0 &&
-    (mode === 'recurring' ? cronResult.ok : !!runAt) &&
+    (mode === 'recurring' ? cronResult.ok : isFutureRunAt(runAt, Date.now())) &&
     !create.isPending;
 
   const handleSave = () => {
@@ -127,31 +135,52 @@ export function ScheduleCreateSheet({
       <SheetTitleRow title="New schedule" onClose={() => { haptics.tap(); onClose(); }} />
 
       <SheetScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        {/* mode */}
-        <View style={{ flexDirection: 'row', backgroundColor: inputBg, borderRadius: 9999, padding: 3, marginBottom: 16 }}>
-          {([{ k: 'recurring', l: 'Recurring' }, { k: 'once', l: 'Run once' }] as const).map((o) => {
-            const on = mode === o.k;
-            return (
-              <Pressable key={o.k} onPress={() => { haptics.selection(); setMode(o.k); }} style={{ flex: 1, paddingVertical: 8, borderRadius: 9999, alignItems: 'center', backgroundColor: on ? (isDark ? withAlpha(fg, 0.12) : THEME.light.background) : 'transparent' }}>
-                <Text style={{ fontSize: 13, fontFamily: on ? 'Roobert-Medium' : 'Roobert', color: on ? fg : muted }}>{o.l}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <Tabs
+          value={mode}
+          onValueChange={(next) => {
+            haptics.selection();
+            setMode(next as 'recurring' | 'once');
+            // The native picker shows a time at once: it is the value until changed.
+            if (next === 'once' && !runAt && NATIVE_DATE_PICKER_AVAILABLE) setRunAt(defaultRunAt(Date.now()).toISOString());
+          }}
+          className="mb-4">
+          <TabsList className="w-full">
+            <TabsTrigger value="recurring" className="flex-1">
+              <Text>Recurring</Text>
+            </TabsTrigger>
+            <TabsTrigger value="once" className="flex-1">
+              <Text>Run once</Text>
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
 
         {mode === 'recurring' ? (
           <>
             <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginBottom: 8 }}>Schedule</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
               {CRON_PRESETS.map((p) => {
-                const on = cronResult.ok && cronResult.cron === p.cron;
+                const on = cronResult.ok && (cronResult.cron === p.cron || sameCronDays(cronResult.cron, p.cron));
+                // A daily or weekly chip keeps the time already picked, and its
+                // label names that time ("Weekdays at 14:30").
+                const next = !timeOfDay || !cronTimeOfDay(p.cron) ? p.cron : withCronTimeOfDay(p.cron, timeOfDay);
+                const label = next === p.cron ? p.label : describeCron(next);
                 return (
-                  <Pressable key={p.cron} onPress={() => { haptics.selection(); setCron(toFiveFieldCron(p.cron)); }} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, borderWidth: 1.5, borderColor: on ? theme.primary : border, backgroundColor: on ? theme.primaryLight : 'transparent' }}>
-                    <Text style={{ fontSize: 12.5, fontFamily: 'Roobert-Medium', color: on ? theme.primary : muted }}>{p.label}</Text>
+                  <Pressable key={p.cron} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => { haptics.selection(); setCron(toFiveFieldCron(next)); }} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, backgroundColor: on ? theme.primaryLight : inputBg }}>
+                    <Text style={{ fontSize: 12.5, fontFamily: 'Roobert-Medium', color: on ? theme.primary : muted }}>{label}</Text>
                   </Pressable>
                 );
               })}
             </View>
+            {timeOfDay && cronResult.ok && NATIVE_DATE_PICKER_AVAILABLE ? (
+              <View style={{ marginBottom: 12 }}>
+                <NativeDatePicker
+                  title="Time"
+                  components={['hourAndMinute']}
+                  value={new Date(2000, 0, 1, timeOfDay.hour, timeOfDay.minute)}
+                  onChange={(date) => setCron(toFiveFieldCron(withCronTimeOfDay(cronResult.cron, { hour: date.getHours(), minute: date.getMinutes() })))}
+                />
+              </View>
+            ) : null}
             <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginBottom: 6 }}>Custom cron</Text>
             <SheetRawTextInput value={cron} onChangeText={setCron} placeholder="0 9 * * *" placeholderTextColor={muted} autoCapitalize="none" autoCorrect={false} style={[input, { fontFamily: MONO }]} />
             {/* No helper line (inputs carry no descriptions); a line shows only
@@ -163,34 +192,41 @@ export function ScheduleCreateSheet({
 
             {/* timezone */}
             <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginTop: 16, marginBottom: 6 }}>Timezone</Text>
-            <Pressable onPress={() => { haptics.tap(); setTzOpen((v) => !v); }} style={{ ...input, flexDirection: 'row', alignItems: 'center' }}>
-              <Text style={{ flex: 1, fontSize: 14, color: fg, fontFamily: MONO }}>{timezone}</Text>
-              <Icon as={ChevronRight} size={16} color={muted} style={{ transform: [{ rotate: tzOpen ? '90deg' : '0deg' }] }} />
-            </Pressable>
-            {tzOpen && (
-              <View style={{ marginTop: 8, borderRadius: 11, borderWidth: 1, borderColor: border, overflow: 'hidden' }}>
-                {zones.map((tz, i) => (
-                  <Pressable key={tz} onPress={() => { haptics.selection(); setTimezone(tz); setTzOpen(false); }} style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 11, borderTopWidth: i === 0 ? 0 : 1, borderTopColor: border }}>
-                    <Text style={{ flex: 1, fontSize: 13.5, fontFamily: MONO, color: fg }}>{tz}</Text>
-                    {timezone === tz && <Icon as={Check} size={15} color={theme.primary} />}
-                  </Pressable>
-                ))}
-              </View>
-            )}
+            <SheetSelectField
+              label="Timezone"
+              selected={{ value: timezone, label: timezone }}
+              options={zones}
+              placeholder="Timezone"
+              onChange={setTimezone}
+            />
           </>
         ) : (
           <>
             <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginBottom: 8 }}>Run once</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
               {RUN_AT_PRESETS.map((p) => (
-                <Pressable key={p.label} onPress={() => { haptics.selection(); setRunAt(new Date(Date.now() + p.offset).toISOString()); }} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, borderWidth: 1.5, borderColor: border }}>
+                <Pressable key={p.label} accessibilityRole="button" onPress={() => { haptics.selection(); setRunAt(new Date(Date.now() + p.offset).toISOString()); }} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, backgroundColor: inputBg }}>
                   <Text style={{ fontSize: 12.5, fontFamily: 'Roobert-Medium', color: muted }}>{p.label}</Text>
                 </Pressable>
               ))}
             </View>
-            <Text style={{ fontSize: 12.5, color: runAt ? theme.primary : muted }}>
-              {runAt ? describeRunAt(runAt) : 'Pick when it should fire.'}
-            </Text>
+            {NATIVE_DATE_PICKER_AVAILABLE ? (
+              <NativeDatePicker
+                title="Date and time"
+                components={['date', 'hourAndMinute']}
+                value={runAt ? new Date(runAt) : defaultRunAt(Date.now())}
+                minimumDate={openedAt}
+                onChange={(date) => setRunAt(date.toISOString())}
+              />
+            ) : (
+              <Text style={{ fontSize: 12.5, color: runAt ? theme.primary : muted }}>
+                {runAt ? describeRunAt(runAt) : 'Pick when it should fire.'}
+              </Text>
+            )}
+            {/* Create stays disabled until the time is a minute ahead: say why. */}
+            {NATIVE_DATE_PICKER_AVAILABLE && runAt && !isFutureRunAt(runAt, Date.now()) ? (
+              <Text style={{ fontSize: 11.5, color: destructiveColor, marginTop: 6 }}>Pick a time at least a minute from now.</Text>
+            ) : null}
           </>
         )}
 
@@ -204,13 +240,13 @@ export function ScheduleCreateSheet({
         <ModelPickerField projectId={projectId} value={model} onChange={setModel} isDark={isDark} />
 
         {err && (
-          <View style={{ marginTop: 14, padding: 12, borderRadius: 11, backgroundColor: withAlpha(destructiveColor, 0.08), borderWidth: 1, borderColor: withAlpha(destructiveColor, 0.3) }}>
+          <View style={{ marginTop: 14, padding: 12, borderRadius: 11, backgroundColor: withAlpha(destructiveColor, 0.08) }}>
             <Text style={{ fontSize: 13, color: destructiveColor }}>{err}</Text>
           </View>
         )}
       </SheetScrollView>
 
-      <View style={{ padding: 16, paddingBottom: insets.bottom + 16, borderTopWidth: 1, borderTopColor: withAlpha(fg, 0.08) }}>
+      <View className="px-4 pt-3" style={{ paddingBottom: footerPadding }}>
         <Button size="lg" onPress={handleSave} disabled={!canSave} className="rounded-full">
           {create.isPending && <KortixLoader size="small" forceTheme={isDark ? 'light' : 'dark'} />}
           <Text>Create schedule</Text>
@@ -299,8 +335,8 @@ export function ScheduleDetailSheet({
   };
   const handleDelete = () => {
     confirm({
-      title: 'Remove schedule',
-      description: `Remove "${trigger.name || trigger.slug}"? This stops future runs.`,
+      title: `Remove “${trigger.name || trigger.slug}”?`,
+      description: 'Its future runs stop.',
       confirmLabel: 'Remove',
       destructive: true,
       onConfirm: () => {
@@ -379,7 +415,7 @@ export function ScheduleDetailSheet({
       {hasActions ? (
         <PinnedBar controlHeight={ACTION_BAR_HEIGHT} background={sheetBackground} className="gap-3 px-4">
           {canFire ? (
-            <Button size="lg" onPress={handleFire} disabled={fire.isPending} className="flex-1 rounded-full">
+            <Button size="lg" onPress={handleFire} disabled={fire.isPending} className="min-w-0 flex-1 rounded-full px-3">
               <Icon as={Play} size={16} className="text-primary-foreground" />
               <Text>{fire.isPending ? 'Firing…' : 'Fire now'}</Text>
             </Button>
@@ -388,7 +424,7 @@ export function ScheduleDetailSheet({
             <Button
               variant="secondary"
               size="lg"
-              className={canFire ? 'rounded-full' : 'flex-1 rounded-full'}
+              className="min-w-0 flex-1 rounded-full px-3"
               onPress={togglePaused}
               disabled={update.isPending}
               accessibilityLabel={trigger.enabled ? 'Pause schedule' : 'Resume schedule'}>
@@ -399,7 +435,7 @@ export function ScheduleDetailSheet({
           {canDelete ? (
             <Button
               variant="secondary"
-              size="icon"
+              size="icon-lg"
               className="rounded-full"
               onPress={handleDelete}
               disabled={del.isPending}

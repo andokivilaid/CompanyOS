@@ -109,6 +109,7 @@ let completedRequests: string[] = [];
 let deletedUsers: string[] = [];
 let deleteUserError: Error | null = null;
 let avatarObjects: string[] = [];
+let flatAvatars: { name: string; owner_id: string }[] = [];
 let avatarDeleteError: Error | null = null;
 // The external stores (parked boxes, session files, managed repos) have their
 // own real-DB suite; here they would read the sandbox rows the fake db serves.
@@ -132,13 +133,20 @@ mock.module('../../shared/supabase', () => ({
     } } },
     // Session files: an empty bucket (account erasure lists each project).
     storage: { from: (bucket: string) => ({
-      list: async () => ({ data: bucket === 'avatars' ? avatarObjects.map(name => ({ name })) : [], error: null }),
+      list: async (prefix: string) => ({
+        data: bucket !== 'avatars' ? [] : prefix ? avatarObjects.map(name => ({ name })) : flatAvatars,
+        error: null,
+      }),
       remove: async (paths: string[]) => {
         if (bucket === 'avatars') {
           if (avatarDeleteError) return { error: avatarDeleteError };
           expect(deletedUsers).toEqual([]);
-          expect(paths).toEqual(avatarObjects.map(name => `${ME}/${name}`));
-          avatarObjects = [];
+          if (paths[0]?.startsWith(ME + '/')) {
+            expect(paths).toEqual(avatarObjects.map(name => `${ME}/${name}`));
+            avatarObjects = [];
+          } else {
+            flatAvatars = flatAvatars.filter(file => !paths.includes(file.name));
+          }
         }
         return { error: null };
       },
@@ -169,7 +177,7 @@ mock.module('../../shared/db', () => {
       where: (cond: unknown) => Promise<{ rowCount: number }>;
     };
     transaction: <T>(fn: (tx: FakeDb) => Promise<T>) => Promise<T>;
-    execute: (query: unknown) => Promise<Array<{ n: number }>>;
+    execute: (query: unknown) => Promise<Array<{ n: number } | { name: string; owner_id: string }>>;
   }
   const db: FakeDb = {
     select: () => ({
@@ -217,7 +225,8 @@ mock.module('../../shared/db', () => {
     transaction: <T,>(fn: (tx: FakeDb) => Promise<T>): Promise<T> => fn(db),
     // The bounded chunk deletes run outside the transaction as raw SQL; their
     // real behavior is covered by integration-account-deletion.test.ts.
-    execute: async () => {
+    execute: async (query) => {
+      if (dialect.sqlToQuery(query as SQL).sql.includes('FROM storage.objects')) return flatAvatars;
       chunkDeleteStatements++;
       if (deleteError) throw deleteError;
       return [];
@@ -231,8 +240,9 @@ mock.module('../../shared/db', () => {
 // whatever unrelated file imports the missing name next, attributed to no test.
 mock.module('../../platform/providers', () => ({
   ...realProviders,
-  tryGetProvider: (_name: string) =>
-    providerAvailable
+  // The real registry knows only Platinum: a removed provider has no client.
+  tryGetProvider: (name: string) =>
+    providerAvailable && name === 'platinum'
       ? {
           stop: async (externalId: string) => {
             stops.push(externalId);
@@ -267,10 +277,26 @@ mock.module('../../projects/sandbox-reaper', () => ({
   },
 }));
 
+/** Stripe's subscriptions by id: `cancel` returns the one it cancelled, as Stripe does. */
+let stripeSubscriptions: Record<string, { id: string; trial_end: number | null; metadata: Record<string, string> }> = {};
 mock.module('../../shared/stripe', () => ({
   getStripe: () => ({
-    subscriptions: { cancel: async () => undefined, list: async () => ({ data: [], has_more: false }) },
+    subscriptions: {
+      cancel: async (id: string) => ({ ...(stripeSubscriptions[id] ?? { id, trial_end: null, metadata: {} }), status: 'canceled' }),
+      list: async () => ({ data: [], has_more: false }),
+    },
   }),
+}));
+
+/** Account events the deletion reported, and how many row sweeps had run when each was queued. */
+let accountEvents: Array<{ accountId: string; event: string; dedupeKey?: string; properties?: Record<string, unknown>; sweepsBefore: number }> = [];
+mock.module('../../iam/account-analytics', () => ({
+  captureAccountProductEvent: async (input: { accountId: string; event: string; dedupeKey?: string; properties?: Record<string, unknown> }) => {
+    // The owner lookup is a database round trip: a caller that does not wait
+    // for it would already be sweeping the account's rows.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    accountEvents.push({ ...input, sweepsBefore: deletedRows.length });
+  },
 }));
 
 // Account closure ends the account's Enterprise contract and lists its Stripe
@@ -343,6 +369,8 @@ beforeEach(() => {
   reconciledStopped = [];
   removedReconcileErrorByExternal = {};
   creditAccount = null;
+  stripeSubscriptions = {};
+  accountEvents = [];
   deletedUsers = [];
   activeRequest = null;
   scheduledRequests = [];
@@ -350,6 +378,7 @@ beforeEach(() => {
   deleteUserError = null;
   avatarObjects = [];
   avatarDeleteError = null;
+  flatAvatars = [];
   notificationDataDeleted = [];
 });
 
@@ -391,8 +420,8 @@ describe('deleteAccountImmediately — sandbox reclaim', () => {
     // and nothing widened it.
     ownedAccountRows = [{ accountId: 'acct-2' }];
     sandboxRows = [
-      { sandboxId: 'sb-1', provider: 'daytona', externalId: 'ext-1' },
-      { sandboxId: 'sb-2', provider: 'daytona', externalId: 'ext-2' },
+      { sandboxId: 'sb-1', provider: 'platinum', externalId: 'ext-1' },
+      { sandboxId: 'sb-2', provider: 'platinum', externalId: 'ext-2' },
       { sandboxId: 'sb-3', provider: 'platinum', externalId: 'ext-3' },
       { sandboxId: 'sb-4', provider: 'platinum', externalId: 'ext-4' },
     ];
@@ -422,7 +451,7 @@ describe('deleteAccountImmediately — sandbox reclaim', () => {
   });
 
   test('a box with no external id is skipped entirely', async () => {
-    sandboxRows = [{ sandboxId: 'sb-1', provider: 'daytona', externalId: null }];
+    sandboxRows = [{ sandboxId: 'sb-1', provider: 'platinum', externalId: null }];
 
     await deleteAccountImmediately('acct-1');
 
@@ -433,8 +462,8 @@ describe('deleteAccountImmediately — sandbox reclaim', () => {
 
   test('a stop failure on one box still removes it and never blocks the others', async () => {
     sandboxRows = [
-      { sandboxId: 'sb-1', provider: 'daytona', externalId: 'ext-1' },
-      { sandboxId: 'sb-2', provider: 'daytona', externalId: 'ext-2' },
+      { sandboxId: 'sb-1', provider: 'platinum', externalId: 'ext-1' },
+      { sandboxId: 'sb-2', provider: 'platinum', externalId: 'ext-2' },
     ];
     stopErrorByExternal['ext-1'] = new Error('provider unavailable');
 
@@ -449,8 +478,8 @@ describe('deleteAccountImmediately — sandbox reclaim', () => {
 
   test('a remove failure on one box does not block the rest or the deletion', async () => {
     sandboxRows = [
-      { sandboxId: 'sb-1', provider: 'daytona', externalId: 'ext-1' },
-      { sandboxId: 'sb-2', provider: 'daytona', externalId: 'ext-2' },
+      { sandboxId: 'sb-1', provider: 'platinum', externalId: 'ext-1' },
+      { sandboxId: 'sb-2', provider: 'platinum', externalId: 'ext-2' },
     ];
     removeErrorByExternal['ext-1'] = new Error('provider 500');
 
@@ -465,7 +494,7 @@ describe('deleteAccountImmediately — sandbox reclaim', () => {
   test('a failed removed-reconcile falls back to the stopped reconcile', async () => {
     // The row must end terminal either way — an eternally `active` row keeps
     // billing and keeps the box eligible for a wake.
-    sandboxRows = [{ sandboxId: 'sb-1', provider: 'daytona', externalId: 'ext-1' }];
+    sandboxRows = [{ sandboxId: 'sb-1', provider: 'platinum', externalId: 'ext-1' }];
     removedReconcileErrorByExternal['ext-1'] = new Error('deadlock detected');
 
     const result = await deleteAccountImmediately('acct-1');
@@ -477,13 +506,30 @@ describe('deleteAccountImmediately — sandbox reclaim', () => {
 
   test('a provider with no configured client still settles the row', async () => {
     providerAvailable = false;
-    sandboxRows = [{ sandboxId: 'sb-1', provider: 'daytona', externalId: 'ext-1' }];
+    sandboxRows = [{ sandboxId: 'sb-1', provider: 'platinum', externalId: 'ext-1' }];
 
     const result = await deleteAccountImmediately('acct-1');
 
     expect(result.success).toBe(true);
     expect(stops).toEqual([]);
     expect(reconciledRemoved).toEqual(['ext-1']);
+  });
+
+  // A historical row on a removed provider (Daytona, since removed) has no
+  // client to call. It is settled like any other row, and the Platinum box
+  // beside it is still stopped and removed.
+  test('a row on a removed provider is settled without a provider call', async () => {
+    sandboxRows = [
+      { sandboxId: 'sb-1', provider: 'daytona', externalId: 'ext-1' },
+      { sandboxId: 'sb-2', provider: 'platinum', externalId: 'ext-2' },
+    ];
+
+    const result = await deleteAccountImmediately('acct-1');
+
+    expect(result.success).toBe(true);
+    expect(stops).toEqual(['ext-2']);
+    expect(removes).toEqual(['ext-2']);
+    expect(reconciledRemoved.sort()).toEqual(['ext-1', 'ext-2']);
   });
 
   test('a failure looking up the sandboxes does not block the deletion', async () => {
@@ -592,12 +638,114 @@ describe('deleteAccountImmediately — account data deletion', () => {
   });
 });
 
+describe('deleting an account on a paid plan reports the plan ended', () => {
+  const TRIAL_START = 1_765_000_000;
+  const TRIAL_END = TRIAL_START + 7 * 86_400;
+  const onPlan = (plan: { tier: string; lastRenewalPeriodStart: number }) => {
+    creditAccount = {
+      accountId: 'acct-1',
+      tier: plan.tier,
+      planMonthlyUsd: '50',
+      stripeSubscriptionId: 'sub_plan',
+      stripeSubscriptionStatus: 'past_due',
+      lastRenewalPeriodStart: plan.lastRenewalPeriodStart,
+    };
+    stripeSubscriptions = { sub_plan: { id: 'sub_plan', trial_end: TRIAL_END, metadata: { signup_trial: 'true' } } };
+  };
+
+  test('a signup trial whose charge never paid is a lost trial, queued before any row is swept', async () => {
+    onPlan({ tier: 'credits', lastRenewalPeriodStart: TRIAL_START });
+    await deleteAccountImmediately('acct-1', 'user-1');
+
+    expect(accountEvents).toEqual([{
+      accountId: 'acct-1',
+      event: 'subscription_cancelled',
+      dedupeKey: 'sub_plan',
+      properties: { store: 'stripe', previous_tier: 'credits', amount_usd: 50, signup_trial: true, paid: false, reason: 'account_closed' },
+      sweepsBefore: 0,
+    }]);
+    expect(deletedRows.length).toBeGreaterThan(0);
+  });
+
+  test('a trial that already paid its first month ends as a paid plan', async () => {
+    onPlan({ tier: 'credits', lastRenewalPeriodStart: TRIAL_END });
+    await deleteAccountImmediately('acct-1', 'user-1');
+
+    expect(accountEvents.map((e) => e.properties)).toEqual([
+      { store: 'stripe', previous_tier: 'credits', amount_usd: 50, signup_trial: true, paid: true, reason: 'account_closed' },
+    ]);
+  });
+
+  test('a Free account reports nothing', async () => {
+    onPlan({ tier: 'free', lastRenewalPeriodStart: 0 });
+    await deleteAccountImmediately('acct-1', 'user-1');
+
+    expect(accountEvents).toEqual([]);
+  });
+});
+
 describe('account deletion — auth lifecycle', () => {
   test('erases stored avatars before deleting the personal identity', async () => {
     avatarObjects = ['old.png', 'older.png'];
+    const untouched = [
+      { name: `${ME}-1700000000001.png`, owner_id: 'other' },
+      { name: `${ME}-1700000000002.png/nested`, owner_id: ME },
+      { name: `${ME}-notes.txt`, owner_id: ME },
+      { name: 'other-1700000000003.png', owner_id: ME },
+    ];
+    flatAvatars = [{ name: `${ME}-1700000000000.jpg`, owner_id: ME }, ...untouched];
     await deleteAccountImmediately(ME, ME);
     expect(avatarObjects).toEqual([]);
+    expect(flatAvatars).toEqual(untouched);
     expect(deletedUsers).toEqual([ME]);
+  });
+
+  test.each(['profile', 'account'])('%s deletion removes both avatar layouts and retries a rejected S3 delete', async mode => {
+    const { removeAvatar } = await import('../../auth/avatar');
+    const remove = () => mode === 'profile' ? removeAvatar(ME) : deleteAccountImmediately(ME, ME);
+    avatarObjects = ['profile.png'];
+    const { config } = await import('../../config');
+    const { __resetStorageStoresForTests } = await import('../../object-store/bucket-storage');
+    const name = ME + '-1700000000000.png';
+    flatAvatars = [{ name, owner_id: ME }];
+    const deletes: string[] = [];
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        if (req.method === 'GET') return new Response('<ListBucketResult></ListBucketResult>');
+        deletes.push(await req.text());
+        const entry = deletes.length === 1
+          ? `<Error><Key>${name}</Key><Code>AccessDenied</Code></Error>`
+          : `<Deleted><Key>${name}</Key></Deleted>`;
+        return new Response(`<DeleteResult>${entry}</DeleteResult>`, { headers: { 'content-type': 'application/xml' } });
+      },
+    });
+    const overrides = {
+      KORTIX_STORAGE_BACKEND: 's3',
+      KORTIX_STORAGE_S3_ENDPOINT: server.url.origin,
+      KORTIX_STORAGE_S3_FORCE_PATH_STYLE: true,
+      KORTIX_STORAGE_S3_ACCESS_KEY_ID: 'synthetic-id',
+      KORTIX_STORAGE_S3_SECRET_ACCESS_KEY: 'synthetic-secret',
+    };
+    const saved = Object.fromEntries(Object.keys(overrides).map(key => [key, config[key as keyof typeof config]]));
+    try {
+      Object.assign(config, overrides);
+      __resetStorageStoresForTests();
+      await expect(remove()).rejects.toMatchObject({ message: expect.stringContaining('AccessDenied') });
+      expect(flatAvatars).toEqual([{ name, owner_id: ME }]);
+      expect(deletedUsers).toEqual([]);
+      await remove();
+      expect(deletes).toHaveLength(2);
+      for (const body of deletes) expect(body).toContain(`<Key>${name}</Key>`);
+      expect(flatAvatars).toEqual([]);
+      expect(avatarObjects).toEqual([]);
+      expect(deletedUsers).toEqual(mode === 'profile' ? [] : [ME]);
+    } finally {
+      Object.assign(config, saved);
+      __resetStorageStoresForTests();
+      server.stop(true);
+    }
   });
 
   test('storage failure keeps auth identity and deletion retryable', async () => {
@@ -638,7 +786,7 @@ test('failed auth deletion leaves the pending request incomplete', async () => {
 describe("deleting an account that is not the requester's personal account", () => {
   test('a team account the requester owns: data deleted, login and other accounts kept', async () => {
     ownedAccountRows = [{ accountId: ME }, { accountId: 'acct-2' }];
-    sandboxRows = [{ sandboxId: 'sb-1', provider: 'daytona', externalId: 'ext-1' }];
+    sandboxRows = [{ sandboxId: 'sb-1', provider: 'platinum', externalId: 'ext-1' }];
 
     await deleteAccountImmediately('acct-1', ME);
 

@@ -16,7 +16,7 @@ import {
 
   type CtxOpts,
 } from '../command-helpers.ts';
-import { resolveUserId } from '../iam.ts';
+import { resolveAgentServiceAccountIds, resolveUserId } from '../iam.ts';
 import { C, status } from '../style.ts';
 import { IDENTIFIER_RE } from './secrets-delivery.ts';
 
@@ -68,10 +68,11 @@ export async function secretsShare(args: string[], opts: CtxOpts, json = false):
         principal_id: id,
       }));
     let accountId: string | null = null;
+    let myId: string | null = null;
+    const me = async () => (myId ??= (await ctx.client.get<{ user_id: string }>('/me')).user_id);
     for (const who of users) {
       if (who === 'me') {
-        const me = await ctx.client.get<{ user_id: string }>('/me');
-        principals.push({ principal_type: 'user', principal_id: me.user_id });
+        principals.push({ principal_type: 'user', principal_id: await me() });
         continue;
       }
       accountId ??= (await ctx.client.get<{ account_id: string }>(`/workspaces/${ctx.projectId}`))
@@ -80,29 +81,27 @@ export async function secretsShare(args: string[], opts: CtxOpts, json = false):
       if (!userId) return 1;
       principals.push({ principal_type: 'user', principal_id: userId });
     }
-    if (agents.length > 0) {
-      // An agent is its service account, one per (project, agent).
-      const identities = (
-        await ctx.client.get<{
-          agents: Array<{ service_account_id: string; agent_name: string | null }>;
-        }>(`/workspaces/${ctx.projectId}/agent-identities`)
-      ).agents;
-      for (const name of agents) {
-        const hit = identities.find((agent) => agent.agent_name === name);
-        if (!hit) {
-          process.stderr.write(
-            `${status.err(`No agent "${name}" in this workspace. See: kortix agents ls`)}\n`,
-          );
-          return 1;
-        }
-        principals.push({ principal_type: 'agent', principal_id: hit.service_account_id });
-      }
+    const agentIds = await resolveAgentServiceAccountIds(ctx.client, ctx.projectId, agents);
+    if (!agentIds) return 1;
+    for (const id of agentIds) principals.push({ principal_type: 'agent', principal_id: id });
+    // `share` replaces the audience: a list without the caller takes the value away from them
+    // (Agent Evals on dev: a share with --agent worker alone dropped the person from their own key).
+    let droppedSelf = false;
+    if (!everyone && target.usable !== false) {
+      const id = await me();
+      droppedSelf = !principals.some((p) => p.principal_type === 'user' && p.principal_id === id);
     }
     const response = await ctx.client.post<ProjectSecret>(`/workspaces/${ctx.projectId}/secrets`, {
       name: target.name,
       identifier: target.identifier,
       shared_with: everyone ? [] : principals,
     });
+    // On stderr, so a --json reader still gets clean JSON.
+    if (droppedSelf) {
+      process.stderr.write(
+        `${status.warn(`You are no longer in the list: you cannot use ${target.identifier} yourself${groups.length > 0 ? ', unless a group above has you' : ''}. Share replaces the list: add --user me to keep it.`)}\n`,
+      );
+    }
     if (json) {
       emitJson(response);
       return 0;
@@ -139,14 +138,28 @@ export async function secretsShare(args: string[], opts: CtxOpts, json = false):
 
 export async function secretsRequest(rest: string[], opts: CtxOpts, json = false): Promise<number> {
   const show = takeFlagBool(rest, ['--show']);
+  const login = takeFlagBool(rest, ['--login']);
   let scope: string | undefined;
   let expires: string | undefined;
+  let sites: string[];
   try {
     scope = takeFlagValue(rest, ['--scope']);
     expires = takeFlagValue(rest, ['--expires']);
+    sites = takeFlagValues(rest, ['--site']);
   } catch (err) {
     return fail((err as Error).message);
   }
+  // `--login` asks for a website login: a username and password the sandbox
+  // browser types for you (`agent-browser auth login … --credential-provider
+  // kortix`). It is the `browser` scope.
+  if (login) {
+    if (scope !== undefined && scope !== 'browser') return fail('--login cannot be combined with --scope ' + scope);
+    scope = 'browser';
+  }
+  if (scope === 'browser' && sites.length === 0) {
+    return fail('A login needs the site it is typed on: --site app.example.com (repeat for each host of the sign-in flow).');
+  }
+  if (scope !== 'browser' && sites.length > 0) return fail('--site applies only to --login.');
   const names = rest.map((n) => n.trim().toUpperCase()).filter(Boolean);
   if (names.length === 0) {
     return fail('Pass at least one secret NAME to request.');
@@ -163,6 +176,8 @@ export async function secretsRequest(rest: string[], opts: CtxOpts, json = false
         ctx.projectId,
         scope ?? 'runtime',
         [...new Set(names)].sort(),
+        // Logins only: a link for other sites is a different link.
+        ...(scope === 'browser' ? [[...new Set(sites.map((site) => site.toLowerCase()))].sort()] : []),
       ]),
     )
     .digest('hex');
@@ -174,6 +189,8 @@ export async function secretsRequest(rest: string[], opts: CtxOpts, json = false
     names: string[];
     /** Resolved by current servers; absent on servers older than the disclosure. */
     scope?: string;
+    /** `browser` scope: the hosts the login may be typed on. */
+    sites?: string[];
     expires_at: string;
     agent?: string;
     withheld?: Array<{
@@ -181,6 +198,8 @@ export async function secretsRequest(rest: string[], opts: CtxOpts, json = false
       reason: 'agent_grant' | 'session_allowlist';
     }>;
     withheld_fix?: string;
+    /** A runtime or connector link that names a model provider key. */
+    notice?: string;
   };
   try {
     if (show) {
@@ -190,15 +209,18 @@ export async function secretsRequest(rest: string[], opts: CtxOpts, json = false
         url: z.string().url(),
         names: z.array(z.string()),
         scope: z.string().optional(),
+        sites: z.array(z.string()).optional(),
         expires_at: z.string().refine((value) => Date.parse(value) > Date.now()),
         agent: z.string().optional(),
         withheld: z.array(z.object({ name: z.string(), reason: z.enum(['agent_grant', 'session_allowlist']) })).optional(),
         withheld_fix: z.string().optional(),
+        notice: z.string().optional(),
       }).parse(JSON.parse(readFileSync(cacheFile, 'utf8')));
     } else {
       resp = await ctx.client.post(`/workspaces/${ctx.projectId}/secret-requests`, {
         names,
         ...(scope ? { scope } : {}),
+        ...(scope === 'browser' ? { sites } : {}),
         ...(expires ? { expires_in_minutes: Number(expires) } : {}),
       });
       try {
@@ -230,9 +252,13 @@ export async function secretsRequest(rest: string[], opts: CtxOpts, json = false
   // The web form degrades to "Delivery scope is unavailable" when the API omits
   // the resolved scope; mirror that here instead of printing "Delivery: undefined".
   const deliveryLine =
-    resp.scope === 'runtime' || resp.scope === 'connector'
-      ? `Delivery: ${resp.scope} — ${resp.scope === 'runtime' ? 'real value in the sandbox environment' : 'server-side only; never in the sandbox environment'}.`
-      : 'Delivery scope is unavailable. Ask the agent to confirm where this value will be used before saving.';
+    resp.scope === 'browser'
+      ? `Delivery: website login for ${(resp.sites ?? []).join(', ')} — the sandbox browser types it; you never see the username or password. Sign in with: agent-browser auth login <profile> --credential-provider kortix --item ${resp.names[0]} --url <sign-in page URL>`
+      : resp.scope === 'provider'
+        ? 'Delivery: model provider key — saved in Models → Providers for this workspace. Only the Kortix model gateway uses it; it never enters a sandbox.'
+      : resp.scope === 'runtime' || resp.scope === 'connector'
+        ? `Delivery: ${resp.scope} — ${resp.scope === 'runtime' ? 'real value in the sandbox environment' : 'server-side only; never in the sandbox environment'}.`
+        : 'Delivery scope is unavailable. Ask the agent to confirm where this value will be used before saving.';
   process.stdout.write(
     `\n  ${C.bold}Hand this link to whoever has the value${C.reset} ${C.faded}(${resp.names.join(', ')})${C.reset}\n` +
       `  ${C.cyan}${resp.url}${C.reset}\n\n` +
@@ -241,6 +267,7 @@ export async function secretsRequest(rest: string[], opts: CtxOpts, json = false
       `  ${C.dim}Valid for ${describeLinkValidity(resp.expires_at, Date.now())} (until ${resp.expires_at}).${C.reset}\n` +
       `  ${C.dim}Reuse this link until it expires — do not mint a new one while this one is live.${C.reset}\n\n`,
   );
+  if (resp.notice) process.stdout.write(`  ${status.warn(resp.notice)}\n\n`);
   // The value will be saved, and this session still will not see it. Say so
   // now, so the human does the one extra step in the same visit.
   if (resp.withheld && resp.withheld.length > 0) {

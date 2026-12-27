@@ -264,7 +264,7 @@ describe('initiateTeamsUpload', () => {
   // token sent to a host of their own, and post into any conversation the bot
   // reaches. The address is now the server's alone.
   test('the conversation is addressed at the service URL the server stored', async () => {
-    const r = await initiateTeamsUpload('proj-1', { ...base, contentBase64: Buffer.from('hello').toString('base64') });
+    const r = await initiateTeamsUpload('proj-1', { ...base, contentBase64: Buffer.from('%PDF-1.7 hello').toString('base64') });
     expect(r.ok).toBe(true);
     expect(resolveCalls).toEqual([{ projectId: 'proj-1', conversationId: 'conv-1' }]);
     const ref = apiCalls[0]?.args[0] as { serviceUrl: string; tenantId?: string };
@@ -276,7 +276,7 @@ describe('initiateTeamsUpload', () => {
 
   test('a conversation not bound to the project is refused 404 — nothing stored, nothing sent', async () => {
     bound = false;
-    const r = await initiateTeamsUpload('proj-1', { ...base, contentBase64: Buffer.from('hello').toString('base64') });
+    const r = await initiateTeamsUpload('proj-1', { ...base, contentBase64: Buffer.from('%PDF-1.7 hello').toString('base64') });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.status).toBe(404);
     expect(dbWrites.some((w) => w.op === 'insert.values')).toBe(false);
@@ -285,7 +285,7 @@ describe('initiateTeamsUpload', () => {
 
   test('a stored service URL outside the Bot Framework hosts is refused 409, never tokened', async () => {
     storedServiceUrl = 'https://attacker.azurewebsites.net/';
-    const r = await initiateTeamsUpload('proj-1', { ...base, contentBase64: Buffer.from('hello').toString('base64') });
+    const r = await initiateTeamsUpload('proj-1', { ...base, contentBase64: Buffer.from('%PDF-1.7 hello').toString('base64') });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.status).toBe(409);
     expect(apiCalls).toEqual([]);
@@ -297,7 +297,7 @@ describe('initiateTeamsUpload', () => {
     const r = await initiateTeamsUpload('proj-1', {
       ...base,
       conversationType: 'channel',
-      contentBase64: Buffer.from('hello').toString('base64'),
+      contentBase64: Buffer.from('%PDF-1.7 hello').toString('base64'),
     });
     expect(r).toMatchObject({ ok: true, delivered: 'consent_card' });
   });
@@ -313,7 +313,7 @@ describe('initiateTeamsUpload', () => {
   test('stashes the file and posts a consent card', async () => {
     const r = await initiateTeamsUpload('proj-1', {
       ...base,
-      contentBase64: Buffer.from('hello').toString('base64'),
+      contentBase64: Buffer.from('%PDF-1.7 hello').toString('base64'),
     });
     expect(r.ok).toBe(true);
     expect(dbWrites.some((w) => w.op === 'insert.values')).toBe(true);
@@ -399,7 +399,7 @@ describe('initiateTeamsUpload outside a personal chat', () => {
     const r = await initiateTeamsUpload('proj-1', {
       ...channel,
       filename: 'chart.png',
-      contentBase64: Buffer.from('png-bytes').toString('base64'),
+      contentBase64: Buffer.from('\x89PNG\r\n\x1a\npng-bytes', 'latin1').toString('base64'),
       description: 'Here is the chart',
     });
     expect(r).toMatchObject({ ok: true, delivered: 'inline' });
@@ -418,7 +418,7 @@ describe('initiateTeamsUpload outside a personal chat', () => {
       ...channel,
       teamGroupId: 'group-1',
       filename: 'report.pdf',
-      contentBase64: Buffer.from('%PDF').toString('base64'),
+      contentBase64: Buffer.from('%PDF-1.7').toString('base64'),
     });
     expect(r).toMatchObject({ ok: true, delivered: 'drive_link' });
     const put = fetchCalls.find((c) => c.method === 'PUT');
@@ -435,7 +435,7 @@ describe('initiateTeamsUpload outside a personal chat', () => {
     const r = await initiateTeamsUpload('proj-1', {
       ...channel,
       filename: 'report.pdf',
-      contentBase64: Buffer.from('%PDF').toString('base64'),
+      contentBase64: Buffer.from('%PDF-1.7').toString('base64'),
     });
     expect(r.ok).toBe(false);
     if (!r.ok) {
@@ -450,7 +450,7 @@ describe('initiateTeamsUpload outside a personal chat', () => {
       ...channel,
       teamGroupId: 'group-1',
       filename: 'report.pdf',
-      contentBase64: Buffer.from('%PDF').toString('base64'),
+      contentBase64: Buffer.from('%PDF-1.7').toString('base64'),
     });
     expect(r.ok).toBe(false);
     if (!r.ok) {
@@ -496,7 +496,7 @@ describe('file proxy — token and drive authorization', () => {
       conversationType: 'channel',
       teamGroupId: 'someone-elses-group',
       filename: 'report.pdf',
-      contentBase64: Buffer.from('%PDF').toString('base64'),
+      contentBase64: Buffer.from('%PDF-1.7').toString('base64'),
     });
     expect(r.ok).toBe(false);
     if (!r.ok) {
@@ -512,7 +512,7 @@ describe('file proxy — token and drive authorization', () => {
       conversationType: 'channel',
       teamGroupId: 'group-1',
       filename: 'report.pdf',
-      contentBase64: Buffer.from('%PDF').toString('base64'),
+      contentBase64: Buffer.from('%PDF-1.7').toString('base64'),
     });
     const check = fetchCalls.find((c) => c.url.includes('/channels/') && c.method === 'GET');
     expect(check?.url).toBe(
@@ -526,7 +526,7 @@ describe('file proxy — token and drive authorization', () => {
       conversationType: 'channel',
       teamGroupId: 'group-1',
       filename: 'report.pdf',
-      contentBase64: Buffer.from('%PDF').toString('base64'),
+      contentBase64: Buffer.from('%PDF-1.7').toString('base64'),
     });
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.status).toBe(403);
@@ -539,7 +539,7 @@ describe('file proxy — token and drive authorization', () => {
 // worst image experience of the three scopes, in the most common one. A group
 // chat or channel posted inline with NO fallback: a refused post was a 502.
 describe('initiateTeamsUpload — an image is shown inline first, in every scope', () => {
-  const png = Buffer.from('fake-png-bytes').toString('base64');
+  const png = Buffer.from('\x89PNG\r\n\x1a\nfake-png-bytes', 'latin1').toString('base64');
   const base = {
     conversationId: 'conv-1',
     filename: 'chart.png',
@@ -600,6 +600,7 @@ describe('initiateTeamsUpload — an image is shown inline first, in every scope
     const r = await initiateTeamsUpload('proj-1', {
       ...base,
       filename: 'report.pdf',
+      contentBase64: Buffer.from('%PDF-1.7').toString('base64'),
       conversationType: 'personal',
     });
 

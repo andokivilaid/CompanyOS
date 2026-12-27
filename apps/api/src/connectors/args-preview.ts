@@ -83,6 +83,15 @@ const SECRET_SEGMENTS = new Set([
   'cvc',
   'seed',
   'mnemonic',
+  // Joined forms: `recovery_codes`, `backupCodes` (two-factor recovery codes),
+  // `qr_image` (a two-factor setup QR code holds the key), `secure_note`
+  // (a password manager's note).
+  'recoverycodes',
+  'securenote',
+  'backupcodes',
+  'qrimage',
+  // A payment card's number (`card_number`, `cardNumber`).
+  'cardnumber',
   'refresh',
   'accesskey',
 ]);
@@ -147,14 +156,44 @@ function isOpaqueBlob(value: string): boolean {
   return !/\s/.test(value);
 }
 
-interface PreviewState {
-  complete: boolean;
+/**
+ * A base64 run this long is never a word. Wrapped base64 (MIME, the `base64`
+ * tool) breaks its lines at 64 or 76 characters, so the lines of a wrapped
+ * image or key are runs like this one. Prose and URLs around them stay
+ * readable: `:`, `.`, `?`, `&` and `%` are not base64.
+ */
+const BASE64_RUN = /[A-Za-z0-9+/_-]{64,}={0,2}/g;
+
+/** How deep and how wide a preview goes before it collapses a value. */
+export interface PreviewLimits {
+  depth: number;
+  items: number;
+  keys: number;
+  /** The serialised preview keeps whole fields up to this many characters. */
+  total: number;
 }
 
+/** What a person reviews. */
+const REVIEW_LIMITS: PreviewLimits = { depth: MAX_DEPTH, items: MAX_ARRAY_ITEMS, keys: MAX_OBJECT_KEYS, total: MAX_TOTAL_CHARS };
+
+interface PreviewState {
+  complete: boolean;
+  limits: PreviewLimits;
+}
+
+/** A two-factor key URI carries its secret in the query: never show any of it. */
+const OTPAUTH_URI = /^\s*otpauth(-migration)?:/i;
+
 function previewString(value: string, state: PreviewState): string {
+  if (OTPAUTH_URI.test(value)) return REDACTED;
   if (isOpaqueBlob(value)) {
     state.complete = false;
     return describeBlob(value);
+  }
+  const masked = value.replace(BASE64_RUN, describeBlob);
+  if (masked !== value) {
+    state.complete = false;
+    value = masked;
   }
   if (value.length <= MAX_STRING) return value;
   state.complete = false;
@@ -189,18 +228,18 @@ function previewValue(value: unknown, depth: number, state: PreviewState): unkno
       break;
   }
 
-  if (depth >= MAX_DEPTH) {
+  if (depth >= state.limits.depth) {
     state.complete = false;
     return Array.isArray(value) ? '[array]' : '[object]';
   }
 
   if (Array.isArray(value)) {
     const items = value
-      .slice(0, MAX_ARRAY_ITEMS)
+      .slice(0, state.limits.items)
       .map((item) => previewValue(item, depth + 1, state));
-    if (value.length > MAX_ARRAY_ITEMS) {
+    if (value.length > state.limits.items) {
       state.complete = false;
-      items.push(`… [+${value.length - MAX_ARRAY_ITEMS} more]`);
+      items.push(`… [+${value.length - state.limits.items} more]`);
     }
     return items;
   }
@@ -222,7 +261,7 @@ function previewRecord(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const keys = Object.keys(input);
-  for (const key of keys.slice(0, MAX_OBJECT_KEYS)) {
+  for (const key of keys.slice(0, state.limits.keys)) {
     if (isSecretKey(key)) {
       out[key] = REDACTED;
       continue;
@@ -231,9 +270,9 @@ function previewRecord(
     if (previewed === undefined) continue;
     out[key] = previewed;
   }
-  if (keys.length > MAX_OBJECT_KEYS) {
+  if (keys.length > state.limits.keys) {
     state.complete = false;
-    out['…'] = `[+${keys.length - MAX_OBJECT_KEYS} more fields]`;
+    out['…'] = `[+${keys.length - state.limits.keys} more fields]`;
   }
   return out;
 }
@@ -250,24 +289,24 @@ export interface ArgsPreviewDetails {
   complete: boolean;
 }
 
-export function buildArgsPreviewDetails(args: unknown): ArgsPreviewDetails {
+export function buildArgsPreviewDetails(args: unknown, limits: PreviewLimits = REVIEW_LIMITS): ArgsPreviewDetails {
   // A call with NO arguments hides nothing, so it is complete by definition.
   // Reporting it as incomplete used to mark every no-arg gated call as
   // "parameters withheld", which is the one thing that blocks approval.
   if (args === null || args === undefined) return { preview: null, complete: true };
   if (!isPlainRecord(args)) return { preview: null, complete: false };
-  const state: PreviewState = { complete: true };
+  const state: PreviewState = { complete: true, limits };
   let preview = previewRecord(args, 1, state);
   if (Object.keys(preview).length === 0) return { preview: null, complete: true };
 
   // Total-size backstop: drop keys from the end until it fits. Done on the
   // finished preview (not per-field) so the cap holds regardless of shape.
   let serialised = safeStringify(preview);
-  if (serialised.length <= MAX_TOTAL_CHARS) return { preview, complete: state.complete };
+  if (serialised.length <= limits.total) return { preview, complete: state.complete };
 
   const entries = Object.entries(preview);
   state.complete = false;
-  while (entries.length > 0 && serialised.length > MAX_TOTAL_CHARS) {
+  while (entries.length > 0 && serialised.length > limits.total) {
     entries.pop();
     preview = Object.fromEntries(entries);
     preview['…'] = '[truncated]';
@@ -277,6 +316,39 @@ export function buildArgsPreviewDetails(args: unknown): ArgsPreviewDetails {
     preview: Object.keys(preview).length > 0 ? preview : null,
     complete: state.complete,
   };
+}
+
+/** What the agent reads of its own call's output: `MAX_AGENT_OUTPUT` alone bounds the size, so a large result is cut and never dropped. */
+const AGENT_LIMITS: PreviewLimits = { depth: 12, items: 200, keys: 200, total: Number.POSITIVE_INFINITY };
+const MAX_AGENT_OUTPUT = 16_384;
+
+/** The call output for the agent that made the call: as deep as it is, credentials redacted, at most 16 KB. */
+export function outputForAgent(output: unknown): string {
+  const preview = buildArgsPreviewDetails({ output: withParsedText(output) }, AGENT_LIMITS).preview?.output ?? null;
+  return capped(JSON.stringify(preview) ?? 'null', MAX_AGENT_OUTPUT);
+}
+
+export const capped = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}… [truncated]` : text);
+
+/** A `JSON.parse` reviver: an integer too long for a number (an id) stays as its digits. */
+function exactIntegers(this: unknown, _key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value !== 'number' || !Number.isInteger(value) || Number.isSafeInteger(value)) return value;
+  return context?.source ?? value;
+}
+
+/**
+ * `value` with every text that is JSON parsed. An MCP tool answers with JSON in
+ * a text field: as a string it looks like a blob, and hides its credential keys.
+ */
+function withParsedText(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withParsedText);
+  if (isPlainRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withParsedText(item)]));
+  if (typeof value !== 'string' || !/^\s*[[{]/.test(value)) return value;
+  try {
+    return withParsedText(JSON.parse(value, exactIntegers));
+  } catch {
+    return value;
+  }
 }
 
 /**

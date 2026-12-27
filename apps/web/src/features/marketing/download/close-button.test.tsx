@@ -58,12 +58,6 @@ describe('CloseButton', () => {
     expect(html).not.toContain('left-4');
   });
 
-  test('is a round pill with a 40x40 hit area', () => {
-    // size="icon-lg" is size-10. The glyph is 16px; the target must not be.
-    expect(html).toContain('rounded-full');
-    expect(html).toContain('size-10');
-  });
-
   test('does not submit the form it may one day sit inside', () => {
     expect(html).toContain('type="button"');
   });

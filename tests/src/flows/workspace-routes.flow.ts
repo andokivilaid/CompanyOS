@@ -393,6 +393,11 @@ flow(
       if (done?.type !== 'done' || done.workspace?.workspace_id !== done.project?.project_id || done.workspace?.role !== 'owner') {
         throw new Error(`last frame ${JSON.stringify(done).slice(0, 300)}`);
       }
+      // Every phase after `validating` names the account and the project the create makes, before `done` (KRTX-5522).
+      const later = frames.filter((f) => f.type === 'phase' && f.phase !== 'validating');
+      if (later.length === 0 || later.some((f) => f.account_id !== done.project.account_id || f.project_id !== done.project.project_id)) {
+        throw new Error(`phases ${JSON.stringify(frames.slice(0, -1)).slice(0, 300)}`);
+      }
       ctx.track('project', done.project.project_id);
     });
   },

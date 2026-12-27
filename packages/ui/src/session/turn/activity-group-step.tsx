@@ -92,11 +92,12 @@ function ActivityGroupStepImpl({
           `pl-7` puts the member's glyph. One bar per level of nesting that
           actually exists, each anchored to the icon it hangs from.
 
-          `ChainOfThought` also owns the `space-y-3` this div used to carry, for
+          `ChainOfThought` also owns the `space-y` this div used to carry, for
           the reason written on that component: the gap belongs BETWEEN rows,
-          not on them.
+          not on them. `mt-1` is that same gap, so the members continue the
+          chain's pitch instead of starting a new block.
         */}
-        <div className="mt-3 pl-7">
+        <div className="mt-1 pl-7">
           <ChainOfThought>
             {step.parts.map((call) => (
               <ChainOfThoughtStep key={call.id}>

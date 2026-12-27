@@ -19,6 +19,13 @@ import type { Agent, FlatModel, ProviderListResponse } from './runtime-data';
 
 // ─── Persistent store ────────────────────────────────────────────────────────
 
+/** Match web's bounded per-session preference history. */
+function rememberSession<T>(entries: Record<string, T>, key: string, value: T): Record<string, T> {
+  const kept: Array<[string, T]> = Object.entries(entries).filter(([k]) => k !== key);
+  kept.push([key, value]);
+  return Object.fromEntries(kept.slice(-200));
+}
+
 /** The AsyncStorage key of the persisted picks. */
 export const LOCAL_CONFIG_KEY = 'kortix-local-config';
 /** The key builds before 2026-11 used. Read once, never written. */
@@ -27,6 +34,11 @@ export const LEGACY_LOCAL_CONFIG_KEY = 'opencode-local-config';
 interface LocalConfigState {
   /** The agent last picked or sent with on project home (web's last-used agent). A thread shows it only while its roster loads. */
   selectedAgent: string | null;
+  /** Explicit agent picks belong to the session, as on web. */
+  sessionAgents: Record<string, string>;
+  setSessionAgent: (sessionKey: string, name: string) => void;
+  sessionModels: Record<string, { providerID: string; modelID: string }>;
+  setSessionModel: (sessionKey: string, model: { providerID: string; modelID: string }) => void;
   /** Per-agent model selections: agentName -> { providerID, modelID } */
   agentModels: Record<string, { providerID: string; modelID: string }>;
   /** Per-model variant selections: "providerID/modelID" -> variantName */
@@ -51,6 +63,12 @@ export const useLocalConfigStore = create<LocalConfigState>()(
   persist(
     (set) => ({
       selectedAgent: null,
+      sessionAgents: {},
+      setSessionAgent: (sessionKey, name) =>
+        set((s) => ({ sessionAgents: rememberSession(s.sessionAgents, sessionKey, name) })),
+      sessionModels: {},
+      setSessionModel: (sessionKey, model) =>
+        set((s) => ({ sessionModels: rememberSession(s.sessionModels, sessionKey, model) })),
       agentModels: {},
       modelVariants: {},
       globalDefault: null,
@@ -104,6 +122,8 @@ export interface ResolvedConfig {
   agents: Agent[];
   model: FlatModel | null;
   modelKey: { providerID: string; modelID: string } | null;
+  /** The session's own models, which an agent switch keeps: picked for it, or the one it was set to or last ran on. */
+  sessionModels: ReadonlyArray<{ providerID: string; modelID: string }>;
   variant: string | null;
   variants: string[];
   setAgent: (name: string) => void;
@@ -117,9 +137,11 @@ export interface ResolvedConfig {
  * `resolveModelDefault`, `resolveComposerModel`), fed web's inputs; this hook
  * only adds mobile's persisted picks.
  *
- * Agent: this thread's pick, else the agent of its latest assistant turn, else
- * the session's bound agent, else the project default, else the first. The
- * pick lives for this screen only; after a reload the latest turn carries it.
+ * Agent: a project session's root thread runs the agent its row saves
+ * (`boundAgent`); a pick there switches the session through the server
+ * (KRTX-5912), never this phone's store. Any other thread: its pick, else the
+ * agent of its latest assistant turn, else the project default, else the
+ * first. That pick is persisted per session, so switching threads keeps it.
  * Model: a pick made in this thread, else the model the session already runs
  * (`sessionModelCandidates`: its pin, its last prompt), else the persisted
  * per-agent pick, else `/model-defaults` (agent → project → account →
@@ -147,13 +169,10 @@ export function useResolvedConfig(i: {
   lastPromptModel?: { providerID: string; modelID: string };
 }): ResolvedConfig {
   const store = useLocalConfigStore();
-  const [pickedAgent, setPickedAgent] = useState<string | null>(null);
-  const [pickedModel, setPickedModel] = useState<{
-    sessionKey: string | null;
-    model: { providerID: string; modelID: string };
-  } | null>(null);
-  const threadPick =
-    pickedModel && pickedModel.sessionKey === (i.sessionKey ?? null) ? pickedModel.model : undefined;
+  const [unboundAgent, setUnboundAgent] = useState<string | null>(null);
+  const pickedAgent = i.sessionKey ? store.sessionAgents[i.sessionKey] : unboundAgent;
+  const [unboundModel, setUnboundModel] = useState<{ providerID: string; modelID: string }>();
+  const threadPick = i.sessionKey ? store.sessionModels[i.sessionKey] : unboundModel;
 
   const agents = useMemo(
     () => composerSelectableAgents(i.agents, { includeSubagents: true }),
@@ -163,22 +182,23 @@ export function useResolvedConfig(i: {
     agents: i.agents,
     boundAgent: i.boundAgent,
     defaultAgent: i.defaultAgent,
-    selectedAgent: pickedAgent ?? i.latestAgent,
+    // A saved agent outranks this phone's picks: another client may have switched it.
+    selectedAgent: i.boundAgent ? null : (pickedAgent ?? i.latestAgent),
   }).selected;
   // A bound agent outside the roster still runs server-side: name it.
   const agent = agentName ? (agents.find((a) => a.name === agentName) ?? ({ name: agentName } as Agent)) : null;
 
   const agentSlot = agentName ?? '_default';
+  const sessionModels = [
+    ...(threadPick ? [threadPick] : []),
+    ...sessionModelCandidates({
+      session: i.session,
+      lastPromptModel: i.lastPromptModel,
+    }),
+  ];
   const { model: modelKey } = resolveComposerModel({
     models: i.models,
-    picks: [
-      threadPick,
-      ...sessionModelCandidates({
-        session: i.session,
-        lastPromptModel: i.lastPromptModel,
-      }),
-      store.agentModels[agentSlot],
-    ],
+    picks: [...sessionModels, store.agentModels[agentSlot]],
     serverDefault: resolveModelDefault(i.modelDefaults, agentName ?? undefined),
     globalDefault: store.globalDefault ?? undefined,
     agentModel: agent?.model,
@@ -195,7 +215,8 @@ export function useResolvedConfig(i: {
   const variant = variantKey ? (store.modelVariants[variantKey] ?? null) : null;
 
   const setModel = (providerID: string, modelID: string) => {
-    setPickedModel({ sessionKey: i.sessionKey ?? null, model: { providerID, modelID } });
+    if (i.sessionKey) store.setSessionModel(i.sessionKey, { providerID, modelID });
+    else setUnboundModel({ providerID, modelID });
     store.setModelForAgent(agentSlot, { providerID, modelID });
     // An explicit pick retires the legacy setup-wizard default.
     if (store.globalDefault) store.setGlobalDefault(null);
@@ -206,9 +227,13 @@ export function useResolvedConfig(i: {
     agents,
     model,
     modelKey: model ? { providerID: model.providerID, modelID: model.modelID } : null,
+    sessionModels,
     variant,
     variants,
-    setAgent: setPickedAgent,
+    setAgent: (name) => {
+      if (i.sessionKey) store.setSessionAgent(i.sessionKey, name);
+      else setUnboundAgent(name);
+    },
     setModel,
     setVariant: (v) => {
       if (variantKey) store.setVariant(variantKey, v);

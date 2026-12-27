@@ -166,6 +166,19 @@ describe('sessionLogBurstSummary / sessionLogBurstRunning', () => {
     expect(sessionLogBurstRunning(thought.blocks, { working: true })).toBe(false);
   });
 
+  test('a native thought ends when its message goes on to the answer or a call, while that message still streams', () => {
+    const thought = { type: 'reasoning', id: 'r1', text: 'hmm' } as const;
+    const next = [{ type: 'text', id: 't1', text: 'Hi' } as const, call('b1', 'bash', { command: 'ls' })];
+    for (const block of next) {
+      const [burst] = turnOf([thought, block], { status: 'streaming' }).blocks;
+      expect(sessionLogBurstRunning([burst!], { working: true })).toBe(false);
+      expect(sessionLogBurstSteps([burst!])).toMatchObject([{ kind: 'thought', running: false }]);
+    }
+    // The next fragment of the same thought does not end it.
+    const more = turnOf([thought, { type: 'reasoning', id: 'r2', text: 'and' }], { status: 'streaming' });
+    expect(sessionLogBurstSteps(more.blocks)).toMatchObject([{ kind: 'thought', running: true }]);
+  });
+
   test('a v1 thought with an end time is done, whatever its message says', () => {
     const rows = [
       { info: { id: 'msg_u', sessionID: 'ses', role: 'user', time: { created: 1 } }, parts: [{ id: 'prt_q', sessionID: 'ses', messageID: 'msg_u', type: 'text', text: 'go' }] },

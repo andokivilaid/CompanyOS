@@ -113,7 +113,7 @@ describe('Caddyfile with wildcard TLS', () => {
     expect(rendered).toContain('on_demand_tls {');
   });
 
-  test('every base switched: no on-demand TLS is left at all', () => {
+  test('every base switched: on-demand TLS is left only for custom domains', () => {
     const rendered = renderCaddyfile({
       ...base,
       wildcardTls: {
@@ -122,7 +122,9 @@ describe('Caddyfile with wildcard TLS', () => {
         previewBaseDomain: 'p.kortix.acme.cloud',
       },
     });
-    expect(rendered).not.toContain('on_demand');
+    // A custom domain gets its own certificate: no wildcard can cover it.
+    expect(rendered.match(/^\t\ton_demand$/gm)?.length).toBe(1);
+    expect(rendered).toMatch(/\nhttps:\/\/ \{\n[^]*?on_demand/);
     expect(rendered.match(/dns acmedns/g)?.length).toBe(4);
     expect(rendered).not.toContain('{$KORTIX_APPS_BASE_DOMAIN}');
   });

@@ -69,17 +69,19 @@ export interface SessionConfigConvergenceTarget {
   defaultBranch: string;
   manifestPath: string | null;
   baseRef: string | null;
+  /** The project row's `metadata`: the config store decides the `config_volume` flag from it with no query. */
+  projectMetadata?: unknown;
 }
 
 export interface SessionConfigConvergenceDeps {
   loadTarget: (sessionId: string) => Promise<SessionConfigConvergenceTarget | null>;
   reload: (
-    input: SessionConfigConvergenceTarget & { onlyIfStale: true; force: false; refreshRepo?: boolean },
+    input: SessionConfigConvergenceTarget & { onlyIfStale: true; force: false; refreshRepo?: boolean; mirrorInvalidated?: boolean },
   ) => Promise<SessionReloadResult>;
   sleep: (ms: number) => Promise<void>;
 }
 
-async function loadTarget(sessionId: string): Promise<SessionConfigConvergenceTarget | null> {
+export async function loadConvergenceTarget(sessionId: string): Promise<SessionConfigConvergenceTarget | null> {
   const [row] = await db
     .select({
       projectId: projectsView.projectId,
@@ -88,6 +90,7 @@ async function loadTarget(sessionId: string): Promise<SessionConfigConvergenceTa
       defaultBranch: projectsView.defaultBranch,
       manifestPath: projectsView.manifestPath,
       baseRef: projectSessions.baseRef,
+      projectMetadata: projectsView.metadata,
     })
     .from(projectSessions)
     .innerJoin(projectsView, eq(projectsView.projectId, projectSessions.projectId))
@@ -98,7 +101,7 @@ async function loadTarget(sessionId: string): Promise<SessionConfigConvergenceTa
 }
 
 const defaultDeps: SessionConfigConvergenceDeps = {
-  loadTarget,
+  loadTarget: loadConvergenceTarget,
   reload: (input) => reloadSessionConfig(input),
   sleep: Bun.sleep,
 };
@@ -190,6 +193,8 @@ export interface ConvergeSessionConfigOptions {
   schedule?: 'wake' | 'trigger';
   /** Pull the session branch. Default true (the wake path). Triggers pass false. */
   refreshRepo?: boolean;
+  /** The change that triggered this already dropped the mirror's freshness (`reloadSessionConfig`). */
+  mirrorInvalidated?: boolean;
 }
 
 export async function convergeSessionConfig(
@@ -210,6 +215,7 @@ export async function convergeSessionConfig(
           onlyIfStale: true,
           force: false,
           ...(options.refreshRepo === false ? { refreshRepo: false } : {}),
+          ...(options.mirrorInvalidated ? { mirrorInvalidated: true } : {}),
         }),
       );
       if ('done' in attempt) return attempt.done;

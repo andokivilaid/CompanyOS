@@ -149,13 +149,13 @@ export function ProjectHomeWelcomeBody({
             <div className="flex items-center gap-1 px-4">
               <Link
                 href={uiRoutes().space(projectId, space!.name) ?? uiRoutes().project(projectId)}
-                className="hover:bg-hover text-foreground flex min-w-0 items-center gap-1 rounded-sm px-1 text-sm font-medium transition-colors"
+                className="hover:bg-hover text-foreground flex min-w-0 items-center gap-1 rounded-md px-1 text-sm font-medium transition-colors"
               >
                 <HashIcon className="text-muted-foreground size-3.5 shrink-0" />
                 <span className="truncate">{spaceLabel}</span>
               </Link>
               <Button
-                size="icon-xs"
+                size="icon"
                 variant="ghost"
                 onClick={() => setActiveSpace(null)}
                 aria-label={tSpaces('leave', { name: spaceLabel })}
@@ -168,7 +168,7 @@ export function ProjectHomeWelcomeBody({
                     <Link
                       key={name}
                       href={agentHref(projectId, name)}
-                      className="rounded-sm"
+                      className="rounded-md"
                       aria-label={tSpaces('openAgent', { name })}
                     >
                       <AgentMark slug={name} />

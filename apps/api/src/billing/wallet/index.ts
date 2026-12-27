@@ -74,6 +74,7 @@ export type LedgerDebitType =
   | 'token_deduction'
   | 'token_overage'
   | 'proxy_debit'
+  | 'captcha_debit'
   | 'storage_debit';
 
 interface WalletWrite {

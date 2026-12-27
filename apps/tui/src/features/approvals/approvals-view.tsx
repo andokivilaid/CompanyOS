@@ -39,6 +39,11 @@ export interface ApprovalDetail {
   item: ReviewItem;
   /** A connector call's content is still loading (read by id once). */
   loading: boolean;
+  /**
+   * A change request: the revision read with the files the detail shows
+   * (Drive-style Access Plan A6.9). `a` captures it; the approve names it.
+   */
+  revision?: number;
 }
 
 export interface ApprovalsViewProps {
@@ -61,8 +66,11 @@ export interface ApprovalsViewProps {
   onSegmentChange(segment: ReviewSegment): void;
   /** `null` closes the pane. The caller reads the item for a non-null id. */
   onOpenDetails(id: string | null): void;
-  /** `text` is a reason, a note, an answer, or empty. */
-  onAct(id: string, verb: Verb, text: string): void;
+  /**
+   * `text` is a reason, a note, an answer, or empty. `revision`: what the
+   * verdict key captured from the detail on screen (`ApprovalDetail.revision`).
+   */
+  onAct(id: string, verb: Verb, text: string, revision?: number): void;
   onOpenSession(sessionId: string): void;
   onOpenWeb(id: string): void;
   onLoadMore(): void;
@@ -80,6 +88,8 @@ interface Pending {
   required: boolean;
   /** For an option answer: the text to send. */
   send?: string;
+  /** The detail's revision when the verdict key was pressed. */
+  revision?: number;
 }
 
 const TONE_COLOR: Record<RowTone, string> = {
@@ -189,15 +199,17 @@ export function ApprovalsView({
       if (!detail || !verbs.includes(verb)) return;
       const prompt = promptFor(verb, detail.item);
       setText('');
+      // The decision is this key: the revision of the files on screen now.
+      const { revision } = detail;
       // A picked option is already the answer: it only needs a yes.
       if (send !== undefined) {
-        setPending({ verb, label: `Answer "${send}"?`, required: false, send });
+        setPending({ verb, label: `Answer "${send}"?`, required: false, send, revision });
         setMode('confirm');
       } else if (prompt.kind === 'confirm') {
-        setPending({ verb, label: prompt.question, required: false });
+        setPending({ verb, label: prompt.question, required: false, revision });
         setMode('confirm');
       } else {
-        setPending({ verb, label: prompt.label, required: prompt.required });
+        setPending({ verb, label: prompt.label, required: prompt.required, revision });
         setMode('input');
       }
     },
@@ -207,7 +219,7 @@ export function ApprovalsView({
   const finish = useCallback(
     (value: string) => {
       if (!detail || !pending) return;
-      onAct(detail.item.id, pending.verb, value);
+      onAct(detail.item.id, pending.verb, value, pending.revision);
       closeDetail();
     },
     [detail, pending, onAct, closeDetail],

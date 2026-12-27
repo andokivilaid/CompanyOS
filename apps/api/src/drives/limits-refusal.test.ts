@@ -5,7 +5,10 @@
 import { expect, mock, test } from 'bun:test';
 
 const HELD = 1_093_632;
+// Spread the real module: a hand-listed stub loses every export added later.
+const realPlatinum = await import('../shared/platinum');
 mock.module('../shared/platinum', () => ({
+  ...realPlatinum,
   isPlatinumConfigured: () => true,
   platinumRegionControlPlane: () => null,
   platinumFetch: async (path: string) => {

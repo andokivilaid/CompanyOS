@@ -146,10 +146,7 @@ export const PANE_META: Partial<Record<AccountSection, { title: string; descript
     description: 'How access works in this workspace.',
   },
   settings: { title: 'Settings', description: 'Name and security for this workspace.' },
-  branding: {
-    title: 'Branding',
-    description: 'Your logo, icon, favicon, and product name for everyone in this workspace.',
-  },
+  branding: { title: 'Branding', description: '' },
 };
 
 const ACCOUNT_SECTION_TRANSLATION_KEYS = {
@@ -166,29 +163,31 @@ export function localizedAccountPaneMeta(tI18nComplete: UiTranslator) {
 }
 
 /**
- * How wide a section's column is. The default is the page container
- * (`max-w-2xl`); list-shaped panes — a members table, an audit log — need the
- * next step up, and the usage ledger needs the room a table with seven
- * columns takes.
+ * How wide a section's column is. A form page is the page container
+ * (`max-w-2xl`). Billing and Help take one step more (`wide`). The project
+ * tables take the whole pane (`fluid`). The People pages, Usage and API keys
+ * (Members, Groups, Roles, Identity, Audit log, Usage, API keys) share the
+ * `list` column: the library pages' width (`max-w-5xl`, Agents, Skills,
+ * Triggers), so their titles sit at the same x as those pages' titles.
  */
-/** `fluid`: the whole pane, for the members and project tables — no centred column. */
-export type AccountPaneWidth = 'default' | 'wide' | 'full' | 'fluid';
+export type AccountPaneWidth = 'default' | 'wide' | 'list' | 'full' | 'fluid';
 
-const WIDE_SECTIONS: readonly AccountSection[] = [
+const WIDE_SECTIONS: readonly AccountSection[] = ['help', 'billing'];
+
+const LIST_SECTIONS: readonly AccountSection[] = [
+  'members',
   'groups',
   'roles',
   'identity',
-  'help',
   'audit',
-  'billing',
+  'transactions',
+  'tokens',
 ];
 
 const PANE_WIDTH: Partial<Record<AccountSection, AccountPaneWidth>> = {
-  // The Members table and the project tables share one width: the whole pane.
-  members: 'fluid',
   'access-projects': 'fluid',
   ...Object.fromEntries(WIDE_SECTIONS.map((section) => [section, 'wide' as const])),
-  transactions: 'full',
+  ...Object.fromEntries(LIST_SECTIONS.map((section) => [section, 'list' as const])),
 };
 
 export function paneWidth(section: AccountSection): AccountPaneWidth {

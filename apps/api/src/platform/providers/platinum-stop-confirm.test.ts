@@ -26,8 +26,8 @@ mock.module('../sandbox-frontend-url', () => ({
   sandboxFrontendBaseUrl: () => 'https://app.example.test',
 }));
 
-let calls: Array<{ url: string; method: string }> = [];
-let statesAfterAck: string[] = [];
+let calls: Array<{ url: string; method: string; body?: string }> = [];
+let statesAfterAck: Array<string | Response> = [];
 
 beforeEach(() => {
   calls = [];
@@ -35,7 +35,7 @@ beforeEach(() => {
   globalThis.fetch = (async (input, init) => {
     const url = String(input);
     const method = String(init?.method ?? 'GET');
-    calls.push({ url, method });
+    calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
     if (url.endsWith('/stop') && method === 'POST') {
       // Platinum ACKs the stop request immediately — this is the ACK the old
       // code trusted as "done".
@@ -47,6 +47,7 @@ beforeEach(() => {
     // Every GET after the ACK reads the NEXT state off the queue — the VM
     // taking its time to actually power off.
     const state = statesAfterAck.shift() ?? 'stopped';
+    if (state instanceof Response) return state;
     return new Response(JSON.stringify({ id: 'sbx_1', state }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -68,22 +69,49 @@ test('stop() confirms the VM reached stopped before returning', async () => {
   expect(pollCalls.length).toBe(3);
 });
 
-test('stop() returns once Platinum reports the VM gone (404-equivalent), not just stopped', async () => {
+test.each([
+  [404, { code: 'not_found' }],
+  [409, { code: 'sandbox_not_running' }],
+] as const)('stop() accepts an explicit %d provider verdict after the ACK', async (status, body) => {
+  statesAfterAck = ['running', Response.json(body, { status }), 'running'];
   const { PlatinumProvider } = await import('./platinum');
-  const provider = new PlatinumProvider();
 
-  globalThis.fetch = (async (input, init) => {
-    const url = String(input);
-    const method = String(init?.method ?? 'GET');
-    calls.push({ url, method });
-    if (url.endsWith('/stop')) {
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    }
-    // The sandbox vanished (archived/deleted) between the ACK and the poll.
-    return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
-  }) as typeof fetch;
+  await new PlatinumProvider().stop('sbx_off');
 
-  await expect(provider.stop('sbx_gone')).resolves.toBeUndefined();
+  expect(statesAfterAck).toEqual(['running']);
+});
+
+test('stop() waits for power-off after a transient confirmation error', async () => {
+  statesAfterAck = [
+    'running',
+    Response.json({ code: 'not_found' }, { status: 503 }),
+    Response.json(null),
+    'stopping',
+    'stopped',
+  ];
+  const { PlatinumProvider } = await import('./platinum');
+
+  await new PlatinumProvider().stop('sbx_retry');
+
+  expect(statesAfterAck).toEqual([]);
+});
+
+test('stop() fails closed if every confirmation read fails', async () => {
+  const previousDeadline = process.env.PLATINUM_STOP_CONFIRM_DEADLINE_MS;
+  const previousPoll = process.env.PLATINUM_STOP_CONFIRM_POLL_MS;
+  process.env.PLATINUM_STOP_CONFIRM_DEADLINE_MS = '30';
+  process.env.PLATINUM_STOP_CONFIRM_POLL_MS = '10';
+  statesAfterAck = ['running', ...Array.from({ length: 10 }, () => Response.json({}, { status: 503 }))];
+  const { PlatinumProvider } = await import('./platinum');
+
+  try {
+    await expect(new PlatinumProvider().stop('sbx_unconfirmed')).rejects.toThrow(/last state: unknown/);
+  } finally {
+    if (previousDeadline === undefined) delete process.env.PLATINUM_STOP_CONFIRM_DEADLINE_MS;
+    else process.env.PLATINUM_STOP_CONFIRM_DEADLINE_MS = previousDeadline;
+    if (previousPoll === undefined) delete process.env.PLATINUM_STOP_CONFIRM_POLL_MS;
+    else process.env.PLATINUM_STOP_CONFIRM_POLL_MS = previousPoll;
+  }
 });
 
 test('stop() throws — never returns silently — when the VM never confirms stopped', async () => {
@@ -175,4 +203,23 @@ test('stop() turns auto-resume off before it asks Platinum to stop', async () =>
   const { PlatinumProvider } = await import('./platinum');
   await new PlatinumProvider().stop('sbx_1');
   expect(order).toEqual(['patch', 'stop']);
+});
+
+// Prod 2026-11-28: a box whose memory held 40 runaway processes was stopped
+// with a memory image three times, and each start resumed the same stall. A
+// stop of a box whose daemon is dead asks Platinum to keep only the disk, so
+// the next start cold-boots. Every other stop keeps memory, as before.
+test('stop() asks Platinum for a stop without memory only when told to discard it', async () => {
+  const { PlatinumProvider } = await import('./platinum');
+  const provider = new PlatinumProvider();
+
+  await provider.stop('sbx_1', { discardMemory: true });
+  const discard = calls.find((call) => call.url.endsWith('/stop') && call.method === 'POST');
+  expect(JSON.parse(discard?.body ?? '{}')).toEqual({ memory: 'discard' });
+
+  calls = [];
+  await provider.stop('sbx_1');
+  const plain = calls.find((call) => call.url.endsWith('/stop') && call.method === 'POST');
+  expect(plain).toBeDefined();
+  expect(plain?.body ?? '').not.toContain('discard');
 });

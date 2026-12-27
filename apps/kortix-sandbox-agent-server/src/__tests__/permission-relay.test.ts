@@ -16,6 +16,7 @@ type Recorded = { method: string; path: string; auth: string | null; body: any }
 let server: ReturnType<typeof Bun.serve>
 let requests: Recorded[] = []
 let status = 200
+const REVIEW_URL = 'https://kortix.test/workspaces/proj-1/review?id=permission%3Arow-1'
 
 beforeAll(() => {
   server = Bun.serve({
@@ -29,7 +30,7 @@ beforeAll(() => {
         auth: req.headers.get('authorization'),
         body: text ? JSON.parse(text) : null,
       })
-      return Response.json({ ok: status === 200, live_wait_ms: 0, approved: true, grant: 'bash' }, { status })
+      return Response.json({ ok: status === 200, live_wait_ms: 0, approved: true, grant: 'bash', review_url: REVIEW_URL }, { status })
     },
   })
 })
@@ -69,7 +70,7 @@ const REQUEST: PermissionRequest = {
 }
 
 describe('relayPermission', () => {
-  test('posts the permission, its tool and argument hash, and reads how to wait', async () => {
+  test('posts the permission, its tool and argument hash, and reads how to wait and its Review link', async () => {
     const answer = await relayPermission(REQUEST, { tool: 'bash', argsHash: 'hash-1' })
 
     expect(requests).toHaveLength(1)
@@ -86,7 +87,7 @@ describe('relayPermission', () => {
       args_hash: 'hash-1',
       args: { command: 'git push origin main' },
     })
-    expect(answer).toEqual({ liveWaitMs: 0, approved: true, grant: 'bash' })
+    expect(answer).toEqual({ liveWaitMs: 0, approved: true, grant: 'bash', reviewUrl: REVIEW_URL })
     expect(requests.some((r) => r.path.startsWith('/permission'))).toBe(false)
   })
 

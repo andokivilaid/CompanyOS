@@ -3,6 +3,7 @@
 // is renamed; a DM's made when it is opened. Best effort: a failure is logged
 // and never fails the request.
 
+import { failureText } from '../shared/error-cause';
 import { projectSessions, sessionSandboxes } from '@kortix/db';
 import { sessionGroupDriveFolder, spaceDriveFolders } from '@kortix/shared';
 import { and, eq } from 'drizzle-orm';
@@ -63,7 +64,7 @@ export async function makeChannelFolders(accountId: string, projectId: string, s
     if (drive && folders) await makeFolders(drive, [folders.files, folders.memory]);
   } catch (err) {
     logger.warn(`[drives] the folders of channel #${slug} in project ${projectId} were not made`, {
-      error: err instanceof Error ? err.message : String(err),
+      error: failureText(err),
     });
   }
 }
@@ -76,7 +77,7 @@ export async function makeSessionGroupFolder(accountId: string, projectId: strin
     if (drive && folder) await makeFolders(drive, [folder]);
   } catch (err) {
     logger.warn(`[drives] the folder of space ${groupId} in project ${projectId} was not made`, {
-      error: err instanceof Error ? err.message : String(err),
+      error: failureText(err),
     });
   }
 }
@@ -95,7 +96,7 @@ export async function makeDmFolders(accountId: string, projectId: string, userId
     if (folders) await makeFolders(drive, [folders.files, folders.memory]);
   } catch (err) {
     logger.warn(`[drives] the folders of a DM with ${agentName} in project ${projectId} were not made`, {
-      error: err instanceof Error ? err.message : String(err),
+      error: failureText(err),
     });
   }
 }
@@ -130,7 +131,7 @@ export async function moveChannelFolder(
       if (await projectFeatureFlagEnabled(projectId, 'chat')) {
         void enforceProjectMounts(drive).catch((err: unknown) =>
           logger.warn(`[drives] the threads of #${toSlug} in project ${projectId} did not remount the moved folder`, {
-            error: err instanceof Error ? err.message : String(err),
+            error: failureText(err),
           }),
         );
       }
@@ -138,7 +139,7 @@ export async function moveChannelFolder(
   } catch (err) {
     if (!(err instanceof DriveStorageError && err.status === 404)) {
       logger.warn(`[drives] the folder of channel #${fromSlug} in project ${projectId} did not move to #${toSlug}`, {
-        error: err instanceof Error ? err.message : String(err),
+        error: failureText(err),
       });
     }
   }
@@ -197,7 +198,7 @@ export async function afterPrivateChannelChange(projectId: string, opts: { enfor
     }
   } catch (err) {
     logger.error(`[drives] the private channel folder grants of project ${projectId} were not brought in line`, {
-      error: err instanceof Error ? err.message : String(err),
+      error: failureText(err),
     });
   }
 }
@@ -233,7 +234,7 @@ export async function refreshRunningThreadNotes(projectId: string, spaceId?: str
     await mapWithConcurrency(await runningThreadIds(projectId, spaceId), NOTES_REFRESH_CONCURRENCY, refreshDriveNotes);
   } catch (err) {
     logger.warn(`[drives] the notes of project ${projectId}'s running threads were not refreshed`, {
-      error: err instanceof Error ? err.message : String(err),
+      error: failureText(err),
     });
   }
 }

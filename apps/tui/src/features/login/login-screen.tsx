@@ -15,13 +15,13 @@
  */
 
 import { useKeyboard } from '@opentui/react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { type HostEntry, type ResolvedHost, hostToResolved } from '../../auth/hosts.ts';
 import { glyph as GLYPH, theme } from '../../theme.ts';
 import { Spinner, layoutRow, useScreenAction, windowStart } from '../../ui/index.ts';
 import { HostForm, type HostFormValues } from './host-form.tsx';
-import { type LoginFlowDeps, loginToHost, removeLoginHost } from './login-flow.ts';
+import { type LoginFlowDeps, type LoginResult, defaultLoginDeps, loginToHost, removeLoginHost } from './login-flow.ts';
 import { matchesLoginBinding } from './match.ts';
 
 export interface LoginScreenProps {
@@ -52,7 +52,21 @@ export interface LoginScreenProps {
   deps?: Partial<LoginFlowDeps>;
 }
 
-type Mode = 'list' | 'add' | 'edit-token' | 'confirm-delete';
+type Mode = 'list' | 'add' | 'edit-token' | 'browser' | 'confirm-delete';
+
+/** A browser sign-in in flight: the host it is for, and the page once known. */
+interface BrowserSignIn {
+  name: string;
+  /** The host's API URL. */
+  url: string;
+  /** The dashboard's authorize URL, null until the callback server listens. */
+  authorizeUrl: string | null;
+  /** A remote shell's device code: the page shows the same one. */
+  code?: string;
+}
+
+/** `https://api.kortix.com/v1/` and `https://api.kortix.com` are one API. */
+const apiBase = (url: string) => url.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
 
 /** One host row: name, URL, then the identity or the reason it is unusable. */
 export function hostRow(entry: HostEntry, width: number): string {
@@ -83,6 +97,8 @@ export function LoginScreen({
   // `loginToHost` never rejects; the hook's catch is the guard that keeps a
   // bug there from taking the renderer down with an unhandled rejection.
   const { busy, run } = useScreenAction(setError);
+  const [signIn, setSignIn] = useState<BrowserSignIn | null>(null);
+  const cancelSignIn = useRef<(() => void) | null>(null);
 
   const index = useMemo(() => {
     const found = hosts.findIndex((entry) => entry.name === cursorName);
@@ -100,43 +116,97 @@ export function LoginScreen({
     [hosts],
   );
 
+  const finishLogin = useCallback(
+    (result: LoginResult) => {
+      if (!result.ok) {
+        setError(result.error.message);
+        return;
+      }
+      onHostsChanged?.();
+      onToast?.(`Logged in to ${result.resolved.name}.`);
+      setMode('list');
+      onLoggedIn(result.resolved);
+    },
+    [onHostsChanged, onLoggedIn, onToast],
+  );
+
+  const stopSignIn = useCallback(() => {
+    cancelSignIn.current?.();
+    cancelSignIn.current = null;
+    setSignIn(null);
+  }, []);
+
+  // Leaving the screen closes the callback server.
+  useEffect(() => () => cancelSignIn.current?.(), []);
+
+  /**
+   * `kortix login` in the terminal: open the dashboard's sign-in page, wait for
+   * it to send a new token to a one-shot localhost callback, then validate and
+   * store it like a pasted one. Nothing to copy.
+   */
+  const startSignIn = useCallback(
+    (name: string, url: string) => {
+      stopSignIn();
+      setError(null);
+      setMode('browser');
+      setSignIn({ name, url, authorizeUrl: null });
+      const flow = { ...defaultLoginDeps, ...deps };
+      let cancelled = false;
+      let cancelServer = () => {};
+      cancelSignIn.current = () => {
+        cancelled = true;
+        cancelServer();
+      };
+      const stored = flow.read(name);
+      const dashboardUrl = stored && apiBase(stored.url) === apiBase(url) ? stored.dashboard_url : undefined;
+      flow.beginBrowserLogin(apiBase(url), dashboardUrl).then(
+        (login) => {
+          cancelServer = login.cancel;
+          if (cancelled) return login.cancel();
+          setSignIn({ name, url, authorizeUrl: login.url, ...(login.code ? { code: login.code } : {}) });
+          flow.openBrowser(login.url);
+          login.token.then(
+            (token) => {
+              if (cancelled) return;
+              cancelSignIn.current = null;
+              run('checking the sign-in…', async () => finishLogin(await loginToHost({ name, url, token }, deps ?? {})));
+            },
+            (err: unknown) => {
+              if (!cancelled) setError(`Sign-in did not finish: ${(err as Error).message}`);
+            },
+          );
+        },
+        (err: unknown) => {
+          if (!cancelled) setError(`Could not start the sign-in: ${(err as Error).message}`);
+        },
+      );
+    },
+    [deps, finishLogin, run, stopSignIn],
+  );
+
   const useEntry = useCallback(
     (entry: HostEntry) => {
       const resolved = hostToResolved(entry, deps?.read ? { read: deps.read } : undefined);
       if (!resolved) {
-        // No token stored — the useful answer is the form, not an error.
-        setError(null);
-        setMode('edit-token');
+        // No token stored: sign in with the browser, not an error.
+        startSignIn(entry.name, entry.backendUrl);
         return;
       }
       onLoggedIn(resolved);
     },
-    [deps?.read, onLoggedIn],
+    [deps?.read, onLoggedIn, startSignIn],
   );
 
   const submitForm = useCallback(
     (values: HostFormValues) => {
+      const name = mode === 'edit-token' ? (current?.name ?? values.name) : values.name;
+      const url = mode === 'edit-token' ? (current?.backendUrl ?? values.url) : values.url;
+      // No token typed: the browser brings one.
+      if (!values.token.trim()) return startSignIn(name, url);
       setError(null);
-      run('checking the token…', async () => {
-        const result = await loginToHost(
-          {
-            name: mode === 'edit-token' ? (current?.name ?? values.name) : values.name,
-            url: mode === 'edit-token' ? (current?.backendUrl ?? values.url) : values.url,
-            token: values.token,
-          },
-          deps ?? {},
-        );
-        if (!result.ok) {
-          setError(result.error.message);
-          return;
-        }
-        onHostsChanged?.();
-        onToast?.(`Logged in to ${result.resolved.name}.`);
-        setMode('list');
-        onLoggedIn(result.resolved);
-      });
+      run('checking the token…', async () => finishLogin(await loginToHost({ name, url, token: values.token }, deps ?? {})));
     },
-    [mode, current, deps, onHostsChanged, onLoggedIn, onToast, run],
+    [mode, current, deps, finishLogin, run, startSignIn],
   );
 
   const removeCurrent = useCallback(() => {
@@ -157,6 +227,30 @@ export function LoginScreen({
       if (matchesLoginBinding(key, 'login.confirm')) return removeCurrent();
       return;
     }
+    if (mode === 'browser') {
+      if (busy) return;
+      if (matchesLoginBinding(key, 'login.reopen')) {
+        if (signIn?.authorizeUrl) ({ ...defaultLoginDeps, ...deps }).openBrowser(signIn.authorizeUrl);
+        return;
+      }
+      if (matchesLoginBinding(key, 'login.paste')) {
+        const target = signIn;
+        stopSignIn();
+        setError(null);
+        // A host that exists gets the token form; a new one goes back to its form.
+        if (target && hosts.some((entry) => entry.name === target.name)) {
+          setCursorName(target.name);
+          return setMode('edit-token');
+        }
+        return setMode('add');
+      }
+      if (matchesLoginBinding(key, 'login.cancel')) {
+        stopSignIn();
+        setError(null);
+        return setMode(hosts.length === 0 ? 'add' : 'list');
+      }
+      return;
+    }
     if (mode !== 'list' || busy) return;
     if (matchesLoginBinding(key, 'login.down')) return move(index + 1);
     if (matchesLoginBinding(key, 'login.up')) return move(index - 1);
@@ -165,9 +259,8 @@ export function LoginScreen({
       return setMode('add');
     }
     if (matchesLoginBinding(key, 'login.edit')) {
-      if (!current) return;
-      setError(null);
-      return setMode('edit-token');
+      if (current) startSignIn(current.name, current.backendUrl);
+      return;
     }
     if (matchesLoginBinding(key, 'login.delete')) {
       if (current) setMode('confirm-delete');
@@ -181,6 +274,33 @@ export function LoginScreen({
   });
 
   const bodyWidth = Math.max(width - 2, 10);
+
+  if (mode === 'browser' && signIn) {
+    return (
+      <box flexDirection="column" width={width} height={height} padding={1}>
+        <text fg={theme.fg}>Kortix</text>
+        <text fg={theme.faint}>{'─'.repeat(bodyWidth)}</text>
+        <text fg={theme.fg}>{`Sign in to ${signIn.name}`}</text>
+        <text fg={theme.faint}> </text>
+        {signIn.authorizeUrl ? (
+          <>
+            <text fg={theme.dim} width={bodyWidth}>
+              Your browser opened the Kortix sign-in page. Approve there and this continues by itself.
+            </text>
+            {signIn.code ? <text fg={theme.fg}>{`The page shows this code: ${signIn.code}`}</text> : null}
+            <text fg={theme.faint}> </text>
+            <text fg={theme.faint} width={bodyWidth}>
+              {`No browser? Open: ${signIn.authorizeUrl}`}
+            </text>
+          </>
+        ) : null}
+        <text fg={theme.faint}> </text>
+        {error ? <text fg={theme.danger}>{error}</text> : <Spinner label={busy ?? 'waiting for the browser'} />}
+        <box flexGrow={1} />
+        <text fg={theme.faint}>o open again · t paste a token instead · Esc back</text>
+      </box>
+    );
+  }
 
   if (mode === 'add' || mode === 'edit-token') {
     return (
@@ -252,7 +372,7 @@ export function LoginScreen({
       <box flexGrow={1} />
       <text
         fg={theme.faint}
-      >{`Enter use · n add · e token · d remove · ${cancelLabel} · Ctrl+C quit`}</text>
+      >{`Enter use · n add · e sign in again · d remove · ${cancelLabel} · Ctrl+C quit`}</text>
     </box>
   );
 }

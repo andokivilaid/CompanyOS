@@ -1,7 +1,7 @@
 'use client';
 
-import { m } from 'motion/react';
 import { useEffect, useState } from 'react';
+import { type OrbState, ThinkingOrb } from 'thinking-orbs';
 
 import { useTranslations } from '../../i18n';
 import { cn } from '../../lib/utils';
@@ -19,49 +19,50 @@ export function useElapsedLabel(sinceIso: string | null | undefined, format: (ms
   return Number.isNaN(since) ? null : format(Math.max(0, now - since));
 }
 
-/** One dot's cycle; the next dot starts a third of it later. */
-const DOT_CYCLE_S = 1.2;
-const DOTS = [0, 1, 2] as const;
+/** What the orb draws: a scan, a line being written, a link being made, a puzzle, or plain work. */
+export type { OrbState };
 
 /**
  * The agent's busy line in a messages-only thread (`TranscriptRows.messagesOnly`):
- * three dots that pulse one after another under the agent's name, the way a
- * person's chat reads; "Kortix is typing…" is only its accessible label. It never names a tool or a step. Opacity only
- * (`kortix-brand` motion.md); the "Reduce motion" switch holds the dots still.
- * The offset between dots is a loader's wave, not an entrance stagger: it
- * delays no content, and the three dots read as one moving thing.
+ * a small orb of moving dots, and beside it the words of the wait when there
+ * are any. Its shape follows the work (`state`): it scans, writes, connects.
+ * "Kortix is typing…" is only its accessible label. It takes the theme from
+ * the page, and "Reduce motion" (the switch, or the system's) holds it still.
  */
 export function TypingIndicator({
   name,
+  state = 'solving',
   className,
   detail,
   detailDelayMs = 0,
+  still = false,
 }: {
   name: string;
+  state?: OrbState;
   className?: string;
   /**
-   * A quiet status after the dots ("Starting…", "Working · 0:42"): what the
+   * A quiet status after the orb ("Starting…", "Working · 0:42"): what the
    * wait is, so a long one never reads as frozen. Shown after `detailDelayMs`
-   * (a short wait stays three dots).
+   * (a short wait stays the orb alone).
    */
   detail?: string | null;
   detailDelayMs?: number;
+  /** Nothing works yet: the orb holds still, and its label says that it starts. */
+  still?: boolean;
 }) {
   const t = useTranslations('sessionUi.turn');
-  // An infinite Motion loop already running ignores `skipAnimations`, so the
-  // "Reduce motion" switch stops the dots here, held at a mid opacity. The OS
-  // setting alone keeps the pulse: it is opacity only (`kortix-brand` motion.md).
   const reduceMotion = useReduceMotionActive();
-  const label = t('typing', { name });
+  const label = still ? t('starting') : t('typing', { name });
   const [late, setLate] = useState(detailDelayMs <= 0);
   useEffect(() => {
     if (detailDelayMs <= 0) return;
     const timer = setTimeout(() => setLate(true), detailDelayMs);
     return () => clearTimeout(timer);
   }, [detailDelayMs]);
-  const shownDetail = detail && late ? detail : null;
+  // `late` belongs to the delay it was set for: a start that becomes work shows its words at once.
+  const shownDetail = detail && (late || detailDelayMs <= 0) ? detail : null;
   return (
-    // Three dots under the name the row already shows: the label is for screen readers only.
+    // The orb stands under the name the row already shows: the label is for screen readers only.
     <div
       role="status"
       aria-live="polite"
@@ -69,21 +70,7 @@ export function TypingIndicator({
       data-testid="typing-indicator"
       className={cn('flex h-6 items-center', className)}
     >
-      <span aria-hidden className="flex items-center gap-1">
-        {DOTS.map((dot) => (
-          <m.span
-            key={dot}
-            className="bg-muted-foreground size-1 rounded-full"
-            initial={{ opacity: 0.3 }}
-            animate={reduceMotion ? { opacity: 0.6 } : { opacity: [0.3, 1, 0.3] }}
-            transition={
-              reduceMotion
-                ? { duration: 0 }
-                : { duration: DOT_CYCLE_S, repeat: Infinity, ease: 'easeInOut', delay: (dot * DOT_CYCLE_S) / 3 }
-            }
-          />
-        ))}
-      </span>
+      <ThinkingOrb aria-hidden state={state} size={20} paused={reduceMotion || still} className="shrink-0" />
       {shownDetail ? (
         // Plain text, no motion: it changes once a second while the clock runs.
         <span className="text-muted-foreground ml-2 text-xs tabular-nums">{shownDetail}</span>

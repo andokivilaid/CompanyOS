@@ -107,6 +107,7 @@ export function GenuiImage({ props }: GenuiComponentProps) {
         <Button
           variant="secondary"
           size="icon-sm"
+          hitSlop={8}
           className="rounded-md"
           accessibilityLabel={t('genui.openImage', 'Open image')}
           onPress={() => openGenuiLink(props.src)}
@@ -130,7 +131,7 @@ export function GenuiLink({ props }: GenuiComponentProps) {
     <Pressable
       accessibilityRole="link"
       hitSlop={8}
-      className="self-start active:opacity-70"
+      className="max-w-full self-start active:opacity-70"
       onPress={() => openGenuiLink(props.href)}
     >
       <Text className="underline">{props.label}</Text>

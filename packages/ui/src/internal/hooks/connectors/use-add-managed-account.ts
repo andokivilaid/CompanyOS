@@ -1,7 +1,7 @@
 'use client';
 
-import { usePipedreamConnectMember } from './use-pipedream-connect-member';
-import { usePipedreamConnectProject } from './use-pipedream-connect-project';
+import { useConnectMemberAccount } from './use-connect-member-account';
+import { useConnectProjectAccount } from './use-connect-project-account';
 import { grantConnectionAccess } from '../../../access/access/access-dialog-share';
 import {
   newAccountGrantees,
@@ -9,7 +9,7 @@ import {
 } from '../../../customize/sections/view/connector-connections';
 
 /**
- * Add a NEW named account to a managed (Composio/Pipedream) connector, for the
+ * Add a NEW named account to a managed (Composio) connector, for the
  * audience the Add account form chose, and resolve with its connection id.
  *
  * Only you creates the caller's own account. Everyone and specific people
@@ -24,8 +24,8 @@ export function useAddManagedAccount(
   accountId: string | null | undefined,
   onConnected: () => void,
 ) {
-  const addMine = usePipedreamConnectMember(projectId, slug, onConnected);
-  const addProject = usePipedreamConnectProject(projectId, slug, onConnected);
+  const addMine = useConnectMemberAccount(projectId, slug, onConnected);
+  const addProject = useConnectProjectAccount(projectId, slug, onConnected);
   return {
     isPending: addMine.isPending || addProject.isPending,
     add: async (draft: NewAccountDraft): Promise<{ connectionId: string | null }> => {

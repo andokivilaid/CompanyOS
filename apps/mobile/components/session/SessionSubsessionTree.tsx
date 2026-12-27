@@ -30,6 +30,7 @@ import { useTranslation } from 'react-i18next';
 import { CountBadge } from '@/components/kortix/count-badge';
 import { Text } from '@/components/ui/text';
 import { haptics } from '@/lib/haptics';
+import { maxFontScaleForBox } from '@/lib/ui/font-scale';
 import {
   showSubsessionCountBadge,
   shortRelative,
@@ -41,6 +42,12 @@ import { cn } from '@/lib/utils/index';
 
 /** Height of one sub-session row. Fixed, so the trunk length is exact. */
 const SUBSESSION_ROW_HEIGHT = 40;
+/**
+ * Dynamic Type caps for the fixed 40pt row: the text grows until its line
+ * fills the row, and no further (`text-base` 24pt lines, `text-sm` 20pt).
+ */
+const TITLE_MAX_FONT_SCALE = maxFontScaleForBox(SUBSESSION_ROW_HEIGHT, 24);
+const MUTED_MAX_FONT_SCALE = maxFontScaleForBox(SUBSESSION_ROW_HEIGHT, 20);
 /** Horizontal reach of an elbow; the row box starts where the curve ends (web: 3.5 spacing). */
 export const CONNECTOR_RUN = 14;
 /** Stroke of the trunk and the elbows (web: `border-2`). */
@@ -115,11 +122,11 @@ function SubsessionRow({
         'flex-row items-center gap-2 rounded-xl pr-3 active:bg-foreground/5',
         active && 'bg-accent'
       )}>
-      <Text className="flex-1" numberOfLines={1}>
+      <Text className="flex-1" numberOfLines={1} maxFontSizeMultiplier={TITLE_MAX_FONT_SCALE}>
         {title}
       </Text>
       {relative ? (
-        <Text variant="muted" style={{ fontVariant: ['tabular-nums'] }}>
+        <Text variant="muted" maxFontSizeMultiplier={MUTED_MAX_FONT_SCALE} style={{ fontVariant: ['tabular-nums'] }}>
           {relative}
         </Text>
       ) : null}
@@ -231,7 +238,7 @@ export function SubsessionTree({
             })}
             style={{ height: SUBSESSION_ROW_HEIGHT, marginLeft: CONNECTOR_RUN, paddingLeft: textInset }}
             className="flex-row items-center rounded-xl pr-3 active:bg-foreground/5">
-            <Text variant="muted" numberOfLines={1}>
+            <Text variant="muted" numberOfLines={1} maxFontSizeMultiplier={MUTED_MAX_FONT_SCALE}>
               {t('sessions.showMoreSubsessions', {
                 count: hiddenCount,
                 defaultValue_one: 'Show {{count}} more',

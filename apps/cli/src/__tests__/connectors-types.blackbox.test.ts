@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,7 +12,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
  */
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const SDK_ENTRY = resolve(CLI_ROOT, '..', '..', 'packages', 'sdk', 'src', 'index.ts');
 const TSC = join(CLI_ROOT, 'node_modules', '.bin', 'tsc');
 const PROJECT_ID = 'proj-connector-types';
@@ -147,7 +147,7 @@ afterAll(() => {
 
 async function kortix(args: string[], sub = 'types') {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, 'connectors', sub, ...args],
+    cmd: [...cliCommand, 'connectors', sub, ...args],
     cwd: workdir,
     env: {
       ...(process.env as Record<string, string>),

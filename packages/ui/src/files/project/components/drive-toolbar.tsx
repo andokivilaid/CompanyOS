@@ -28,6 +28,7 @@ import {
   FilePlusIcon,
   FolderOpenIcon,
   FolderPlusIcon,
+  HardDriveIcon,
   SquaresFourIcon as LayoutGrid,
   ListIcon as ListSolid,
   PlusIcon,
@@ -70,16 +71,24 @@ import { Download } from '../../../internal/icons/download';
  * every other project surface.
  */
 export const DRIVE_ACTION_ROW_CLASS =
-  'border-border/60 flex h-11 shrink-0 items-center gap-1 border-b px-4';
+  'border-border flex h-11 shrink-0 items-center gap-1 border-b px-2 sm:px-4';
 
 /**
  * The action row itself: the host's `leading` chrome, then the actions as one
  * secondary button group at the trailing edge. The live explorer and the
  * session panel's booting Files card both draw it, so the two cannot drift.
  */
-export function DriveActionRow({ leading, actions }: { leading?: ReactNode; actions?: ReactNode }) {
+export function DriveActionRow({
+  leading,
+  actions,
+  className,
+}: {
+  leading?: ReactNode;
+  actions?: ReactNode;
+  className?: string;
+}) {
   return (
-    <div className={DRIVE_ACTION_ROW_CLASS}>
+    <div data-drive-actions className={cn(DRIVE_ACTION_ROW_CLASS, className)}>
       {leading}
       {actions ? <ButtonGroup className="ml-auto shrink-0">{actions}</ButtonGroup> : null}
     </div>
@@ -115,6 +124,7 @@ interface DrivePathBarProps {
    * above it, so `Users/<name>` never shows.
    */
   base?: { path: string; label: string; icon?: ReactNode };
+  labelPath?: (path: string) => string | undefined;
   className?: string;
 }
 
@@ -129,6 +139,7 @@ export function DrivePathBar({
   rootIcon: hostRootIcon,
   as = 'inline',
   base,
+  labelPath,
   className,
 }: DrivePathBarProps) {
   const tHardcodedUi = useTranslations('hardcodedUi');
@@ -212,7 +223,7 @@ export function DrivePathBar({
   const isRow = as === 'row';
   if (isRow && !isEditing && visibleSegments.length === 0) return null;
 
-  const rowClass = isRow ? 'border-border/60 h-9 w-full shrink-0 border-b px-2' : 'min-w-0 flex-1';
+  const rowClass = isRow ? 'border-border h-9 w-full shrink-0 border-b px-2' : 'min-w-0 flex-1';
 
   if (isEditing) {
     return (
@@ -231,7 +242,7 @@ export function DrivePathBar({
         }}
         onBlur={() => setIsEditing(false)}
         className={cn(
-          'bg-card focus:ring-primary/50 h-8 min-w-0 rounded-md border px-3 font-mono text-sm outline-none focus:ring-2',
+          'bg-card focus:ring-primary/50 h-8 min-w-0 rounded-lg border px-3 font-mono text-sm outline-none focus:ring-2',
           // In `row` mode the parent is a COLUMN, so `flex-1` would stretch the
           // input vertically instead of filling the row.
           isRow ? 'mx-2 my-0.5 w-auto shrink-0' : 'flex-1',
@@ -253,7 +264,6 @@ export function DrivePathBar({
       <Button
         onClick={() => navigateToPath(homePath)}
         variant="ghost"
-        size="xs"
         className={cn(
           'shrink-0 gap-1.5 text-sm',
           // Inside a folder the root is a way back, so it steps down to muted.
@@ -278,6 +288,7 @@ export function DrivePathBar({
               // First crumb of an outside-home path anchors the absolute chain
               const isAbsoluteAnchor = outsideHome && index === 0;
               const pathKey = segments.slice(0, index + 1).join('/');
+              const absolutePath = '/' + allSegments.slice(0, index + 1 + rootSegments.length).join('/');
 
               return (
                 <div key={pathKey} className="flex shrink-0 items-center gap-0.5">
@@ -291,14 +302,13 @@ export function DrivePathBar({
                   <Button
                     onClick={() => handleSegmentClick(index)}
                     variant="ghost"
-                    size="xs"
                     className={cn(
                       'max-w-[140px] shrink-0 truncate text-sm sm:max-w-[200px]',
                       isLast ? 'text-foreground font-medium' : 'text-muted-foreground',
                       isAbsoluteAnchor && 'font-mono',
                     )}
                   >
-                    {isAbsoluteAnchor ? `/${segment}` : segment}
+                    {labelPath?.(absolutePath) ?? (isAbsoluteAnchor ? `/${segment}` : segment)}
                   </Button>
                 </div>
               );
@@ -347,6 +357,8 @@ export interface DriveViewMenuProps {
   sortDisabled?: boolean;
   /** `secondary` when the trigger sits in a button group with New. */
   variant?: 'ghost' | 'secondary';
+  /** The trigger's Button size: `icon`, the one icon-button size. */
+  size?: 'icon';
   /** Show the trigger, inert (a session explorer whose computer is booting). */
   disabled?: boolean;
 }
@@ -366,6 +378,7 @@ export function DriveViewMenu({
   showHiddenToggle = false,
   sortDisabled = false,
   variant = 'ghost',
+  size = 'icon',
   disabled,
 }: DriveViewMenuProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
@@ -385,8 +398,7 @@ export function DriveViewMenu({
         <DropdownMenuTrigger asChild disabled={disabled}>
           <Button
             variant={variant}
-            // In the button group it matches New and Share: 32px, not 28px.
-            size={variant === 'secondary' ? 'icon-base' : 'icon-sm'}
+            size={size}
             aria-label={tI18nComplete.raw('text1d55ff7c387c')}
             className={cn(
               'active:scale-[0.96]',
@@ -501,6 +513,8 @@ interface DriveNewMenuProps {
   onUploadFolder?: () => void;
   onNewFile?: () => void;
   onNewFolder?: () => void;
+  /** The folder "New folder" makes is a drive (Files' top level): it reads "New drive". */
+  newFolderIsDrive?: boolean;
   /** Drop the label and render a `+` square. For narrow panels. */
   compact?: boolean;
   /** Show the trigger, inert, with no write handler yet (a session explorer
@@ -532,6 +546,7 @@ export function DriveNewMenuItems({
   onUploadFolder,
   onNewFile,
   onNewFolder,
+  newFolderIsDrive = false,
 }: {
   Item: DriveMenuItemComponent;
   Separator: ComponentType;
@@ -539,6 +554,7 @@ export function DriveNewMenuItems({
   onUploadFolder?: () => void;
   onNewFile?: () => void;
   onNewFolder?: () => void;
+  newFolderIsDrive?: boolean;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tDrives = useTranslations('drives');
@@ -565,8 +581,12 @@ export function DriveNewMenuItems({
       ) : null}
       {onNewFolder ? (
         <Item onClick={onNewFolder}>
-          <FolderPlusIcon className="size-3.5 shrink-0" />
-          {tI18nComplete.raw('textcf28f49ec597')}
+          {newFolderIsDrive ? (
+            <HardDriveIcon className="size-3.5 shrink-0" />
+          ) : (
+            <FolderPlusIcon className="size-3.5 shrink-0" />
+          )}
+          {newFolderIsDrive ? tDrives('newDrive') : tI18nComplete.raw('textcf28f49ec597')}
         </Item>
       ) : null}
     </>
@@ -578,6 +598,7 @@ export function DriveNewMenu({
   onUploadFolder,
   onNewFile,
   onNewFolder,
+  newFolderIsDrive,
   compact,
   disabled,
 }: DriveNewMenuProps) {
@@ -590,16 +611,22 @@ export function DriveNewMenu({
         {compact ? (
           <Button
             variant="secondary"
-            size="icon-base"
+            size="icon"
             aria-label={tI18nComplete.raw('text18fdd549b2ed')}
             className="active:scale-[0.96]"
           >
             <PlusIcon className="size-4" />
           </Button>
         ) : (
-          <Button variant="secondary" size="sm" className="gap-1.5 active:scale-[0.96]">
+          // A phone keeps the glyph only: the label pushed the row's actions
+          // into the title. The accessible name stays.
+          <Button
+            variant="secondary"
+            aria-label={tI18nComplete.raw('text18fdd549b2ed')}
+            className="gap-1.5 active:scale-[0.96]"
+          >
             <PlusIcon className="size-3.5 shrink-0" />
-            {tI18nComplete.raw('text18fdd549b2ed')}
+            <span className="hidden sm:inline">{tI18nComplete.raw('text18fdd549b2ed')}</span>
           </Button>
         )}
       </DropdownMenuTrigger>
@@ -611,6 +638,7 @@ export function DriveNewMenu({
           onUploadFolder={onUploadFolder}
           onNewFile={onNewFile}
           onNewFolder={onNewFolder}
+          newFolderIsDrive={newFolderIsDrive}
         />
       </DropdownMenuContent>
     </DropdownMenu>

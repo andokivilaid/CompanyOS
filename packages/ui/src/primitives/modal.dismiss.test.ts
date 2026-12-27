@@ -75,6 +75,11 @@ const modal = await import('./modal');
 const { modalDismissesOnOutsideInteraction } = modal;
 
 describe('modalDismissesOnOutsideInteraction', () => {
+  test('a click on a toast over the modal does not dismiss', () => {
+    const toast = new StubElement({ 'data-sonner-toast': '' });
+    expect(modalDismissesOnOutsideInteraction(asTarget(toast.appendChild(new StubElement())), true)).toBe(false);
+  });
+
   test('a click on the backdrop dismisses', () => {
     expect(modalDismissesOnOutsideInteraction(asTarget(new StubElement()), true)).toBe(true);
   });

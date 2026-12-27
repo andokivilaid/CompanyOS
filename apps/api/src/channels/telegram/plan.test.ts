@@ -71,7 +71,9 @@ mock.module('../core/conversation', () => ({
   forgetChatThread: async () => undefined,
 }));
 
+const channelAccess = await import('../core/channel-access');
 mock.module('../core/channel-access', () => ({
+  ...channelAccess,
   gateSender: async () => null,
   refusedPressText: () => '',
   cleanName: (value: string) => value,
@@ -113,14 +115,29 @@ mock.module('./menu', () => ({
   repairTelegramMenu: async () => undefined,
 }));
 
-// commands.ts pulls the provisioning surface for its /stop flow; none of it
-// runs in a plan. Mock it so its import graph (the discord install store)
-// never loads.
+// The plan does not run provisioning or config-volume operations.
+const projectSurface = await import('../../projects/surface');
 mock.module('../../projects/surface', () => ({
+  ...projectSurface,
   PROVISIONING_SESSION_STATUSES: ['starting'],
   abortRuntimeTurn: async () => false,
   readRunningTurn: async () => null,
   savedProjectConfig: async () => null,
+  configReaderAt: async () => ({ store: 'git', version: undefined, listFiles: async () => [] }),
+  isVersionNotInVolume: () => false,
+  VOLUME_VERSION_ID: /^vc_[0-9A-HJKMNP-TV-Z]{26}$/,
+  ConfigVersionInvalidError: class extends Error {},
+  readConfigFileBytes: async () => new Uint8Array(),
+  findConfigVolume: async () => null,
+  readConfigTree: async () => [],
+  // drives/project-folder.ts, drives/routes.ts and the project folder import load these; inert in this suite.
+  loadProjectFolderImport: async () => ({}),
+  projectCapabilityAllowed: async () => false,
+  refusesSelfMerge: () => false,
+  repositoryAccessFromSessionMetadata: () => true,
+  resolveChangeRequestBase: () => ({ ok: true, baseRef: 'main' }),
+  volumeReadUnavailable: () => null,
+  rethrowConfigVolumeUnavailable: () => undefined,
 }));
 
 let dbResults: unknown[][] = [];

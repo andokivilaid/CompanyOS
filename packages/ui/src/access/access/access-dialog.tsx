@@ -1,6 +1,7 @@
 'use client';
 
-import { AgentMark } from '../../internal/components/agent-mark';
+import { AgentMark, agentDisplayName } from '../../internal/components/agent-mark';
+import { AgentInheritsPreview } from './agent-inherits-preview';
 import type { UiTranslator } from '../../i18n';
 import { useTranslations as useI18nTranslations } from '../../i18n';
 // AccessDialog — THE modal for every "give / edit access" interaction.
@@ -33,26 +34,13 @@ import { ConfirmDialog } from '../../primitives/confirm-dialog';
 import { EntityAvatar } from '../../primitives/entity-avatar';
 import { Field, FieldDescription, FieldLabel } from '../../primitives/field';
 import { Alert as BannerAlert, AlertTitle as BannerAlertTitle, AlertDescription as BannerAlertDescription, AlertActions as BannerAlertActions, AlertMedia as BannerAlertMedia } from '../../primitives/alert';
-import { Calendar } from '../../primitives/calendar';
-import { Popover, PopoverContent, PopoverTrigger } from '../../primitives/popover';
-import { triggerVariants } from '../../primitives/trigger-variants';
 import Loading from '../../primitives/loading';
-import {
-  Modal,
-  ModalBody,
-  ModalContent,
-  ModalDescription,
-  ModalFooter,
-  ModalHeader,
-  ModalTitle,
-} from '../../primitives/modal';
 import { Skeleton } from '../../primitives/skeleton';
-import { Tabs, TabsList, TabsTrigger } from '../../primitives/tabs';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../primitives/select';
 import { errorToast, successToast, warningToast } from '../../primitives/toast';
 import { UserAvatar } from '../../primitives/user-avatar';
 import { PROJECT_ACTIONS } from '../../internal/lib/project-actions';
 import { cn } from '../../internal/lib/utils';
-import { format } from 'date-fns';
 import {
   addGroupMembers,
   attachGroupToProject,
@@ -60,7 +48,6 @@ import {
   detachGroupFromProject,
   inviteAccountMember,
   inviteProjectMember,
-  isInviteSent,
   listAssignments,
   listProjectResourceGrants,
   removeAccountMember,
@@ -68,7 +55,6 @@ import {
   revokeProjectAccess,
   updateAccountMemberRole,
   updateProjectAccess,
-  updateProjectGroupGrant,
   type AccountRole,
   type AssignmentInput,
   type ConnectionShare,
@@ -77,18 +63,14 @@ import {
 } from '@kortix/sdk';
 import { contract, invalidatePermissionProbes, qk } from '@kortix/sdk/react';
 import {
-  CalendarBlankIcon,
-  ArrowElbowDownRightIcon,
-  KeyIcon,
-  PlugIcon,
   PlusIcon,
-  RobotIcon,
   UsersThreeIcon,
   XIcon,
 } from '@phosphor-icons/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 
+import { ExpiryPicker, MODAL_CHROME, SHEET_CHROME } from './access-dialog-parts';
 import { ShareAccessBody, type ShareableObject } from './access-dialog-share';
 import { endOfLocalDayIso, isoToDateInputValue, removeAccessCopy } from './access-shared';
 import {
@@ -106,11 +88,16 @@ import {
   roleValuesEqual,
   type RoleValue,
 } from './role-select';
-
-/** The system role an OBJECT assignment carries. It grants nothing on its own —
- *  it marks "this principal may reach this object", and the principal's real
- *  role decides what they may do with it (`apps/api/src/iam/authorize.ts`). */
-const OBJECT_ASSIGNMENT_ROLE_KEY = 'agent-user';
+import { AgentIcon } from '../../icons';
+import {
+  assignAgent,
+  assignCustomRole,
+  changeProjectRole,
+  grantInProject,
+  revokeCustomRole,
+  unassignAgent,
+  undeliveredInviteUrl,
+} from './access-writers';
 
 // ─── Props ─────────────────────────────────────────────────────────────────
 
@@ -126,6 +113,8 @@ export interface AccessDialogPrincipal {
   type: 'member' | 'group' | 'agent';
   id: string;
   label: string;
+  /** An agent's name in kortix.yaml: its face comes from it. */
+  agentName?: string;
   avatar?: ReactNode;
 }
 
@@ -199,13 +188,6 @@ export interface AccessDialogProps {
   excludeUserIds?: string[];
   /** Groups the removed principal still inherits access from — feeds the confirm copy. */
   inheritedFrom?: string[];
-  /**
-   * Grant mode only: open with the agent picker already narrowed to these
-   * agents. An agent's own page grants access to THAT agent, so it seeds
-   * its name here rather than asking the person to find it in the list.
-   * Ignored in every other mode, which seeds from `current`.
-   */
-  initialAgentIds?: string[];
   onDone?: (result: AccessDialogResult) => void;
 }
 
@@ -342,7 +324,7 @@ export async function writeAccountEdit(
 
 export interface AccessDialogCopy {
   title: string;
-  description: string;
+  description: string | null;
   submitLabel: string;
 }
 
@@ -387,10 +369,8 @@ export function accessDialogCopy(
   if (mode.kind === 'edit') {
     return {
       title: tI18nComplete.raw('texta514a684676a'),
-      description: tI18nComplete('text180041804cd1', {
-        value0: mode.principal.label,
-        value1: scopeName,
-      }),
+      // The person's own row under the title names them: no line that repeats it.
+      description: null,
       submitLabel: tI18nComplete.raw('text1509f561f241'),
     };
   }
@@ -461,7 +441,6 @@ interface AccessDraftState {
 function initialDraftState(
   mode: PrincipalAccessMode,
   roleScope: 'account' | 'project' | null,
-  initialAgentIds?: string[],
 ): AccessDraftState {
   const role: RoleValue =
     mode.kind === 'edit'
@@ -475,9 +454,7 @@ function initialDraftState(
     agents:
       mode.kind === 'edit'
         ? agentSelectionFromCurrent(mode.current.agentIds)
-        : mode.kind === 'grant' && initialAgentIds && initialAgentIds.length > 0
-          ? { mode: 'subset', ids: [...initialAgentIds] }
-          : ALL_AGENTS,
+        : ALL_AGENTS,
     expires: mode.kind === 'edit' ? isoToDateInputValue(mode.current.expiresAt) : '',
     attachProjectId: '',
     projectGrants: [],
@@ -523,7 +500,6 @@ function PrincipalAccessDialog({
   excludeProjectIds,
   excludeUserIds,
   inheritedFrom,
-  initialAgentIds,
   onDone,
 }: AccessDialogProps & { mode: PrincipalAccessMode }) {
   // Inside the account hub's sheet body the sheet draws the title and owns open
@@ -544,12 +520,12 @@ function PrincipalAccessDialog({
   // reopen. Closing never re-seeds, so the exit animation plays over the
   // content the person was looking at.
   const [draft, setDraft] = useState<AccessDraftState>(() =>
-    initialDraftState(mode, roleScope, initialAgentIds),
+    initialDraftState(mode, roleScope),
   );
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (open) setDraft(initialDraftState(mode, roleScope, initialAgentIds));
+    if (open) setDraft(initialDraftState(mode, roleScope));
   }
 
   const {
@@ -694,68 +670,6 @@ function PrincipalAccessDialog({
     kind: 'invite' | 'other';
   }
 
-  // ── Assignment writers ────────────────────────────────────────────────
-  //
-  // ONE row per grant. `principalKind` maps this dialog's principal vocabulary
-  // (`member`/`group`) onto the canonical one (`user`/`group`) — the last place
-  // the two differ.
-  const principalKind = (type: 'member' | 'group') => (type === 'member' ? 'user' : 'group');
-
-  /** Bind a custom role. One row, at one scope, with the draft's expiry. */
-  function assignCustomRole(
-    principalType: 'member' | 'group',
-    principalId: string,
-    roleId: string,
-    projectScopeId: string | null,
-    expiresIso: string | undefined,
-  ) {
-    return createAssignment(accountId, {
-      principal: { type: principalKind(principalType), id: principalId },
-      roleId,
-      scope: projectScopeId ? { type: 'project', id: projectScopeId } : { type: 'account' },
-      ...(expiresIso ? { expiresAt: expiresIso } : {}),
-    });
-  }
-
-  /** Give one principal access to ONE agent: an object assignment carrying the
-   *  system `agent-user` role. Idempotent server-side — re-granting returns the
-   *  same assignment_id rather than a second row. */
-  function assignAgent(
-    principalType: 'member' | 'group',
-    principalId: string,
-    pid: string,
-    agentId: string,
-    expiresIso: string | undefined,
-  ) {
-    return createAssignment(accountId, {
-      principal: { type: principalKind(principalType), id: principalId },
-      roleKey: OBJECT_ASSIGNMENT_ROLE_KEY,
-      scope: { type: 'project', id: pid },
-      object: { type: 'agent', id: agentId },
-      ...(expiresIso ? { expiresAt: expiresIso } : {}),
-    });
-  }
-
-  /** Take one agent away. The assignment id is read back from the canonical
-   *  store rather than from the legacy grant row, so this stays correct once
-   *  the compatibility views are dropped. */
-  async function unassignAgent(
-    principalType: 'member' | 'group',
-    principalId: string,
-    pid: string,
-    agentId: string,
-  ) {
-    const rows = await listAssignments(accountId, {
-      principalType: principalKind(principalType),
-      principalId,
-      scopeType: 'project',
-      scopeId: pid,
-      objectType: 'agent',
-      objectId: agentId,
-    });
-    for (const row of rows) await revokeAssignment(accountId, row.assignment_id);
-  }
-
   /** Bind a project role to an agent's service account: the agent's ceiling.
    *  A built-in role goes by key (ids differ per deployment), a custom role by
    *  id. One row; the server owns the escalation check. */
@@ -772,30 +686,6 @@ function PrincipalAccessDialog({
       scope: { type: 'project', id: pid },
       ...(expiresIso ? { expiresAt: expiresIso } : {}),
     } as AssignmentInput);
-  }
-
-  /** Drop the principal's existing custom-role assignment at this scope.
-   *  `current.assignmentId` is the row the roster handed us; without it, fall
-   *  back to a filtered read so an older cached row cannot strand a grant. */
-  async function revokeCustomRole(
-    principalType: 'member' | 'group',
-    principalId: string,
-    projectScopeId: string | null,
-    knownAssignmentId: string | undefined,
-  ) {
-    if (knownAssignmentId) {
-      await revokeAssignment(accountId, knownAssignmentId);
-      return;
-    }
-    const rows = await listAssignments(accountId, {
-      principalType: principalKind(principalType),
-      principalId,
-      scopeType: projectScopeId ? 'project' : 'account',
-      ...(projectScopeId ? { scopeId: projectScopeId } : {}),
-    });
-    for (const row of rows.filter((r) => !r.role_is_system && !r.object_type)) {
-      await revokeAssignment(accountId, row.assignment_id);
-    }
   }
 
   function buildGrantTasks(): Task[] {
@@ -824,7 +714,7 @@ function PrincipalAccessDialog({
           kind: 'other',
           run: async () => {
             await updateAccountMemberRole(accountId, userId, accountBuiltin);
-            if (roleId) await assignCustomRole('member', userId, roleId, null, expiresIso);
+            if (roleId) await assignCustomRole(accountId, 'member', userId, roleId, null, expiresIso);
             // Optional per-project grants, member role only.
             if (accountBuiltin === 'member') {
               for (const grant of projectGrants.filter((g) => g.project_id)) {
@@ -856,30 +746,15 @@ function PrincipalAccessDialog({
     const pid = scope.projectId;
     const agentIdsToGrant = effectiveAgentIds(projectBuiltin, roleId, agents, projectAgents);
 
-    for (const userId of principals.memberIds) {
+    const access = { builtin: projectBuiltin, roleId, expiresIso, agentIds: agentIdsToGrant };
+    for (const grantee of [
+      ...principals.memberIds.map((id) => ({ type: 'member' as const, id })),
+      ...principals.groupIds.map((id) => ({ type: 'group' as const, id })),
+    ]) {
       tasks.push({
-        principalId: userId,
+        principalId: grantee.id,
         kind: 'other',
-        run: async () => {
-          await updateProjectAccess(pid, userId, projectBuiltin);
-          if (roleId) await assignCustomRole('member', userId, roleId, pid, expiresIso);
-          for (const resourceId of agentIdsToGrant) {
-            await assignAgent('member', userId, pid, resourceId, expiresIso);
-          }
-        },
-      });
-    }
-    for (const groupId of principals.groupIds) {
-      tasks.push({
-        principalId: groupId,
-        kind: 'other',
-        run: async () => {
-          await attachGroupToProject(pid, groupId, projectBuiltin, expiresIso);
-          if (roleId) await assignCustomRole('group', groupId, roleId, pid, expiresIso);
-          for (const resourceId of agentIdsToGrant) {
-            await assignAgent('group', groupId, pid, resourceId, expiresIso);
-          }
-        },
+        run: () => grantInProject(accountId, pid, grantee, access),
       });
     }
     for (const serviceAccountId of principals.agentIds ?? []) {
@@ -899,13 +774,7 @@ function PrincipalAccessDialog({
         kind: 'other',
         run: async () => {
           for (const agentId of everyoneAgentIds) {
-            await createAssignment(accountId, {
-              principal: { type: 'project', id: pid },
-              roleKey: OBJECT_ASSIGNMENT_ROLE_KEY,
-              scope: { type: 'project', id: pid },
-              object: { type: 'agent', id: agentId },
-              ...(expiresIso ? { expiresAt: expiresIso } : {}),
-            });
+            await assignAgent(accountId, 'project', pid, pid, agentId, expiresIso);
           }
         },
       });
@@ -944,10 +813,10 @@ function PrincipalAccessDialog({
           run: () =>
             writeAccountEdit(diff, current, role, expiresIso, {
               revokeCustomRole: () =>
-                revokeCustomRole('member', principal.id, null, current.assignmentId),
+                revokeCustomRole(accountId, 'member', principal.id, null, current.assignmentId),
               setBuiltinRole: (next) => updateAccountMemberRole(accountId, principal.id, next),
               assignCustomRole: (customRoleId, customExpiresIso) =>
-                assignCustomRole('member', principal.id, customRoleId, null, customExpiresIso),
+                assignCustomRole(accountId, 'member', principal.id, customRoleId, null, customExpiresIso),
             }),
         },
       ];
@@ -978,31 +847,21 @@ function PrincipalAccessDialog({
         principalId: principal.id,
         kind: 'other',
         run: async () => {
-          if (diff.roleChanged || (diff.expiryChanged && principal.type === 'group')) {
-            if (principal.type === 'group') {
-              await updateProjectGroupGrant(pid, principal.id, nextBuiltin, expiresIso ?? null);
-            } else if (diff.roleChanged) {
-              await updateProjectAccess(pid, principal.id, nextBuiltin);
-            }
-          }
-          // Custom-role policy diff. A changed roleId (or a changed expiry
-          // on a custom role) is delete-then-create so the row always
-          // matches the draft exactly.
-          const assignmentDirty = diff.roleChanged || (diff.expiryChanged && isCustom);
-          if (assignmentDirty) {
-            if (current.role.kind === 'custom') {
-              await revokeCustomRole('member', principal.id, pid, current.assignmentId);
-            }
-            if (roleId) {
-              await assignCustomRole(principalType, principal.id, roleId, pid, expiresIso);
-            }
-          }
+          await changeProjectRole(accountId, pid, { type: principalType, id: principal.id }, {
+            current: current.role,
+            currentAssignmentId: current.assignmentId,
+            builtin: nextBuiltin,
+            roleId,
+            roleChanged: diff.roleChanged,
+            expiryChanged: diff.expiryChanged,
+            expiresIso,
+          });
           // Object-assignment diff — one row per (principal, project, agent).
           for (const resourceId of diff.agentsAdded) {
-            await assignAgent(principalType, principal.id, pid, resourceId, expiresIso);
+            await assignAgent(accountId, principalType, principal.id, pid, resourceId, expiresIso);
           }
           for (const resourceId of diff.agentsRemoved) {
-            await unassignAgent(principalType, principal.id, pid, resourceId);
+            await unassignAgent(accountId, principalType, principal.id, pid, resourceId);
           }
         },
       },
@@ -1021,10 +880,10 @@ function PrincipalAccessDialog({
         run: async () => {
           await attachGroupToProject(attachProjectId, mode.principal.id, nextBuiltin, expiresIso);
           if (roleId) {
-            await assignCustomRole('group', mode.principal.id, roleId, attachProjectId, expiresIso);
+            await assignCustomRole(accountId, 'group', mode.principal.id, roleId, attachProjectId, expiresIso);
           }
           for (const agentId of effectiveAgentIds(nextBuiltin, roleId, agents, projectAgents)) {
-            await assignAgent('group', mode.principal.id, attachProjectId, agentId, expiresIso);
+            await assignAgent(accountId, 'group', mode.principal.id, attachProjectId, agentId, expiresIso);
           }
         },
       },
@@ -1092,12 +951,7 @@ function PrincipalAccessDialog({
       const ok = total - failedIndexes.length;
 
       // Invite created but no email delivered — hand the admin the link.
-      const undeliveredInvite = settled.find((result, index) => {
-        if (result.status !== 'fulfilled' || tasks[index]!.kind !== 'invite') return false;
-        const value = result.value as { invite_url?: string; email_sent?: boolean };
-        if (isInviteSent(value as never)) return !value.email_sent;
-        return value?.invite_url != null && value.email_sent === false;
-      });
+      const inviteUrl = undeliveredInviteUrl(settled.filter((_, index) => tasks[index]!.kind === 'invite'));
 
       if (total === 0) {
         onOpenChange(false);
@@ -1105,14 +959,13 @@ function PrincipalAccessDialog({
         return;
       }
 
-      if (undeliveredInvite && undeliveredInvite.status === 'fulfilled') {
-        const url = (undeliveredInvite.value as { invite_url?: string }).invite_url ?? '';
+      if (inviteUrl !== undefined) {
         warningToast(tI18nComplete.raw('textc32c6c7ee51b'), {
           duration: 10_000,
           actions: [
             {
               label: tI18nComplete.raw('text6aaa89b8157c'),
-              onClick: () => void navigator.clipboard.writeText(url),
+              onClick: () => void navigator.clipboard.writeText(inviteUrl),
             },
           ],
         });
@@ -1225,14 +1078,16 @@ function PrincipalAccessDialog({
         <chrome.Content>
           <chrome.Header>
             <chrome.Title>{copy.title}</chrome.Title>
-            <chrome.Description>{copy.description}</chrome.Description>
+            {copy.description ? <chrome.Description>{copy.description}</chrome.Description> : null}
           </chrome.Header>
 
           <chrome.Body>
             {/* 1. Who */}
             {mode.kind === 'grant' ? (
               <Field className="gap-1.5">
-                <FieldLabel>
+                {/* The field's chips and placeholder say what it is (the Spaces
+                    invite field's shape); the label stays for screen readers. */}
+                <FieldLabel className="sr-only">
                   {scope.kind === 'group' ? 'Add' : tI18nComplete.raw('texte5455bdd5b85')}
                 </FieldLabel>
                 <PrincipalPicker
@@ -1300,6 +1155,8 @@ function PrincipalAccessDialog({
                 </FieldLabel>
                 <ProjectSelect
                   id="access-attach-project"
+                  size="lg"
+                  className="w-full"
                   accountId={accountId}
                   value={attachProjectId}
                   onChange={setAttachProjectId}
@@ -1324,7 +1181,7 @@ function PrincipalAccessDialog({
                 </FieldLabel>
                 <RoleSelect
                   id="access-role"
-                  size="md"
+                  size="lg"
                   scope={roleScope}
                   accountId={accountId}
                   value={role}
@@ -1352,7 +1209,7 @@ function PrincipalAccessDialog({
             ) : null}
 
             {scope.kind === 'project' && showAgentCeilingNote ? (
-              <BannerAlert variant="default" ><BannerAlertMedia><RobotIcon /></BannerAlertMedia><BannerAlertTitle>{tAgents('ceilingNoteTitle')}</BannerAlertTitle><BannerAlertDescription>
+              <BannerAlert variant="default" ><BannerAlertMedia><AgentIcon /></BannerAlertMedia><BannerAlertTitle>{tAgents('ceilingNoteTitle')}</BannerAlertTitle><BannerAlertDescription>
                 <span data-testid="agent-ceiling-note">{tAgents('ceilingNote')}</span>
               </BannerAlertDescription></BannerAlert>
             ) : null}
@@ -1360,51 +1217,46 @@ function PrincipalAccessDialog({
             {/* 4. Agents (project scope) */}
             {showAgents ? (
               <Field className="gap-1.5">
-                <FieldLabel>{tI18nComplete.raw('text279b44d2ab4b')}</FieldLabel>
+                <div className="flex items-center justify-between gap-3">
+                  <FieldLabel>{tI18nComplete.raw('text279b44d2ab4b')}</FieldLabel>
+                  <Select
+                    value={agents.mode}
+                    onValueChange={(next) =>
+                      setAgents(next === 'all' ? ALL_AGENTS : { mode: 'subset', ids: agents.ids })
+                    }
+                    disabled={pending}
+                  >
+                    <SelectTrigger aria-label={tI18nComplete.raw('text279b44d2ab4b')}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end">
+                      <SelectItem value="all">
+                        {tI18nComplete('textc5bb9fda9711', { value0: projectAgents.length })}
+                      </SelectItem>
+                      <SelectItem value="subset">{tI18nComplete.raw('textb080141d6840')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 {resourceGrantsQuery.isError ? (
                   <BannerAlert variant="destructive" ><BannerAlertDescription>
                     {resourceGrantsQuery.error.message}
-                  </BannerAlertDescription><BannerAlertActions>{<Button size="sm" variant="outline" onClick={() => void resourceGrantsQuery.refetch()}>
+                  </BannerAlertDescription><BannerAlertActions>{<Button variant="outline" onClick={() => void resourceGrantsQuery.refetch()}>
                         {tCommon('retry')}
                       </Button>}</BannerAlertActions></BannerAlert>
-                ) : resourceGrantsQuery.isLoading ? (
-                  <Skeleton className="h-6 w-full rounded-md" />
-                ) : null}
-                <Tabs
-                  value={agents.mode}
-                  onValueChange={(next) =>
-                    setAgents(next === 'all' ? ALL_AGENTS : { mode: 'subset', ids: agents.ids })
-                  }
-                >
-                  <TabsList size="xs">
-                    <TabsTrigger value="all">
-                      {tI18nComplete.raw('text54c32d3e2cfa')}
-                    </TabsTrigger>
-                    <TabsTrigger value="subset">
-                      {tI18nComplete.raw('textb080141d6840')}
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
-                {agents.mode === 'all' ? (
-                  <FieldDescription>
-                    {projectAgents.length === 0
-                      ? tI18nComplete.raw('text7bf9d07dcb99')
-                      : tI18nComplete('textc5bb9fda9711', { value0: projectAgents.length })}
-                  </FieldDescription>
                 ) : null}
                 {agents.mode === 'subset' ? (
                   resourceGrantsQuery.isLoading ? (
-                    <Skeleton className="h-24 w-full rounded-md" />
+                    <Skeleton className="h-24 w-full rounded-lg" />
                   ) : projectAgents.length === 0 ? (
                     <p className="text-muted-foreground text-xs">
                       {tI18nComplete.raw('text7bf9d07dcb99')}
                     </p>
                   ) : (
-                    <div className="border-border max-h-40 overflow-y-auto rounded-md border p-1">
+                    <div className="-mx-1 max-h-40 overflow-y-auto">
                       {projectAgents.map((agent) => (
                         <Checkbox
                           key={agent.id}
-                          label={agent.name}
+                          label={agentDisplayName(agent.name)}
                           checked={selectedAgentIdSet.has(agent.id)}
                           disabled={pending}
                           onCheckedChange={() =>
@@ -1421,7 +1273,7 @@ function PrincipalAccessDialog({
                   )
                 ) : null}
                 {selectedAgentDeclares ? (
-                  <BlastRadiusPreview declares={selectedAgentDeclares} />
+                  <AgentInheritsPreview projectId={scope.kind === 'project' ? scope.projectId : undefined} declares={selectedAgentDeclares} />
                 ) : null}
               </Field>
             ) : null}
@@ -1450,23 +1302,15 @@ function PrincipalAccessDialog({
             {/* 6. Expires */}
             {expirySupported ? (
               <Field className="gap-1.5">
-                {/* "Optional" sits at the label row's far end, muted, so the
-                    label itself reads as one word. */}
-                <div className="flex items-baseline justify-between gap-2">
-                  <FieldLabel htmlFor="access-expires">
-                    {tI18nComplete.raw('textf6725f3af08a')}
-                  </FieldLabel>
-                  <span className="text-muted-foreground text-xs capitalize">
-                    {tI18nComplete.raw('textec91fdd9256c')}
-                  </span>
-                </div>
+                <FieldLabel htmlFor="access-expires">
+                  {tI18nComplete.raw('textf6725f3af08a')}
+                </FieldLabel>
                 <ExpiryPicker
                   id="access-expires"
                   value={expires}
                   onChange={setExpires}
                   disabled={pending}
                 />
-                <FieldDescription>{tI18nComplete.raw('text18038f7fc7e0')}</FieldDescription>
               </Field>
             ) : null}
             {/* Remove access is not a peer of Save: it sits under the fields,
@@ -1476,7 +1320,6 @@ function PrincipalAccessDialog({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
                   className="text-destructive hover:text-destructive -ml-2"
                   disabled={pending}
                   onClick={() => setRemoveOpen(true)}
@@ -1490,8 +1333,7 @@ function PrincipalAccessDialog({
           <chrome.Footer>
             <Button
               type="button"
-              variant="outline-ghost"
-              size="sm"
+              variant="outline"
               disabled={pending}
               onClick={() => onOpenChange(false)}
             >
@@ -1499,7 +1341,6 @@ function PrincipalAccessDialog({
             </Button>
             <Button
               type="button"
-              size="sm"
               className="gap-1.5"
               disabled={!canSubmit}
               onClick={() => saveMutation.mutate()}
@@ -1552,13 +1393,13 @@ function FixedPrincipals({ principals }: { principals: AccessDialogPrincipal[] }
       {principals.map((principal) => (
         <li
           key={principal.id}
-          className="bg-popover flex items-center gap-2.5 rounded-md border px-3 py-2"
+          className="bg-popover flex items-center gap-2.5 rounded-lg border px-3 py-2"
         >
           {principal.avatar ??
             (principal.type === 'group' ? (
               <EntityAvatar label={principal.label} hint={principal.label} size="sm" />
             ) : principal.type === 'agent' ? (
-              <AgentMark slug={principal.label} />
+              <AgentMark slug={principal.agentName ?? principal.label} />
             ) : (
               <UserAvatar email={principal.label} hint={principal.label} size="sm" />
             ))}
@@ -1580,82 +1421,6 @@ function FixedPrincipals({ principals }: { principals: AccessDialogPrincipal[] }
         </li>
       ))}
     </ul>
-  );
-}
-
-function ScopeLine({
-  icon: Icon,
-  label,
-  items,
-}: {
-  icon: typeof KeyIcon;
-  label: string;
-  items: string[];
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <Icon className="text-muted-foreground size-3.5 shrink-0" />
-      <span className="text-muted-foreground text-xs font-medium">{label}</span>
-      {items.map((name) => (
-        <Badge key={name} variant="outline" size="xs" className="font-mono">
-          {name}
-        </Badge>
-      ))}
-    </div>
-  );
-}
-
-/**
- * The concrete secrets + connectors an assignee INHERITS from the picked
- * agents — ported from `access-agents-tab.tsx:263-295`. `'all'` inherits
- * nothing SPECIFIC (it already means "everything they can see"), so only
- * explicit lists show.
- */
-export function BlastRadiusPreview({
-  declares,
-}: {
-  declares: { secrets: string[] | 'all'; connectors: string[] | 'all' };
-}) {
-  const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
-  const secrets = declares.secrets === 'all' ? [] : declares.secrets;
-  const connectors = declares.connectors === 'all' ? [] : declares.connectors;
-  const nothingExtra = secrets.length === 0 && connectors.length === 0;
-  return (
-    <div className="border-border/60 bg-muted/30 space-y-2 rounded-md border p-3">
-      <div className="flex items-center gap-1.5">
-        <ArrowElbowDownRightIcon className="text-muted-foreground size-3.5 shrink-0" />
-        <span className="text-foreground text-xs font-medium">
-          {tI18nComplete.raw('text4fb37eec9d1d')}
-        </span>
-      </div>
-      {nothingExtra ? (
-        <p className="text-muted-foreground text-xs leading-relaxed">
-          {tI18nComplete.raw('text7cbab07cd223')}
-        </p>
-      ) : (
-        <>
-          <div className="space-y-1.5">
-            {secrets.length > 0 ? (
-              <ScopeLine
-                icon={KeyIcon}
-                label={tI18nComplete.raw('textd8707d411d99')}
-                items={secrets}
-              />
-            ) : null}
-            {connectors.length > 0 ? (
-              <ScopeLine
-                icon={PlugIcon}
-                label={tI18nComplete.raw('textc3d2e79ebdd0')}
-                items={connectors}
-              />
-            ) : null}
-          </div>
-          <p className="text-muted-foreground text-xs leading-relaxed">
-            {tI18nComplete.raw('text4b25aab8909e')}
-          </p>
-        </>
-      )}
-    </div>
   );
 }
 
@@ -1701,7 +1466,7 @@ function ProjectAccessRows({
           {tI18nComplete.raw('text59be71333c96')}
         </span>
       </div>
-      <div className="border-border divide-border divide-y overflow-hidden rounded-md border">
+      <div className="border-border divide-border divide-y overflow-hidden rounded-lg border">
         {rows.map((row, index) => (
           <div key={index} className="bg-popover flex items-center gap-2 p-2">
             <ProjectSelect
@@ -1759,131 +1524,3 @@ function ProjectAccessRows({
     </Field>
   );
 }
-
-/** `YYYY-MM-DD` (the draft's storage) → a local Date, or undefined. */
-function parseDateValue(value: string): Date | undefined {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return undefined;
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-}
-
-/** The expiry field: the Kortix `Calendar` in a popover, not the browser's
- *  native date input. Empty reads "Never"; past days can't be picked. */
-export function ExpiryPicker({
-  id,
-  value,
-  onChange,
-  disabled,
-}: {
-  id: string;
-  value: string;
-  onChange: (next: string) => void;
-  disabled?: boolean;
-}) {
-  const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
-  const [open, setOpen] = useState(false);
-  const selected = parseDateValue(value);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          id={id}
-          type="button"
-          disabled={disabled}
-          className={cn(
-            triggerVariants({ size: 'md' }),
-            'w-full justify-start gap-2 font-normal',
-            !selected && 'text-muted-foreground',
-          )}
-        >
-          <CalendarBlankIcon aria-hidden className="text-muted-foreground size-4 shrink-0" />
-          {selected ? format(selected, 'PPP') : tI18nComplete.raw('text6300ef800bb8')}
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-auto p-0">
-        <Calendar
-          mode="single"
-          selected={selected}
-          defaultMonth={selected}
-          disabled={{ before: today }}
-          onSelect={(date) => {
-            onChange(date ? format(date, 'yyyy-MM-dd') : '');
-            setOpen(false);
-          }}
-        />
-        {selected ? (
-          <div className="border-t p-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="w-full"
-              onClick={() => {
-                onChange('');
-                setOpen(false);
-              }}
-            >
-              {tI18nComplete.raw('text83b12c2216ef')}
-            </Button>
-          </div>
-        ) : null}
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-/**
- * The two shells `PrincipalAccessDialog` renders its one body in. The modal
- * blocks a close while a save is in flight; the sheet is the body of the
- * account hub's `useAccountHubSheet`, which owns open and close.
- */
-export interface AccessChrome {
-  Root: ComponentType<{ open: boolean; onOpenChange: (open: boolean) => void; children?: ReactNode }>;
-  Content: ComponentType<{ children?: ReactNode }>;
-  Header: ComponentType<{ children?: ReactNode }>;
-  Title: ComponentType<{ children?: ReactNode }>;
-  Description: ComponentType<{ children?: ReactNode }>;
-  Body: ComponentType<{ children?: ReactNode }>;
-  Footer: ComponentType<{ children?: ReactNode }>;
-}
-
-export const MODAL_CHROME: AccessChrome = {
-  Root: Modal,
-  Content: ({ children }: { children?: ReactNode }) => (
-    <ModalContent className="sm:max-w-md">{children}</ModalContent>
-  ),
-  Header: ModalHeader,
-  Title: ModalTitle,
-  Description: ModalDescription,
-  Body: ({ children }: { children?: ReactNode }) => (
-    <ModalBody className="max-h-[60vh] space-y-4 overflow-y-auto">{children}</ModalBody>
-  ),
-  Footer: ({ children }: { children?: ReactNode }) => (
-    <ModalFooter className="sm:justify-between">{children}</ModalFooter>
-  ),
-};
-
-const Passthrough = ({ children }: { children?: ReactNode }) => <>{children}</>;
-
-/** Inside the account hub's sheet: the host draws the title row and the
- *  scrolling body, so this draws only the fields and a footer that sticks to
- *  the bottom of that scroll. */
-export const SHEET_CHROME: AccessChrome = {
-  Root: Passthrough,
-  // Fills the sheet body's height so `mt-auto` can push the footer to the
-  // bottom edge even when the form is short.
-  Content: ({ children }: { children?: ReactNode }) => (
-    <div className="flex min-h-full flex-col">{children}</div>
-  ),
-  Header: () => null,
-  Title: Passthrough,
-  Description: Passthrough,
-  Body: ({ children }: { children?: ReactNode }) => <div className="space-y-4">{children}</div>,
-  Footer: ({ children }: { children?: ReactNode }) => (
-    <div className="bg-surface sticky -bottom-5 -mx-4 -mb-5 mt-auto flex items-center justify-between gap-2 border-t px-4 py-3">
-      {children}
-    </div>
-  ),
-};

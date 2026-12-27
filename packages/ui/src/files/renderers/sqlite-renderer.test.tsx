@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/react-query';
 import { afterEach, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
@@ -28,8 +29,15 @@ mock.module('../../lib/utils', uiLibUtilsMock);
 mock.module('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }));
 mock.module('../../hooks/use-is-dark', () => ({ useIsDark: () => false }));
 mock.module('ag-grid-react', () => ({ AgGridReact: Grid }));
+/** The session each save went to: its explicit owner, else the one open when it ran (the file client's default). */
+const savedTo: Array<string | null | undefined> = [];
+const { currentFilesScope, setSessionDriveFilesScope } = await import('../../internal/files/session-drive-files');
 mock.module('../../internal/files/runtime-files', () => ({
   readFileAsBlob: async () => new Blob([new Uint8Array(createDatabaseBytes())]),
+  saveFile: async (path: string, _file: File, _revision?: string, opts: { owner?: { sessionId: string | null } | null } = {}) => {
+    savedTo.push((opts.owner === undefined ? currentFilesScope() : opts.owner)?.sessionId);
+    return { path, bytes: 1 };
+  },
 }));
 mock.module('../../internal/files/runtime-file-read', () => ({
   readRuntimeFileWithRetry: (_path: string, read: () => Promise<Blob>) => read(),
@@ -187,4 +195,26 @@ test('mounted initialization surfaces master failure and handles empty master re
   await act(() => view.root.findByType('button').props.onClick());
   expect(view.root.findByType('h3').children).toEqual(['componentsFileRenderersSqliteRenderer.line772JsxTextEmptyDatabase']);
   empty = false;
+});
+
+test('Save goes to the session open at the click, even when the page switches session while it loads the writer', async () => {
+  masterFails = false; empty = false;
+  const queryClient = new QueryClient();
+  const undoA = setSessionDriveFilesScope({ projectId: 'p1', sessionId: 'A', queryClient });
+  const view = await mount();
+  await click(view, 'Query');
+  await act(() => view.root.findByType('textarea').props.onChange({ target: { value: 'INSERT INTO "a""table" (id) VALUES (3)' } }));
+  await click(view, 'i18nComplete.text00d60e31a4e6');
+  const save = view.root.findAllByType('button').find((node) => node.children.includes('i18nComplete.text1509f561f241'));
+  if (!save) throw new Error('Missing Save');
+  savedTo.length = 0;
+  let undoB = () => {};
+  await act(async () => {
+    const saving = save.props.onClick();
+    undoB = setSessionDriveFilesScope({ projectId: 'p1', sessionId: 'B', queryClient });
+    await saving;
+  });
+  undoB();
+  undoA();
+  expect(savedTo).toEqual(['A']);
 });

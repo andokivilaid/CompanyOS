@@ -246,6 +246,7 @@ export async function markApprovalCardRan(projectId: string, executionId: string
       resolvedAt: connectorCalls.resolvedAt,
       resultSummary: connectorCalls.resultSummary,
       expiresAt: connectorCalls.expiresAt,
+      createdAt: connectorCalls.createdAt,
     })
     .from(connectorCalls)
     .where(eq(connectorCalls.executionId, executionId))

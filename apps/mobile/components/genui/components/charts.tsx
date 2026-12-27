@@ -4,8 +4,9 @@
  * renders through too.
  *
  * LAYOUT (web parity, `apps/web/src/features/genui/components/charts.tsx`): a header row with the
- * source as the title on the left and Show data on the right; the bar or line legend under it, above
- * the plot. Show data opens the values in a sheet.
+ * model's title (or the bare source) on the left and Show data on the right; the bar or line legend under it, above
+ * the plot. Show data opens the values in a sheet. With a title the source is a quiet line under the plot.
+ * A bar chart whose names do not fit under their bars draws as rows (`barRowsFit`, shared with web).
  *
  * COLOR: bars and lines take one order on web and mobile (the same entity is the same color):
  * `--chart-3`, `--chart-5`, the theme's foreground ink, `--chart-1`, `--chart-4`, `--chart-2`.
@@ -27,10 +28,11 @@
  * tick. 0 is always a tick, so a negative bar hangs below the zero line.
  */
 import { useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, useWindowDimensions, View } from 'react-native';
 import Svg, { G, Path } from 'react-native-svg';
 import { useColorScheme } from 'nativewind';
 import { useTranslation } from 'react-i18next';
+import { barRowsFit } from '@kortix/shared/genui-layout';
 import { genuiA11yText } from '@kortix/sdk/genui';
 import type { GenuiComponentProps } from '@kortix/sdk/genui/react';
 import type { GenuiNode } from '@kortix/sdk/genui';
@@ -41,7 +43,7 @@ import { THEME, withAlpha } from '@/lib/utils/theme';
 
 import { ChartCard, useSeriesFocus, type Cell } from './chart-card';
 import { PieChartCard } from './chart-pie';
-import { kids } from './layout';
+import { kids, TRANSCRIPT_EDGE } from './layout';
 import { CHART_CARD_HEIGHT, CHART_PLOT as PLOT } from './pending';
 
 /** Keeps a 2pt stroke at the plot's edge whole. */
@@ -50,6 +52,8 @@ const INSET = 1;
 const PAD = 8;
 /** The y axis label column, web's `YAxis width={40}`. */
 const GUTTER = 40;
+/** The chart card's own padding (p-4). */
+const CARD_PAD = 16;
 /** Up to this many categories, every bar is labelled under it; past that, and on a line, the ends are. */
 const ALL_LABELS = 6;
 
@@ -62,6 +66,7 @@ export function GenuiChart({ node, props }: GenuiComponentProps) {
 function BarLineChart({ node, props }: { node: GenuiNode; props: Record<string, any> }) {
   const { t, i18n } = useTranslation();
   const { colorScheme } = useColorScheme();
+  const screen = useWindowDimensions();
   const theme = colorScheme === 'dark' ? THEME.dark : THEME.light;
   const [width, setWidth] = useState(0);
   const [picked, setPicked] = useState<number | null>(null);
@@ -72,8 +77,8 @@ function BarLineChart({ node, props }: { node: GenuiNode; props: Record<string, 
   const ink = (alpha: number) => withAlpha(theme.foreground, alpha);
   const format = (value: Cell) => (typeof value === 'number' ? value.toLocaleString(i18n.language) : (value ?? '—'));
   const unit = props.unit ? String(props.unit) : '';
-  // The source is the chart's title, as a Table caption is; the screen-reader text still says "Source: …".
-  const title = unit ? `${String(props.source ?? '')} · ${unit}` : String(props.source ?? '');
+  const title = props.title ? String(props.title) : undefined;
+  const source = unit ? `${String(props.source ?? '')} · ${unit}` : String(props.source ?? '');
   const plotWidth = width - 2 * INSET;
   const plotHeight = PLOT - 2 * PAD;
 
@@ -85,8 +90,8 @@ function BarLineChart({ node, props }: { node: GenuiNode; props: Record<string, 
   // The plot draws one point per label; the table keeps every value.
   const values = all.map((v) => v.slice(0, labels.length));
   const names = series.map((s) => String(s.props.name));
-  // The title names the source, not the series, so even one series is named in the legend.
-  const legend = names;
+  // A written title names the one series; without it the source is the title, so even one series is in the legend.
+  const legend = title && names.length === 1 ? [] : names;
   const head = ['', ...names.map((name) => (unit ? `${name} (${unit})` : name))];
   // A value past the last label gets a row numbered by position. A missing value stays a gap, never a made-up zero.
   const length = Math.max(labels.length, ...all.map((v) => v.length));
@@ -142,15 +147,49 @@ function BarLineChart({ node, props }: { node: GenuiNode; props: Record<string, 
     ))
   );
 
+  // The card's content width: the window less the transcript's edges and the card's own padding.
+  if (!line && barRowsFit(labels, values, screen.width - 2 * TRANSCRIPT_EDGE - 2 * CARD_PAD)) {
+    const max = Math.max(1e-9, ...values.flat());
+    return (
+      <ChartCard title={title} source={source} legend={legend} palette={palette} focus={focus} minHeight={0} head={head} rows={rows} format={format}>
+        <View className="gap-3">
+          {labels.map((label, i) => (
+            <View key={i} accessible accessibilityLabel={`${label}: ${names.map((name, k) => `${names.length > 1 ? `${name} ` : ''}${format(values[k]?.[i] ?? null)}${unit ? ` ${unit}` : ''}`).join(', ')}`} className="gap-1">
+              <Text variant="small" className="leading-5">
+                {label}
+              </Text>
+              {names.map((_, k) => {
+                const value = values[k]?.[i];
+                return (
+                  // The bar's lane and the value's lane are flex shares, so every bar in the chart has one scale.
+                  <View key={k} className="flex-row items-center gap-2" style={{ opacity: focus.opacity(k) }}>
+                    <View className="flex-1">
+                      {value === undefined ? null : (
+                        <View testID="bar-row" className="h-3 rounded-r-sm" style={{ width: `${Math.max(1, (value / max) * 100)}%`, backgroundColor: palette[k] }} />
+                      )}
+                    </View>
+                    <Text variant="muted" className="w-20 text-right tabular-nums">
+                      {format(value ?? null)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          ))}
+        </View>
+      </ChartCard>
+    );
+  }
+
   return (
-    <ChartCard title={title} legend={legend} palette={palette} focus={focus} minHeight={CHART_CARD_HEIGHT} head={head} rows={rows} format={format}>
+    <ChartCard title={title} source={source} legend={legend} palette={palette} focus={focus} minHeight={CHART_CARD_HEIGHT} head={head} rows={rows} format={format}>
       {picked !== null && picked < labels.length ? (
         // The tapped category: its label, then each series' value with its swatch.
         <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1">
           <Text variant="small" className="leading-5">
             {labels[picked]}
           </Text>
-          {legend.map((name, k) => (
+          {names.map((_, k) => (
             <View key={k} className="flex-row items-center gap-1.5">
               <View style={{ backgroundColor: palette[k] }} className="size-2.5 rounded-sm" />
               <Text variant="muted" className="tabular-nums">

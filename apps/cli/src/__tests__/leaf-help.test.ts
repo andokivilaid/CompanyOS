@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { commandFeatureFlag } from '../command-table.ts';
+import { compiledCli, sourceCommand } from './support/cli-command.ts';
 
 // The root help promises `kortix <cmd> <subcommand> --help`. This asserts the
 // promise for EVERY group command and EVERY subcommand its own `--help` block
@@ -12,8 +13,6 @@ import { commandFeatureFlag } from '../command-table.ts';
 // The matrix is generated, not hand-written — a new subcommand documented in a
 // group's help is covered the moment it is added.
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const ORIGINAL_ENV = { ...process.env };
 
 const GROUPS = [
@@ -25,6 +24,7 @@ const GROUPS = [
   'audit',
   'billing',
   'channels',
+  'computer',
   'connectors',
   'cr',
   'drive',
@@ -52,11 +52,12 @@ const GROUPS = [
 ] as const;
 
 let tmp: string;
+let executable: string;
 let server: ReturnType<typeof Bun.serve> | null = null;
 let apiBase = '';
-let requests: string[] = [];
+const requests: string[] = [];
 
-function runCli(args: string[], extraEnv: Record<string, string> = {}) {
+function runCli(args: string[], extraEnv: Record<string, string> = {}, command = [executable]) {
   const env: Record<string, string | undefined> = {
     ...process.env,
     ...extraEnv,
@@ -73,7 +74,7 @@ function runCli(args: string[], extraEnv: Record<string, string> = {}) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...command, ...args],
     cwd: tmp,
     env,
     stdin: 'ignore',
@@ -90,8 +91,8 @@ function runCli(args: string[], extraEnv: Record<string, string> = {}) {
  * Collect the subcommand names a group's own `--help` advertises.
  *
  * Entries are 2-space-indented lines inside a titled block; deeper indents are
- * option/continuation lines. Prefer the canonical `Subcommands:` block; a few
- * groups (access, gateway, groups, members, roles, tokens) split their verbs
+ * option/continuation lines. Prefer Subcommands: plus the hosts Authentication:
+ * block. Some groups (access, gateway, groups, members, roles, tokens) split verbs
  * across several titled blocks instead, so fall back to every block that is
  * not options/examples/usage.
  */
@@ -105,10 +106,11 @@ function parseSubcommands(help: string): string[] {
         continue;
       }
       const header = /^ {2}(\S.*):\s*$/.exec(line);
-      if (header) {
+      // A padded command row can end in a colon too (hosts logout: 'default:').
+      if (header && !header[1].includes('  ')) {
         const title = header[1].toLowerCase();
         inBlock = strict
-          ? title === 'subcommands'
+          ? title === 'subcommands' || title === 'authentication'
           : !(title.includes('option') || title.includes('example') || title.includes('usage'));
         continue;
       }
@@ -135,9 +137,11 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T)
 }
 
 describe('kortix <group> <subcommand> --help', () => {
-  beforeAll(() => {
+  beforeAll(async () => {
     process.env = { ...ORIGINAL_ENV };
     tmp = mkdtempSync(join(tmpdir(), 'kortix-leaf-help-'));
+    // Compile this checkout once, but keep a fresh CLI process for every leaf.
+    executable = await compiledCli(join(tmp, 'kortix'));
     server = Bun.serve({
       port: 0,
       fetch: (req) => {
@@ -156,6 +160,16 @@ describe('kortix <group> <subcommand> --help', () => {
     server = null;
     rmSync(tmp, { recursive: true, force: true });
     process.env = { ...ORIGINAL_ENV };
+  });
+
+  test('compiled and source help agree on a dedicated leaf and a disabled command', async () => {
+    const before = requests.length;
+    for (const args of [['hosts', 'login', '--help'], ['goals', '--help']]) {
+      const env = { KORTIX_FEATURE_FLAGS: '' };
+      const source = await runCli(args, env, sourceCommand);
+      expect(await runCli(args, env)).toEqual(source);
+    }
+    expect(requests.slice(before)).toEqual([]);
   });
 
   test('workspaces help does not promise dedicated options pages for fallback subcommands', async () => {
@@ -196,6 +210,7 @@ describe('kortix <group> <subcommand> --help', () => {
 
       const subs = parseSubcommands(groupHelp.stdout);
       expect(subs.length).toBeGreaterThan(0);
+      if (group === 'hosts') expect(subs).toEqual(expect.arrayContaining(['login', 'logout', 'whoami']));
 
       const results = await mapWithConcurrency(subs, 4, async (sub) => ({
         sub,

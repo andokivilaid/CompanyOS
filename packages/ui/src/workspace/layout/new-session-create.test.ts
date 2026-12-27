@@ -72,6 +72,21 @@ describe('buildNewSessionCreateInput', () => {
     expect(buildNewSessionCreateInput({ model: { providerID: 'opencode', modelID: 'auto' } })).toBeUndefined();
   });
 
+  it('sends the Your files choice as file_scope: a list, none ([]), or all (null)', () => {
+    expect(buildNewSessionCreateInput({ agent: 'builder', file_scope: ['notes', 'plan.md'] })).toEqual({
+      agent_name: 'builder',
+      file_scope: ['notes', 'plan.md'],
+    });
+    expect(buildNewSessionCreateInput({ file_scope: [] })).toEqual({ file_scope: [] });
+    expect(buildNewSessionCreateInput({ file_scope: null })).toEqual({ file_scope: null });
+  });
+
+  it('omits file_scope when no choice was made, so the API applies the saved default', () => {
+    const input = buildNewSessionCreateInput({ agent: 'builder', file_scope: undefined });
+    expect(input).toEqual({ agent_name: 'builder' });
+    expect(input && 'file_scope' in input).toBe(false);
+  });
+
   it('ignores an empty-string agent (never binds agent_name="")', () => {
     // An empty agent must NOT become agent_name:"" — that would record a bogus
     // agent name and resolve the first turn's grant against nothing.

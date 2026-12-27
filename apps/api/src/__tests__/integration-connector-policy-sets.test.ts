@@ -260,4 +260,38 @@ describe('connector policy sets', () => {
     expect(await loadConnectorPolicySetFor(await connectorId(), 'empty')).toBeNull();
     expect(Object.keys(upstreamManifest().connectors[0].policy_sets)).not.toContain('empty');
   });
+
+  test('the same rules again commit nothing and skip the sync; a change, a drifted row or a failed connector does not', async () => {
+    const rules = [{ match: '*', action: 'always_run' as const }];
+    const save = (policies: Array<{ match: string; action: 'always_run' | 'block' }>) =>
+      upsertConnectorPolicySetInManifest(PROJECT, ACCOUNT, SLUG, 'full-access', undefined, policies);
+    const head = () => execFileSync('git', ['rev-parse', 'main'], { cwd: remote, encoding: 'utf8' }).trim();
+    const id = await connectorId();
+    const setConnectorStatus = (status: 'active' | 'error') => db.update(connectors).set({ status }).where(eq(connectors.connectorId, id));
+    const stored = () => loadConnectorPolicySetFor(id, 'full-access');
+
+    expect(await save(rules)).toMatchObject({ ok: true, created: true });
+    const first = head();
+    expect(await stored()).toMatchObject(rules);
+
+    await setConnectorStatus('active');
+    const again = await save(rules);
+    expect(again).toMatchObject({ ok: true, created: false });
+    expect(again).not.toHaveProperty('sync');
+    expect(head()).toBe(first);
+
+    // The gateway reads the row: when it does not hold the file's rules, the save syncs it.
+    await db.update(connectorPolicySets).set({ policies: [] }).where(and(eq(connectorPolicySets.connectorId, id), eq(connectorPolicySets.name, 'full-access')));
+    expect(await save(rules)).toHaveProperty('sync');
+    expect(await stored()).toMatchObject(rules);
+    expect(head()).toBe(first);
+
+    await setConnectorStatus('error');
+    expect(await save(rules)).toHaveProperty('sync');
+
+    await setConnectorStatus('active');
+    expect(await save([{ match: '*', action: 'block' }])).toMatchObject({ ok: true, created: false });
+    expect(head()).not.toBe(first);
+    expect(await stored()).toMatchObject([{ match: '*', action: 'block' }]);
+  });
 });

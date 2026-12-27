@@ -115,7 +115,7 @@ export function CatalogGrid({
         description={copy.description}
         action={
           copy.canRetry ? (
-            <Button variant="outline" size="sm" onClick={onRetry}>
+            <Button variant="outline" onClick={onRetry}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           ) : undefined

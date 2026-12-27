@@ -47,7 +47,7 @@ export function ColdOpen() {
           </div>
           <div className="flex flex-col items-center justify-center gap-8">
             <div className="text-muted-foreground" style={rise(f, 270, { scale: 0.92 })}>
-              <div className="border-border bg-popover grid size-10 place-items-center rounded-md border">
+              <div className="border-border bg-popover grid size-10 place-items-center rounded-lg border">
                 <LockSimpleIcon className="size-5" />
               </div>
             </div>

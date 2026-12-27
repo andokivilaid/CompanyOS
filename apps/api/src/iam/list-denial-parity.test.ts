@@ -23,7 +23,7 @@
  * purpose, which is why each half is pinned here.
  *
  * The remedy itself is untouched and already wired: the coded 403 →
- * the SDK's `kortix:mfa-required` event → `MfaStepUpProvider` in the web root
+ * the SDK's `kortix:mfa-required` event → `MfaStepUpPrompt` in the web root
  * layout → TOTP → session upgraded to aal2 → `invalidateTokenCache()` +
  * `queryClient.invalidateQueries()`. Verified on dev: a member of an
  * MFA-required account completed the challenge and all five projects appeared.

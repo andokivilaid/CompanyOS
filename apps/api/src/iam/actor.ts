@@ -15,15 +15,13 @@
  * express: there is no `Actor` without a credential. It is built ONCE, in
  * `middleware/auth.ts`, from the branch that authenticated the request.
  */
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
-import { accountTokens, readStoredAgentGrant, roleAssignments, serviceAccounts, type AgentGrant } from '@kortix/db';
+import type { AgentGrant } from '@kortix/db';
 import { createHash } from 'node:crypto';
-import { db } from '../shared/db';
-import { ttlMemo } from '../shared/ttl-memo';
-import { registerPrincipalScopedMemo } from './cache-invalidation';
-import { agentPrincipalModeFor } from './agent-principal';
 import type { TokenBinding } from '../types';
-import { readKeyScopes, type KeyScopes } from './key-scope';
+import { loadServiceAccountActivation, loadServiceAccountActivations, loadTokenBinding, tokenCredential, type Actor, type Credential, type RequestContext } from './token-credential';
+export { loadServiceAccountActivation, loadServiceAccountActivations, loadTokenBinding, tokenCredential };
+export type { Actor, Credential, RequestContext };
+export type { TokenBinding } from '../types';
 
 /**
  * uuid5 namespace for a `pending` principal — the invitee of an
@@ -48,87 +46,13 @@ export function pendingPrincipalId(email: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/**
- * How the request authenticated. One variant per branch of
- * `middleware/auth.ts` — there is no sixth way into the API.
- */
-export type Credential =
-  /** Supabase JWT (browser / dashboard), or an OAuth access token acting as
-   *  its person. No agent grant; the only credential the account-MFA gate
-   *  applies to. `boundWorkspaceId`: the OAuth consent named one workspace,
-   *  and the engine confines the token to it like a workspace key
-   *  ({@link actingTokenBinding}). */
-  | { kind: 'jwt'; boundWorkspaceId?: string }
-  /** A human's CLI Personal Access Token. `projectId` non-null = bound to one
-   *  project and refused everywhere else. */
-  | { kind: 'pat'; tokenId: string; projectId: string | null }
-  /** An agent session's connector token: a PAT whose account_tokens row names a
-   *  service account. `activated` = an admin has assigned that service account
-   *  a role, which is the OPT-IN that makes the session authorize AS the agent
-   *  instead of as its launcher. `agentGrant` is the kortix.yaml narrowing that
-   *  intersects the role verdict. */
-  | {
-      kind: 'agent_session';
-      tokenId: string;
-      projectId: string | null;
-      sessionId: string | null;
-      agentGrant: AgentGrant | null;
-      serviceAccountId: string;
-      activated: boolean;
-      /** The grant is governed: the session authorizes AS the agent, capped
-       *  by its ceiling, never as the launcher. Optional so a literal built
-       *  by an older caller reads as ungoverned. */
-      agentPrincipal?: boolean;
-      /** The human this session acts on behalf of, or null for an unattended
-       *  run or once another human prompted it (spec §2.3). Decides personal
-       *  resources only, never shared authority. */
-      onBehalfOfUserId?: string | null;
-      /** A workspace key that acts as this service account (an agent key or
-       *  a bot key, design.md §3.2 C4b): no session. It always authorizes AS
-       *  the service account, never as the person who minted it, whether or
-       *  not a role is bound. Optional so an older literal reads as a session. */
-      serviceAccountKey?: boolean;
-    }
-  /** A direct `kortix_sa_` bearer. Fail-closed: no membership baseline, no
-   *  built-in role, authority is exactly its own assignments. */
-  | { kind: 'service_account'; serviceAccountId: string }
-  /** A sandbox token (`kortix_sb_`) on one of the path-allowlisted routes.
-   *  Carries no IAM identity — `userId` is the ACCOUNT id, so it resolves to no
-   *  principal and is denied `not_a_member` by every gate, exactly as today. */
-  | { kind: 'sandbox' };
-
-/**
- * Per-request context surfaced from middleware: caller IP and MFA AAL.
- *
- * Optional everywhere — a call site that does not have the data omits it. It is
- * folded into the authorize() cache key so two requests under the same user but
- * with different IP / AAL never share a verdict.
- *
- * Lived in `iam/engine.ts` until the cutover deleted that module; it is the one
- * type the retired V1 engine's public surface still had a caller for.
- */
-export interface RequestContext {
-  /** Caller's source IP, per the trusted-proxy rule in shared/client-ip.ts. */
-  ip?: string;
-  /** JWT's `aal` claim — 'aal1' = password-only, 'aal2' = MFA-verified. */
-  mfaAal?: string;
-}
-
-export interface Actor {
-  /** The authenticated identity: an auth uid, or a service-account id for the
-   *  two service-account credentials. NOT necessarily the acting principal —
-   *  see `actingPrincipal`. */
-  userId: string;
-  accountId: string;
-  credential: Credential;
-  ctx: RequestContext;
-}
-
 /** A principal reference, in the canonical `role_assignments` vocabulary.
  *  `project` = everyone with access to the project `id`; it only ever holds
- *  object grants and is never an acting principal. */
+ *  object grants and is never an acting principal. `role` = whoever holds the
+ *  role `id` (a config grant: Drive-style general access, AD40); it is never
+ *  an acting principal and `resolvePrincipal` never reads it. */
 export interface PrincipalRef {
-  type: 'user' | 'group' | 'service_account' | 'pending' | 'project';
+  type: 'user' | 'group' | 'service_account' | 'pending' | 'project' | 'role';
   id: string;
 }
 
@@ -162,7 +86,7 @@ export function actingPrincipal(actor: Actor): PrincipalRef {
  */
 export async function actingTokenBinding(actor: Actor): Promise<{ tokenId: string | undefined; binding: TokenBinding | null }> {
   const tokenId = actingTokenId(actor);
-  if (tokenId) return { tokenId, binding: await loadTokenBinding(tokenId) };
+  if (tokenId) return { tokenId, binding: actor.validatedBinding?.tokenId === tokenId ? actor.validatedBinding : await loadTokenBinding(tokenId) };
   const c = actor.credential;
   if (c.kind === 'jwt' && c.boundWorkspaceId) {
     return {
@@ -216,109 +140,6 @@ export function credentialAgentGrant(actor: Actor): AgentGrant | null {
   return actor.credential.kind === 'agent_session' ? actor.credential.agentGrant : null;
 }
 
-// ─── Token binding ──────────────────────────────────────────────────────────
-
-const TTL_MS = (() => {
-  const raw = Number(process.env.IAM_CACHE_TTL_MS);
-  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 15_000;
-})();
-
-export type { TokenBinding } from '../types';
-
-/**
- * `account_tokens` row for the acting token. Positive-only cache: a token row
- * that is missing must never be remembered as missing (a just-minted token has
- * to work on its very next request), and revocation is enforced upstream by
- * `validateAccountToken` at auth time.
- *
- * NOTE the pre-existing hazard this inherits: `project_id` is immutable after
- * mint, but `agent_grant` on the same row IS rewritten by
- * `remintSessionAgentGrant`, so a re-mint can lag one TTL window on a replica
- * that did not perform the write (engines.md §23). Unchanged here on purpose —
- * fixing it is a separate decision with its own latency cost.
- */
-const loadTokenBinding = ttlMemo({
-  ttlMs: TTL_MS,
-  keyFn: (tokenId: string) => tokenId,
-  loader: async (tokenId: string): Promise<TokenBinding | null> => {
-    const [row] = await db
-      .select({
-        projectId: accountTokens.projectId,
-        agentGrant: accountTokens.agentGrant,
-        serviceAccountId: accountTokens.serviceAccountId,
-        sessionId: accountTokens.sessionId,
-        scopes: accountTokens.scopes,
-      })
-      .from(accountTokens)
-      .where(eq(accountTokens.tokenId, tokenId))
-      .limit(1);
-    return row
-      ? {
-          projectId: row.projectId,
-          agentGrant: readStoredAgentGrant(row.agentGrant),
-          serviceAccountId: row.serviceAccountId ?? null,
-          sessionId: row.sessionId ?? null,
-          scopes: readKeyScopes(row.scopes),
-        }
-      : null;
-  },
-  shouldCache: (row) => row !== null,
-});
-
-export { loadTokenBinding };
-
-/**
- * Is this service account ACTIVATED — has an admin bound it to any live role?
- * Object grants (a secret or an account shared with the agent) do not count.
- *
- * Deliberately an existence probe, not "does it hold any action": binding an
- * agent to a zero-permission role is how an admin pins it to deny-by-default,
- * and that must read differently from "nobody has managed this agent", which
- * falls back to the launching user. Expiry is respected for the same reason
- * engine-v2.ts:266 respects it — an expired-only binding would otherwise read
- * as activated with zero permissions, i.e. a permanently bricked agent.
- */
-const loadServiceAccountActivation = ttlMemo({
-  ttlMs: TTL_MS,
-  keyFn: (serviceAccountId: string, accountId: string) => `${serviceAccountId}|${accountId}`,
-  loader: async (serviceAccountId: string, accountId: string): Promise<boolean> => {
-    const [sa] = await db
-      .select({ id: serviceAccounts.serviceAccountId })
-      .from(serviceAccounts)
-      .where(
-        and(
-          eq(serviceAccounts.serviceAccountId, serviceAccountId),
-          eq(serviceAccounts.accountId, accountId),
-          eq(serviceAccounts.status, 'active'),
-        ),
-      )
-      .limit(1);
-    if (!sa) return false;
-    const [binding] = await db
-      .select({ id: roleAssignments.assignmentId })
-      .from(roleAssignments)
-      .where(
-        and(
-          eq(roleAssignments.principalType, 'service_account'),
-          eq(roleAssignments.principalId, serviceAccountId),
-          eq(roleAssignments.accountId, accountId),
-          // A role binding, not an object grant: sharing a secret or an account
-          // with the agent must not swap its default ceiling for bound roles
-          // that never include object grants (authorize.ts step 5a).
-          isNull(roleAssignments.objectType),
-          or(isNull(roleAssignments.expiresAt), gt(roleAssignments.expiresAt, sql`now()`)),
-        ),
-      )
-      .limit(1);
-    return binding != null;
-  },
-  // Never cache "not activated": assigning an agent its first role must take
-  // effect on the next request, exactly like granting a member access does.
-  shouldCache: (activated) => activated,
-});
-registerPrincipalScopedMemo(loadServiceAccountActivation);
-
-export { loadServiceAccountActivation };
 
 // ─── Building the actor ─────────────────────────────────────────────────────
 
@@ -327,49 +148,6 @@ export { loadServiceAccountActivation };
 // importer and every `mock.module('…/iam/actor')` keeps working.
 export { buildActor, actorFor, actorOf } from '../middleware/actor';
 
-/**
- * Classify a token id into its credential variant. Shared by `buildActor` and
- * `actorForToken` so a token authenticates to the SAME authority whether it
- * arrived on a Hono request or was resolved out of band (the git proxy, the
- * connector runtime, the project-resource list filter).
- */
-export async function tokenCredential(
-  tokenId: string,
-  accountId: string,
-  sessionId: string | null,
-  /** The token's row as this request already read it, when it did. */
-  known?: TokenBinding,
-): Promise<Credential> {
-  const binding = known ?? (await loadTokenBinding(tokenId));
-  const serviceAccountId = binding?.serviceAccountId ?? null;
-  if (serviceAccountId) {
-    const [activated, agentPrincipal] = await Promise.all([
-      accountId ? loadServiceAccountActivation(serviceAccountId, accountId) : Promise.resolve(false),
-      agentPrincipalModeFor(binding?.projectId ?? null, binding?.agentGrant ?? null),
-    ]);
-    // A key that names a service account and no session (`sessionId` read from
-    // the row; the request's own value when the seeded binding lacks it).
-    const tokenSessionId = binding?.sessionId !== undefined ? binding.sessionId : sessionId;
-    return {
-      kind: 'agent_session',
-      tokenId,
-      projectId: binding?.projectId ?? null,
-      sessionId,
-      serviceAccountKey: tokenSessionId == null,
-      agentGrant: binding?.agentGrant ?? null,
-      serviceAccountId,
-      activated,
-      agentPrincipal,
-      // Fresh from this request's auth read; null out of band, where readers
-      // that need it read the token row themselves (git-proxy/audit.ts).
-      onBehalfOfUserId: known?.onBehalfOfUserId ?? null,
-    };
-  }
-  // A null binding for a PAT means the token row is gone (revoked). Keeping
-  // projectId null here would WIDEN it; `authorize` denies a PAT whose binding
-  // is missing, which is why the binding itself is re-read there.
-  return { kind: 'pat', tokenId, projectId: binding?.projectId ?? null };
-}
 
 /**
  * An Actor for a caller that carries NO Kortix credential of its own — a channel
@@ -400,13 +178,18 @@ export async function actorForToken(
   userId: string,
   accountId: string,
   tokenId: string | null | undefined,
-  opts: { sessionId?: string | null; ctx?: Actor['ctx'] } = {},
+  opts: {
+    sessionId?: string | null;
+    ctx?: Actor['ctx'];
+    /** The token's row as the caller just read it (`validateAccountTokenById`), instead of the memo. */
+    known?: TokenBinding;
+  } = {},
 ): Promise<Actor> {
   if (!tokenId) return actorForUser(userId, accountId, opts.ctx ?? {});
   return {
     userId,
     accountId,
-    credential: await tokenCredential(tokenId, accountId, opts.sessionId ?? null),
+    credential: await tokenCredential(tokenId, accountId, opts.sessionId ?? null, opts.known, userId),
     ctx: opts.ctx ?? {},
   };
 }

@@ -11,6 +11,7 @@ import { formatDuration, formatTokens } from '../../internal/session-types';
 import { isQuestionTool, isWorkflowTool, parseWorkflowRun, toolCallMetadata, type SessionLogMessage, type SessionLogTurn } from '@kortix/sdk';
 import { formatUsdAsCredits } from '@kortix/shared';
 import { formatDistanceStrict } from 'date-fns';
+import { agoLocale } from '../../internal/lib/relative-time';
 
 import type { TurnServedModel } from '../turn/served-model';
 
@@ -103,6 +104,7 @@ export function sessionTurnMetaRows(
     served?: TurnServedModel;
   },
   tI18nComplete: UiTranslator,
+  locale = 'en',
 ): SessionTurnMetaRow[] {
   const rows: SessionTurnMetaRow[] = [];
 
@@ -111,7 +113,7 @@ export function sessionTurnMetaRows(
       label: tI18nComplete.raw('text7804f7a79a9e'),
       // `Strict` never rounds up to a vague "about 1 minute" — the whole
       // point of this row is a precise *when*, not an approximation.
-      value: formatDistanceStrict(endedAt, now, { addSuffix: true }),
+      value: formatDistanceStrict(endedAt, now, { addSuffix: true, locale: agoLocale(locale) }),
     });
   }
 

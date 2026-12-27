@@ -12,7 +12,7 @@
  *
  * Files: an upload takes Composio's `file_to_upload` ({name, mimetype,
  * content | url}) or one `attachments` item, up to {@link MAX_FILE_BYTES},
- * sent as one multipart request. A download comes back as base64
+ * sent with multipart for small files or a resumable upload above 5 MiB. A download comes back as base64
  * (`file.content_base64`); Google Docs, Sheets and Slides are exported, as
  * PDF unless `mime_type` names another format.
  *
@@ -20,7 +20,7 @@
  * tool, so per-tool policy rules hold.
  */
 import { randomUUID } from 'node:crypto';
-import { GoogleApiError } from './client';
+import { GoogleApiError, type GoogleRequest } from './client';
 import { FILE_ITEM_SCHEMA, MAX_FILE_BYTES, fileOutput, guessMimeType, resolveFile, resolveFiles, type FileInput } from './files';
 import {
   DESTRUCTIVE,
@@ -491,8 +491,8 @@ function multipartBody(metadata: Json, type: string, data: Uint8Array): { conten
 }
 
 /**
- * Create (no `fileId`) or replace a file's content. Metadata and media go in one
- * multipart request; a content-only update is a media upload.
+ * Create (no `fileId`) or replace content. Large files use a resumable session;
+ * small files use multipart, or media for a content-only update.
  */
 async function uploadFile(
   ctx: ToolContext,
@@ -500,10 +500,18 @@ async function uploadFile(
 ): Promise<Json> {
   const withMetadata = !opts.fileId || Object.values(opts.metadata).some((v) => v !== undefined);
   const type = mediaType(opts.media.mimeType, opts.media.filename);
-  const result = await ctx.google.json<Json>({
+  const request: GoogleRequest = {
     method: opts.fileId ? 'PATCH' : 'POST',
     url: opts.fileId ? `${UPLOAD}/${enc(opts.fileId)}` : UPLOAD,
-    query: { uploadType: withMetadata ? 'multipart' : 'media', supportsAllDrives: true, fields: opts.fields ?? FILE_FIELDS, ...opts.query },
+    query: { supportsAllDrives: true, fields: opts.fields ?? FILE_FIELDS, ...opts.query },
+  };
+  if (opts.media.data.byteLength > 5 * 1024 * 1024) {
+    const result = await ctx.google.upload<Json>({ ...request, body: opts.metadata }, { contentType: type, data: opts.media.data });
+    return withLink(result, opts.fileId);
+  }
+  const result = await ctx.google.json<Json>({
+    ...request,
+    query: { ...request.query, uploadType: withMetadata ? 'multipart' : 'media' },
     rawBody: withMetadata ? multipartBody(opts.metadata, type, opts.media.data) : { contentType: type, data: opts.media.data },
   });
   return withLink(result, opts.fileId);
@@ -1067,7 +1075,7 @@ const resumableUpload: GoogleTool = {
   title: 'Upload file with metadata',
   description:
     'Upload a new file, or replace the content of file_id, with optional Drive metadata such as {name, parents, mimeType}. ' +
-    'Kortix sends files up to 25 MB in one request, so sessionUri is always null.',
+    'Kortix completes uploads up to 25 MB, using a resumable session above 5 MiB; sessionUri is null after completion.',
   inputSchema: schema(
     {
       file_to_upload: uploadProp('The file.'),

@@ -62,6 +62,16 @@ describe('list_projects', () => {
     ]);
   });
 
+  test('a workspace with no repository (an empty repo_url) names no repository, and one with a repository names it', async () => {
+    const repository = 'https://example.test/acme/config.git';
+    const r = await runTool(
+      ctx(api({ '/v1/workspaces': [{ ...workspace, repo_url: '' }, { ...workspace, project_id: '33333333-3333-3333-3333-333333333333', repo_url: repository }] })),
+      'list_projects',
+      {},
+    );
+    expect(JSON.parse(dataText(r)).map((p: { repository: string | null }) => p.repository)).toEqual([null, repository]);
+  });
+
   test('a refused read is an isError result with the API status', async () => {
     const r = await runTool(ctx(api({ '/v1/workspaces': { error: 'nope' } }, 403)), 'list_projects', {});
     expect(r.isError).toBe(true);

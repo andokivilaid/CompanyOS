@@ -11,7 +11,7 @@ import { projectsApp } from '../lib/app';
 import { askNotificationContext } from '../lib/notification-recipients';
 import { sandboxTokenMayActOnSession } from '../lib/sandbox-token-session';
 import { recordPendingPermission, takeApprovedCall } from '../lib/pending-permissions';
-import { askExpiresAt, liveWaitMsFor, surfaceSessionIdOf } from '../lib/session-asks';
+import { askExpiresAt, askReviewUrl, liveWaitMsFor, surfaceSessionIdOf } from '../lib/session-asks';
 import { logger } from '../../lib/logger';
 import { workspaceIdParam } from '../../shared/route-params';
 
@@ -35,6 +35,9 @@ export function registerTurnPermissionsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/turn-permission',
+      operationId: 'turn_permission.relay',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'internal',
       tags: ['projects'],
       summary: 'Answer an agent permission request for a turn',
       ...auth,
@@ -48,18 +51,19 @@ export function registerTurnPermissionsRoutes(): void {
       responses: {
         200: json(
           z.object({
-            ok: z.literal(true),
+            ok: z.boolean(),
             notified: z.boolean(),
             live_wait_ms: z.number().optional(),
             approved: z.boolean().optional(),
             grant: z.string().optional(),
+            review_url: z.string().optional(),
           }),
           'OK',
         ),
         ...errors(400, 403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
 
       // Sandbox credential ONLY. A user token could otherwise push "needs your
@@ -144,14 +148,14 @@ export function registerTurnPermissionsRoutes(): void {
       // The agent re-runs a call a person approved while it was parked: it runs,
       // and nothing new waits on anyone.
       if (argsHash) {
-        const approved = await takeApprovedCall(sessionId, argsHash);
+        const approved = await takeApprovedCall(sessionId, argsHash, permission);
         if (approved) {
-          return c.json({ ok: true, notified: false, approved: true, ...(approved.decision === 'always' ? { grant: approved.permission } : {}) });
+          return c.json({ ok: true, notified: false, approved: true, ...(approved.decision === 'always' ? { grant: approved.permission } : {}) }, 200);
         }
       }
 
       const patterns = Array.isArray(body.patterns) ? body.patterns.filter((p): p is string => typeof p === 'string').slice(0, 16).map((p) => p.slice(0, 2_000)) : [];
-      await recordPendingPermission({
+      const recorded = await recordPendingPermission({
         accountId,
         projectId,
         sessionId,
@@ -168,6 +172,7 @@ export function registerTurnPermissionsRoutes(): void {
       }).catch((err) => {
         // The ask still reaches the person live; only its durable copy is lost.
         logger.warn('[turn-permission] could not store the permission ask', { sessionId, error: err instanceof Error ? err.message : String(err) });
+        return null;
       });
 
       // One notification per request id across replicas; it is not awaited
@@ -181,7 +186,8 @@ export function registerTurnPermissionsRoutes(): void {
         context: () =>
           askNotificationContext({ sessionId, projectId, accountId, metadata: session.metadata, origin: session.origin }),
       });
-      return c.json({ ok: true, notified, live_wait_ms: liveWaitMsFor(session) });
+      // `review_url`: the stored ask's Review link, which the agent reads when the call parks.
+      return c.json({ ok: true, notified, live_wait_ms: liveWaitMsFor(session), ...(recorded ? { review_url: askReviewUrl(projectId, `permission:${recorded.id}`) } : {}) }, 200);
     },
   );
 }

@@ -54,7 +54,7 @@ const RESOLUTION = 3;
 const PHOSPHOR_VIEWBOX = 256;
 
 /**
- * `EntityAvatar`'s `rounded-md` on a `size-8` tile: 6px radius in a 29.44px
+ * `EntityAvatar`'s `rounded-lg` on a `size-8` tile: 6px radius in a 29.44px
  * box. Expressed as a ratio so the tile keeps its proportions at any
  * `RESOLUTION`.
  */

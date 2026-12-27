@@ -22,10 +22,12 @@ const CUSTOMER_COMPUTE_RATE_CARD: ProviderComputeRateCard = {
 // Keep every provider explicit: adding a provider must also select its customer rate.
 const PROVIDER_COMPUTE_RATE_CARDS: Record<ProviderName, ProviderComputeRateCard> = {
   platinum: CUSTOMER_COMPUTE_RATE_CARD,
-  daytona: CUSTOMER_COMPUTE_RATE_CARD,
   e2b: CUSTOMER_COMPUTE_RATE_CARD,
+  // A Managed PI session runs in a Platinum sandbox of its own: the same rates.
+  managed_pi: CUSTOMER_COMPUTE_RATE_CARD,
 };
 
+/** A legacy `daytona` compute window (provider removed) closes at the same rate. */
 export function getProviderComputeRateCard(name: string): ProviderComputeRateCard {
   return PROVIDER_COMPUTE_RATE_CARDS[name as ProviderName] ?? CUSTOMER_COMPUTE_RATE_CARD;
 }

@@ -5,7 +5,9 @@
  * a failed accepted send on screen the same way (`uploadStatus` on
  * `apps/web/src/features/session/turn/user-message.tsx`).
  *
- * In memory only: the payload is the text as sent, the send options, and —
+ * Persisted on the device, so a send that failed survives the OS killing the
+ * app (cleared on sign-out, and after `FAILED_SEND_MAX_AGE_MS`). The payload
+ * is the text as sent, the send options, and —
  * once a message could carry attachments (COR-185) — the prompt's file parts
  * (`fileParts`, `lib/session/prompt-parts.ts`) plus the picked files
  * (`localFiles`) that made them, so a retry re-posts the same upload handles
@@ -14,8 +16,10 @@
  * prompt-attachments.ts`), so a retry inside that window still finds it.
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
-import { SESSION_LOG_MINOR, SESSION_LOG_SCHEMA, type SessionLogMessage, type SessionPromptPart } from '@kortix/sdk';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { SESSION_LOG_MINOR, SESSION_LOG_SCHEMA, type SessionLogMessage, type SessionLogThread, type SessionPromptPart } from '@kortix/sdk';
 import type { AttachedFile } from './attachments';
 import { optimisticUserParts } from './optimistic-parts';
 
@@ -37,7 +41,15 @@ export interface FailedSend<TOptions = unknown, TMentions = unknown> {
   messageId?: string;
   /** When the send failed: where the bubble sorts in the thread. */
   failedAtMs?: number;
+  /** Set once the send went out again on its own when the network came back. */
+  autoRetried?: boolean;
 }
+
+/**
+ * How long a failed send is kept. An unbound upload lives 24 h on the server,
+ * so after that a retry of a send with files could not post its handles.
+ */
+export const FAILED_SEND_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface SendIds {
   clientMessageId: string;
@@ -64,6 +76,8 @@ interface FailedSendState {
   markFailed: (sessionId: string, messageId: string, send: FailedSend) => void;
   /** Removes and returns the payload; undefined when absent (a double tap). */
   take: (sessionId: string, messageId: string) => FailedSend | undefined;
+  /** Sign-out: forget every failed send. */
+  reset: () => void;
 }
 
 export function withFailed(state: BySession, sessionId: string, messageId: string, send: FailedSend): BySession {
@@ -81,17 +95,60 @@ export function withoutFailed(state: BySession, sessionId: string, messageId: st
   return next;
 }
 
-export const useFailedSendStore = create<FailedSendState>((set, get) => ({
-  bySession: {},
-  markFailed: (sessionId, messageId, send) =>
-    set((state) => ({ bySession: withFailed(state.bySession, sessionId, messageId, send) })),
-  take: (sessionId, messageId) => {
-    const send = get().bySession[sessionId]?.[messageId];
-    if (!send) return undefined;
-    set((state) => ({ bySession: withoutFailed(state.bySession, sessionId, messageId) }));
-    return send;
-  },
-}));
+/** `state` without the sends that failed more than `maxAgeMs` before `nowMs`. The same object when none is too old. */
+export function withoutExpired(state: BySession, nowMs: number, maxAgeMs = FAILED_SEND_MAX_AGE_MS): BySession {
+  let next = state;
+  for (const [sessionId, sends] of Object.entries(state)) {
+    for (const [messageId, send] of Object.entries(sends)) {
+      if (nowMs - (send.failedAtMs ?? 0) > maxAgeMs) next = withoutFailed(next, sessionId, messageId);
+    }
+  }
+  return next;
+}
+
+/**
+ * The failed sends that go out again on their own once the network is back:
+ * each one once (`autoRetried`), so a send the server refuses is not retried
+ * in a loop. Oldest first, so the thread keeps the order the user sent them in.
+ * A send older than `FAILED_SEND_MAX_AGE_MS` stays for a manual retry only.
+ */
+export function autoRetryableSends(failed: Record<string, FailedSend>, nowMs: number): string[] {
+  return Object.entries(failed)
+    .filter(([, send]) => !send.autoRetried && nowMs - (send.failedAtMs ?? 0) <= FAILED_SEND_MAX_AGE_MS)
+    .sort(([, a], [, b]) => (a.failedAtMs ?? 0) - (b.failedAtMs ?? 0))
+    .map(([messageId]) => messageId);
+}
+
+export const useFailedSendStore = create<FailedSendState>()(
+  persist(
+    (set, get) => ({
+      bySession: {},
+      markFailed: (sessionId, messageId, send) =>
+        set((state) => ({ bySession: withFailed(state.bySession, sessionId, messageId, send) })),
+      take: (sessionId, messageId) => {
+        const send = get().bySession[sessionId]?.[messageId];
+        if (!send) return undefined;
+        set((state) => ({ bySession: withoutFailed(state.bySession, sessionId, messageId) }));
+        return send;
+      },
+      reset: () => set({ bySession: {} }),
+    }),
+    {
+      name: 'kortix.failedSends',
+      storage: createJSONStorage(() => AsyncStorage),
+      partialize: (state) => ({ bySession: state.bySession }),
+      merge: (persisted, current) => {
+        const stored = (persisted as Partial<Pick<FailedSendState, 'bySession'>> | undefined)?.bySession ?? {};
+        // A send that failed in this run before the restore finished wins over the stored copy.
+        const merged: BySession = { ...stored };
+        for (const [sessionId, sends] of Object.entries(current.bySession)) {
+          merged[sessionId] = { ...stored[sessionId], ...sends };
+        }
+        return { ...current, bySession: withoutExpired(merged, Date.now()) };
+      },
+    },
+  ),
+);
 
 const EMPTY: Record<string, FailedSend> = {};
 
@@ -103,10 +160,10 @@ export function useFailedSends(sessionId: string): Record<string, FailedSend> {
 /**
  * The failed sends of a session as user messages of its thread
  * (`SessionLogMessage`), oldest first. A failed send is not in the transcript
- * (the server never had it), so the thread appends these to the messages it
- * read: the message stays where the user sent it, dimmed, with "Not sent ·
- * Try again". Each picked file is an attachment block with its device URI
- * (`localUriOf`).
+ * (the server never had it), so `threadWithFailedSends` places these among the
+ * messages it read: the message stays where the user sent it, dimmed, with
+ * "Not sent · Try again". Each picked file is an attachment block with its
+ * device URI (`localUriOf`).
  */
 export function failedSendMessages(threadId: string, failed: Record<string, FailedSend>): SessionLogMessage[] {
   return Object.entries(failed)
@@ -125,4 +182,70 @@ export function failedSendMessages(threadId: string, failed: Record<string, Fail
         ),
       };
     });
+}
+
+/**
+ * `thread` with its failed sends, each where the user sent it: before the thread's first
+ * prompt sent after it (`created_at` against `failedAtMs`), else last. Never between a prompt
+ * and its replies, so a copy takes no reply. A copy takes the `seq` of the message before it,
+ * so the thread's `seq` never falls. The same thread object when there is no failed send.
+ *
+ * It used to append every copy after the whole thread (`seq` = `Number.MAX_SAFE_INTEGER`): a
+ * "Not sent" message stayed under every later turn, as a stale message at the bottom.
+ */
+export function threadWithFailedSends(thread: SessionLogThread, failed: Record<string, FailedSend>): SessionLogThread {
+  const copies = failedSendMessages(thread.thread_id, failed);
+  if (copies.length === 0) return thread;
+  const messages = [...thread.messages];
+  for (const copy of copies) {
+    const sentAt = Date.parse(copy.created_at);
+    let at = messages.findIndex(
+      (m) => m.role === 'user' && m.kind !== 'context' && Date.parse(m.created_at) > sentAt,
+    );
+    if (at < 0) at = messages.length;
+    messages.splice(at, 0, { ...copy, seq: messages[at - 1]?.seq ?? 0 });
+  }
+  return { ...thread, messages };
+}
+
+/** Every id under which the server holds a prompt: what proves a send reached it. */
+export interface ServerHeldSendIds {
+  messageIds: ReadonlySet<string>;
+  clientMessageIds: ReadonlySet<string>;
+}
+
+/**
+ * The ids the server holds a prompt under: the session log's messages, the prompt inbox's rows
+ * (queued, on the wire, or failed on the server, which the queue lists) and its `sent` list
+ * (accepted, not in the log yet). A re-minted prompt is listed under its wire id too.
+ */
+export function serverHeldSendIds(input: {
+  messages?: readonly Pick<SessionLogMessage, 'message_id'>[];
+  prompts?: readonly { client_message_id?: string | null; message_id?: string | null; wire_message_id?: string | null }[];
+  sent?: readonly { message_id?: string | null; wire_message_id?: string | null }[];
+}): ServerHeldSendIds {
+  const messageIds = new Set<string>();
+  const clientMessageIds = new Set<string>();
+  for (const m of input.messages ?? []) messageIds.add(m.message_id);
+  for (const p of [...(input.prompts ?? []), ...(input.sent ?? [])]) {
+    if (p.message_id) messageIds.add(p.message_id);
+    if (p.wire_message_id) messageIds.add(p.wire_message_id);
+  }
+  for (const p of input.prompts ?? []) if (p.client_message_id) clientMessageIds.add(p.client_message_id);
+  return { messageIds, clientMessageIds };
+}
+
+/**
+ * The failed sends the server does not hold. A send whose request reached the server and whose
+ * answer was lost (a timeout, a dropped connection) threw on the device and was marked failed:
+ * the server delivered it, so it is not "Not sent". The same object when every send is unsent.
+ */
+export function unsentFailedSends(failed: Record<string, FailedSend>, held: ServerHeldSendIds): Record<string, FailedSend> {
+  const unsent = Object.entries(failed).filter(
+    ([messageId, send]) =>
+      !held.messageIds.has(messageId) &&
+      !(send.messageId && held.messageIds.has(send.messageId)) &&
+      !(send.clientMessageId && held.clientMessageIds.has(send.clientMessageId)),
+  );
+  return unsent.length === Object.keys(failed).length ? failed : Object.fromEntries(unsent);
 }

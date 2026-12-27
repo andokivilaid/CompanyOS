@@ -3,7 +3,7 @@
  * project's declared, enabled `event` triggers. Idempotent and safe to call
  * often (trigger CRUD, connector sync, connection changes). Never throws.
  */
-import { connectorConnections, connectors, projectTriggerRuntime } from '@kortix/db';
+import { agentConnectorAccess, connectorConnections, connectors, projectTriggerRuntime } from '@kortix/db';
 import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { connectedAsOf } from '../../connectors/connection-identity';
@@ -194,6 +194,25 @@ export async function resolveSource(
     agentName = await defaultRunAgent(projectId);
     agentId = agentName ? await activeAgentServiceAccountId({ accountId, projectId, agentName }) : null;
     if (agentId) audience = await audienceFor(agentId);
+  }
+  // An agent given accounts on this connector (`agent_connector_access`) runs only
+  // as those, here as in a gateway call: a trigger of its never reads another one.
+  // The default agent is read for it only when the trigger names none.
+  // One read of this connector's rows first: with none (the common case), no agent is resolved.
+  const connectorRows = await db
+    .select({ agentName: agentConnectorAccess.agentName, connectionId: agentConnectorAccess.connectionId })
+    .from(agentConnectorAccess)
+    .where(and(eq(agentConnectorAccess.projectId, projectId), eq(agentConnectorAccess.connectorId, connector.connectorId)));
+  const accessName = connectorRows.length === 0 ? null : (agentName ?? (namedAgent(agent) ? null : await defaultRunAgent(projectId)));
+  if (accessName) {
+    const given = connectorRows.filter((entry) => entry.agentName === accessName);
+    if (given.length > 0 && !given.some((entry) => entry.connectionId === connectionId)) {
+      return {
+        kind: 'error',
+        providerId: provider.id,
+        message: `The agent "${accessName}" was not given this ${label} account. Give it this account on its Connectors page, or name one of its accounts with \`account\`.`,
+      };
+    }
   }
   const usable = audience === 'open' || audience === 'agent';
   if (row && row.status === 'active' && !usable && !named) {

@@ -52,11 +52,11 @@ function initials(name: string): string {
 
 function Avatar({ from, name }: { from: ChatMessage['from']; name: string }) {
   return from === 'kortix' ? (
-    <span className="bg-foreground text-background flex size-8 shrink-0 items-center justify-center rounded-md">
+    <span className="bg-foreground text-background flex size-8 shrink-0 items-center justify-center rounded-lg">
       <KortixLogo size={14} variant="symbol" />
     </span>
   ) : (
-    <span className="bg-muted text-foreground flex size-8 shrink-0 items-center justify-center rounded-md text-xs font-medium">
+    <span className="bg-muted text-foreground flex size-8 shrink-0 items-center justify-center rounded-lg text-xs font-medium">
       {initials(name)}
     </span>
   );
@@ -65,7 +65,7 @@ function Avatar({ from, name }: { from: ChatMessage['from']; name: string }) {
 /** The live plan: steps with a Stop button (channels/slack/turn.ts). */
 function StepsCard({ card }: { card: Extract<ChatCard, { kind: 'steps' }> }) {
   return (
-    <div className="bg-background flex max-w-md flex-col gap-2.5 rounded-md border px-4 py-3">
+    <div className="bg-background flex max-w-md flex-col gap-2.5 rounded-lg border px-4 py-3">
       <span className="text-muted-foreground text-xs">{card.title}</span>
       <ul className="flex flex-col gap-1.5">
         {card.steps.map((step) => (
@@ -82,7 +82,7 @@ function StepsCard({ card }: { card: Extract<ChatCard, { kind: 'steps' }> }) {
         ))}
       </ul>
       {card.stop ? (
-        <span className="text-foreground inline-flex w-fit items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-medium">
+        <span className="text-foreground inline-flex w-fit items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium">
           <StopIcon aria-hidden weight="fill" className="size-3" />
           Stop
         </span>
@@ -95,7 +95,7 @@ function StepsCard({ card }: { card: Extract<ChatCard, { kind: 'steps' }> }) {
 export function ThreadCard({ card }: { card: ChatCard }) {
   if (card.kind === 'steps') return <StepsCard card={card} />;
   return (
-    <div className="bg-background flex max-w-md flex-col gap-3 rounded-md border px-4 py-3">
+    <div className="bg-background flex max-w-md flex-col gap-3 rounded-lg border px-4 py-3">
       <div className="flex flex-col gap-0.5">
         <span className="text-foreground text-sm font-medium">{card.title}</span>
         <span className="text-muted-foreground text-xs">{card.detail}</span>
@@ -103,7 +103,7 @@ export function ThreadCard({ card }: { card: ChatCard }) {
       {card.feedback ? (
         <div className="flex flex-col gap-1">
           <span className="text-foreground text-xs font-medium">Feedback (optional)</span>
-          <span className="text-muted-foreground rounded-sm border px-2.5 py-2 text-xs">{card.feedback}</span>
+          <span className="text-muted-foreground rounded-md border px-2.5 py-2 text-xs">{card.feedback}</span>
         </div>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -111,7 +111,7 @@ export function ThreadCard({ card }: { card: ChatCard }) {
           <span
             key={action.label}
             className={cn(
-              'rounded-sm px-3 py-1 text-xs font-medium',
+              'rounded-md px-3 py-1 text-xs font-medium',
               action.primary ? 'bg-foreground text-background' : 'text-foreground border',
             )}
           >
@@ -152,7 +152,7 @@ export function Message({ message }: { message: ChatMessage }) {
 /** A thread on its own, for the tab panels: a white card on the card surface. */
 export function Thread({ label, messages }: { label: string; messages: readonly ChatMessage[] }) {
   return (
-    <div className="bg-background flex w-full flex-col gap-4 rounded-lg border p-5">
+    <div className="bg-background flex w-full flex-col gap-4 rounded-xl border p-5">
       <span className="text-muted-foreground text-xs font-medium">{label}</span>
       <ul className="flex flex-col gap-4">
         {messages.map((message, i) => (
@@ -167,7 +167,7 @@ function SidebarRow({ children, active }: { children: ReactNode; active?: boolea
   return (
     <li
       className={cn(
-        'flex items-center gap-2 rounded-sm px-2 py-1 text-sm',
+        'flex items-center gap-2 rounded-md px-2 py-1 text-sm',
         active ? 'bg-muted text-foreground font-medium' : 'text-muted-foreground',
       )}
     >
@@ -182,7 +182,7 @@ function SidebarRow({ children, active }: { children: ReactNode; active?: boolea
  */
 export function SlackWindow({ messages }: { messages: readonly ChatMessage[] }) {
   return (
-    <div className="bg-background w-full max-w-5xl overflow-hidden rounded-lg border">
+    <div className="bg-background w-full max-w-5xl overflow-hidden rounded-xl border">
       <div className="grid grid-cols-1 md:grid-cols-[13rem_1fr]">
         <aside className="bg-card hidden flex-col gap-5 border-r px-3 py-4 md:flex">
           <span className="text-foreground flex items-center gap-1.5 px-2 text-sm font-medium">
@@ -227,7 +227,7 @@ export function SlackWindow({ messages }: { messages: readonly ChatMessage[] }) 
             ))}
           </ul>
           <div className="px-5 pb-5">
-            <div className="text-muted-foreground flex items-center justify-between rounded-md border px-3 py-2.5 text-sm">
+            <div className="text-muted-foreground flex items-center justify-between rounded-lg border px-3 py-2.5 text-sm">
               Reply…
               <PaperPlaneRightIcon aria-hidden className="size-4" />
             </div>
@@ -259,7 +259,7 @@ function RailItem({ icon, label, active }: { icon: ReactNode; label: string; act
 export function TeamsWindow({ messages }: { messages: readonly ChatMessage[] }) {
   const [post, ...replies] = messages;
   return (
-    <div className="bg-background w-full max-w-5xl overflow-hidden rounded-lg border">
+    <div className="bg-background w-full max-w-5xl overflow-hidden rounded-xl border">
       <div className="grid grid-cols-1 md:grid-cols-[4.5rem_12rem_1fr]">
         <ul className="bg-card hidden flex-col border-r pt-2 md:flex">
           <RailItem icon={<BellIcon aria-hidden className="size-5" />} label="Activity" />
@@ -289,7 +289,7 @@ export function TeamsWindow({ messages }: { messages: readonly ChatMessage[] }) 
           </div>
           <div className="bg-card px-3 py-4 sm:px-5 sm:py-5">
             {post ? (
-              <div className="bg-background flex flex-col rounded-md border">
+              <div className="bg-background flex flex-col rounded-lg border">
                 <ul className="px-4 py-4">
                   <Message message={post} />
                 </ul>

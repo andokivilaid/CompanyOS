@@ -160,7 +160,7 @@ function CreateCodeForm() {
               ? tI18nComplete('textb26f2162f0be', { value0: formatCredits(dollarsToCredits(amountUsd)) })
               : tI18nComplete.raw('text730bcc003693')}
           </p>
-          <Button type="submit" size="sm" disabled={!valid || create.isPending} aria-busy={create.isPending || undefined}>
+          <Button type="submit" disabled={!valid || create.isPending} aria-busy={create.isPending || undefined}>
             {tI18nComplete.raw('text231db95a3c8d')}
           </Button>
         </div>
@@ -183,7 +183,7 @@ function CodesTable() {
   const { data: codes, isLoading, isFetching, error } = useAdminCreditCodes();
   const setActive = useAdminSetCreditCodeActive();
 
-  if (isLoading) return <Skeleton className="h-40 w-full rounded-md" />;
+  if (isLoading) return <Skeleton className="h-40 w-full rounded-lg" />;
   if (error) return <BannerAlert variant="destructive" ><BannerAlertDescription>{tI18nComplete('text285d1fb4c107', { value0: error.message })}</BannerAlertDescription></BannerAlert>;
   if (!codes?.length) {
     return (
@@ -248,11 +248,10 @@ function CodesTable() {
                 </TableCell>
                 <TableCell className="text-right">
                   <div className="flex justify-end gap-1.5">
-                    <Button size="xs" variant="outline" onClick={() => void copyLink(code.code)}>
+                    <Button variant="outline" onClick={() => void copyLink(code.code)}>
                       {tI18nComplete.raw('textdbf362d4f210')}
                     </Button>
                     <Button
-                      size="xs"
                       variant="outline"
                       disabled={setActive.isPending}
                       onClick={() => void toggle(code)}

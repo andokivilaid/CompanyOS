@@ -21,9 +21,14 @@ function isTree(value: unknown): value is Tree {
 
 /** The catalog subset the root 404 page needs: `{ hardcodedUi: { …only the keys above } }`. */
 export function notFoundMessages(messages: Messages): Messages {
+  return pickHardcodedUi(messages, NOT_FOUND_MESSAGE_KEYS);
+}
+
+/** `{ hardcodedUi: { …only these keys } }`, for a page that mounts its own `NextIntlClientProvider`. */
+export function pickHardcodedUi(messages: Messages, keys: readonly string[]): Messages {
   const source = isTree(messages.hardcodedUi) ? messages.hardcodedUi : {};
   const hardcodedUi: Tree = {};
-  for (const key of NOT_FOUND_MESSAGE_KEYS) {
+  for (const key of keys) {
     const path = key.split('.');
     let from: unknown = source;
     for (const part of path) from = isTree(from) ? from[part] : undefined;

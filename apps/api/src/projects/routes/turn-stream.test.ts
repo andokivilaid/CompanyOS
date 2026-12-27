@@ -26,8 +26,7 @@ const SANDBOX_ID = '66666666-6666-4666-8666-666666666666';
 
 // ─── Recorded state the mocks read and write ─────────────────────────────────
 
-let sandboxRow: Record<string, unknown> | null = null;
-let ownedRow: Record<string, unknown> | null = null;
+let boxRow: Record<string, unknown> | null = null;
 let sessionRow: Record<string, unknown> | null = null;
 let updateRows: Array<{ sessionId: string }> = [];
 const updateSets: Array<Record<string, unknown>> = [];
@@ -89,20 +88,21 @@ function boundNumbers(fragment: unknown): number[] {
 const daemonBootWrites = () => updateSets.filter((set) => sqlMentions(set.config, 'envSyncDaemonBootAtMs'));
 
 const databaseMock = {
-  select: (projection: Record<string, unknown> = {}) => ({
-    from: (_table: unknown) => ({
+  select: (projection: Record<string, unknown> = {}) => {
+    const rows = {
       where: () => ({
         limit: async () => {
-          if ('sandboxId' in projection) return sandboxRow ? [sandboxRow] : [];
-          // The session lookup projects accountId/createdBy; the owned-sandbox
-          // lookup projects sessionId/metadata only.
+          // A sandbox credential reads its box and the box's session at once.
+          if ('boxSessionId' in projection) {
+            return boxRow ? [{ boxSessionId: boxRow.sessionId, boxMetadata: boxRow.metadata, session: sessionRow }] : [];
+          }
           if ('accountId' in projection) return sessionRow ? [sessionRow] : [];
-          if ('metadata' in projection) return ownedRow ? [ownedRow] : [];
           return [];
         },
       }),
-    }),
-  }),
+    };
+    return { from: (_table: unknown) => ({ ...rows, leftJoin: () => rows }) };
+  },
   update: (_table: unknown) => ({
     set: (values: Record<string, unknown>) => {
       updateSets.push(values);
@@ -117,6 +117,20 @@ const databaseMock = {
 };
 
 mock.module('../../shared/db', () => ({ db: databaseMock, hasDatabase: true }));
+
+// Memory v2 is off in every case but the first-turn one.
+let memoryV2 = false;
+const memoryPrompters: unknown[] = [];
+const realTurnBody = await import('../../memory/turn-body');
+mock.module('../../memory/turn-body', () => ({ ...realTurnBody, memoryV2Metadata: async () => (memoryV2 ? {} : undefined) }));
+const realTurnStart = await import('../../sandbox-proxy/forward/turn-start');
+mock.module('../../sandbox-proxy/forward/turn-start', () => ({
+  ...realTurnStart,
+  withTurnStartLayers: async (req: { memoryPrompter?: string | null }, body: ArrayBuffer) => {
+    memoryPrompters.push(req.memoryPrompter);
+    return body;
+  },
+}));
 
 mock.module('../lib/access', () => ({
   ...realAccess,
@@ -341,8 +355,7 @@ const session = (metadata: Record<string, unknown> = {}, createdBy: string | nul
 beforeEach(() => {
   // A sandbox credential that is scoped to both the project and the session.
   // The two scope-refusal tests null the matching row.
-  sandboxRow = { sandboxId: SANDBOX_ID, sessionId: SESSION_ID };
-  ownedRow = { sessionId: SESSION_ID, metadata: {} };
+  boxRow = { sessionId: SESSION_ID, metadata: {} };
   sessionRow = session();
   updateRows = [{ sessionId: SESSION_ID }];
   updateSets.length = 0;
@@ -487,15 +500,14 @@ describe('POST /v1/projects/:projectId/turn-stream — sandbox-credential walls'
   });
 
   test('a sandbox credential not scoped to the project is refused', async () => {
-    sandboxRow = null;
+    boxRow = null;
     const response = await post({ session_id: SESSION_ID, kind: 'step', text: 'hi' }, sandboxCtx);
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'sandbox token is not scoped to this workspace' });
   });
 
   test('a sandbox credential not scoped to the session is refused', async () => {
-    sandboxRow = { sandboxId: SANDBOX_ID, sessionId: SESSION_ID };
-    ownedRow = null;
+    boxRow = { sessionId: crypto.randomUUID(), metadata: {} };
     const response = await post({ session_id: SESSION_ID, kind: 'step', text: 'hi' }, sandboxCtx);
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'sandbox token is not scoped to this session' });
@@ -521,7 +533,7 @@ describe('POST /v1/projects/:projectId/turn-stream — initial_turn_claim', () =
   test('a failed boot record fails the claim with 503: the daemon retries before it serves a prompt', async () => {
     failDaemonBootWrite = true;
     sessionRow = session({ initial_prompt: 'build it' });
-    ownedRow = {
+    boxRow = {
       sessionId: SESSION_ID,
       metadata: { activeTurns: { 'turn-token-1': { state: 'delivering', messageId: 'msg_1' } } },
     };
@@ -558,8 +570,7 @@ describe('POST /v1/projects/:projectId/turn-stream — initial_turn_claim', () =
 
   test('returns the prompt and the delivering turn token', async () => {
     sessionRow = session({ initial_prompt: '  build it  ' });
-    sandboxRow = { sandboxId: SANDBOX_ID, sessionId: SESSION_ID };
-    ownedRow = {
+    boxRow = {
       sessionId: SESSION_ID,
       metadata: {
         activeTurns: {
@@ -578,8 +589,7 @@ describe('POST /v1/projects/:projectId/turn-stream — initial_turn_claim', () =
 
   test('answers initial_turn: null when the delivering record has no message id', async () => {
     sessionRow = session({ initial_prompt: 'build it' });
-    sandboxRow = { sandboxId: SANDBOX_ID, sessionId: SESSION_ID };
-    ownedRow = {
+    boxRow = {
       sessionId: SESSION_ID,
       metadata: { activeTurns: { 'turn-token-1': { state: 'delivering' } } },
     };
@@ -597,8 +607,7 @@ describe('POST /v1/projects/:projectId/turn-stream — initial_turn_claim', () =
       initial_prompt: 'build it',
       initial_context: '--- session contract ---',
     });
-    sandboxRow = { sandboxId: SANDBOX_ID, sessionId: SESSION_ID };
-    ownedRow = {
+    boxRow = {
       sessionId: SESSION_ID,
       metadata: {
         activeTurns: {
@@ -618,6 +627,22 @@ describe('POST /v1/projects/:projectId/turn-stream — initial_turn_claim', () =
       },
       runtime_session_id: null,
     });
+  });
+
+  test('Memory v2: the first turn may read the creator\u2019s memory, never for a session another agent started', async () => {
+    memoryV2 = true;
+    memoryPrompters.length = 0;
+    try {
+      for (const parentSessionId of [null, 'parent-session']) {
+        sessionRow = { ...session({ initial_prompt: 'build it' }), createdBy: 'person-1', parentSessionId };
+        boxRow = { sessionId: SESSION_ID, metadata: { activeTurns: { 'turn-token-1': { state: 'delivering', messageId: 'msg_1' } } } };
+        const response = await post({ session_id: SESSION_ID, kind: 'initial_turn_claim', prompt_body: true }, sandboxCtx);
+        expect(await response.json()).toMatchObject({ initial_turn: { body: { message_id: 'msg_1', parts: [{ type: 'text', text: 'build it' }] } } });
+      }
+      expect(memoryPrompters).toEqual(['person-1', null]);
+    } finally {
+      memoryV2 = false;
+    }
   });
 });
 
@@ -731,6 +756,18 @@ describe('POST /v1/projects/:projectId/turn-stream — end / turn_end settlement
     });
   });
 
+  test('an end frame never passes assistant text to the Slack turn relay', async () => {
+    sessionRow = session({ source: 'slack' });
+    const response = await post({
+      session_id: SESSION_ID,
+      kind: 'end',
+      turn_message_id: 'msg1',
+      text: 'This stays in the session.',
+    }, sandboxCtx);
+    expect(response.status).toBe(200);
+    expect(relayEndArgs).toEqual([SESSION_ID, 'idle', undefined, 'msg1']);
+  });
+
   test('turn_end is the alias and answers the same settlement shape', async () => {
     completionResult = { outcome: 'already_closed', activeTurnCount: 2, closedTurnCount: 0 };
     const response = await post({
@@ -761,6 +798,7 @@ describe('POST /v1/projects/:projectId/turn-stream — end / turn_end settlement
         isRetryable: false,
         providerID: 'anthropic',
       },
+      undefined,
     ]);
   });
 

@@ -41,14 +41,46 @@ export interface SubagentNotice {
   ownedTasks: string | null;
 }
 
+/**
+ * A background task's notice, which the session's own box posts (`POST /task-notices`): a Monitor's
+ * event lines, or its end. Written by kortixd `harness/pi/kortix-harness/monitor.ts`:
+ *
+ *   This message is from the platform, not from the user.
+ *   Monitor <task id> (<description>):
+ *   <the lines it printed, or "It ended (exit 0).">
+ */
+export interface TaskNotice {
+  taskId: string;
+  description: string;
+  /** Every line of the event. */
+  text: string;
+  /** Its first line with words. */
+  excerpt: string;
+}
+
 /** One notice of a delivered notice prompt. */
 export type NoticeBatchItem =
   | { kind: 'subagent' | 'teammate'; notice: SubagentNotice }
   | { kind: 'peer_idle'; info: PeerMessagePromptInfo };
 
+/** One notice of a delivered notice prompt, background task notices included ({@link parseNotices}). */
+export type NoticeItem = NoticeBatchItem | { kind: 'task'; task: TaskNotice };
+
 const SUBAGENT_LEAD = 'A background subagent you started has finished.';
 const TEAMMATE_LEAD = /^Your teammate (\S+) finished its turn and is idle\./;
 const PEER_IDLE_HEAD = '[idle notice from ';
+const TASK_LEAD = 'This message is from the platform, not from the user.\n';
+const TASK_HEAD = /^Monitor (\S+) \((.*)\):$/;
+
+/** A task notice, or null when `piece` is anything else. */
+function parseTaskNotice(piece: string): TaskNotice | null {
+  if (!piece.startsWith(TASK_LEAD)) return null;
+  const [head = '', ...rest] = piece.slice(TASK_LEAD.length).split('\n');
+  const match = TASK_HEAD.exec(head.trim());
+  if (!match) return null;
+  const text = rest.join('\n').trim();
+  return { taskId: match[1]!, description: match[2]!, text, excerpt: noticeFirstLine(text) };
+}
 const STATUSES = new Set(['completed', 'failed', 'stopped']);
 /** `session-notice-batch.ts` `NOTICE_BATCH_MAX`; a longer prompt is not a batch it wrote. */
 const MAX_NOTICES = 20;
@@ -113,6 +145,7 @@ function startsNotice(text: string, index: number): boolean {
   return (
     text.startsWith(SUBAGENT_LEAD, index) ||
     text.startsWith(PEER_IDLE_HEAD, index) ||
+    (text.startsWith(TASK_LEAD, index) && parseTaskNotice(text.slice(index, index + 600)) !== null) ||
     (text.startsWith('Your teammate ', index) && TEAMMATE_LEAD.test(text.slice(index, index + 300)))
   );
 }
@@ -139,7 +172,20 @@ function insideQuote(body: string, index: number): boolean {
   return QUOTE_TAGS.some((tag) => count(before, `<${tag}`) > count(before, `</${tag}>`));
 }
 
+/**
+ * {@link parseNotices} without background task notices: a prompt that carries one is not a batch here,
+ * as before task notices existed, so a host that reads only these kinds keeps its exact behavior.
+ */
 export function parseNoticeBatch(text: string | null | undefined): NoticeBatchItem[] | null {
+  const items = parseNotices(text);
+  return items && items.every((item): item is NoticeBatchItem => item.kind !== 'task') ? items : null;
+}
+
+/**
+ * The notices a delivered prompt carries, in order, background task notices included, or null when
+ * the prompt is anything else. The same rules as {@link parseNoticeBatch}.
+ */
+export function parseNotices(text: string | null | undefined): NoticeItem[] | null {
   if (!text) return null;
   const body = text.trim();
   if (!startsNotice(body, 0)) return null;
@@ -153,13 +199,19 @@ export function parseNoticeBatch(text: string | null | undefined): NoticeBatchIt
     if (index > starts[starts.length - 1]! && startsNotice(body, index) && !insideQuote(body, index)) starts.push(index);
     if (starts.length > MAX_NOTICES) return null;
   }
-  const items: NoticeBatchItem[] = [];
+  const items: NoticeItem[] = [];
   for (const [i, start] of starts.entries()) {
     const piece = body.slice(start, starts[i + 1] ?? body.length).trim();
     if (piece.startsWith(PEER_IDLE_HEAD)) {
       const info = parsePeerMessagePrompt(piece);
       if (!info || info.kind !== 'idle_notice') return null;
       items.push({ kind: 'peer_idle', info });
+      continue;
+    }
+    if (piece.startsWith(TASK_LEAD)) {
+      const task = parseTaskNotice(piece);
+      if (!task) return null;
+      items.push({ kind: 'task', task });
       continue;
     }
     const notice = parseSubagentNotice(piece);

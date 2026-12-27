@@ -35,7 +35,7 @@ export function UndecryptableValue({
         </Badge>
       </Hint>
       {onAction ? (
-        <Button size="sm" variant="secondary" disabled={pending} onClick={onAction}>
+        <Button variant="secondary" disabled={pending} onClick={onAction}>
           {actionLabel ?? t('reenter')}
         </Button>
       ) : null}

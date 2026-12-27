@@ -49,7 +49,7 @@ export function MemoryAuthorAvatar({ author, name }: { author: ProjectMemoryAuth
   if (!hasMemoryAuthor(author)) {
     // Neutral, not `EntityAvatar`: its hashed pastel would read as a person.
     return (
-      <span className="bg-muted text-muted-foreground flex size-5 shrink-0 items-center justify-center rounded-sm border">
+      <span className="bg-muted text-muted-foreground flex size-5 shrink-0 items-center justify-center rounded-md border">
         <FileTextIcon className="size-3" aria-hidden />
       </span>
     );

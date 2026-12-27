@@ -1,3 +1,4 @@
+import { jsonRows } from '../shared/json-rows';
 /**
  * The permission catalog and the role→permission expansion, read from the
  * database instead of from three code constants.
@@ -13,7 +14,8 @@
  * change only when a migration runs, so a 60s window costs one query per minute
  * per replica and removes them from the request path entirely.
  */
-import { eq, isNull } from 'drizzle-orm';
+import { requestMemo } from '../lib/request-context';
+import { sql, eq, isNull } from 'drizzle-orm';
 import { iamRoleActions, iamRoles, objectPolicies, permissions } from '@kortix/db';
 import { db } from '../shared/db';
 import { ttlMemo } from '../shared/ttl-memo';
@@ -27,7 +29,7 @@ const CATALOG_TTL_MS = (() => {
 })();
 
 export type ScopeType = 'account' | 'project';
-export type ObjectType = 'agent' | 'skill' | 'secret' | 'app' | 'trigger' | 'connection' | 'folder';
+export type ObjectType = 'agent' | 'skill' | 'secret' | 'app' | 'trigger' | 'connection' | 'folder' | 'config';
 
 export interface PermissionEntry {
   action: string;
@@ -59,12 +61,12 @@ interface Catalog {
 const loadCatalogMemo = ttlMemo({
   ttlMs: CATALOG_TTL_MS,
   keyFn: () => 'catalog',
-  loader: async (): Promise<Catalog> => {
-    const rows = await db
+  loader: async (): Promise<Catalog & { roles: SystemRoles }> => {
+    const permissionsQuery = db
       .select({
         action: permissions.action,
-        scopeType: permissions.scopeType,
-        resourceType: permissions.resourceType,
+        scopeType: sql<string>`${permissions.scopeType}`.as('scopeType'),
+        resourceType: sql<string>`${permissions.resourceType}`.as('resourceType'),
         delegable: permissions.delegable,
         description: permissions.description,
         area: permissions.area,
@@ -72,6 +74,35 @@ const loadCatalogMemo = ttlMemo({
         implies: permissions.implies,
       })
       .from(permissions);
+    const rolesQuery = db
+      .select({ roleId: sql<string>`${iamRoles.roleId}`.as('roleId'), key: iamRoles.key, scopeType: sql<string>`${iamRoles.scopeType}`.as('scopeType'),
+        name: iamRoles.name, action: iamRoleActions.action })
+      .from(iamRoles)
+      .leftJoin(iamRoleActions, eq(iamRoles.roleId, iamRoleActions.roleId))
+      .where(isNull(iamRoles.accountId));
+    const [{ rows, roleRows }] = await db.select({ rows: jsonRows(permissionsQuery), roleRows: jsonRows(rolesQuery) })
+      .from(sql`(values (1)) snapshot(n)`);
+    const actionsByRole = new Map<string, Set<string>>();
+    for (const r of roleRows) {
+      if (r.action === null) continue;
+      const actions = actionsByRole.get(r.roleId) ?? new Set<string>();
+      actions.add(storedAction(r.action));
+      actionsByRole.set(r.roleId, actions);
+    }
+    const byKey = new Map<string, SystemRole>();
+    const byId = new Map<string, SystemRole>();
+    for (const r of roleRows) {
+      if (byId.has(r.roleId)) continue;
+      const role: SystemRole = {
+        roleId: r.roleId,
+        key: r.key,
+        scopeType: r.scopeType as ScopeType,
+        name: r.name,
+        actions: actionsByRole.get(r.roleId) ?? new Set<string>(),
+      };
+      byKey.set(`${role.scopeType}:${role.key}`, role);
+      byId.set(role.roleId, role);
+    }
     // A catalog row the code no longer knows is a retired action: it is never
     // offered or reported again. A contract migration then deletes the row
     // (20261017134834494_retire_customize_permissions for `project.customize.*`).
@@ -90,15 +121,15 @@ const loadCatalogMemo = ttlMemo({
         level: r.level,
         implies: ((r.implies ?? []) as string[]).map(storedAction),
       }));
-    return { byAction: new Map(all.map((p) => [p.action, p])), all };
+    return { roles: { byId, byKey }, byAction: new Map(all.map((p) => [p.action, p])), all };
   },
   // An empty catalog means the seed migration has not run. Never remember that:
   // the next request after the migration must see the real thing.
-  shouldCache: (c) => c.all.length > 0,
+  shouldCache: (c) => c.all.length > 0 && c.roles.byKey.size > 0,
 });
 
 export async function loadPermissionCatalog(): Promise<Catalog> {
-  return loadCatalogMemo();
+  return requestMemo('iam:catalog', () => loadCatalogMemo());
 }
 
 /**
@@ -143,53 +174,8 @@ interface SystemRoles {
   byId: ReadonlyMap<string, SystemRole>;
 }
 
-const loadSystemRolesMemo = ttlMemo({
-  ttlMs: CATALOG_TTL_MS,
-  keyFn: () => 'system-roles',
-  loader: async (): Promise<SystemRoles> => {
-    const [roleRows, actionRows] = await Promise.all([
-      db
-        .select({
-          roleId: iamRoles.roleId,
-          key: iamRoles.key,
-          scopeType: iamRoles.scopeType,
-          name: iamRoles.name,
-        })
-        .from(iamRoles)
-        .where(isNull(iamRoles.accountId)),
-      db
-        .select({ roleId: iamRoleActions.roleId, action: iamRoleActions.action })
-        .from(iamRoleActions)
-        .innerJoin(iamRoles, eq(iamRoles.roleId, iamRoleActions.roleId))
-        .where(isNull(iamRoles.accountId)),
-    ]);
-    const actionsByRole = new Map<string, Set<string>>();
-    for (const r of actionRows) {
-      const action = storedAction(r.action);
-      const set = actionsByRole.get(r.roleId);
-      if (set) set.add(action);
-      else actionsByRole.set(r.roleId, new Set([action]));
-    }
-    const byKey = new Map<string, SystemRole>();
-    const byId = new Map<string, SystemRole>();
-    for (const r of roleRows) {
-      const role: SystemRole = {
-        roleId: r.roleId,
-        key: r.key,
-        scopeType: r.scopeType as ScopeType,
-        name: r.name,
-        actions: actionsByRole.get(r.roleId) ?? new Set<string>(),
-      };
-      byKey.set(`${role.scopeType}:${role.key}`, role);
-      byId.set(role.roleId, role);
-    }
-    return { byKey, byId };
-  },
-  shouldCache: (r) => r.byKey.size > 0,
-});
-
 export async function loadSystemRoles(): Promise<SystemRoles> {
-  return loadSystemRolesMemo();
+  return (await requestMemo('iam:catalog', () => loadCatalogMemo())).roles;
 }
 
 // ─── Object policies ────────────────────────────────────────────────────────

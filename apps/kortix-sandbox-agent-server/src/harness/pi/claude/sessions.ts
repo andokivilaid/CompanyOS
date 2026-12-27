@@ -11,7 +11,7 @@
  * A step with no tools is a side call (pi's compaction summary): it runs in a process of its
  * own that saves no Claude session, with the request's system prompt instead of Claude Code's.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk'
 import type { Message, Tool } from '@earendil-works/pi-ai'
@@ -87,6 +87,34 @@ function systemPrompt(request: ClaudeRequest): NonNullable<Options['systemPrompt
 const launchKey = (request: ClaudeRequest, env: NodeJS.ProcessEnv | undefined) =>
   JSON.stringify([claudeLoginKey(env), request.system, request.tools.map((tool) => [tool.name, tool.description, tool.parameters])])
 
+/**
+ * Whether a transcript holds a message to resume from. Claude Code 2.1.354 creates the file with a
+ * metadata line and writes the messages up to ~200 ms later: a process killed in between leaves a
+ * file it then refuses to resume ("No conversation found"). Reads up to the first message only.
+ */
+export function hasConversation(file: string): boolean {
+  let fd: number
+  try {
+    fd = openSync(file, 'r')
+  } catch {
+    // No transcript in this directory.
+    return false
+  }
+  try {
+    const chunk = Buffer.alloc(64 * 1024)
+    let tail = ''
+    for (let size = readSync(fd, chunk); size > 0; size = readSync(fd, chunk)) {
+      // Latin-1 keeps one character per byte, so a chunk never splits the marker's encoding.
+      const text = tail + chunk.toString('latin1', 0, size)
+      if (text.includes('"type":"user"') || text.includes('"type":"assistant"')) return true
+      tail = text.slice(-32)
+    }
+    return false
+  } finally {
+    closeSync(fd)
+  }
+}
+
 export class ClaudeSessions {
   private readonly entries = new Map<string, Entry>()
   private readonly recordDir: string
@@ -118,12 +146,12 @@ export class ClaudeSessions {
     renameSync(tmp, file)
   }
 
-  /** Whether Claude Code still has the session's transcript (a new box has none). */
+  /** Whether Claude Code still has the session's conversation (a new box has none). */
   private sessionExists(id: string): boolean {
     const projects = join(claudeConfigDir(this.opts.stateDir), 'projects')
     if (!existsSync(projects)) return false
     try {
-      return readdirSync(projects).some((dir) => existsSync(join(projects, dir, `${id}.jsonl`)))
+      return readdirSync(projects).some((dir) => hasConversation(join(projects, dir, `${id}.jsonl`)))
     } catch {
       return false
     }

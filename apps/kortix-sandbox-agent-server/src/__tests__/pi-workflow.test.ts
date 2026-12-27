@@ -72,6 +72,10 @@ function startFakeApi(parent = PARENT_SESSION) {
   let settled = true
   const busy = new Set<string>()
   let delayMs = 0
+  let createAttempts = 0
+  let createRefusals: { status: number; times: number; retryAfter?: string } | null = null
+  let createGate: Promise<void> | null = null
+  let releaseCreateGate: (() => void) | null = null
   const behavior = (child: FakeChild) => behave(child.prompts[0]!, child.prompts.length, child)
   const since = (turn: number) => new Date(Date.UTC(2026, 9, 30, 10, 0, turn)).toISOString()
   const server = Bun.serve({
@@ -87,6 +91,15 @@ function startFakeApi(parent = PARENT_SESSION) {
         return files.has(file) ? Response.json({ path: file, ref: 'main', content: files.get(file) }) : Response.json({ error: 'File not found' }, { status: 404 })
       }
       if (req.method === 'POST' && path === base) {
+        createAttempts += 1
+        if (createGate) await createGate
+        if (createRefusals && createRefusals.times > 0) {
+          createRefusals.times -= 1
+          return Response.json(
+            { error: 'capacity is short' },
+            { status: createRefusals.status, ...(createRefusals.retryAfter ? { headers: { 'retry-after': createRefusals.retryAfter } } : {}) },
+          )
+        }
         const body = (await req.json()) as Record<string, any>
         creates.push(body)
         const id = `child-${creates.length}`
@@ -160,6 +173,24 @@ function startFakeApi(parent = PARENT_SESSION) {
     reads,
     followUps,
     files,
+    get createAttempts() {
+      return createAttempts
+    },
+    /** The next `times` creates answer `status` (real capacity pressure). */
+    refuseCreates: (status: number, times: number, retryAfter?: string) => {
+      createRefusals = { status, times, ...(retryAfter !== undefined ? { retryAfter } : {}) }
+    },
+    /** Hold every create until the returned release runs. */
+    holdCreates: () => {
+      createGate = new Promise<void>((resolve) => {
+        releaseCreateGate = resolve
+      })
+      return () => {
+        releaseCreateGate?.()
+        releaseCreateGate = null
+        createGate = null
+      }
+    },
     /** Child `id`'s saved transcript holds this settled tool call (its part state, as the box published it). */
     saveToolPart: (id: string, tool: string, state: ToolState) => void savedParts.set(id, [...(savedParts.get(id) ?? []), { type: 'tool', tool, state }]),
     behave: (fn: typeof behave) => void (behave = fn),
@@ -445,10 +476,7 @@ describe('pi workflow tool', () => {
       '}',
       'return results.slice(2)',
     ].join('\n')
-    const { rt, frames } = await boot([runWorkflow(script, undefined, { max_agents: 3 }), runWorkflow("return agent('big')", undefined, { max_agents: 30, fresh: true }), { text: 'parent done' }], {
-      ...INLINE,
-      KORTIX_WORKFLOW_MAX_AGENTS: '26',
-    })
+    const { rt, frames } = await boot([runWorkflow(script, undefined, { max_agents: 3 }), runWorkflow("return agent('big')", undefined, { max_agents: 30, fresh: true }), { text: 'parent done' }], INLINE)
     expect(await inlineTurn(rt)).toBe('completed')
     expect(api.creates.map((c) => c.initial_prompt)).toEqual(['task 1', 'task 2', 'task 3', 'big'])
     const [capped, large] = frames.filter((f) => f.tool === 'workflow' && f.state.status === 'completed')
@@ -457,8 +485,8 @@ describe('pi workflow tool', () => {
     expect(capped!.state.output).toContain(
       JSON.stringify(['answer: task 3', 'refused: agent() refused: this run may start at most 3 agents (the approved count), and it started 3. Give each agent more of the work, or run another workflow for the rest.'], null, 2),
     )
-    // 30 asked, the box allows 26: the cap is 26, and more than 25 planned is a large run.
-    expect(large!.state.metadata).toMatchObject({ maxAgents: 26, large: true })
+    // No system cap: the approved 30 is the cap, and more than 25 planned is a large run.
+    expect(large!.state.metadata).toMatchObject({ maxAgents: 30, large: true })
   })
 
   test('parallel() and pipeline() reject more than 4,096 items before any agent starts', async () => {
@@ -1420,27 +1448,55 @@ describe('pi workflow tool, run controls', () => {
     expect(done).not.toHaveProperty('paused')
   })
 
-  test('a hold also holds an agent that was waiting for a slot: it starts only after resume', async () => {
+  test('more than 4 agents run at once in one workflow run: no fixed parallel cap', async () => {
     api.childrenWork()
-    const PAIR = "return parallel([() => agent('first task', { label: 'First' }), () => agent('second task', { label: 'Second' })])"
-    const { rt, service } = await boot([runWorkflow(PAIR), { text: 'parent done' }], { ...INLINE, KORTIX_WORKFLOW_MAX_CONCURRENT: '1' })
+    const SIX = "return parallel(Array.from({ length: 6 }, (_, i) => () => agent('task ' + (i + 1), { label: 'Task ' + (i + 1) })))"
+    const { rt, frames } = await boot([runWorkflow(SIX), { text: 'parent done' }], INLINE)
+    const turn = inlineTurn(rt)
+    await waitFor(() => api.creates.length === 6 && rt.workflowList()[0]?.agents.filter((a) => a.status === 'running' && a.sessionId).length === 6)
+    expect(api.stops).toHaveLength(0)
+    api.childrenSettle()
+    expect(await turn).toBe('completed')
+    const part = lastWorkflowPart(frames)
+    expect(part.metadata).toMatchObject({ status: 'done' })
+    expect((part.metadata as unknown as WorkflowRunMetadata).agents.map((a) => a.status)).toEqual(Array(6).fill('done'))
+  })
+
+  test('capacity pressure queues launches, shows waiting on the run document, and starts them by itself', async () => {
+    const release = api.holdCreates()
+    api.refuseCreates(503, 3, '0')
+    const SIX = "return parallel(Array.from({ length: 6 }, (_, i) => () => agent('task ' + (i + 1), { label: 'Task ' + (i + 1) })))"
+    const { rt, frames } = await boot([runWorkflow(SIX), { text: 'parent done' }], INLINE)
+    const turn = inlineTurn(rt)
+    await waitFor(() => api.createAttempts === 6 && rt.workflowList()[0]?.agents.length === 6)
+    const waiting = rt.workflowList()[0]!
+    expect(waiting.agents.every((a) => a.status === 'starting' && !a.sessionId)).toBe(true)
+    expect(waiting.agents).toHaveLength(6)
+    // The card counts these as waiting (starting, no session yet) and none as working.
+    expect(waiting.agents.filter((a) => a.status === 'running' || (a.status === 'starting' && a.sessionId)).length).toBe(0)
+    expect(waiting.agents.filter((a) => a.status === 'starting' && !a.sessionId).length).toBe(6)
+
+    release()
+    expect(await turn).toBe('completed')
+    expect(api.creates).toHaveLength(6)
+    expect(api.createAttempts).toBe(9)
+    expect(lastWorkflowPart(frames).metadata).toMatchObject({ status: 'done' })
+  })
+
+  test('stopping the run while its launches are queued stops every child that still gets created', async () => {
+    const release = api.holdCreates()
+    const SIX = "return parallel(Array.from({ length: 6 }, (_, i) => () => agent('task ' + (i + 1), { label: 'Task ' + (i + 1) })))"
+    const { rt, frames, service } = await boot([runWorkflow(SIX), { text: 'parent done' }], INLINE)
     const http = routes(service)
     const turn = inlineTurn(rt)
-    await waitFor(() => rt.workflowList()[0]?.agents.some((a) => a.sessionId === 'child-1' && a.status === 'running') === true)
-    const [live] = (await http.list()).runs
-    // The second call is registered, but waits for the one slot.
-    expect(live!.agents.map((a) => a.status)).toEqual(['running', 'starting'])
-    expect(await http.control(live!.runId, { action: 'pause' })).toEqual({ status: 200, body: { ok: true, paused: true } })
-
-    api.childrenSettle()
-    await waitFor(() => rt.workflowList()[0]!.agents[0]!.status === 'done', 15_000)
-    await Bun.sleep(300)
-    // The slot came free while held: the waiting agent did not start.
-    expect(api.creates).toHaveLength(1)
-
-    expect(await http.control(live!.runId, { action: 'resume' })).toEqual({ status: 200, body: { ok: true, paused: false } })
+    await waitFor(() => api.createAttempts === 6 && rt.workflowList()[0]?.agents.length === 6)
+    const runId = rt.workflowList()[0]!.runId
+    expect(await http.control(runId, { action: 'stop' })).toEqual({ status: 200, body: { ok: true, paused: false } })
+    release()
     expect(await turn).toBe('completed')
-    expect(api.creates.map((c) => c.initial_prompt)).toEqual(['first task', 'second task'])
+    await waitFor(() => api.stops.length === 6)
+    expect(new Set(api.stops).size).toBe(6)
+    expect(lastWorkflowPart(frames).metadata).toMatchObject({ status: 'stopped' })
   })
 
   test('restart_agent stops that child and starts it again with the same prompt; the run goes on', async () => {
@@ -1553,7 +1609,7 @@ describe('pi workflow tool, origin, size and ultracode', () => {
   })
 
   test('a run planned above 25 agents says "Large workflow" in its approval', async () => {
-    const { rt } = await boot([runWorkflow("return agent('x')", undefined, { max_agents: 30 }), { text: 'done' }], { KORTIX_WORKFLOW_MAX_AGENTS: '40' })
+    const { rt } = await boot([runWorkflow("return agent('x')", undefined, { max_agents: 30 }), { text: 'done' }])
     const turn = rt.admit({ text: 'big one', files: [] })
     const request = await answer(rt, 'Cancel')
     expect(request.questions[0]!.question).toContain('Agents: up to 30. Each agent is its own session with its own computer.\nLarge workflow: 30 agents is more than 25.')

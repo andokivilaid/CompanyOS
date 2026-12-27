@@ -410,6 +410,28 @@ describe('substitution covers every carrier the guest can use', () => {
     expect(upstreamCalls[0]!.chunks.length).toBeGreaterThan(1);
   });
 
+  test("My Kortix's ALL grant spends the handle; another agent's ALL grant is refused", async () => {
+    sessionRow = { sessionId: SESSION_ID, secretsAllowlist: null, agentName: 'mykortix' };
+    agentGrant = { agent: 'mykortix', permissions: 'all', connectors: 'all', env: 'all' };
+    const allowed = await relay({ meta: meta({ headers: [['authorization', `Bearer ${HANDLE}`]] }) });
+    expect(allowed.status).toBe(200);
+    expect(upstreamCalls[0]!.headers.authorization).toBe(`Bearer ${SECRET_VALUE}`);
+
+    upstreamCalls = [];
+    agentGrant = { agent: 'worker', permissions: 'all', connectors: 'all', env: 'all' };
+    const refused = await relay({ meta: meta({ headers: [['authorization', `Bearer ${HANDLE}`]] }) });
+    expect(refused.status).toBe(403);
+    expect(upstreamCalls).toEqual([]);
+  });
+
+  test('a worker session holding a token that claims My Kortix is refused', async () => {
+    sessionRow = { sessionId: SESSION_ID, secretsAllowlist: null, agentName: 'worker' };
+    agentGrant = { agent: 'mykortix', permissions: 'all', connectors: 'all', env: 'all' };
+    const response = await relay({ meta: meta({ headers: [['authorization', `Bearer ${HANDLE}`]] }) });
+    expect(response.status).toBe(403);
+    expect(upstreamCalls).toEqual([]);
+  });
+
   test('a handle this session may NOT spend is left alone, not substituted', async () => {
     agentGrant = { agent: 'default', permissions: 'all', connectors: 'all', env: [] };
     const response = await relay({ meta: meta({ headers: [['authorization', `Bearer ${HANDLE}`]] }) });

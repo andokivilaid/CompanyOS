@@ -285,6 +285,12 @@ async function writeGroup(c: any) {
     .where(eq(accountGroups.groupId, groupId)).returning();
   invalidateIamCacheForUsers(before.map(m => m.userId));
   await invalidateIamCacheForGroup(groupId);
+  // A member left the group: their boxes' project folder follows, after this
+  // write commits; the answer waits for it (scim/app.ts).
+  const after = new Set((await groupMemberUserIds(groupId)).map(m => m.userId));
+  if (before.some(m => !after.has(m.userId))) {
+    await import('../drives/service').then(({ followAccessChange }) => followAccessChange({ accountId }));
+  }
   await scimAudit(c, {
     accountId, action: 'scim.group.update', resourceType: 'account_group', resourceId: groupId,
     before: { name: group.name }, after: { operations: changes.length },
@@ -299,6 +305,9 @@ export function registerScimGroupsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/accounts/{workspaceId}/Groups',
+      operationId: 'scim.groups.list',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'internal',
       ...auth, tags: ['scim'],
       summary: 'List SCIM Groups (filter by displayName/id/externalId eq)',
       request: {
@@ -343,6 +352,9 @@ export function registerScimGroupsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/accounts/{workspaceId}/Groups/{groupId}',
+      operationId: 'scim.groups.get',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'internal',
       ...auth, tags: ['scim'],
       summary: 'Get a SCIM Group',
       request: { params: z.object({ workspaceId: z.string(), groupId: z.string() }) },
@@ -366,6 +378,9 @@ export function registerScimGroupsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/accounts/{workspaceId}/Groups',
+      operationId: 'scim.groups.create',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'internal',
       ...auth, tags: ['scim'],
       summary: 'Create a SCIM Group',
       request: {
@@ -444,6 +459,9 @@ export function registerScimGroupsRoutes(): void {
   for (const method of ['patch', 'put'] as const) {
     scimRouter.openapi(createRoute({
       method, path: '/accounts/{workspaceId}/Groups/{groupId}', ...auth, tags: ['scim'],
+      operationId: method === 'patch' ? 'scim.groups.update' : 'scim.groups.replace',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'internal',
       summary: method === 'patch' ? 'Patch a SCIM Group' : 'Replace a SCIM Group',
       request: {
         params: z.object({ workspaceId: z.string().uuid(), groupId: z.string().uuid() }),
@@ -457,6 +475,9 @@ export function registerScimGroupsRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/accounts/{workspaceId}/Groups/{groupId}',
+      operationId: 'scim.groups.delete',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'internal',
       ...auth, tags: ['scim'],
       summary: 'Delete a SCIM Group',
       request: { params: z.object({ workspaceId: z.string(), groupId: z.string() }) },
@@ -486,6 +507,9 @@ export function registerScimGroupsRoutes(): void {
       if (!(await deleteGroup(accountId, groupId))) return c.body(null, 204);
       const rows = [{ groupId, name: existing.name }];
       invalidateIamCacheForUsers(memberIds);
+      // Its members lost what it gave: their boxes' project folder follows,
+      // after this write commits; the answer waits for it (scim/app.ts).
+      await import('../drives/service').then(({ followAccessChange }) => followAccessChange({ accountId }));
 
       await scimAudit(c, {
         accountId,

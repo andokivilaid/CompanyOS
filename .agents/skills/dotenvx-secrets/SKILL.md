@@ -69,15 +69,15 @@ There are **four environments**, each a separate encrypted file with its **own k
   only the shared-value match, never a prod host or a LIVE key. Do not add to that file to make the test pass — split the
   credential.
 - **`.env.dev`**: the `Kortix DEV` Supabase project holds signups from
-  dev.kortix.com (2,793 users on 2026-08-26). The owner classifies them as
+  dev.kortix.com. The owner classifies them as
   synthetic test accounts, so dev is not customer data. It is still not safe
   for people without production clearance until every prod-shared vendor key
   in `scripts/secrets-shared-with-prod.allowlist` is split (dev/staging carry
-  the prod AWS IAM user, Daytona key, and Pipedream client today).
+  prod vendor keys today, such as the prod AWS IAM user).
 - **`.env.dev` / `.env.staging` / `.env.prod` mirror the deployed env 1:1.**
   Runtime truth for a deployed env is the AWS Secrets Manager blob
-  `kortix-<env>-env` (ECS injects it as `KORTIX_ENV_JSON`; dev in us-east-2,
-  staging and prod in eu-west-2) plus the plain `environment` entries on the API
+  `kortix-<env>-env` (ECS injects it as `KORTIX_ENV_JSON`; dev, staging and
+  prod in eu-central-1) plus the plain `environment` entries on the API
   task definition (`KORTIX_PREVIEW_BASE_DOMAIN`, `LLM_GATEWAY_PROXY_TARGET`, …).
   Nothing syncs the files automatically: `kortix-dev-env` and `kortix-prod-env`
   are edited by operators, `kortix-staging-env` is rebuilt as existing blob +
@@ -87,17 +87,23 @@ There are **four environments**, each a separate encrypted file with its **own k
   metadata, terraform inputs, Cloudflare tokens, the owner record of dead prod
   keys) are listed in `scripts/secrets-file-only.allowlist`. Run it with an MFA
   session: `pnpm test:envs --sm` (uses `AWS_PROFILE=kortix-mfa`; refresh with
-  `aws sts get-session-token --serial-number arn:aws:iam::935064898258:mfa/markokraemer-mfa --token-code <code>`).
+  `aws sts get-session-token --serial-number arn:aws:iam::<account_id>:mfa/<your-mfa-device> --token-code <code>`).
   Direction rule: SM → file for anything already running; file → SM only as a
   deliberate change with a rollout (`aws secretsmanager put-secret-value`).
 - **Which region to edit.** Each blob lives in exactly one region: the region
   of its row in `blob_region` (`.github/actions/aws-env/fetch.sh`). CI and ECS
-  read it there, so edit it there. `kortix-ci-env`, `kortix-preview-env` and
-  `kortix-dev-env` are in us-east-2; `kortix-prod-env` and `kortix-staging-env`
-  are in eu-west-2. No blob has a replica, and nothing is in us-west-2: the
+  read it there, so edit it there. `kortix-ci-env` and `kortix-preview-env` are in
+  us-east-2; `kortix-dev-env`, `kortix-staging-env` and `kortix-prod-env` are in
+  eu-central-1 since the 2026-12-03 Frankfurt move. Older copies of the dev
+  blob (us-east-2) and the staging blob (eu-west-2) still exist; the ECS services
+  and `aws-env` read the eu-central-1 blobs. No blob has a replica, and nothing is in us-west-2: the
   us-west-2 copies were retired on 2026-10-12 (replication stopped, copies
   scheduled for deletion on 2026-11-11). A blob without a `blob_region` row
   fails the `aws-env` read; add the row before the first workflow reads it.
+- **The Docker Hub pull-through cache keeps a copy of the CI Docker Hub login**
+  in `ecr-pullthroughcache/docker-hub` (eu-central-1), outside Terraform. When
+  `DOCKERHUB_TOKEN` in `kortix-ci-env` rotates, update that copy too:
+  `references/docker-hub-pull-cache.md` (create, check, rotate).
 - Each profile owns its internal secrets (`INTERNAL_SERVICE_KEY`,
   `API_KEY_SECRET`, `GATEWAY_INTERNAL_TOKEN`, `TUNNEL_SIGNING_SECRET`).
   `INTERNAL_SERVICE_KEY` authenticates internal service calls such as the
@@ -232,3 +238,9 @@ Maintenance state: the database is the source of truth (`kortix.platform_setting
 ## Out of scope (not dotenvx-managed)
 
 `supabase/.env` (local Supabase CLI / GitHub OAuth) is intentionally **plaintext + gitignored** — it's auto-loaded by the Supabase CLI, which can't read dotenvx encryption. Don't try to `dotenvx`-manage it.
+
+## Git hosting OAuth setup
+
+For GitLab.com and Bitbucket Cloud client entries, scopes, callback origins,
+and configuration-only verification, read
+[Git hosting OAuth clients](references/git-hosting-oauth.md).

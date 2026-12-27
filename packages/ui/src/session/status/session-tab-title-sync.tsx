@@ -44,10 +44,19 @@ export function SessionTabTitleSync({
 
   useEffect(() => {
     if (!title) return;
-    // Write only on a real change. Assigning an identical string still mutates
-    // the <title> node, and this must stay quiet enough to be invisible.
-    if (document.title !== title) document.title = title;
-  }, [title]);
+    // Write only on a real change. On soft RSC navigation Next.js commits the
+    // route's metadata <title> in the same frame; a follow-up rAF check ensures
+    // the cached session name stays authoritative without blocking navigation
+    // on a server API roundtrip.
+    const apply = () => {
+      if (document.title !== title) document.title = title;
+    };
+    apply();
+    const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(apply) : 0;
+    return () => {
+      if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+    };
+  }, [title, projectId, sessionId]);
 
   return null;
 }

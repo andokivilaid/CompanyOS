@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { projectAccessRequests } from '@kortix/db';
 import { projectManagerUserIds } from '../../iam/project-managers';
 import { sendProjectAccessRequestEmail } from '../../accounts/email';
@@ -8,14 +8,27 @@ import { type TransitionResult, transitionStatus } from '../../shared/status-tra
 import { lookupEmailsByUserIds } from './access';
 import { projectsView } from '../../workspaces/rows';
 
-function projectMembersUrl(projectId: string): string {
+/** Where a manager decides a request to join: Review, opened on the request when it is named. */
+export function joinRequestReviewUrl(projectId: string, requestId?: string | null): string {
   const base = (config.FRONTEND_URL || 'https://kortix.com').replace(/\/+$/, '');
-  return `${base}/workspaces/${projectId}/customize/members`;
+  return `${base}/workspaces/${projectId}/review${requestId ? `?id=${encodeURIComponent(`join:${requestId}`)}` : ''}`;
 }
+
+/** The people who wait to join a workspace, newest first. The caller checks `project.members.manage`. */
+export function listPendingJoinRequests(projectId: string, limit?: number): Promise<AccessRequestRow[]> {
+  const query = db
+    .select()
+    .from(projectAccessRequests)
+    .where(and(eq(projectAccessRequests.projectId, projectId), eq(projectAccessRequests.status, 'pending')))
+    .orderBy(desc(projectAccessRequests.createdAt));
+  return limit === undefined ? query : query.limit(limit);
+}
+
 export async function notifyProjectAccessRequestManagers(input: {
   accountId: string;
   projectId: string;
   requesterUserId: string;
+  requestId?: string | null;
   requesterEmail?: string | null;
   message?: string | null;
 }): Promise<void> {
@@ -38,7 +51,7 @@ export async function notifyProjectAccessRequestManagers(input: {
     input.requesterEmail?.trim() ||
     emails?.get(input.requesterUserId) ||
     input.requesterUserId;
-  const reviewUrl = projectMembersUrl(input.projectId);
+  const reviewUrl = joinRequestReviewUrl(input.projectId, input.requestId);
 
   await Promise.all(
     reviewerIds.map(async (reviewerId) => {

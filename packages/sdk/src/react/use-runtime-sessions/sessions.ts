@@ -12,24 +12,52 @@ import { useRuntimeSupports } from '../use-runtime-supports';
 import type { Session } from '../../core/runtime/runtime-types';
 import { runtimeKeys, useRuntimeReady } from './keys';
 import { unwrap, canQueryRuntimeSession } from './shared';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useSyncStore } from '../../browser/stores/sync-store';
-import { logSessionRows, settledFromLog } from './log-sessions';
+import {
+  logSessionRow,
+  logSessionRows,
+  sameSessionRow,
+  sameSessionRows,
+  settledFromLog,
+} from './log-sessions';
 
 // ============================================================================
 // Session Hooks
 // ============================================================================
 
-/** The held session logs' threads (`runtime.log.v1`, every box past the runtime floor). */
-function useLogSessionRows(): Session[] | null {
-  const logs = useSyncStore((state) => state.sessionLogs);
-  return useMemo(() => logSessionRows(logs), [logs]);
+/**
+ * The held session logs' threads (`runtime.log.v1`, every box past the runtime floor).
+ * Preserves the previous array reference when thread heads and timestamps did not change,
+ * so streaming `log.block.delta` tokens do not re-render callers (SessionPage, SessionChat, Composer).
+ */
+function useLogSessionRows(enabled: boolean): Session[] | null {
+  const prevRef = useRef<Session[] | null>(null);
+  return useSyncStore((state) => {
+    if (!enabled) return null;
+    const next = logSessionRows(state.sessionLogs);
+    if (sameSessionRows(prevRef.current, next)) return prevRef.current;
+    prevRef.current = next;
+    return next;
+  });
+}
+
+/** Single-thread variant of {@link useLogSessionRows} for `useRuntimeSession(sessionId)`. */
+function useLogSessionRow(sessionId: string): Session | null {
+  const prevRef = useRef<Session | null>(null);
+  return useSyncStore((state) => {
+    if (!sessionId) return null;
+    const next = logSessionRow(state.sessionLogs, sessionId);
+    if (sameSessionRow(prevRef.current, next)) return prevRef.current;
+    prevRef.current = next;
+    return next;
+  });
 }
 
 /** The runtime's sessions. A box that serves its log answers them from the session log: no box read. */
 export function useRuntimeSessions(enabled = true) {
   const runtimeReady = useRuntimeReady();
-  const logRows = useLogSessionRows();
+  const logRows = useLogSessionRows(enabled);
   // Subscribe to the active runtime sandbox so the query key recomputes the
   // instant the sandbox switches — returning to a warm session hits its cached
   // list rather than refetching from scratch.
@@ -58,7 +86,7 @@ export function useRuntimeSessions(enabled = true) {
     retryDelay: (attempt) =>
       attempt < 16 ? 150 : Math.min(150 * Math.pow(2, attempt - 16), 10000),
   });
-  return logRows && enabled ? settledFromLog(query, logRows) : query;
+  return useMemo(() => (logRows && enabled ? settledFromLog(query, logRows) : query), [query, logRows, enabled]);
 }
 
 /** One runtime session. A box that serves its log answers it from the session log once it holds the thread. */
@@ -66,8 +94,8 @@ export function useRuntimeSession(sessionId: string) {
   const queryClient = useQueryClient();
   const runtimeReady = useRuntimeReady();
   const canQuerySession = canQueryRuntimeSession(sessionId);
-  const logRows = useLogSessionRows();
-  const logRow = logRows?.find((row) => row.id === sessionId);
+  const logRow = useLogSessionRow(sessionId);
+  const hasLogs = useSyncStore((state) => state.sessionLogs != null);
   const query = useQuery<Session>({
     queryKey: runtimeKeys.runtimeSession(sessionId),
     queryFn: async () => {
@@ -75,7 +103,9 @@ export function useRuntimeSession(sessionId: string) {
       const result = await client.session.get({ sessionID: sessionId });
       return unwrap(result);
     },
-    enabled: runtimeReady && canQuerySession && logRows === null,
+    // As before the row cache: the held logs (never null) answer the session, so the box
+    // read stays off and a cold open waits on the log instead of settling as "not found".
+    enabled: runtimeReady && canQuerySession && !hasLogs,
     staleTime: Infinity,
     // Retry transient failures (sandbox still warming, brief network blip) so a
     // single failed lookup doesn't settle as "not found" and flash the
@@ -88,7 +118,7 @@ export function useRuntimeSession(sessionId: string) {
     },
   });
   // Until the log holds the thread the read stays pending, never "not found".
-  return logRow ? settledFromLog(query, logRow) : query;
+  return useMemo(() => (logRow ? settledFromLog(query, logRow) : query), [query, logRow]);
 }
 
 export function useCreateRuntimeSession() {
@@ -175,7 +205,17 @@ export function useForkSession() {
       });
       queryClient.setQueryData(runtimeKeys.runtimeSession(session.id), session);
       await queryClient.refetchQueries({
-        predicate: (query) => qk.project.scope('').slice(0, 2).every((part, index) => query.queryKey[index] === part),
+        type: 'active',
+        predicate: (query) => {
+          const key = query.queryKey;
+          return (
+            key[0] === 'kx' &&
+            key[1] === 'project' &&
+            typeof key[2] === 'string' &&
+            key[3] === 'sessions' &&
+            (key[4] === 'list' || key[4] === 'list-paged' || key[4] === 'list-children')
+          );
+        },
       });
     },
   });

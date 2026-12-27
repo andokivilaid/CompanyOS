@@ -27,6 +27,9 @@ export function registerRepositoryReplacementRoutes(): void {
   projectsApp.openapi(createRoute({
     method: 'put',
     path: '/{workspaceId}/git/repository',
+    operationId: 'git.repository.replace',
+    'x-kortix-action': PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE,
+    'x-kortix-exposure': 'agent',
     tags: ['github'],
     summary: 'Replace the Git repository for an existing project',
     ...auth,
@@ -38,7 +41,7 @@ export function registerRepositoryReplacementRoutes(): void {
       200: json(z.object({ project: ProjectSchema, git_connection: z.any() }), 'Updated project and Git connection'),
       ...errors(400, 403, 404, 409),
     },
-  }), async (c: any) => {
+  }), async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);

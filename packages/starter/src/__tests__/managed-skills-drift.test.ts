@@ -46,7 +46,12 @@ function cliCommands(): Set<string> {
 
 function featureFlagKeys(): Set<string> {
   const registry = readRepo('apps/api/src/feature-flags/registry.ts');
-  return new Set([...registry.matchAll(/^\s*key:\s*'([a-z][a-z0-9_]*)',/gm)].map((m) => m[1]));
+  const keys = new Set([...registry.matchAll(/^\s*key:\s*'([a-z][a-z0-9_]*)',/gm)].map((m) => m[1]));
+  // `chrome` graduated on 2026-11-24 and is no project flag. kortix-chrome keeps
+  // `kortix-feature-flag: chrome` as the platform switch KORTIX_CHROME_ENABLED
+  // (apps/api/src/skills/index.ts `offered`): a self-hosted server has no skill.
+  keys.add('chrome');
+  return keys;
 }
 
 interface CodeBlock {
@@ -130,8 +135,9 @@ describe('managed skills drift', () => {
     expect(commands.has('skills')).toBe(true);
     const unknown: string[] = [];
     for (const file of SKILL_FILES) {
-      // One space after `kortix`: a wider gap is a table column, not a command.
-      for (const m of file.text.matchAll(/(?<![\w./@$-])kortix ([a-z][a-z0-9-]*)(?![\w:])/g)) {
+      // One space after `kortix`: a wider gap is a table column, not a command. A dotted
+      // name (`kortix memory.me.agent.get`) is an API operation id the CLI runs as is.
+      for (const m of file.text.matchAll(/(?<![\w./@$-])kortix ([a-z][a-z0-9-]*)(?![\w:]|\.[a-z])/g)) {
         if (!commands.has(m[1])) unknown.push(`${file.path}:${lineOf(file.text, m.index)} kortix ${m[1]}`);
       }
     }

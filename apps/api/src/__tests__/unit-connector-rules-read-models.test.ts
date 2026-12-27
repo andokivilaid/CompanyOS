@@ -67,6 +67,15 @@ describe('templatePolicies', () => {
     ]);
     expect(templatePolicies('ask_before_writes', ACTIONS).map((p) => p.action)).toEqual(['require_approval', 'require_approval', 'require_approval']);
   });
+  test('read_access runs only the tools stored as reads and asks for every other one, a name that reads as a read included', () => {
+    expect(templatePolicies('read_access', ACTIONS)).toEqual([
+      { match: 'list_issues', action: 'always_run' },
+      { match: '*', action: 'require_approval' },
+    ]);
+  });
+  test('full_access runs every tool', () => {
+    expect(templatePolicies('full_access', ACTIONS)).toEqual([{ match: '*', action: 'always_run' }]);
+  });
 });
 
 describe('PUT …/policy-sets/{name} with a template', () => {

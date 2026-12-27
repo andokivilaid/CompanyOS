@@ -1,6 +1,7 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import { json, errors, auth } from '../../openapi';
-import { readAccountAutomationPause, setAccountAutomationsPaused, type AccountAutomationPause } from '../automation-pause';
+import { AGENT_RESUME_REFUSAL, readAccountAutomationPause, setAccountAutomationsPaused, type AccountAutomationPause } from '../automation-pause';
+import { isProjectSessionPrincipal } from '../../iam/agent-scope';
 import { ACCOUNT_ACTIONS } from '../../iam/actions';
 import { actorOf } from '../../iam/actor';
 import { assertAuthorized, authorize } from '../../iam/authorize';
@@ -14,7 +15,7 @@ const AutomationsStatus = z.object({
   paused_at: z.string().nullable(),
   /** The user who paused them; null while running. */
   paused_by: z.string().nullable(),
-  /** True when the caller may pause or resume (account.write). */
+  /** True when the caller may pause or resume (account.write). An agent's session credential reads false: it may not resume. */
   can_change: z.boolean(),
 });
 
@@ -29,7 +30,7 @@ function status(pause: AccountAutomationPause | null, canChange: boolean) {
 
 /**
  * Pause all triggers (KRTX-1721): one switch per account stops every
- * automatic fire in every project — schedules, loops, webhooks, app events
+ * automatic fire in every project — schedules, webhooks, app events
  * and monitors (`accounts/automation-pause.ts`). Any member may read it; changing
  * it takes `account.write` (owners and admins by default).
  */
@@ -38,6 +39,9 @@ export function registerAutomationRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/automations',
+      operationId: 'automations.get',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['accounts'],
       summary: "Whether the account's automations are paused",
       ...auth,
@@ -51,7 +55,7 @@ export function registerAutomationRoutes(): void {
       const accountId = accountIdParam(c);
       const actor = await actorOf(c, accountId);
       await assertAuthorized(actor, ACCOUNT_ACTIONS.ACCOUNT_READ);
-      const canChange = (await authorize(actor, ACCOUNT_ACTIONS.ACCOUNT_WRITE)).allowed;
+      const canChange = !isProjectSessionPrincipal(c) && (await authorize(actor, ACCOUNT_ACTIONS.ACCOUNT_WRITE)).allowed;
       return c.json(status(await readAccountAutomationPause(accountId), canChange), 200);
     },
   );
@@ -60,11 +64,15 @@ export function registerAutomationRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/automations',
+      operationId: 'automations.update',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['accounts'],
       summary: 'Pause or resume every automation of the account',
       description:
-        'paused: true stops every automatic fire in every project of the account: schedules, loops, webhooks, ' +
-        'connector events and App events. A manual fire still runs. Resuming fires a schedule slot missed while paused once.',
+        'paused: true stops every automatic fire in every project of the account: schedules, webhooks, ' +
+        'connector events and App events, and takes back every "Run just this one" in them. A manual fire still runs. Resuming fires a ' +
+        "schedule slot missed while paused once. An agent's session credential may pause but gets 403 `resume_person_only` on a resume.",
       ...auth,
       request: {
         params: AccountIdParam,
@@ -81,8 +89,11 @@ export function registerAutomationRoutes(): void {
       // `paused` is required: `{}` must never flip the switch.
       const body = await readJsonObject(c);
       if (typeof body.paused !== 'boolean') return c.json({ error: 'paused (boolean) is required' }, 400);
+      // Only a person resumes: an agent's credential reaches this route (a
+      // session token authenticates as its launcher), so it is refused here.
+      if (!body.paused && isProjectSessionPrincipal(c)) return c.json(AGENT_RESUME_REFUSAL, 403);
       const pause = await setAccountAutomationsPaused({ accountId, paused: body.paused, userId: c.get('userId') });
-      return c.json(status(pause, true), 200);
+      return c.json(status(pause, !isProjectSessionPrincipal(c)), 200);
     },
   );
 }

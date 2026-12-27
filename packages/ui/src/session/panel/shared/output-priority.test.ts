@@ -107,6 +107,27 @@ describe('selectPrimaryDeliverable (W2)', () => {
     expect(selectPrimaryDeliverable([], [css, pdf])).toBe(pdf);
   });
 
+  test('a published deck the agent handed over beats its own .pptx and .pdf exports', () => {
+    const deck = { callID: 'artifact:d1', name: 'Garden deck', kind: 'artifact', url: '/workspaces/p/artifacts/d1', shown: true, fresh: 'new' } as OutputItem;
+    const pptx = { ...file('Garden deck.pptx', 'presentation'), shown: true, fresh: 'new' } as OutputItem;
+    const pdf = { ...file('Garden deck.pdf'), shown: true, fresh: 'new' } as OutputItem;
+    expect(selectPrimaryDeliverable([], [deck, pptx, pdf], { artifactLinks: true })).toBe(deck);
+  });
+
+  test('a rank tie between the deck and its .pptx (both shown) opens the deck, in either order', () => {
+    const deck = { callID: 'artifact:d1', name: 'Garden deck', kind: 'artifact', url: '/workspaces/p/artifacts/d1', shown: true, fresh: 'new' } as OutputItem;
+    const pptx = { ...file('Garden deck.pptx', 'presentation'), shown: true, fresh: 'new' } as OutputItem;
+    expect(selectPrimaryDeliverable([], [pptx, deck], { artifactLinks: true })).toBe(deck);
+    expect(selectPrimaryDeliverable([], [deck, pptx], { artifactLinks: true })).toBe(deck);
+  });
+
+  test('artifact_feature_flag off (no artifactLinks): a link-only artifact is not the payoff; the .pptx is', () => {
+    const deck = { callID: 'artifact:d1', name: 'Garden deck', kind: 'artifact', url: '/workspaces/p/artifacts/d1', shown: true, fresh: 'new' } as OutputItem;
+    const pptx = { ...file('Garden deck.pptx', 'presentation'), shown: true, fresh: 'new' } as OutputItem;
+    expect(selectPrimaryDeliverable([], [deck, pptx])).toBe(pptx);
+    expect(selectPrimaryDeliverable([], [deck])).toBeNull();
+  });
+
   test('nothing openable → null', () => {
     expect(selectPrimaryDeliverable([], [])).toBeNull();
     const noPath = { callID: 'x', name: 'Image', kind: 'image' as const };
@@ -177,5 +198,13 @@ describe('deliverableKindLabel (W3)', () => {
     expect(deliverableKindLabel({ name: 'Dashboard', kind: 'app' })).toBe('Web app');
     expect(deliverableKindLabel({ name: 'index.html', kind: 'file' })).toBe('Web page');
     expect(deliverableKindLabel({ name: 'main.ts', kind: 'file' })).toBe('File');
+  });
+
+  test('names an audio file Audio, and ranks it with video', () => {
+    const videoRank = outputRank({ name: 'clip.mp4', kind: 'file', shown: false });
+    for (const name of ['song.mp3', 'take.WAV', 'memo.m4a', 'loop.ogg']) {
+      expect(deliverableKindLabel({ name, kind: 'file' })).toBe('Audio');
+      expect(outputRank({ name, kind: 'file', shown: false })).toBe(videoRank);
+    }
   });
 });

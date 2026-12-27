@@ -36,12 +36,17 @@ it, or writing `state:`, `paused_at:` or caps into GOAL.md, changes nothing.
 draft ──▶ active ──▶ verifying ──▶ done      (every criterion passed)
             ▲  │          └──────▶ active    (any criterion failed)
             │  ▼
-       waiting_on_user                        (until the assigned user answers)
-any open state ──▶ stopped                    (a person, from the Goals page)
+       waiting_on_user                        (until the goal's creator answers)
+any open state ──▶ stopped                    (a person, from the goal's page)
 ```
 
+Each move is also a workspace event, `goal.<kind>` with subject `goal:<id>`
+(`goal.created`, `goal.waiting`, `goal.blocked`, `goal.verdict`, …): a trigger
+on `goal.verdict` with `filter: { "event.data.to_state": done }` starts the
+work that follows a finished goal (`kortix-events`).
+
 You cannot reach `done`, and you cannot stop, pause, resume or restart a goal,
-or raise its caps. A person does those from the Goals page. One exception, in
+or raise its caps. A person does those from the goal's page. One exception, in
 goal mode: the chat that owns the goal stops it when its person says so
 (`kortix goals stop`, below).
 </lifecycle>
@@ -51,7 +56,7 @@ goal mode: the chat that owns the goal stops it when its person says so
 | --- | --- | --- |
 | `kortix goals status [<slug>]` / `ls` | anyone | the goal as the API holds it: state, criteria (reported met vs verified), waiting on, owner, verifier, next wake, caps |
 | `kortix goals transition active --reason "…"` | owner | draft → active: sends the list under `## Done criteria` in GOAL.md (1 to 8), then activates |
-| `kortix goals transition waiting_on_user --reason "<question>" [--chase-at <iso>]` | owner | asks the assigned user; see `<waiting>` |
+| `kortix goals transition waiting_on_user --reason "<question>" [--chase-at <iso>]` | owner | asks the goal's creator, the only person who answers; see `<waiting>` |
 | `kortix goals progress [--met c1,c2] [--unmet c3] [--evidence c1=evidence/x.md] [--summary "…"]` | owner | reports criteria and the summary. Evidence paths are relative, under `evidence/`. Reporting is not verifying |
 | `kortix goals verify` | owner | every criterion reported met with an evidence file that exists: the API starts a verifier session and the goal is `verifying` |
 | `kortix goals stop --reason "<what the person said>"` | the chat that owns the goal (goal mode) | the person told you to stop or drop it: the goal ends as `stopped`, its heartbeat is removed. Runs only in a turn the person started. Never to get out of the work |
@@ -67,7 +72,7 @@ owner or verifier session cannot start another goal. In a chat, prefer
 </commands>
 
 <start>
-**A goal started from the Goals page.** Your first message names the goal.
+**A goal with its own owner session.** Your first message names the goal.
 The goal, its folder and its heartbeat exist; you are its owner and it is a
 `draft`.
 
@@ -89,7 +94,7 @@ record where it stands (`progress`, `verify`, or `transition waiting_on_user`).
 The person ends it by telling you: `kortix goals stop --reason "<what they
 said>"`, then say it is stopped. After that the chat can own a new goal.
 Without `--here` the API starts a separate owner session and the goal is
-tracked on the Goals page (needs the `goals` flag). A goal's own owner or
+tracked on its own page (needs the `goals` flag). A goal's own owner or
 verifier session cannot start another goal: note the follow-up in `log.md`.
 </start>
 
@@ -122,7 +127,7 @@ Write the question in plain text, send it on a channel the person uses (see
 the turn. Never use the blocking question tool: nobody watches this session.
 
 While the goal waits, the API runs no heartbeat turn. It wakes you when the
-assigned user answers from the Goals page (the goal is `active` again), or
+goal's creator answers from the goal's page (the goal is `active` again), or
 once at `--chase-at` (60 minutes to 14 days ahead) when you set it. When the
 answer reaches you another way (a reply on the channel you asked on), run
 `kortix goals transition active --reason "<what they answered>"` yourself.
@@ -148,7 +153,7 @@ A session that owned the goal cannot give its verdict: the API refuses it.
 </verify>
 
 <limits>
-A person sets the caps on the Goals page; the API enforces them when a wake
+A person sets the caps on the goal's page; the API enforces them when a wake
 starts. `kortix goals status` shows them.
 
 - heartbeat (default 4h): how often an `active` goal wakes.

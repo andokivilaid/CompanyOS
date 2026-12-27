@@ -80,6 +80,8 @@ async function seedBoundSession(
   project: { id: string; accountId?: string },
   label: string,
   branchName = 'main',
+  /** `project_sessions.created_by`: the launcher half of repository access. Default: the owner. */
+  createdBy?: string,
 ): Promise<{ sessionId: string; tokenId: string; token: string }> {
   const ownerUserId = ctx.P.OWNER.userId!;
   const accountId = project.accountId ?? ctx.P.OWNER.accountId!;
@@ -91,7 +93,7 @@ async function seedBoundSession(
     `INSERT INTO kortix.project_sessions
        (session_id, account_id, project_id, branch_name, agent_name, status, created_by, visibility)
      VALUES ($1, $2, $3, $5, 'kortix', 'running', $4, 'private')`,
-    [sessionId, accountId, project.id, ownerUserId, branchName],
+    [sessionId, accountId, project.id, createdBy ?? ownerUserId, branchName],
   );
   await db.query(
     `INSERT INTO kortix.session_sandboxes (sandbox_id, session_id, account_id, project_id, status)
@@ -297,6 +299,9 @@ flow(
       // Telegram write confinement follows a reminder successor to the
       // session it replaces: a client value would add or drop a chat.
       'reminder_successor_of',
+      // Automatic Space memory's sync mark: a forged future mark would keep the session out of the Space memory.
+      'space_memory_synced_seq',
+      'space_memory_synced_at',
     ]) {
       await ctx.step(`PATCH metadata.${key} → 400 (server-managed)`, async () => {
         (
@@ -490,15 +495,21 @@ flow(
     const project = await ctx.fixtures.project();
     const crId = randomUUID();
     const DENIED = 'session workspace does not allow repository access';
+    const RUNTIME = '{"repository_access":false,"workspace_mode":"runtime"}';
     let restricted: Awaited<ReturnType<typeof seedBoundSession>> | null = null;
     let unrestricted: Awaited<ReturnType<typeof seedBoundSession>> | null = null;
+    const storedAccess = async (sessionId: string) =>
+      (
+        await db.query<{ access: boolean | null; mode: string | null }>(
+          `SELECT metadata->'repository_access' AS access, metadata->>'workspace_mode' AS mode
+             FROM kortix.project_sessions WHERE session_id = $1`,
+          [sessionId],
+        )
+      ).rows[0];
     try {
-      await ctx.step('seed a runtime-workspace session (repository_access false) and a branch-workspace session, each with a bound credential', async () => {
-        restricted = await seedBoundSession(ctx, db, project, 'SCOPE-9 runtime');
-        await db.query(
-          `UPDATE kortix.project_sessions SET metadata = '{"repository_access":false,"workspace_mode":"runtime"}'::jsonb WHERE session_id = $1`,
-          [restricted.sessionId],
-        );
+      await ctx.step('seed a runtime-workspace session started by a person who cannot read the files (repository_access false) and a branch-workspace session, each with a bound credential', async () => {
+        restricted = await seedBoundSession(ctx, db, project, 'SCOPE-9 runtime', 'main', ctx.P.NONMEMBER.userId!);
+        await db.query(`UPDATE kortix.project_sessions SET metadata = $2::jsonb WHERE session_id = $1`, [restricted.sessionId, RUNTIME]);
         unrestricted = await seedBoundSession(ctx, db, project, 'SCOPE-9 branch', 'scope-9-branch');
       });
 
@@ -526,7 +537,8 @@ flow(
             .status(403)
             .body()
             .has('$.message', DENIED)
-            .has('$.code', 'session_repository_access_denied');
+            .has('$.code', 'session_repository_access_denied')
+            .matches('$.hint', /project\.gitops\.read/);
         });
         await ctx.step(`the branch-workspace credential reaches the change request lookup for ${suffix} → 404`, async () => {
           (await ctx.client.withBearer(unrestricted!.token, 'SESSION_TOKEN').get(`/v1/projects/:projectId/change-requests/:crId/${suffix}`, { params: { projectId: project.id, crId } }))
@@ -535,6 +547,10 @@ flow(
             .has('$.error', 'Change request not found');
         });
       }
+
+      await ctx.step('the refused runtime-workspace session still stores repository_access false', async () => {
+        deepStrictEqual(await storedAccess(restricted!.sessionId), { access: false, mode: 'runtime' });
+      });
 
       await ctx.step('the removed clone-credential route answers 404 to a session credential', async () => {
         (await ctx.client.withBearer(unrestricted!.token, 'SESSION_TOKEN').get('/v1/projects/:projectId/git/clone-credential', { params: { projectId: project.id } }))
@@ -597,19 +613,21 @@ flow(
       'POST /v1/workspaces/:projectId/cli-token',
       'DELETE /v1/workspaces/:projectId/cli-token/:tokenId',
       'POST /v1/workspaces/:projectId/gateway/keys',
+      'GET /v1/workspaces/:projectId/gateway/keys',
       'DELETE /v1/workspaces/:projectId/gateway/keys/:keyId',
     ],
   },
   async (ctx) => {
     const db = await openDb(ctx);
-    const project = await ctx.fixtures.project();
+    // The approval path reconciles the session grant against the workspace manifest.
+    const project = await ctx.fixtures.project({ managedGit: true });
     const team = await ctx.fixtures.team();
     const policyProject = await team.project();
     const owner = ctx.client.as(ctx.P.OWNER);
     let bound: Awaited<ReturnType<typeof seedBoundSession>> | null = null;
     const minted: string[] = [];
     try {
-      await ctx.step('seed a session-bound credential that carries no agent grant', async () => {
+      await ctx.step('seed a session-bound credential without a stored agent grant', async () => {
         bound = await seedBoundSession(ctx, db, project, 'SCOPE-5');
       });
 
@@ -644,20 +662,32 @@ flow(
         ).status(403);
       });
 
-      await ctx.step('the session-bound credential cannot mint or revoke a gateway key; the owner can → 403 / 200', async () => {
+      await ctx.step('a session cannot mint a gateway key or revoke one without approval; the owner can', async () => {
         const session = ctx.client.withBearer(bound!.token, 'SESSION_TOKEN');
-        (await session.post('/v1/workspaces/:projectId/gateway/keys', { name: 'from-session' }, { params: { projectId: project.id } }))
+        const workspace = { projectId: project.id };
+        (await session.post('/v1/workspaces/:projectId/gateway/keys', { name: 'from-session' }, { params: workspace }))
           .status(403)
           .body()
           .has('$.code', 'agent_human_only_action');
-        const made = await owner.post('/v1/workspaces/:projectId/gateway/keys', { name: 'scope-5' }, { params: { projectId: project.id } });
+        const made = await owner.post('/v1/workspaces/:projectId/gateway/keys', { name: 'scope-5' }, { params: workspace });
         made.status(200).body().exists('$.secret_key');
         const keyId = made.json<{ key_id: string }>().key_id;
-        (await session.del('/v1/workspaces/:projectId/gateway/keys/:keyId', { params: { projectId: project.id, keyId } })).status(403);
-        (await owner.del('/v1/workspaces/:projectId/gateway/keys/:keyId', { params: { projectId: project.id, keyId } }))
+        const params = { ...workspace, keyId };
+        (await session.del('/v1/workspaces/:projectId/gateway/keys/:keyId', { params }))
+          .status(202)
+          .body()
+          .has('$.status', 'pending_approval')
+          .has('$.operation', 'gateway.keys.delete')
+          .exists('$.execution_id');
+        const activeKeys = async () => (await owner.get('/v1/workspaces/:projectId/gateway/keys', { params: workspace }))
+          .status(200)
+          .json<{ keys: { key_id: string; status: string }[] }>().keys;
+        deepStrictEqual((await activeKeys()).find((key) => key.key_id === keyId)?.status, 'active');
+        (await owner.del('/v1/workspaces/:projectId/gateway/keys/:keyId', { params }))
           .status(200)
           .body()
           .has('$.ok', true);
+        deepStrictEqual((await activeKeys()).some((key) => key.key_id === keyId), false);
       });
 
       await ctx.step('an account that requires PAT expiry gives a project CLI token without one the default expiry, at most its 30-day maximum → 201', async () => {
@@ -1263,6 +1293,8 @@ flow(
         } else {
           r.status(409).body().has('$.code', 'COLLEAGUE_ACCESS_APPROVAL_REQUIRED').has('$.secrets[0]', 'SCOPE12_INVOICE_KEY');
           askId = r.json<{ ask_id: string }>().ask_id;
+          const reviewUrl = r.json<{ review_url?: string }>().review_url ?? '';
+          if (!reviewUrl.endsWith(`/workspaces/${project.id}/review?id=${encodeURIComponent(askId)}`)) throw new Error(`review_url ${reviewUrl}`);
         }
         if ((await sessionCount()) !== before) throw new Error('a start that waits for the person wrote a session row');
       });

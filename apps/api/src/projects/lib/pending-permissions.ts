@@ -9,7 +9,7 @@
  *   call runs (or is refused) in the same turn;
  * - once it parked, the decision is stored, and the agent hears it as a new
  *   message. An approval stays unconsumed until the agent runs exactly the same
- *   call again (`args_hash`): that relay finds it, consumes it, and the call runs
+ *   call again (`args_hash`), or for `always` another of its kind: that relay finds it, consumes it, and the call runs
  *   without asking (`takeApprovedCall`).
  */
 
@@ -102,22 +102,30 @@ export async function recordPendingPermission(input: {
   return row ? { id: row.id, inserted: row.inserted === true } : null;
 }
 
+/** How long an unused "Allow for session" covers a re-run that is not the exact same call. */
+const ALWAYS_COVERS_KIND = sql`INTERVAL '1 hour'`;
+
 /**
  * Consume an approval a person gave while this exact call (`argsHash`) was
- * parked, for the agent's re-run. Atomic: two re-runs cannot both use one
- * `once`. Null: nothing approved this call.
+ * parked, for the agent's re-run. "Allow for session" (`always`) also covers
+ * another call of the same `permission` within an hour of the decision: the
+ * person allowed the kind, and the agent may word its re-run differently.
+ * Atomic: two re-runs cannot both use one `once`. Null: nothing approved this
+ * call.
  */
-export async function takeApprovedCall(sessionId: string, argsHash: string): Promise<{ decision: 'once' | 'always'; permission: string } | null> {
+export async function takeApprovedCall(sessionId: string, argsHash: string, permission?: string): Promise<{ decision: 'once' | 'always'; permission: string } | null> {
   const [row] = await db.execute<{ decision: 'once' | 'always'; permission: string }>(sql`
     UPDATE kortix.session_pending_permissions
        SET consumed_at = NOW(), updated_at = NOW()
      WHERE id = (
        SELECT id FROM kortix.session_pending_permissions
         WHERE session_id = ${sessionId}
-          AND args_hash = ${argsHash}
           AND consumed_at IS NULL
-          AND decision IN ('once', 'always')
-        ORDER BY decided_at ASC
+          AND (
+            (args_hash = ${argsHash} AND decision IN ('once', 'always'))
+            OR (decision = 'always' AND permission = ${permission ?? null}::text AND decided_at > NOW() - ${ALWAYS_COVERS_KIND})
+          )
+        ORDER BY (args_hash = ${argsHash}) DESC, decided_at ASC
         LIMIT 1
         FOR UPDATE SKIP LOCKED
      )

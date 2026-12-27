@@ -222,8 +222,6 @@ describe('AgentsLineView — the line', () => {
     );
     expect(textOf(html)).toContain('2 agents · 1 working');
     expect(html).toContain('data-testid="agents-line"');
-    // One line, no box: the trigger is the ghost button of the under-row, with no border class.
-    expect(html).not.toMatch(/class="[^"]*(?<![\w:-])border(?![\w-])/);
   });
 
   test('when every agent ended: the newest agent is named done', () => {

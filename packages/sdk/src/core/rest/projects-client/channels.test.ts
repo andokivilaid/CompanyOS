@@ -4,8 +4,16 @@ import {
   addEmailDomain,
   addEmailInbox,
   listEmailInboxes,
+  getChannelDeliveryHealth,
   removeEmailInbox,
   updateEmailInbox,
+  addPhoneNumber,
+  listPhoneNumbers,
+  removePhoneNumber,
+  searchAvailablePhoneNumbers,
+  updatePhoneNumber,
+  type AvailablePhoneNumber,
+  type PhoneNumber,
   connectEmail,
   listEmailDomains,
   verifyEmailDomain,
@@ -42,6 +50,7 @@ import {
   disconnectSlack,
   getEmailInstallation,
   getEmailMode,
+  type EmailMode,
   getSlackChannelFile,
   getSlackInstallation,
   getSlackManifest,
@@ -53,6 +62,7 @@ import {
   type ChannelBinding,
   type EmailInbox,
   type ChannelAccessPlatform,
+  type ChannelDeliveryHealth,
 } from './channels';
 import type { DiscoverKortixApp } from './connectors';
 import type { CHANNELS, ChannelPlatformId } from '../../../../../shared/src/channel-descriptors';
@@ -175,6 +185,26 @@ test('getEmailMode falls back to a safe default on failure', async () => {
   nextResponse = { status: 500, body: {} };
   const result = await getEmailMode('P1');
   expect(result).toEqual({ provider: 'resend', managed_available: false });
+});
+
+test('getEmailMode returns what a managed inbox costs, and null where it is free', async () => {
+  nextResponse = {
+    status: 200,
+    body: {
+      provider: 'resend',
+      enabled: true,
+      managed_available: true,
+      managed_domain: 'kortixmail.com',
+      managed_suffix: '.dev',
+      managed_price: { inbox_monthly_usd: 1, email_usd: 0.0009 },
+    },
+  };
+  const priced: EmailMode = await getEmailMode('P1');
+  expect(priced.managed_price?.inbox_monthly_usd).toBe(1);
+  expect(priced.managed_price?.email_usd).toBe(0.0009);
+
+  nextResponse = { status: 200, body: { provider: 'resend', managed_available: true, managed_price: null } };
+  expect((await getEmailMode('P1')).managed_price).toBeNull();
 });
 
 test('connectEmail posts the connect payload', async () => {
@@ -797,6 +827,7 @@ const INBOX: EmailInbox = {
   sender_policy: { mode: 'allow_all', allowed_emails: [], allowed_domains: [], allowed_regex: null },
   agent_name: null,
   created_at: '2026-10-24T00:00:00.000Z',
+  delivery: null,
 };
 
 test('listEmailInboxes reads the accounts of the email connector', async () => {
@@ -805,6 +836,58 @@ test('listEmailInboxes reads the accounts of the email connector', async () => {
   expect(last()).toMatchObject({ method: 'GET' });
   expect(last().url).toMatch(/\/workspaces\/P1\/channels\/email\/inboxes$/);
   expect(inboxes).toEqual([INBOX]);
+});
+
+test('listEmailInboxes carries each inbox\'s delivery outcome and open failure streak', async () => {
+  const failing: EmailInbox = {
+    ...INBOX,
+    connection_id: 'c2',
+    delivery: {
+      failing_since: '2026-12-01T10:00:00.000Z',
+      failure_count: 3,
+      last_failure_at: '2026-12-01T10:05:00.000Z',
+      last_failure_code: 'no_model',
+      last_failure_message: 'No model is configured for this workspace.',
+      last_success_at: '2026-11-30T09:00:00.000Z',
+    },
+  };
+  nextResponse = { status: 200, body: { inboxes: [INBOX, failing] } };
+  const [quiet, broken] = await listEmailInboxes('P1');
+  expect(quiet?.delivery).toBeNull();
+  expect(broken?.delivery?.failing_since).toBe('2026-12-01T10:00:00.000Z');
+  expect(broken?.delivery?.failure_count).toBe(3);
+  expect(broken?.delivery?.last_failure_message).toBe('No model is configured for this workspace.');
+});
+
+describe('getChannelDeliveryHealth', () => {
+  const SLACK: ChannelDeliveryHealth = {
+    platform: 'slack',
+    workspace_id: 'T0SYNTH',
+    failing_since: '2026-12-01T10:00:00.000Z',
+    failure_count: 2,
+    last_failure_at: '2026-12-01T10:02:00.000Z',
+    last_failure_code: 'billing',
+    last_failure_message: 'The workspace has no credits left.',
+    last_success_at: null,
+  };
+
+  test('GETs the workspace channel health route and returns its channels', async () => {
+    nextResponse = { status: 200, body: { channels: [SLACK] } };
+    const channels = await getChannelDeliveryHealth('P 1');
+    expect(last()).toMatchObject({ method: 'GET' });
+    expect(last().url).toMatch(/\/workspaces\/P%201\/channels\/health$/);
+    expect(channels).toEqual([SLACK]);
+  });
+
+  test('a body without channels reads as none', async () => {
+    nextResponse = { status: 200, body: {} };
+    expect(await getChannelDeliveryHealth('P1')).toEqual([]);
+  });
+
+  test('a refused read surfaces the server error', async () => {
+    nextResponse = { status: 404, body: { error: 'Not found' } };
+    await expect(getChannelDeliveryHealth('P1')).rejects.toThrow();
+  });
 });
 
 test('addEmailInbox posts the inbox with who may use it; the key travels in the body', async () => {
@@ -836,6 +919,122 @@ test('removeEmailInbox deletes one inbox and says whether Resend deleted it too'
 test('a refused add surfaces the server error', async () => {
   nextResponse = { status: 400, body: { error: 'Connect your own Resend API key.', code: 'email_key_required' } };
   await expect(addEmailInbox('P1', { username: 'support' })).rejects.toThrow();
+});
+
+// ── Phone numbers: the accounts of the phone connector ──────────────────────
+
+const NUMBER: PhoneNumber = {
+  connection_id: 'c1',
+  phone_number: '+15550100001',
+  label: 'Support line',
+  country: 'US',
+  type: 'local',
+  share: 'project',
+  is_default: true,
+  agent_name: null,
+  sender_policy: { mode: 'allow_all', allowed_numbers: [] },
+  inbound_calls: 'agent',
+  forward_to: null,
+  outbound: 'replies_only',
+  greeting: null,
+  created_at: '2026-12-02T00:00:00.000Z',
+};
+
+describe('phone numbers', () => {
+  test('listPhoneNumbers reads the numbers with whether the channel is on and a carrier exists', async () => {
+    nextResponse = { status: 200, body: { numbers: [NUMBER], enabled: true, available: true } };
+    const list = await listPhoneNumbers('P 1');
+    expect(last()).toMatchObject({ method: 'GET' });
+    expect(last().url).toMatch(/\/workspaces\/P%201\/channels\/phone\/numbers$/);
+    expect(list).toEqual({ numbers: [NUMBER], enabled: true, available: true });
+  });
+
+  test('listPhoneNumbers reports the flag off as enabled false with no numbers', async () => {
+    nextResponse = { status: 200, body: { numbers: [], enabled: false, available: true } };
+    expect(await listPhoneNumbers('P1')).toEqual({ numbers: [], enabled: false, available: true });
+  });
+
+  test('listPhoneNumbers reads a body without fields as no numbers, channel off', async () => {
+    nextResponse = { status: 200, body: {} };
+    expect(await listPhoneNumbers('P1')).toEqual({ numbers: [], enabled: false, available: false });
+  });
+
+  test('searchAvailablePhoneNumbers sends only the filters it is given and returns the numbers', async () => {
+    const found: AvailablePhoneNumber = { phone_number: '+15550100002', region: 'San Francisco, CA', features: ['sms', 'voice'] };
+    nextResponse = { status: 200, body: { numbers: [found] } };
+    const numbers = await searchAvailablePhoneNumbers('P1', { country: 'US', type: 'local', area_code: '415' });
+    expect(last()).toMatchObject({ method: 'GET' });
+    const url = new URL(last().url);
+    expect(url.pathname).toBe('/workspaces/P1/channels/phone/available');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ country: 'US', type: 'local', area_code: '415' });
+    expect(numbers).toEqual([found]);
+
+    await searchAvailablePhoneNumbers('P1');
+    expect(new URL(last().url).search).toBe('');
+  });
+
+  test('searchAvailablePhoneNumbers sends contains and limit as text', async () => {
+    nextResponse = { status: 200, body: { numbers: [] } };
+    expect(await searchAvailablePhoneNumbers('P1', { type: 'toll_free', contains: '777', limit: 5 })).toEqual([]);
+    expect(Object.fromEntries(new URL(last().url).searchParams)).toEqual({ type: 'toll_free', contains: '777', limit: '5' });
+  });
+
+  test('addPhoneNumber posts the chosen number, who it is for and its agent', async () => {
+    nextResponse = { status: 201, body: { ...NUMBER, share: 'me', agent_name: 'support' } };
+    const added = await addPhoneNumber('P1', { phone_number: '+15550100001', share: 'me', label: 'Support line', agent_name: 'support' });
+    expect(last()).toMatchObject({
+      method: 'POST',
+      body: { phone_number: '+15550100001', share: 'me', label: 'Support line', agent_name: 'support' },
+    });
+    expect(last().url).toMatch(/\/workspaces\/P1\/channels\/phone\/numbers$/);
+    expect(added.share).toBe('me');
+  });
+
+  test('updatePhoneNumber patches one number by its connection id', async () => {
+    nextResponse = { status: 200, body: { ...NUMBER, inbound_calls: 'forward', forward_to: '+15550100009' } };
+    const updated = await updatePhoneNumber('P1', 'c/1', { inbound_calls: 'forward', forward_to: '+15550100009' });
+    expect(last()).toMatchObject({ method: 'PATCH', body: { inbound_calls: 'forward', forward_to: '+15550100009' } });
+    expect(last().url).toMatch(/\/workspaces\/P1\/channels\/phone\/numbers\/c%2F1$/);
+    expect(updated.forward_to).toBe('+15550100009');
+  });
+
+  test('updatePhoneNumber sets a number to hand its calls to a client at the audio_url (socket)', async () => {
+    nextResponse = { status: 200, body: { ...NUMBER, inbound_calls: 'socket' } };
+    const updated = await updatePhoneNumber('P1', 'c1', { inbound_calls: 'socket' });
+    expect(last()).toMatchObject({ method: 'PATCH', body: { inbound_calls: 'socket' } });
+    expect(updated.inbound_calls).toBe('socket');
+  });
+
+  test('updatePhoneNumber sends who may reach it and who it may contact first', async () => {
+    nextResponse = { status: 200, body: NUMBER };
+    await updatePhoneNumber('P1', 'c1', {
+      sender_policy: { mode: 'restricted', allowed_numbers: ['+15550100003'] },
+      outbound: 'any',
+      greeting: null,
+    });
+    expect(last().body).toEqual({
+      sender_policy: { mode: 'restricted', allowed_numbers: ['+15550100003'] },
+      outbound: 'any',
+      greeting: null,
+    });
+  });
+
+  test('removePhoneNumber deletes one number', async () => {
+    nextResponse = { status: 200, body: { ok: true } };
+    expect(await removePhoneNumber('P1', 'c1')).toEqual({ ok: true });
+    expect(last()).toMatchObject({ method: 'DELETE' });
+    expect(last().url).toMatch(/\/workspaces\/P1\/channels\/phone\/numbers\/c1$/);
+  });
+
+  test('a refused buy surfaces the server error', async () => {
+    nextResponse = { status: 402, body: { error: 'The workspace has no credits left.', code: 'insufficient_credits' } };
+    await expect(addPhoneNumber('P1', { area_code: '415' })).rejects.toThrow('The workspace has no credits left.');
+  });
+
+  test('the flag off refuses a search', async () => {
+    nextResponse = { status: 403, body: { error: 'This feature is off.', code: 'feature_disabled' } };
+    await expect(searchAvailablePhoneNumbers('P1')).rejects.toThrow();
+  });
 });
 
 test('getDiscordMode returns the Add to Discord link, and unavailable on failure', async () => {

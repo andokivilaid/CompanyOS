@@ -10,9 +10,9 @@
  * `LandingAuthGate` navigates into the app the moment the provider resolves.
  *
  * Between HTML and that resolution, the hold keeps the landing invisible for
- * a cookie holder, so a signed-in visitor never sees it — not even for a
- * frame. It is a visibility flip on `<html>`, decided by cookie presence
- * alone; it grants nothing and decides nothing. Signed-out visitors never see
+ * a session holder, so a signed-in visitor never sees it — not even for a
+ * frame. It is a visibility flip on `<html>`, decided by the presence hint
+ * cookie alone; it grants nothing and decides nothing. Signed-out visitors never see
  * it: no cookie, no attribute, no delay.
  */
 
@@ -22,11 +22,13 @@ import { locales } from '@/i18n/catalog.mjs';
 export const LANDING_HOLD_ATTRIBUTE = 'data-kx-landing-hold';
 
 /**
- * The Supabase session cookie, by name family: `sb-kortix-auth-token` with an
- * optional port suffix (local dev) and chunk suffixes (`.0`, `.1`, …). Only a
- * paint decision — the gate checks the exact `KORTIX_SUPABASE_AUTH_COOKIE`.
+ * The session presence hint, by name family: `kortix-session-present` with an
+ * optional port suffix (local dev). The session cookie itself is HttpOnly and
+ * invisible to this script; the server writes the hint beside it
+ * (`KORTIX_SESSION_PRESENT_COOKIE`). Only a paint decision — the gate checks
+ * the exact name.
  */
-export const LANDING_HOLD_COOKIE_PATTERN = /(?:^|;\s*)sb-kortix-auth-token[^=;]*=/;
+export const LANDING_HOLD_COOKIE_PATTERN = /(?:^|;\s*)kortix-session-present[^=;]*=1/;
 
 /** The landing roots: `/` and every locale root (`/en`, `/de`, …), trailing slash allowed. */
 const LANDING_ROOT_PATTERN = `^/(?:${locales.join('|')})?/?$`;

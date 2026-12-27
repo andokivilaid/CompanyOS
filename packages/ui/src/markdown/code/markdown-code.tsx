@@ -2,7 +2,6 @@
 
 import { ErrorBoundary } from '../../primitives/error-boundary';
 import type { MarkdownTrust, MarkdownVariant } from '../markdown-policy';
-import { KaTeXBlock } from '../katex-block';
 import { KATEX_FENCE_LANGUAGES } from '../katex-markdown';
 import { UnifiedMarkdown } from '../unified-markdown';
 import { SetupLinkButton } from '../setup-links/setup-link-button';
@@ -17,6 +16,11 @@ import { childrenToText } from './children-text';
 import { CodeBlock, HighlightedCode } from './code-block';
 import { genuiVersionFromClassName, readGenuiOpenMark } from './genui-fence';
 import { ClickableInlineCode } from './inline-code';
+
+// KaTeX pulls 588 KB of JS + 24 KB of CSS; load it only when a math fence appears.
+const KaTeXBlock = lazy(() =>
+  import('../katex-block').then((mod) => ({ default: mod.KaTeXBlock })),
+);
 
 // Mermaid pulls in a multi-hundred-KB renderer; load it only once a diagram exists.
 const MermaidRenderer = lazy(() =>
@@ -60,7 +64,7 @@ function GenuiMarkdownFallback({ code, version, streaming, trust, variant }: Omi
   }, [code, version, streaming]);
   if (markdown === null) {
     return (
-      <pre className="not-prose bg-popover text-foreground my-5 max-h-[520px] overflow-auto rounded-md border px-4 py-2.5 font-mono text-xs whitespace-pre">
+      <pre className="not-prose bg-popover text-foreground my-5 max-h-[520px] overflow-auto rounded-lg border px-4 py-2.5 font-mono text-xs whitespace-pre">
         {code}
       </pre>
     );
@@ -156,7 +160,11 @@ export function MarkdownCode({
       );
     }
     if (KATEX_FENCE_LANGUAGES.has(language.toLowerCase())) {
-      return <KaTeXBlock math={code} />;
+      return (
+        <Suspense fallback={<pre className="not-prose text-muted-foreground my-4 font-mono text-xs">{code}</pre>}>
+          <KaTeXBlock math={code} />
+        </Suspense>
+      );
     }
     return (
       <CodeBlock code={code} language={language} isStreaming={isStreaming}>

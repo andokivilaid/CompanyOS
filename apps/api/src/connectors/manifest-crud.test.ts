@@ -3,24 +3,33 @@ import { mergeConnectorDraftEntry, type ConnectorDraft } from './manifest-crud';
 
 const baseDraft: ConnectorDraft = {
   slug: 'gmail',
-  provider: 'pipedream',
+  provider: 'composio',
   app: 'gmail',
 };
 
 describe('mergeConnectorDraftEntry', () => {
+  test('an App connector keeps the App that serves it', () => {
+    expect(mergeConnectorDraftEntry({ slug: 'crm', name: 'CRM', provider: 'app', app: 'crm-connector' })).toEqual({
+      slug: 'crm',
+      name: 'CRM',
+      provider: 'app',
+      app: 'crm-connector',
+    });
+  });
+
   test('preserves the stored authorization strategy when a partial edit omits it', () => {
     expect(
       mergeConnectorDraftEntry(baseDraft, {
         slug: 'gmail',
         name: 'Personal Gmail',
-        provider: 'pipedream',
+        provider: 'composio',
         app: 'gmail',
         authorization_strategy: 'user',
       }),
     ).toEqual({
       slug: 'gmail',
       name: 'Personal Gmail',
-      provider: 'pipedream',
+      provider: 'composio',
       app: 'gmail',
       authorization_strategy: 'user',
     });
@@ -32,7 +41,7 @@ describe('mergeConnectorDraftEntry', () => {
         { ...baseDraft, authorization_strategy: 'project' },
         {
           slug: 'gmail',
-          provider: 'pipedream',
+          provider: 'composio',
           app: 'gmail',
           authorization_strategy: 'user',
         },
@@ -40,11 +49,11 @@ describe('mergeConnectorDraftEntry', () => {
     ).toBe('project');
   });
 
-  test('keeps the sensitive flag when an edit replaces the entry, as a Pipedream move does', () => {
+  test('keeps the sensitive flag when an edit replaces the entry, as a Composio move does', () => {
     expect(
       mergeConnectorDraftEntry(
         { slug: 'gmail', provider: 'mcp', url: 'https://gmailmcp.googleapis.com/mcp/v1', transport: 'http' },
-        { slug: 'gmail', provider: 'pipedream', app: 'gmail', sensitive: true },
+        { slug: 'gmail', provider: 'composio', app: 'gmail', sensitive: true },
       ),
     ).toEqual({ slug: 'gmail', provider: 'mcp', url: 'https://gmailmcp.googleapis.com/mcp/v1', transport: 'http', sensitive: true });
   });

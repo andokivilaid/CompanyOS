@@ -83,7 +83,7 @@ export function MattersList({ startOpen = false }: { startOpen?: boolean }) {
         </Select>
       </div>
 
-      <div className="mt-4 overflow-hidden rounded-xl border border-border bg-card">
+      <div className="mt-4 overflow-hidden rounded-2xl border border-border bg-card">
         <div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1.4fr)_6rem_5rem_4rem_6rem] gap-3 border-b border-border px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
           <span>Matter</span>
           <span>Client</span>
@@ -106,10 +106,10 @@ export function MattersList({ startOpen = false }: { startOpen?: boolean }) {
             </p>
             {!filtering && (
               <div className="flex flex-wrap justify-center gap-2">
-                <Button size="sm" onClick={() => setOpen(true)}>
+                <Button onClick={() => setOpen(true)}>
                   <PlusIcon className="size-4" /> New matter
                 </Button>
-                <Button size="sm" variant="outline" disabled={sample.progress !== null} onClick={addSample}>
+                <Button variant="outline" disabled={sample.progress !== null} onClick={addSample}>
                   {sample.progress !== null && <Loading className="size-4" />} {sample.progress ?? 'Open the sample matter'}
                 </Button>
               </div>

@@ -17,14 +17,14 @@ const CHIP_POS: CSSProperties[] = [
 ];
 
 const chipClass =
-  'animate-chip-drift motion-reduce:animate-none absolute flex items-center gap-2 rounded-md px-3 py-2 text-xs sm:text-sm';
+  'animate-chip-drift motion-reduce:animate-none absolute flex items-center gap-2 rounded-lg px-3 py-2 text-xs sm:text-sm';
 
 export function DevelopersConnectors() {
   const { connectors } = localizedDevelopersCopy(useTranslations('hardcodedUi.i18nComplete'));
   return (
     <section id="connectors" className="relative w-full">
       <div className="relative mx-auto grid max-w-7xl items-center gap-12 px-6 py-24 md:py-30 lg:grid-cols-2 lg:items-stretch lg:gap-16">
-        <div className="bg-muted relative aspect-[700/620] w-full overflow-hidden rounded-2xl">
+        <div className="bg-muted relative aspect-[700/620] w-full overflow-hidden rounded-3xl">
           <HalftoneMask
             src="/marketing/developers/halftone-globe.png"
             className="bg-kortix-base absolute top-[11.3%] left-[15.7%] aspect-square w-[68.6%]"

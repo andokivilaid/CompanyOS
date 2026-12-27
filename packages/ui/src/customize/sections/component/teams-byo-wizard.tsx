@@ -63,12 +63,12 @@ import { cn } from '../../../internal/lib/utils';
 import {
   ArrowUpRightIcon,
   CheckIcon,
-  DownloadSimpleIcon,
   FileCodeIcon,
 } from '@phosphor-icons/react';
 import { m } from 'motion/react';
 import { UiLink as Link } from '../../../providers/ui-provider';
 import { useState, type ReactNode } from 'react';
+import { DownloadIcon } from '../../../icons';
 
 const AZURE_NEW_BOT_URL = 'https://portal.azure.com/#create/Microsoft.AzureBot';
 const TEAMS_ADMIN_APPS_URL = 'https://admin.teams.microsoft.com/policies/manage-apps';
@@ -237,7 +237,7 @@ export function TeamsByoWizard({
             ) : null}
             {step === 2 ? (
               <>
-                <Button type="button" variant="outline-ghost" onClick={() => setStep(1)}>
+                <Button type="button" variant="outline" onClick={() => setStep(1)}>
                   {tI18nComplete.raw('text76900f1bfd16')}
                 </Button>
                 <Button
@@ -324,7 +324,7 @@ function InstructionCard({
   items: string[];
 }) {
   return (
-    <div className="rounded-lg border">
+    <div className="rounded-xl border">
       <div className="flex items-center justify-between gap-3 px-4 pt-3">
         <div className="flex items-center gap-2 text-sm font-medium">
           {icon}
@@ -346,7 +346,7 @@ function InstructionCard({
 
 function ExternalButton({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <Button size="sm" variant="outline" className="shrink-0" asChild>
+    <Button variant="outline" className="shrink-0" asChild>
       <Link href={href} target="_blank" rel="noopener noreferrer">
         {children}
         <ArrowUpRightIcon className="size-3.5 shrink-0" />
@@ -361,7 +361,7 @@ function StepRegisterBot({ endpoint }: { endpoint: string | null }) {
     <>
       <div className="space-y-2">
         <Label>{tI18nComplete.raw('text8dcb943dc3b2')}</Label>
-        <div className="bg-secondary flex items-center gap-2 rounded-lg border py-1.5 ps-3 pe-1.5">
+        <div className="bg-secondary flex items-center gap-2 rounded-xl border py-1.5 ps-3 pe-1.5">
           <code className="min-w-0 flex-1 truncate font-mono text-xs" title={endpoint ?? undefined}>
             {endpoint}
           </code>
@@ -499,8 +499,8 @@ function StepUpload({
   const ready = !loading && !error && manifestText.length > 0;
   return (
     <>
-      <div className="flex items-center gap-3 rounded-lg border p-3">
-        <span className="bg-secondary text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-md">
+      <div className="flex items-center gap-3 rounded-xl border p-3">
+        <span className="bg-secondary text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg">
           <FileCodeIcon className="size-5" />
         </span>
         <div className="min-w-0 flex-1">
@@ -512,7 +512,6 @@ function StepUpload({
           </p>
         </div>
         <Button
-          size="sm"
           variant="outline"
           className="shrink-0"
           disabled={!ready}
@@ -521,7 +520,7 @@ function StepUpload({
           {loading ? (
             <Loading className="size-3.5 shrink-0" />
           ) : (
-            <DownloadSimpleIcon className="size-3.5 shrink-0" />
+            <DownloadIcon className="size-3.5 shrink-0" />
           )}
           {tI18nComplete.raw('textd6eafe823591')}
         </Button>

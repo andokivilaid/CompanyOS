@@ -8,21 +8,11 @@
  */
 export {
   buildWebProxyUrl,
-  detectLocalhostUrls,
-  getProxyBaseUrl,
-  hasPreviewTarget,
-  isAppRouteUrl,
-  isExternalUrl,
-  isInternalLocalhostUrl,
   isPreviewUrl,
   isProxiableLocalhostUrl,
   isWebProxyUrl,
-  normalizeExternalInput,
   parseLocalhostUrl,
   parseWebProxyUrl,
-  proxyLocalhostUrl,
   proxyUrlToInternal,
-  rewriteLocalhostUrl,
   toInternalUrl,
-  type DetectedLocalhostUrl,
 } from '@kortix/sdk';

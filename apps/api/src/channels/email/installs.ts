@@ -9,7 +9,7 @@ import {
 import { and, eq, inArray, isNull, like, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../shared/db';
 import { revokeConnections } from '../../connectors/connection-status';
-import { decryptChannelSecret, deleteProjectSecrets, encryptChannelSecret } from '../install-store';
+import { decryptChannelSecret, deleteProjectSecrets, encryptChannelSecret } from '../core/install-secrets';
 
 /**
  * Email inboxes are ACCOUNTS of the project's one `kortix_email` connector
@@ -171,6 +171,16 @@ export async function listEmailInboxAccounts(projectId: string): Promise<EmailIn
         Number(b.ownerType === 'project') - Number(a.ownerType === 'project') ||
         a.createdAt.localeCompare(b.createdAt),
     );
+}
+
+/** A shared inbox is listed to every member; a private one to its owner only. */
+export function emailInboxVisibleTo(account: EmailInboxAccount, userId: string): boolean {
+  return account.ownerType === 'project' || account.ownerId === userId;
+}
+
+/** The first inbox the caller can see, in the same order as the inbox list. */
+export async function loadDefaultVisibleEmailInboxAccount(projectId: string, userId: string): Promise<EmailInboxAccount | null> {
+  return (await listEmailInboxAccounts(projectId)).find((a) => emailInboxVisibleTo(a, userId)) ?? null;
 }
 
 export async function loadEmailInboxAccount(
@@ -509,6 +519,63 @@ export async function updateEmailAccountWebhook(
       updatedAt: new Date(),
     })
     .where(eq(connectorConnections.connectionId, account.connectionId));
+}
+
+/** A managed inbox's rent: the next 30-day period to charge, and when. */
+export interface EmailInboxRent {
+  period: number;
+  nextAt: string;
+}
+
+export function emailInboxRentState(metadata: Record<string, unknown>): EmailInboxRent | null {
+  const rent = metadata.rent as Record<string, unknown> | undefined;
+  if (!rent || typeof rent.period !== 'number' || typeof rent.next_at !== 'string') return null;
+  return { period: rent.period, nextAt: rent.next_at };
+}
+
+export async function setEmailInboxRentState(connectionId: string, rent: EmailInboxRent): Promise<void> {
+  await db
+    .update(connectorConnections)
+    .set({
+      metadata: sql`${connectorConnections.metadata} || ${JSON.stringify({ rent: { period: rent.period, next_at: rent.nextAt } })}::jsonb`,
+      updatedAt: new Date(),
+    })
+    .where(eq(connectorConnections.connectionId, connectionId));
+}
+
+/** When the billing sweep last read the inbox's mail from Resend, or null before its first read. */
+export function emailInboxBillingCursor(metadata: Record<string, unknown>): Date | null {
+  const at = metadata.billing_synced_at;
+  if (typeof at !== 'string') return null;
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export async function setEmailInboxBillingCursor(connectionId: string, at: Date): Promise<void> {
+  await db
+    .update(connectorConnections)
+    .set({
+      metadata: sql`${connectorConnections.metadata} || ${JSON.stringify({ billing_synced_at: at.toISOString() })}::jsonb`,
+      updatedAt: new Date(),
+    })
+    .where(eq(connectorConnections.connectionId, connectionId));
+}
+
+/** Every active managed inbox account of every project: the rent sweep reads them. */
+export async function listAllManagedEmailInboxRows(): Promise<
+  Array<{ connectionId: string; projectId: string; metadata: Record<string, unknown> }>
+> {
+  const rows = await db
+    .select({ connectionId: connectorConnections.connectionId, projectId: connectorConnections.projectId, metadata: connectorConnections.metadata })
+    .from(connectorConnections)
+    .where(
+      and(
+        eq(connectorConnections.status, 'active'),
+        sql`${connectorConnections.metadata} ? 'inbox_id'`,
+        sql`${connectorConnections.metadata} @> '{"managed": true}'::jsonb`,
+      ),
+    );
+  return rows.map((r) => ({ ...r, metadata: (r.metadata ?? {}) as Record<string, unknown> }));
 }
 
 /** The webhook signing secret that verifies the account's mail. */

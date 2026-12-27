@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, mock, test } from 'bun:test';
-import { Window } from 'happy-dom';
+import { Window, type HTMLButtonElement as TestButton } from 'happy-dom';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ArtifactDetail } from '@kortix/sdk';
@@ -111,6 +111,47 @@ for (const editable of [true, false]) {
       expect(element.querySelectorAll('.kx-code')).toHaveLength(1);
     } finally {
       observers.restore();
+    }
+  });
+}
+
+for (const editable of [false, true]) {
+  test(`copies the whole document as Markdown from the toolbar (${editable ? 'editable' : 'read-only'})`, async () => {
+    const first = '<!-- kortix:tab "First" -->\n\n# First\n\n*Original spelling*\n';
+    const second = '<!-- kortix:tab "Second" -->\n\n## Second\n\n[Link](https://example.test/)\n';
+    markdown = `${first}\n${second}`;
+    const writes: string[] = [];
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { ...globalThis.navigator, clipboard: { writeText: async (text: string) => { writes.push(text); } } },
+    });
+    try {
+      await act(async () => root.render(<DocEditor projectId="project" artifact={artifact(`copy-${editable}`)} editable={editable} onStatus={() => {}} onReload={() => {}} page={{}} />));
+      const copy = container.querySelector<TestButton>('button[aria-label="Copy as Markdown"]')!;
+      expect(copy.previousElementSibling?.getAttribute('aria-label')).toBe('Zoom');
+      expect(copy.getAttribute('data-variant')).toBe('secondary');
+      expect(copy.getAttribute('data-size')).toBe('icon');
+      await act(async () => copy.click());
+      expect(writes).toEqual([markdown]);
+      expect(copy.getAttribute('aria-label')).toBe('Copied');
+      if (editable) {
+        // A doc page opens in Viewing (#14557): an edit counts once the person is Editing.
+        const editingTab = container.querySelector('[role="tab"][id$="-trigger-editing"]')!;
+        await act(async () => {
+          editingTab.dispatchEvent(new browser.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+        });
+        expect(editingTab.getAttribute('data-state')).toBe('active');
+        const element = container.querySelector('.tiptap') as unknown as HTMLElement & { editor: Editor };
+        await act(async () => {
+          element.editor.commands.setContent('<h1>First</h1><p>Unsaved edit.</p>');
+          copy.click();
+        });
+        expect(writes).toEqual([markdown, `<!-- kortix:tab "First" -->\n\n# First\n\nUnsaved edit.\n\n${second}`]);
+      }
+      expect(saves).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', previousNavigator);
     }
   });
 }

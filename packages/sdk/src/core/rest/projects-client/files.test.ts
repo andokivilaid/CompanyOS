@@ -1,7 +1,7 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
 import { configureKortix } from '../../http/config';
 import { invalidateTokenCache } from '../../http/auth';
-import { fetchWorkspaceFileRaw, listWorkspaceDirectory, listWorkspaceFiles, workspaceArchiveRequest, readWorkspaceFile } from './files';
+import { fetchWorkspaceFileRaw, listWorkspaceDirectory, listWorkspaceFiles, workspaceArchiveRequest, workspaceFileRawRequest, readWorkspaceFile, type WorkspaceDirectoryListing } from './files';
 
 let calls: { url: string; method: string; body: unknown }[] = [];
 let nextResponse: { status: number; body: unknown } = { status: 200, body: {} };
@@ -121,6 +121,18 @@ test('projectArchiveRequest names the archive route with ref, path and the beare
   expect(calls).toHaveLength(0);
 });
 
+test('workspaceFileRawRequest names the raw-bytes route with path, ref and the bearer, without fetching', async () => {
+  const request = await workspaceFileRawRequest('P 1', 'media/clip 1.mp4', 'main');
+  expect(request.url).toBe('http://test.local/workspaces/P%201/files/raw?path=media%2Fclip+1.mp4&ref=main');
+  expect(request.headers.authorization).toBe('Bearer tok');
+  expect(calls).toHaveLength(0);
+});
+
+test('workspaceFileRawRequest without a ref reads the default branch', async () => {
+  const request = await workspaceFileRawRequest('P1', 'a.png');
+  expect(request.url).toBe('http://test.local/workspaces/P1/files/raw?path=a.png');
+});
+
 test('fetchProjectFileRaw GETs /projects/:id/files/raw and returns the exact bytes', async () => {
   // A prior test file's token config caches through this module: re-configure
   // and drop the cache so the auth header assertion is deterministic.
@@ -156,12 +168,28 @@ test('fetchProjectFileRaw rejects on a non-ok response instead of returning byte
   await expect(fetchWorkspaceFileRaw('P1', 'missing.png', 'main')).rejects.toThrow('File not found');
 });
 
-test('writeProjectFile commits the viewed revision and returns the pushed commit', async () => {
+test('writeProjectFile commits the viewed revision and returns the pushed commit and the revision it wrote; an older API names none', async () => {
   const { writeWorkspaceFile } = await import('./files');
   const body = { path: 'README.md', ref: 'dev', content: 'edited\n', expected_revision: 'a'.repeat(40) };
   nextResponse = { status: 200, body: { commit_sha: 'b'.repeat(40) } };
-  expect(await writeWorkspaceFile('P1', body)).toEqual({ commit_sha: 'b'.repeat(40) });
+  expect((await writeWorkspaceFile('P1', body)).revision).toBeUndefined();
+  nextResponse = { status: 200, body: { commit_sha: 'b'.repeat(40), revision: 'c'.repeat(40) } };
+  const written: { commit_sha: string; revision?: string } = await writeWorkspaceFile('P1', body);
+  expect(written).toEqual({ commit_sha: 'b'.repeat(40), revision: 'c'.repeat(40) });
   expect(last().method).toBe('PUT');
   expect(last().url).toContain('/workspaces/P1/files/content');
   expect(last().body).toEqual(body);
+});
+
+test('a folder listing names the store that answered it as the API serves it: the config volume or git; an older API names none', async () => {
+  const sources: Array<WorkspaceDirectoryListing['source']> = [];
+  for (const body of [
+    { entries: [], truncated: false, next_cursor: null, source: 'config_volume' },
+    { entries: [], truncated: false, next_cursor: null, source: 'git' },
+    { entries: [], truncated: false },
+  ]) {
+    nextResponse = { status: 200, body };
+    sources.push((await listWorkspaceDirectory('P1')).source);
+  }
+  expect(sources).toEqual(['config_volume', 'git', undefined]);
 });

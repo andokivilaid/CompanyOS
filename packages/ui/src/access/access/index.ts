@@ -8,9 +8,14 @@
 
 export * from './access-detail-shell';
 export * from './access-dialog';
+export * from './access-dialog-parts';
 export * from './access-row';
 export * from './access-shared';
 export * from './account-role-editor';
+export * from './agent-role';
+export * from './agent-role-dialog';
+export * from './agent-role-select';
+export * from './audience-fields';
 export * from './copy-row';
 export * from './principal-picker';
 export * from './project-select';

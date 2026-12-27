@@ -218,7 +218,7 @@ export function MembersTab({ projectId }: { projectId: string }) {
                       value={role}
                       onValueChange={(v) => updateRole.mutate({ userId, role: v as Role })}
                     >
-                      <SelectTrigger size="sm" className="w-32">
+                      <SelectTrigger size="md" className="w-32">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -234,7 +234,7 @@ export function MembersTab({ projectId }: { projectId: string }) {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-8 text-muted-foreground hover:text-destructive"
+                      className="text-muted-foreground hover:text-destructive"
                       disabled={revoke.isPending}
                       onClick={() => revoke.mutate(userId)}
                       aria-label="Revoke access"
@@ -277,7 +277,6 @@ export function MembersTab({ projectId }: { projectId: string }) {
                 <div className="flex shrink-0 items-center gap-1">
                   <Button
                     variant="outline"
-                    size="sm"
                     disabled={resendInvite.isPending}
                     onClick={() => resendInvite.mutate(inviteId)}
                   >
@@ -286,7 +285,7 @@ export function MembersTab({ projectId }: { projectId: string }) {
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="size-8 text-muted-foreground hover:text-destructive"
+                    className="text-muted-foreground hover:text-destructive"
                     disabled={revokeInvite.isPending}
                     onClick={() => revokeInvite.mutate(inviteId)}
                     aria-label="Revoke invite"
@@ -330,7 +329,7 @@ export function MembersTab({ projectId }: { projectId: string }) {
                   <Button
                     variant="outline"
                     size="icon"
-                    className="size-8 text-muted-foreground"
+                    className="text-muted-foreground"
                     disabled={approve.isPending}
                     onClick={() => approve.mutate(requestId)}
                     aria-label="Approve"
@@ -340,7 +339,7 @@ export function MembersTab({ projectId }: { projectId: string }) {
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="size-8 text-muted-foreground hover:text-destructive"
+                    className="text-muted-foreground hover:text-destructive"
                     disabled={reject.isPending}
                     onClick={() => reject.mutate(requestId)}
                     aria-label="Reject"

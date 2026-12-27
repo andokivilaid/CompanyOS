@@ -62,10 +62,10 @@ export function ProjectPendingScreen({ fill = 'viewport' }: ProjectPendingScreen
           <KortixLogo size={28} variant="icon" className="text-foreground" aria-hidden="true" />
           <p className="text-sm">{bootstrapError.message}</p>
           <div className="flex gap-2">
-            <Button type="button" size="sm" onClick={retryAuth}>
+            <Button type="button" onClick={retryAuth}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => void signOut()}>
+            <Button type="button" variant="outline" onClick={() => void signOut()}>
               {tI18nComplete.raw('text48f0d3d397d4')}
             </Button>
           </div>

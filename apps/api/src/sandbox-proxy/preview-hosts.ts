@@ -52,6 +52,12 @@ export interface ResolvedPreviewHost {
   sandboxLabel: string;
   port: number;
   local: boolean;
+  /**
+   * The one spelling of this host Kortix builds: lowercase, no port, no
+   * trailing dot, no leading zero in the port. Another spelling that resolves
+   * here is a different name to a certificate authority.
+   */
+  hostname: string;
 }
 
 /**
@@ -156,7 +162,8 @@ export function resolvePreviewHost(hostname: string): ResolvedPreviewHost | null
 
   const local = LOCAL_HOST.exec(host);
   if (local) {
-    return { port: Number(local[1]), sandboxLabel: local[2]!, local: true };
+    const port = Number(local[1]);
+    return { port, sandboxLabel: local[2]!, local: true, hostname: `p${port}-${local[2]!}.localhost` };
   }
 
   const domain = previewServedBaseDomains().find((base) => host.endsWith(`.${base}`));
@@ -167,7 +174,7 @@ export function resolvePreviewHost(hostname: string): ResolvedPreviewHost | null
   if (!match || match[1] !== config.INTERNAL_KORTIX_ENV) return null;
   const port = Number(match[2]);
   if (port < 1 || port > 65535) return null;
-  return { port, sandboxLabel: match[3]!, local: false };
+  return { port, sandboxLabel: match[3]!, local: false, hostname: `${match[1]}-p${port}-${match[3]!}.${domain}` };
 }
 
 /**

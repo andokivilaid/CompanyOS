@@ -19,7 +19,7 @@ export function settingsWhere(section: WorkspaceSettingsSection): string {
   return `${SETTINGS_PANEL} → ${WORKSPACE_SETTINGS_LABELS[section]}`;
 }
 
-/** The absolute app link of one section: `<web origin>/workspaces/<id>/admin/<section>`. */
+/** The absolute app link of one section: `<web origin>/workspaces/<id>/settings/<page>`. */
 export function settingsUrl(webOrigin: string, workspaceId: string, section: WorkspaceSettingsSection): string {
   return `${stripTrailingSlash(webOrigin)}${workspaceSettingsPath(workspaceId, section)}`;
 }

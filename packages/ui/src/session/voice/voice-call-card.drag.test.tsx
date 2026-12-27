@@ -16,7 +16,10 @@ import { useVoiceCallStore } from './voice-call-store';
 // failed, non-retriable start renders the ended card at once — no ringback,
 // no relay socket — which is all the drag wiring needs. The other names are
 // the module's imports the card tree loads (unused on this path).
+// Spread the real module: a hand-listed stub loses every export added later.
+const realSdk = await import('@kortix/sdk');
 mock.module('@kortix/sdk', () => ({
+  ...realSdk,
   startProjectSession: async () => ({ stage: 'failed', retriable: false }),
   getAuthToken: async () => null,
   getSandboxUrlForExternalId: () => '/sandbox/none',

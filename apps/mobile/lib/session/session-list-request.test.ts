@@ -62,9 +62,9 @@ describe('session list requests under the app URL polyfill', () => {
     expect('size' in new PolyfillURLSearchParams()).toBe(false);
   });
 
-  test('each Sessions page chip asks for its own starter bucket', async () => {
-    const buckets: [SessionScope, string][] = [
-      ['all', 'humans'],
+  test('All asks for no starter; each other Sessions page chip asks for its own bucket', async () => {
+    const buckets: [SessionScope, string | null][] = [
+      ['all', null],
       ['mine', 'me'],
       ['shared', 'others'],
       ['automated', 'automated'],

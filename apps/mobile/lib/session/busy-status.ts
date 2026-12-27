@@ -22,8 +22,8 @@ import {
 export const STATUS_THROTTLE_MS = 2500;
 /** After this long on one status the row shows the elapsed time (web `STATUS_STALL_AFTER_MS`). */
 export const STATUS_STALL_AFTER_MS = 20_000;
-/** The label before any status arrives (web `DEFAULT_STATUS`). */
-export const BUSY_DEFAULT_STATUS = 'Thinking';
+/** Honest label while a real turn runs with no activity phrase yet. */
+export const BUSY_WORKING_LABEL = 'Working…';
 /** The label while a retry is scheduled and no countdown is known (the SDK's `turnRetryLabel`). */
 export const BUSY_RETRY_LABEL = turnRetryLabel(null);
 

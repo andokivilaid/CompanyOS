@@ -414,7 +414,7 @@ export function TrackCanvas({
       />
       {tip ? (
         <div
-          className="bg-foreground text-background pointer-events-none absolute -top-8 z-10 -translate-x-1/2 rounded-sm px-2 py-1 text-xs whitespace-nowrap tabular-nums"
+          className="bg-foreground text-background pointer-events-none absolute -top-8 z-10 -translate-x-1/2 rounded-md px-2 py-1 text-xs whitespace-nowrap tabular-nums"
           style={{ left: tip.x }}
         >
           {tip.text}

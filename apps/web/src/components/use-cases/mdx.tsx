@@ -111,7 +111,7 @@ function GuideFrame({
   children: ReactNode;
 }) {
   return (
-    <figure className="bg-background border-border border !my-6 overflow-hidden rounded-lg">
+    <figure className="bg-background border-border border !my-6 overflow-hidden rounded-xl">
       <div className="border-border flex min-h-9 items-center justify-between gap-3 border-b py-1 pr-1.5 pl-4">
         <figcaption className="text-muted-foreground truncate font-mono text-xs">{title}</figcaption>
         {action}
@@ -184,10 +184,10 @@ function PromptComposer({ hint, text }: { hint: string; text: string }) {
   };
 
   return (
-    <figure className="bg-background border-border border !my-6 flex flex-col overflow-hidden rounded-lg">
+    <figure className="bg-background border-border border !my-6 flex flex-col overflow-hidden rounded-xl">
       <figcaption className="border-border flex items-center justify-between gap-3 border-b py-2 pr-2 pl-4">
         <span className="text-foreground min-w-0 truncate text-sm font-medium">{hint}</span>
-        <Button type="button" size="sm" onClick={onCopy}>
+        <Button type="button" onClick={onCopy}>
           {copied ? t.raw('text8d525e5f158b') : t.raw('text18e8185e96b0')}
         </Button>
       </figcaption>
@@ -238,7 +238,7 @@ function logoUrl(domain: string): string {
  * `domain` is the app's public site; the row shows its favicon. */
 export function ToolList({ children }: { children: ReactNode }) {
   return (
-    <div className="bg-background border-border border divide-border !my-6 divide-y overflow-hidden rounded-lg">
+    <div className="bg-background border-border border divide-border !my-6 divide-y overflow-hidden rounded-xl">
       {children}
     </div>
   );
@@ -261,7 +261,7 @@ export function ToolNeed({
   const t = useTranslations('hardcodedUi.i18nComplete');
   return (
     <div className="flex items-start gap-3.5 p-4">
-      <span className="bg-muted flex size-11 shrink-0 items-center justify-center rounded-md">
+      <span className="bg-muted flex size-11 shrink-0 items-center justify-center rounded-lg">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={logoUrl(domain)} alt="" className="!m-0 size-6 !rounded-none" />
       </span>

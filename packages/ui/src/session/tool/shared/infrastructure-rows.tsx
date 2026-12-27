@@ -23,7 +23,7 @@ import { type TriggerTitle } from '../../../internal/session-types';
  * A row inverts it: the detail opens as a list of one-line summaries, and the
  * reader expands the one they came for.
  *
- * Each call is its own card (`bg-popover rounded-md border`), and the list
+ * Each call is its own card (`bg-popover rounded-lg border`), and the list
  * spaces the cards apart (`ToolParts`, `gap-2`). The caret points down once a
  * card is open, and the body opens under one hairline inside the card. The
  * verb ("Ran command") is meta ink; the value it acted on (the command, the
@@ -125,7 +125,7 @@ function PanelToolRow({
     <Disclosure
       open={open}
       onOpenChange={onOpenChange}
-      className="bg-popover border-border overflow-hidden rounded-md border"
+      className="bg-popover border-border overflow-hidden rounded-lg border"
     >
       {hasBody ? <DisclosureTrigger>{row}</DisclosureTrigger> : row}
       {/* Animated for the same reason the inline row is — see
@@ -254,12 +254,9 @@ function CollapsibleToolRow({
     <Disclosure open={open} onOpenChange={onOpenChange}>
       {hasBody ? <DisclosureTrigger>{row}</DisclosureTrigger> : row}
 
-      {/* `DisclosureContent`, not a bare `{open && <div>}`. The raw conditional
-          is why an expanding tool row POPPED while a thinking row in the same
-          chain unfurled: `DisclosureContent` animates `height: 0 → auto` with
-          opacity through `AnimatePresence` (see `ui/disclosure.tsx`), and
-          `ThoughtChainStep` has always used it. Two presentations of one
-          gesture, and this was the half that had drifted.
+      {/* `DisclosureContent`, not a bare `{open && <div>}`: a tool row and a
+          thinking row in the same chain open the same way, in place inside a
+          transcript turn and with an animated height elsewhere.
 
           The 4px seam is PADDING on a child of the animated element, never a
           margin on it. A margin sits outside the animated height, so a

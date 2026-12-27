@@ -6,7 +6,9 @@ const { EventEmitter } = require('node:events');
 const boxes = [];
 let answer = 1; // the button the person clicks: 0 = Restart now, 1 = Later / OK
 const autoUpdater = Object.assign(new EventEmitter(), {
-  checkForUpdates: () => Promise.resolve(),
+  autoDownload: false,
+  autoInstallOnAppQuit: false,
+  checkForUpdates: mock(() => Promise.resolve()),
   quitAndInstall: mock(() => {}),
 });
 mock.module('electron', () => ({
@@ -28,6 +30,9 @@ let checkForUpdatesInteractive;
 beforeEach(() => {
   boxes.length = 0;
   answer = 1;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.checkForUpdates.mockClear();
   autoUpdater.quitAndInstall.mockClear();
   // A fresh updater per test: a staged update is module state that would leak into the next test.
   delete require.cache[require.resolve('./updater')];
@@ -108,5 +113,45 @@ describe('update dialogs', () => {
     await new Promise(setImmediate);
     await new Promise(setImmediate);
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches listeners when checkForUpdatesInteractive runs before setupAutoUpdates, and does not double-attach later', () => {
+    // Load a fresh updater without calling setupAutoUpdates first.
+    delete require.cache[require.resolve('./updater')];
+    autoUpdater.removeAllListeners();
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    autoUpdater.checkForUpdates.mockClear();
+
+    const fresh = require('./updater');
+    mainWindow = liveWindow;
+
+    // configureAutoUpdater wires getters without attaching listeners or touching autoUpdater.
+    fresh.configureAutoUpdater({ getSplashWindow: () => null, getMainWindow: () => mainWindow });
+    expect(autoUpdater.listenerCount('update-not-available')).toBe(0);
+    expect(autoUpdater.autoDownload).toBe(false);
+
+    // Clicking "Check for Updates…" before startPostShowWork() attaches listeners once.
+    fresh.checkForUpdatesInteractive();
+    expect(autoUpdater.autoDownload).toBe(true);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(true);
+    expect(autoUpdater.listenerCount('update-not-available')).toBe(1);
+    expect(autoUpdater.listenerCount('error')).toBe(1);
+    expect(autoUpdater.listenerCount('update-downloaded')).toBe(1);
+    expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+
+    // Interactive result is shown parented to the live window and clears the interactive flag.
+    autoUpdater.emit('update-not-available');
+    expect(boxes).toEqual([[liveWindow, upToDate]]);
+
+    // A later setupAutoUpdates() reuses the existing listeners without double-attaching.
+    fresh.setupAutoUpdates({ getSplashWindow: () => null, getMainWindow: () => mainWindow });
+    expect(autoUpdater.listenerCount('update-not-available')).toBe(1);
+    expect(autoUpdater.listenerCount('error')).toBe(1);
+    expect(autoUpdater.listenerCount('update-downloaded')).toBe(1);
+
+    // Silent boot check produces no dialog because interactive was already cleared.
+    autoUpdater.emit('update-not-available');
+    expect(boxes).toHaveLength(1);
   });
 });

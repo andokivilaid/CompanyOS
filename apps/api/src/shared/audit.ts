@@ -568,31 +568,51 @@ export async function runAuditedTransaction<T>(
  * null when the request did not authenticate with an agent-session token.
  * Never throws: audit enrichment must not fail the audited request.
  */
-async function agentAttributionForSnapshot(
+export async function agentAttributionForSnapshot(
   snapshot: HonoIdentitySnapshot,
 ): Promise<AgentAuditAttribution | null> {
-  const actor = snapshot.actor as Actor | undefined;
-  const credential = actor?.credential;
-  if (!credential || credential.kind !== 'agent_session') return null;
-  // A bot key acts as its service account and names no agent: it audits like
-  // the bot's own bearer (actor = the service account).
-  if (credential.serviceAccountKey && !credential.agentGrant) return null;
+  const input = agentAttributionInput(snapshot);
+  if (!input) return null;
   try {
-    return await resolveAgentAuditAttribution({
-      sessionId: credential.sessionId ?? snapshot.sessionIdVar ?? null,
-      serviceAccountId: credential.serviceAccountId,
-      agentName: credential.agentGrant?.agent ?? null,
-      agentPrincipal: credential.agentPrincipal === true,
-      tokenUserId: snapshot.tokenUserId,
-      onBehalfOfUserId:
-        snapshot.onBehalfOfUserIdVar !== undefined
-          ? snapshot.onBehalfOfUserIdVar
-          : (credential.onBehalfOfUserId ?? null),
-    });
+    return await resolveAgentAuditAttribution(input);
   } catch (error) {
     console.error('[audit] agent attribution failed:', error);
     return null;
   }
+}
+
+/** The attribution inputs of the request's credential, or null when it is no agent session. */
+function agentAttributionInput(snapshot: HonoIdentitySnapshot): Parameters<typeof resolveAgentAuditAttribution>[0] | null {
+  const actor = snapshot.actor as Actor | undefined;
+  const credential = actor?.credential;
+  // A session token that names no service account (My Kortix while its person
+  // drives it) is still an agent: the row names the agent, its session and
+  // the person it acts for. The token user stays the actor: it IS the authority.
+  if (credential?.kind === 'pat' && snapshot.sessionIdVar) {
+    return {
+      sessionId: snapshot.sessionIdVar,
+      serviceAccountId: null,
+      agentName: null,
+      agentPrincipal: false,
+      tokenUserId: snapshot.tokenUserId,
+      onBehalfOfUserId: snapshot.onBehalfOfUserIdVar ?? null,
+    };
+  }
+  if (!credential || credential.kind !== 'agent_session') return null;
+  // A bot key acts as its service account and names no agent: it audits like
+  // the bot's own bearer (actor = the service account).
+  if (credential.serviceAccountKey && !credential.agentGrant) return null;
+  return {
+    sessionId: credential.sessionId ?? snapshot.sessionIdVar ?? null,
+    serviceAccountId: credential.serviceAccountId,
+    agentName: credential.agentGrant?.agent ?? null,
+    agentPrincipal: credential.agentPrincipal === true,
+    tokenUserId: snapshot.tokenUserId,
+    onBehalfOfUserId:
+      snapshot.onBehalfOfUserIdVar !== undefined
+        ? snapshot.onBehalfOfUserIdVar
+        : (credential.onBehalfOfUserId ?? null),
+  };
 }
 
 /**

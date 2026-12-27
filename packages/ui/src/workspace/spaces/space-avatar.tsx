@@ -3,6 +3,8 @@
 import type { ProjectSpace } from '@kortix/sdk';
 
 import { AgentMark, type AgentMarkSize } from '../../internal/components/agent-mark';
+import { PixelMarkTile } from '../../internal/components/bot-mark';
+import { Hint } from '../../primitives/hint';
 import { cn } from '../../lib/utils';
 import { UserAvatar } from '../../primitives/user-avatar';
 import { useUiViewer } from '../../providers/ui-provider';
@@ -53,7 +55,7 @@ export function SpaceAvatar({
   const other = useOtherPerson(projectId ?? '', projectId && space?.kind === 'channel' ? (space as ProjectSpace) : null);
   if (other) {
     return (
-      <span aria-hidden data-slot="space-avatar" className={cn('inline-flex shrink-0 [&_[data-slot=avatar]]:rounded-md [&_[data-slot=avatar]]:after:rounded-md', className)}>
+      <span aria-hidden data-slot="space-avatar" className={cn('inline-flex shrink-0 [&_[data-slot=avatar]]:rounded-lg [&_[data-slot=avatar]]:after:rounded-lg', className)}>
         <UserAvatar email="" name={other.name} avatarUrl={other.avatar_url} colorKey={other.user_id} size={s.person} />
       </span>
     );
@@ -62,12 +64,20 @@ export function SpaceAvatar({
     const meta = viewer?.metadata;
     const avatarUrl = typeof meta?.avatar_url === 'string' ? meta.avatar_url : null;
     return (
-      <span aria-hidden data-slot="space-avatar" className={cn('inline-flex shrink-0 [&_[data-slot=avatar]]:rounded-md [&_[data-slot=avatar]]:after:rounded-md', className)}>
+      <span aria-hidden data-slot="space-avatar" className={cn('inline-flex shrink-0 [&_[data-slot=avatar]]:rounded-lg [&_[data-slot=avatar]]:after:rounded-lg', className)}>
         <UserAvatar email={viewer?.email ?? ''} name={viewerDisplayName(viewer)} avatarUrl={avatarUrl} colorKey={viewer?.id} size={s.person} />
       </span>
     );
   }
-  // A space wears its own mark, never an agent's: agents are its members.
-  const slug = `space:${space?.space_id ?? label}`;
-  return <AgentMark slug={slug} size={s.mark} tile={s.tile} label={label} className={cn(size !== 'sm' && 'rounded-md', className)} />;
+  // A chat with one agent (a DM, an agent chat) wears that agent's face, the same mark as its sidebar
+  // row, its welcome and its messages. Any other space wears its own mark: agents are its members.
+  const markClass = cn(size !== 'sm' && 'rounded-lg', className);
+  if (space?.kind === 'dm' && space.dm_agent_name) {
+    return <AgentMark slug={space.dm_agent_name} size={s.mark} tile={s.tile} label={label} className={markClass} />;
+  }
+  return (
+    <Hint side="top" sideOffset={6} alignOffset={0} label={label}>
+      <PixelMarkTile slug={`space:${space?.space_id ?? label}`} size={s.mark} tile={s.tile} className={cn(s.mark < 28 && 'rounded-md', markClass)} />
+    </Hint>
+  );
 }

@@ -8,6 +8,7 @@
  *   pnpm worktree create --name <feat> [--branch b] [--from dev] [--db] [--no-start] [--yes]
  *   pnpm worktree start <feat> [--billing] [--stripe] [--no-web]
  *   pnpm worktree web <feat> [--billing]   (only `next dev`, for a stack started with --no-web)
+ *   pnpm worktree restart <feat>           (only the API of a running stack)
  *   pnpm worktree stop|status <feat>
  *   pnpm worktree nuke <feat> [feat2 …] [--force] [--yes]   (confirms each unless --yes)
  *   pnpm worktree nuke            (TTY: pick from a list, then confirm each)
@@ -29,32 +30,30 @@ import {
   STRIDE, BASE, computePorts, loadRegistry, saveRegistry, withLock, sanitizeName,
   pickSlot, sh, run, which, portInUse, repoRoot, defaultWorktreePath, branchExists, freshBase, worktreeAddArgs, removeWorktree,
   renderSupabaseProject, runMigrate, supa, supaStatusEnv, slotCredsFromStatus, apiLaunchEnv, webLaunchEnv, gatewayLaunchEnv,
-  writeMarker, ensureDeps, checkDeps, supaWorkdir, slotDir, startTunnel, tunnelAnswers, startStripeListen, WT_HOME, REGISTRY_PATH,
-  startSupabaseDb, startSupabaseFullStack, hasKortixSchema, ensureRuntimeArtifacts, dbModeOf,
-  ensurePrimarySupabase, primaryCredsFromStatus, primarySupabaseStatusEnv, SHARED_SUPABASE_PORTS, supabaseBin,
+  writeMarker, ensureDeps, checkDeps, supaWorkdir, slotDir, startTunnel, tunnelAnswers, tunnelInGrace, tunnelDeadReason, startStripeListen, WT_HOME, REGISTRY_PATH,
+  startSupabaseDb, startSupabaseFullStack, hasKortixSchema, ensureRuntimeArtifacts, startDocsBuild, seedTurbopackCache, skippedNativePackages, startSleepyWeb, parseIdleMs, webTurns, webLimits, devCommand, devPath, dbModeOf,
+  ensurePrimarySupabase, prewarmPrimarySupabase, PREWARM_LOG, primaryCredsFromStatus, primarySupabaseStatusEnv, SHARED_SUPABASE_PORTS, supabaseBin,
   branchDbName, primaryDb, branchDbExists, createBranchDb, syncBranchUsers, dropBranchDb, withDatabase,
   killTree, stackRoots, stackPids, listenersOn, psTable, cwdTable,
   listenPorts, buildRows, sortRows, filterRows, renderRail, renderDetail, toJsonRows,
   parseDuration, selectForPrune, type PruneCandidate, ARTIFACT_DIRS, sweepBusy,
-  autocleanConfig, parsePorcelain, meaningfulChanges, isNoise, lastActivity, decideAutoclean,
+  autocleanConfig, lastActivity,
   diskLevel, diskThresholds, parseDfFreeBytes, cronLine, hasCronLine, withCronLine, withoutCronLine,
-  autocleanPass, decideCap, capOwnerDir, fmtKb, cacheTrims, installRunning, RECENT_WRITE_MIN,
-  parseWorktreePorcelain, isRegisteredWorktree, isClaudeWorktree, lockState, procStatStart, mergedPrIndex, prCovering, decideBranch,
+  fmtKb, RECENT_WRITE_MIN,
+  isRegisteredWorktree,
   BUNDLE_NAME, scheduledCommand, currentCronLine, generationOf, loopScript, isLoopFor, pickScheduler,
   bundleRebuildReason, parseStamp,
-  type AutocleanCandidate, type AutocleanVerdict, type AutocleanConfig, type AutocleanPass, type CapDir, type CapVerdict,
-  type CacheTrim, type LockState, type MergedPr, type ScheduleTarget, type Scheduler, type BundleStamp, type RunningCode,
+  type ScheduleTarget, type Scheduler, type BundleStamp, type RunningCode,
   type Registry, type SlotEntry, type Ports, type Tunnel, type StripeListen,
   type DbMode, type KillResult, type PrimaryDb, type SlotCreds,
 } from './lib';
-import { existsSync, rmSync, statSync, fstatSync, linkSync, openSync, closeSync, writeFileSync, readFileSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, rmSync, statSync, writeFileSync, readFileSync, mkdirSync, renameSync } from 'node:fs';
+import { removeBuildDir } from './lib/mounts';
 import { basename, dirname, isAbsolute, join as joinPath } from 'node:path';
+import { probeCheckout, findIn, artifactDirs, recentWrite, duKb, primaryRoot, withAutocleanLock, planAutoclean, executeAutoclean } from './lib/autoclean-io';
 import * as clack from '@clack/prompts';
 import pc from 'picocolors';
 
-const API_FILTER = 'kortix-api';
-const WEB_FILTER = 'Kortix-Computer-Frontend';
-const GATEWAY_FILTER = '@kortix/llm-gateway-server';
 // Per-port clash lines `create` prints before it summarises the rest.
 const CLASH_LOG_LIMIT = 5;
 
@@ -118,12 +117,12 @@ async function markUsed(name: string): Promise<void> {
  * stacks as stopped while 20 of their processes were still resident.
  */
 /**
- * A stack costs ~19 processes, and Next dev under Turbopack climbs to 1–3 GB and
- * never gives it back, so a handful of forgotten stacks is enough to exhaust swap
- * on a developer laptop. Warn before adding to the pile rather than letting the
- * OOM killer deliver the news.
+ * A web server sleeps when idle (lib/web-sleep.ts), but its API, gateway and tunnel
+ * stay up, and several awake `next dev` at 2–5 GB each still exhaust swap on a
+ * developer laptop. Warn before adding to the pile rather than letting the OOM
+ * killer deliver the news.
  */
-const CROWDED_STACKS = 3;
+const CROWDED_STACKS = 4;
 function warnOnStackPressure(current: string, reg: Registry): void {
   const tables = { rows: psTable(), cwds: cwdTable() };
   const live = Object.entries(reg.slots)
@@ -131,7 +130,7 @@ function warnOnStackPressure(current: string, reg: Registry): void {
     .map(([n]) => n);
   if (live.length < CROWDED_STACKS) return;
   warn(`${live.length} other worktree stacks are already running (${live.join(', ')})`);
-  sub(`each holds ~19 processes and a few GB — free them with ${pc.cyan('pnpm worktree stop --all')}`);
+  sub(`stop the ones nobody uses — ${pc.cyan('pnpm worktree stop --all')}`);
 }
 
 /**
@@ -157,6 +156,7 @@ function warnOnSharedDbCrosstalk(current: string, reg: Registry): void {
   warn(`${plural(others.length, 'other stack is', 'other stacks are')} live on the SAME shared DB: ${others.join(', ')}`);
   sub('they share one work queue (prompt delivery, session lifecycle, env sync) — whichever API grabs a job pushes ITS KORTIX_URL into the sandbox;');
   sub(`a rotted tunnel over there surfaces HERE as "Cannot connect to API …trycloudflare.com/v1/llm-gateway" on the first prompt.`);
+  sub('the leader jobs (eval trials, schedules, triggers) run in ONE stack, the one holding kortix.worker_leader_lease: a change to them is not tested here;');
   sub(`run one stack at a time (${pc.cyan('pnpm worktree stop <name>')}), or recreate this worktree with ${pc.cyan('--db')} for an isolated database.`);
 }
 
@@ -262,7 +262,7 @@ ${pc.bgCyan(pc.black(' pnpm worktree '))}  ${pc.dim('isolated multi-instance dev
 
   ${pc.cyan('pnpm worktree')}                 ${pc.dim('interactive menu')}
   ${pc.cyan('pnpm worktree create')}          ${pc.dim('guided wizard (or --name <n> --from <branch> [--db] [--no-tunnel])')}
-  ${pc.cyan('start')} ${pc.dim('<n> [--billing] [--stripe] [--no-tunnel] [--no-web]')}   ${pc.cyan('web')} ${pc.dim('<n> [--billing]')}   ${pc.cyan('stop')} ${pc.dim('<n> | --all')}   ${pc.cyan('nuke')} ${pc.dim('<n> [n…] [--force] [--yes]')}
+  ${pc.cyan('start')} ${pc.dim('<n> [--billing] [--stripe] [--no-tunnel] [--no-web]')}   ${pc.cyan('web')} ${pc.dim('<n> [--billing]')}   ${pc.cyan('restart')} ${pc.dim('<n>')}   ${pc.cyan('stop')} ${pc.dim('<n> | --all')}   ${pc.cyan('nuke')} ${pc.dim('<n> [n…] [--force] [--yes]')}
   ${pc.cyan('nuke --all')} ${pc.dim('[--older-than 3d] [--idle 2d] [--include-dirty] [--dry-run] [--yes]')}   ${pc.dim('bulk: skips running stacks + dirty trees')}
   ${pc.cyan('pr')} ${pc.dim('<n> [--title … --base dev --draft --web]')}
   ${pc.cyan('list')} ${pc.dim('[name] [--json]')}   ${pc.cyan('status')} ${pc.dim('[n]')}   ${pc.cyan('doctor')} ${pc.dim('[--yes]')}
@@ -518,6 +518,9 @@ async function cmdCreate(a: Args) {
     }
   }
   step(`Slot ${entry.slot} — ${portsLine(entry.ports)} — ${dbLabel(dbMode, name)}`);
+  // Shared mode runs against the primary checkout's Supabase, which `start` would otherwise bring up after this
+  // finishes (28 s, mostly waiting on containers). Started now, it comes up while this checks out and installs.
+  if (dbMode === 'shared' && prewarmPrimarySupabase(root)) sub(`starting the primary Supabase in the background (log: ${PREWARM_LOG})`);
 
   const failCreate = async (msg: string): Promise<never> => {
     if (isNew) await withLock(() => { const r = loadRegistry(); delete r.slots[name]; saveRegistry(r); });
@@ -543,7 +546,18 @@ async function cmdCreate(a: Args) {
   // design. A per-worktree --store-dir defeats hardlink dedup and materialised
   // a full ~2.8GB copy per worktree (91 of them once leaked 244GB into ~/.kortix).
   step('Installing dependencies (shared pnpm store)');
-  if (await run(['pnpm', 'install'], { cwd: wtPath }) !== 0) die(`pnpm install failed — fix and re-run \`pnpm worktree create --name ${name}\``);
+  // From the lockfile as committed: 7.4-7.8 s against 14.1-15.3 s for a resolving install in a new worktree (pnpm
+  // 8.11, 6 vCPU Kortix session, 2026-11-27). A branch whose lockfile does not match its package.json falls back.
+  if (await run(['pnpm', 'install', '--frozen-lockfile'], { cwd: wtPath }) !== 0) {
+    sub('the lockfile does not match package.json — installing with resolution');
+    if (await run(['pnpm', 'install'], { cwd: wtPath }) !== 0) die(`pnpm install failed — fix and re-run \`pnpm worktree create --name ${name}\``);
+  }
+  await repairNativePackages(wtPath);
+  // The web app's first `next dev` builds /docs when public/docs/ is missing, which it is here, and that build slows
+  // the first page's compile. It needs the install above; started now it is done before `start` serves a page.
+  if (!a.flags['no-web'] && startDocsBuild(wtPath, joinPath(slotDir(name), 'docs-build.log'))) sub('building /docs in the background');
+  // A warm Turbopack cache from another checkout halves the first page's compile; it copies while the rest of create runs.
+  const turbopackSeed = a.flags['no-web'] ? Promise.resolve(null) : seedTurbopackCache(wtPath, [root, ...Object.values(loadRegistry().slots).map((s) => s.path)]);
 
   if (dbMode === 'isolated') {
     step(`Rendering isolated Supabase project ${pc.dim('('+entry.projectId+')')}`);
@@ -572,6 +586,8 @@ async function cmdCreate(a: Args) {
 
   step('Building runtime artifacts');
   if (await ensureRuntimeArtifacts(wtPath) !== 0) die('runtime artifact build failed');
+  const seededFrom = await turbopackSeed;
+  if (seededFrom) sub(`web app compile cache copied from ${seededFrom}`);
 
   writeMarker(wtPath, entry);
   await withLock(() => { const reg = loadRegistry(); if (reg.slots[name]) { reg.slots[name].status = 'created'; reg.slots[name].lastUsedAt = new Date().toISOString(); saveRegistry(reg); } });
@@ -607,7 +623,12 @@ async function cmdStart(a: Args) {
   if (!sh(['docker', 'info']).ok) die('Docker daemon not running — start Docker and retry');
   const e = entry!;
   const dbMode = dbModeOf(e);
+  const webIdleMs = webIdle();
+  await repairNativePackages(e.path);
   warnOnStackPressure(name, reg);
+  // A worktree with no public/docs/ (create started its build; this covers one made before that) would build
+  // /docs beside the first page's compile. A build already running holds the lock, and this one waits on it.
+  if (!a.flags['no-web'] && startDocsBuild(e.path, joinPath(slotDir(name), 'docs-build.log'))) sub(`building /docs in the background (log: ${joinPath(slotDir(name), 'docs-build.log')})`);
 
   // Heal a stale ports cache. The registry stores a denormalized copy of
   // computePorts(slot), so a worktree created before a port was added to BASE
@@ -622,6 +643,14 @@ async function cmdStart(a: Args) {
     await withLock(() => { const r = loadRegistry(); if (r.slots[name]) { r.slots[name].ports = freshPorts; saveRegistry(r); } });
     sub(`refreshed slot ${e.slot} ports from BASE (${added.join(', ')}) → gateway :${freshPorts.gateway}`);
   }
+
+  // Neither the tunnel nor the runtime artifacts need the database, so they run while it comes up. In a fresh session
+  // the Supabase that `worktree create` started is still booting here (it needs ~25-30 s); the tunnel took ~4 s and
+  // the artifact check 1.6 s after it before.
+  const tunnelStart = a.flags['no-tunnel'] ? null : startTunnel(e.ports.api);
+  void tunnelStart?.then((t) => { if (t) process.once('exit', () => { try { t.proc.kill(); } catch {} }); }); // a die() below must not leave cloudflared running
+  step('Building runtime artifacts');
+  if (await ensureRuntimeArtifacts(e.path) !== 0) die('runtime artifact build failed');
 
   let creds;
   if (dbMode === 'isolated') {
@@ -651,23 +680,29 @@ async function cmdStart(a: Args) {
       die('primary Supabase credentials are unavailable. Start the primary local stack once with `pnpm dev`, or recreate this worktree with `--db` for an isolated database.');
     }
     if (!hasKortixSchema(creds.dbUrl)) {
-      die('the shared primary Supabase DB does not have the kortix schema. Run the primary stack once to initialize it, or recreate this worktree with `--db` for an isolated database.');
+      // A primary database with no kortix schema holds no Kortix data yet: it is
+      // the fresh Supabase of a new cloud session (nothing ever ran `pnpm dev`
+      // there) or of a new laptop. Initialize it from the PRIMARY checkout, the
+      // same migrations `pnpm dev` would apply (4.3 s, 679 migrations, measured
+      // 2026-11-26), instead of stopping every agent that follows the documented
+      // `worktree create` + `worktree start`. A database that has the schema is
+      // never migrated from here.
+      step('Initializing the empty shared primary database (pnpm migrate from the primary checkout)');
+      if (await runMigrate(repoRoot(), creds.dbUrl) !== 0) die('migrate of the empty shared primary database failed. Run the primary stack once with `pnpm dev`, or recreate this worktree with `--db` for an isolated database.');
+      if (!hasKortixSchema(creds.dbUrl)) die('the shared primary Supabase DB still has no kortix schema after migrate. Run the primary stack once with `pnpm dev`, or recreate this worktree with `--db` for an isolated database.');
     }
     sub(`${creds.supabaseUrl} · ${creds.dbUrl}`);
     warnOnSharedDbCrosstalk(name, reg);
   }
-  step('Building runtime artifacts');
-  if (await ensureRuntimeArtifacts(e.path) !== 0) die('runtime artifact build failed');
-
   for (const port of [e.ports.web, e.ports.api]) { const u = portInUse(port); if (u.inUse && u.pid) sh(['bash', '-lc', `kill ${u.pid} 2>/dev/null || true`]); }
   await withLock(() => { const r = loadRegistry(); if (r.slots[name]) { r.slots[name].status = 'running'; r.slots[name].lastUsedAt = new Date().toISOString(); saveRegistry(r); } });
 
   let tunnel: Tunnel | null = null;
   if (!a.flags['no-tunnel']) {
     step('Cloudflare tunnel (cloud sandbox callback)');
-    tunnel = await startTunnel(e.ports.api);
+    tunnel = await tunnelStart;
     if (tunnel) sub(`KORTIX_URL → ${tunnel.url}`);
-    else warn('no tunnel (cloudflared missing or timed out) — cloud sandboxes won’t be reachable; `brew install cloudflared` and restart, or pass --no-tunnel to silence');
+    else warn('no tunnel yet (cloudflared missing or timed out) — cloud sandboxes can’t reach this API and sessions won’t start until one is up; retrying every minute (`brew install cloudflared` if it is missing, or pass --no-tunnel to silence)');
   }
 
   let stripe: StripeListen | null = null;
@@ -692,16 +727,19 @@ async function cmdStart(a: Args) {
     );
   }
   if (noWeb) sub(`open the UI on demand: pnpm worktree web ${name}`);
+  else if (webIdleMs !== null) sub(webSleepNote(webIdleMs));
   console.log(pc.dim('   (Ctrl+C stops the dev servers cleanly)\n'));
 
   // The API's KORTIX_URL is baked at spawn, so a tunnel rotation has to
   // respawn it — keep the spawn in a function and the handle mutable.
   const spawnApi = (kortixUrl: string | undefined) =>
-    Bun.spawn(['pnpm', '--filter', API_FILTER, 'dev'], { cwd: e.path, env: { ...process.env, ...apiLaunchEnv(e.ports, creds, { kortixUrl, stripeWebhookSecret: stripe?.secret, billing, instanceId: name, dbMode }) }, stdout: 'inherit', stderr: 'inherit' });
+    Bun.spawn(devCommand(e.path, 'apps/api'), { cwd: joinPath(e.path, 'apps/api'), env: { ...process.env, ...devPath(e.path, 'apps/api'), ...apiLaunchEnv(e.ports, creds, { kortixUrl, stripeWebhookSecret: stripe?.secret, billing, instanceId: name, dbMode }) }, stdout: 'inherit', stderr: 'inherit' });
   let api = spawnApi(tunnel?.url);
   let apiRestarting = false;
-  const gateway = Bun.spawn(['pnpm', '--filter', GATEWAY_FILTER, 'dev'], { cwd: e.path, env: { ...process.env, ...gatewayLaunchEnv(e.ports) }, stdout: 'inherit', stderr: 'inherit' });
-  const web = noWeb ? null : Bun.spawn(['pnpm', '--filter', WEB_FILTER, 'dev'], { cwd: e.path, env: { ...process.env, ...webLaunchEnv(e.ports, creds, { billing }) }, stdout: 'inherit', stderr: 'inherit' });
+  const gateway = Bun.spawn(devCommand(e.path, 'apps/llm-gateway'), { cwd: joinPath(e.path, 'apps/llm-gateway'), env: { ...process.env, ...devPath(e.path, 'apps/llm-gateway'), ...gatewayLaunchEnv(e.ports) }, stdout: 'inherit', stderr: 'inherit' });
+  const spawnWeb = () => Bun.spawn(devCommand(e.path, 'apps/web'), { cwd: joinPath(e.path, 'apps/web'), env: { ...process.env, ...devPath(e.path, 'apps/web'), ...webLaunchEnv(e.ports, creds, { billing }) }, stdout: 'inherit', stderr: 'inherit' });
+  const sleepyWeb = noWeb || webIdleMs === null ? null : await startSleepyWeb({ port: e.ports.web, spawn: spawnWeb, idleMs: webIdleMs, log: sub, turns: turnsFor(e.ports.web), sources: WEB_SOURCES.map((d) => joinPath(e.path, d)) });
+  const web = noWeb || sleepyWeb ? null : spawnWeb();
   void waitForGateway(e.ports.gateway, gateway);
   let stopping = false;
   // Quick tunnels die silently — cloudflared exits, or the URL starts answering
@@ -710,37 +748,74 @@ async function cmdStart(a: Args) {
   // has no message) or "Cannot connect to API …trycloudflare.com" on the first
   // prompt, and nothing local said why. Mirror scripts/dev-local.sh's watchdog:
   // every 60s, if the LOCAL API is healthy but the tunnel is dead (process gone,
-  // or two consecutive probe failures), mint a new quick tunnel and respawn the
+  // or two failed probes 60 s apart, none before the tunnel is 150 s old), mint a new quick tunnel and respawn the
   // API with the new KORTIX_URL. Existing boxes pick the new gateway URL up on
   // their next prompt (env sync); their daemon callbacks stay on the old host.
   const startTunnelWatchdog = () => {
-    if (!tunnel) return;
+    if (a.flags['no-tunnel']) return;
     const localHealthy = () => tunnelAnswers(`http://localhost:${e.ports.api}`, '/v1/health', 2000);
+    let failuresMs: number[] = [];
+    // The current tunnel answered a probe once: only then can two failed probes mean it died.
+    let everAnswered = false;
+    // KORTIX_URL is baked at spawn: a new tunnel needs a new API process.
+    const adopt = async (next: Tunnel) => {
+      tunnel = next;
+      failuresMs = [];
+      everAnswered = false;
+      await respawnApi();
+    };
     void (async () => {
       while (!stopping) {
         await Bun.sleep(60_000);
-        if (stopping || !tunnel) return;
+        if (stopping) return;
         if (!(await localHealthy())) continue; // not the tunnel's fault
-        const procDead = tunnel.proc.exitCode !== null;
-        let dead = procDead || !(await tunnelAnswers(tunnel.url));
-        if (dead && !procDead) { await Bun.sleep(5000); dead = !(await tunnelAnswers(tunnel.url)); } // confirm, avoid a blip
-        if (!dead) continue;
-        warn(`tunnel ${tunnel.url} is DEAD (${procDead ? 'cloudflared exited' : 'URL answers no health'}) — rotating + restarting the API…`);
+        if (!tunnel) {
+          // No tunnel came up at start. Without one no cloud sandbox reaches
+          // this API and every session start fails, so keep trying.
+          const first = await startTunnel(e.ports.api);
+          if (!first) { warn('still no tunnel (cloudflared gave no URL) — will retry next minute'); continue; }
+          await adopt(first);
+          ok(`tunnel up: KORTIX_URL → ${first.url} (API restarted)`);
+          continue;
+        }
+        const procExited = tunnel.proc.exitCode !== null;
+        if (!procExited && tunnelInGrace(Date.now(), tunnel.mintedAtMs)) continue; // a new hostname can take ~80 s to resolve
+        if (!procExited) {
+          if (await tunnelAnswers(tunnel.url)) { failuresMs = []; everAnswered = true; continue; }
+          failuresMs.push(Date.now());
+        }
+        const reason = tunnelDeadReason({ nowMs: Date.now(), mintedAtMs: tunnel.mintedAtMs, procExited, failuresMs, everAnswered });
+        if (!reason) continue;
+        const livedS = Math.round((Date.now() - tunnel.mintedAtMs) / 1000);
+        warn(`tunnel ${tunnel.url} is DEAD after ${livedS}s (${reason}) — rotating + restarting the API…`);
         try { tunnel.proc.kill(); } catch {}
         const next = await startTunnel(e.ports.api);
         if (!next) { warn('tunnel rotation FAILED (cloudflared gave no URL) — will retry next minute'); continue; }
-        tunnel = next;
-        apiRestarting = true;
-        try { api.kill(); } catch {}
-        await Promise.race([api.exited, Bun.sleep(4000)]);
-        api = spawnApi(tunnel.url);
-        void watchApi();
-        apiRestarting = false;
-        ok(`tunnel rotated: KORTIX_URL → ${tunnel.url} (API restarted)`);
+        await adopt(next);
+        ok(`tunnel rotated: KORTIX_URL → ${next.url} (API restarted)`);
       }
     })();
   };
-  // An API exit that WE did not cause (rotation) still tears the stack down.
+  // The whole tree, with SIGKILL behind it: an API that hangs after a `bun --hot` reload ignores SIGTERM.
+  // One at a time: a tunnel rotation and a requested restart can meet.
+  let respawning = Promise.resolve();
+  const respawnApi = () => (respawning = respawning.then(async () => {
+    apiRestarting = true;
+    await killTree([api.pid]);
+    await Promise.race([api.exited, Bun.sleep(1000)]); // watchApi must see this exit while apiRestarting still says it is ours
+    if (!stopping) { api = spawnApi(tunnel?.url); void watchApi(); }
+    apiRestarting = false;
+  }));
+  // `pnpm worktree restart <n>` drops this file. A file, not a signal: a stack started by an older CLI ignores it, where SIGUSR2 would kill it.
+  const restartRequest = joinPath(slotDir(name), RESTART_REQUEST);
+  rmSync(restartRequest, { force: true });
+  setInterval(() => {
+    if (stopping || apiRestarting || !existsSync(restartRequest)) return;
+    rmSync(restartRequest, { force: true });
+    sub('restart requested: API only');
+    void respawnApi();
+  }, 1000).unref();
+  // An API exit that WE did not cause (rotation, restart) still tears the stack down.
   const watchApi = async () => {
     const mine = api;
     await mine.exited;
@@ -754,9 +829,10 @@ async function cmdStart(a: Args) {
     // reconstructed from ppid. Killing the port holder alone is what used to leak
     // the ~15 Next workers behind it.
     const rows = psTable();
-    const spawned = [api.pid, gateway.pid, web?.pid, tunnel?.proc.pid, stripe?.proc.pid]
+    const spawned = [api.pid, gateway.pid, web?.pid, sleepyWeb?.pid(), tunnel?.proc.pid, stripe?.proc.pid]
       .filter((p): p is number => typeof p === 'number');
     const roots = [...new Set([...spawned, ...stackRoots(e.path, e.ports, { rows })])];
+    void sleepyWeb?.stop();
     try { api.kill(); } catch {} try { gateway.kill(); } catch {} try { web?.kill(); } catch {} try { tunnel?.proc.kill(); } catch {} try { stripe?.proc.kill(); } catch {}
     await Promise.race([Promise.all([api.exited, gateway.exited, web?.exited]), Bun.sleep(4000)]);
     const res = await killTree(roots, { rows });
@@ -777,27 +853,56 @@ async function cmdStart(a: Args) {
   await shutdown();
 }
 
+const RESTART_REQUEST = 'restart-api';
+
+function webIdle(): number | null {
+  try { return parseIdleMs(process.env.KORTIX_WORKTREE_WEB_IDLE); } catch (error) { return die((error as Error).message); }
+}
+/** What the web app compiles: an edit here reloads an open tab. */
+const WEB_SOURCES = ['apps/web/src', 'apps/web/content', 'packages/ui/src', 'packages/sdk/src'];
+
+/** One directory for every worktree of this machine; a worktree name cannot start with a dot. */
+function turnsFor(port: number) {
+  try {
+    return webTurns({ dir: joinPath(WT_HOME, '.web-turns'), port, limits: webLimits(process.env.KORTIX_WORKTREE_WEB_MAX), log: sub });
+  } catch (error) { return die((error as Error).message); }
+}
+const webSleepNote = (idleMs: number) => `web sleeps until the first page request, and again after ${idleMs / 60_000} min idle (KORTIX_WORKTREE_WEB_IDLE=off keeps it running)`;
+
+/** pnpm drops an optional package whose download failed and never retries it. Without Tailwind's and rolldown's natives no page renders. */
+async function repairNativePackages(path: string): Promise<void> {
+  const skipped = skippedNativePackages(path);
+  if (!skipped.length) return;
+  step(`Reinstalling ${plural(skipped.length, 'native package', 'native packages')} pnpm skipped (${skipped.join(', ')})`);
+  if (await run(['pnpm', 'install', '--frozen-lockfile', '--force'], { cwd: path }) !== 0) warn('the reinstall failed — pages may answer 500 until `pnpm install --force` works in this worktree');
+}
+
 /** `next dev` alone, for a stack already running with --no-web. Reads creds; never starts or migrates a database. */
 async function cmdWeb(a: Args) {
   const name = need(a.name);
   const e = loadRegistry().slots[name] ?? die(`unknown worktree "${name}" — create it first`);
   if (!portInUse(e.ports.api).inUse) die(`no API listens on :${e.ports.api} for "${name}" — start the stack first: pnpm worktree start ${name} --no-web`);
-  if (portInUse(e.ports.web).inUse) die(`web port ${e.ports.web} is already in use — stop that process first`);
+  if (portInUse(e.ports.web).inUse) die(`the web port is already served — open http://localhost:${e.ports.web} (a sleeping web server wakes on the first page request)`);
   await markUsed(name);
   const mode = dbModeOf(e);
   const creds = mode === 'isolated' ? slotCredsFromStatus(e.ports, supaStatusEnv(name))
     : mode === 'branch' ? (await primaryForBranch()).creds
     : primaryCredsFromStatus(await ensurePrimarySupabase(repoRoot()));
   console.log(`\n${pc.green('🚀')} ${pc.bold(name)}   web ${url('http://localhost:' + e.ports.web)}  ${pc.dim('(Ctrl+C stops the web server only)')}\n`);
-  const web = Bun.spawn(['pnpm', '--filter', WEB_FILTER, 'dev'], { cwd: e.path, env: { ...process.env, ...webLaunchEnv(e.ports, creds, { billing: !!a.flags.billing }) }, stdout: 'inherit', stderr: 'inherit' });
+  const idleMs = webIdle();
+  const spawnWeb = () => Bun.spawn(devCommand(e.path, 'apps/web'), { cwd: joinPath(e.path, 'apps/web'), env: { ...process.env, ...devPath(e.path, 'apps/web'), ...webLaunchEnv(e.ports, creds, { billing: !!a.flags.billing }) }, stdout: 'inherit', stderr: 'inherit' });
+  const sleepyWeb = idleMs === null ? null : await startSleepyWeb({ port: e.ports.web, spawn: spawnWeb, idleMs, log: sub, turns: turnsFor(e.ports.web), sources: WEB_SOURCES.map((d) => joinPath(e.path, d)) });
+  const web = sleepyWeb ? null : spawnWeb();
+  if (idleMs !== null) sub(webSleepNote(idleMs));
   let stopping = false;
   const shutdown = async () => {
     if (stopping) return; stopping = true;
     // Snapshot before signalling: once `next dev` dies its workers reparent and the tree is lost.
     const rows = psTable();
-    const roots = [...new Set([web.pid, ...listenersOn(e.ports.web)])];
-    try { web.kill(); } catch {}
-    await Promise.race([web.exited, Bun.sleep(4000)]);
+    const roots = [...new Set([web?.pid, sleepyWeb?.pid(), ...listenersOn(e.ports.web)].filter((p): p is number => typeof p === 'number'))];
+    void sleepyWeb?.stop();
+    try { web?.kill(); } catch {}
+    await Promise.race([web?.exited, Bun.sleep(4000)]);
     const res = await killTree(roots, { rows });
     if (res.survived.length) warn(`${plural(res.survived.length, 'process', 'processes')} survived SIGKILL (${res.survived.join(', ')})`);
     else ok(`web stopped — ${plural(res.targeted.length, 'process', 'processes')} reaped; api left running.`);
@@ -805,8 +910,30 @@ async function cmdWeb(a: Args) {
   };
   process.on('SIGINT', () => { void shutdown(); });
   process.on('SIGTERM', () => { void shutdown(); });
+  if (!web) return; // the held port keeps this process alive until Ctrl+C or `stop`
   await web.exited;
   await shutdown();
+}
+
+/** Restart only the API of a running stack. The web server, the gateway and the tunnel keep running. */
+async function cmdRestart(a: Args) {
+  const name = need(a.name);
+  const e = loadRegistry().slots[name] ?? die(`unknown worktree "${name}" — create it first`);
+  const request = joinPath(slotDir(name), RESTART_REQUEST);
+  const old = listenersOn(e.ports.api);
+  mkdirSync(slotDir(name), { recursive: true });
+  writeFileSync(request, '');
+  for (let i = 0; existsSync(request); i++) {
+    if (i >= 50) { rmSync(request, { force: true }); die(`no running \`pnpm worktree start ${name}\` took the request — start the stack (a stack started by an older CLI needs one stop and start first)`); }
+    await Bun.sleep(100);
+  }
+  // The old API keeps answering while it shuts down: only another process on the port is a restart.
+  for (const deadline = Date.now() + 180_000; Date.now() < deadline;) {
+    const now = listenersOn(e.ports.api);
+    if (now.length && !now.some((pid) => old.includes(pid)) && await tunnelAnswers(`http://localhost:${e.ports.api}`, '/v1/health', 2000)) { ok(`API restarted on :${e.ports.api}; web, gateway and tunnel untouched`); return; }
+    await Bun.sleep(500);
+  }
+  die(`the API did not answer on :${e.ports.api} in 180 s — the start log has the reason`);
 }
 
 async function cmdStop(a: Args) {
@@ -914,41 +1041,6 @@ async function nukeOne(name: string, e: SlotEntry, flags: Record<string, string 
  * individually in a TTY (answer no to skip one, Ctrl+C/Esc to stop the rest).
  * `--yes` or a non-TTY stdin keeps the old non-interactive behavior for scripts.
  */
-/**
- * What a checkout's git state says about it. Impure: runs `git` with
- * --no-optional-locks so the probe never refreshes the index (a refreshed
- * index used to read as "active 1m ago").
- */
-interface CheckoutProbe {
-  /** changed tracked + untracked (non-ignored) files that are not NOISE_PATHS. */
-  meaningful: string[];
-  /** NOISE_PATHS entries with a change, restorable with `git checkout --`. */
-  noise: string[];
-  headCommitMs: number | null;
-  /** commits on HEAD (and the registered branch) that no remote ref contains; null when unknown. */
-  unpushed: number | null;
-  changedMtimesMs: number[];
-}
-const git = (path: string, ...args: string[]) => sh(['git', '--no-optional-locks', '-C', path, ...args]);
-function probeCheckout(path: string, branch?: string): CheckoutProbe {
-  const entries = parsePorcelain(git(path, 'status', '--porcelain').stdout);
-  const meaningful = meaningfulChanges(entries);
-  const noise = entries.filter((x) => isNoise(x.path) && x.xy !== '??').map((x) => x.path);
-  const changedMtimesMs: number[] = [];
-  for (const x of meaningful.slice(0, 500)) {
-    try { changedMtimesMs.push(statSync(joinPath(path, x.path)).mtimeMs); } catch {}
-  }
-  const head = Number(git(path, 'log', '-1', '--format=%ct').stdout.trim());
-  const refs = ['HEAD', ...(branch && git(path, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).ok ? [`refs/heads/${branch}`] : [])];
-  const up = git(path, 'rev-list', '--count', ...refs, '--not', '--remotes');
-  const unpushed = up.ok && /^\d+$/.test(up.stdout.trim()) ? Number(up.stdout.trim()) : null;
-  return {
-    meaningful: meaningful.map((x) => x.path), noise,
-    headCommitMs: Number.isFinite(head) && head > 0 ? head * 1000 : null,
-    unpushed, changedMtimesMs,
-  };
-}
-
 /** Snapshot one registry slot for the `nuke --all` selector. */
 function pruneCandidate(name: string, e: SlotEntry, live: Set<number> | null): PruneCandidate {
   const isLive = live ? live.has(e.ports.web) || live.has(e.ports.api) : e.status === 'running';
@@ -1094,20 +1186,6 @@ function gitWorktreePaths(): string[] {
   return sh(['git', '-C', repoRoot(), 'worktree', 'list', '--porcelain']).stdout
     .split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
 }
-/** `find` inside one checkout, skipping node_modules, .git and nested worktrees (.claude/worktrees/*). */
-function findIn(wt: string, wts: string[], ...test: string[]): string[] {
-  const nested = wts.filter((o) => o !== wt && o.startsWith(`${wt}/`)).flatMap((o) => ['-path', o, '-prune', '-o']);
-  return sh(['find', wt, ...nested, '(', '-name', 'node_modules', '-o', '-name', '.git', ')', '-prune', '-o', ...test]).stdout
-    .split('\n').filter(Boolean);
-}
-/** ARTIFACT_DIRS in one checkout, minus anything under a src/ dir and any dir that holds a tracked file. */
-function artifactDirs(wt: string, wts: string[]): string[] {
-  return findIn(wt, wts, '-type', 'd', '(', ...ARTIFACT_DIRS.flatMap((n, i) => (i ? ['-o', '-name', n] : ['-name', n])), ')', '-prune', '-print')
-    .filter((d) => !d.slice(wt.length).includes('/src/'))
-    .filter((d) => !sh(['git', '-C', wt, 'ls-files', '--', d]).stdout.trim());
-}
-const recentWrite = (dir: string, minutes: number) => sh(['find', dir, '-type', 'f', '-mmin', `-${minutes}`, '-print', '-quit']).stdout.trim() !== '';
-const duKb = (d: string) => Number(sh(['du', '-sk', d]).stdout.split('\t')[0]) || 0;
 const gbOf = (kb: number) => fmtKb(kb);
 
 function cmdSweep(a: Args) {
@@ -1124,7 +1202,7 @@ function cmdSweep(a: Args) {
       const size = duKb(d);
       if (a.flags.yes) {
         if (recentWrite(d, idleMin)) continue;
-        rmSync(d, { recursive: true, force: true });
+        removeBuildDir(d);
       }
       kb += size; dirs++;
       if (size > 1_048_576) sub(`${(size / 1_048_576).toFixed(1)} GB  ${d}`);
@@ -1134,288 +1212,6 @@ function cmdSweep(a: Args) {
   ok(a.flags.yes
     ? `deleted ${plural(dirs, 'dir', 'dirs')}, ${gb} GB · skipped ${busy} busy`
     : `dry run: ${plural(dirs, 'dir', 'dirs')}, ${gb} GB · ${busy} busy · pass --yes to delete`);
-}
-
-/** The primary checkout: the directory that holds the shared `.git`. */
-function primaryRoot(): string {
-  const common = sh(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim();
-  return common ? dirname(common) : repoRoot();
-}
-
-const AUTOCLEAN_LOCK = joinPath(WT_HOME, 'autoclean.lock');
-const AUTOCLEAN_LOCK_STALE_MS = 15 * 60_000;
-/** One autoclean at a time on the box. A second caller skips instead of waiting. */
-function tryAutocleanLock(): (() => void) | null {
-  const acquire = () => {
-    const fd = openSync(AUTOCLEAN_LOCK, 'wx');
-    writeFileSync(fd, String(process.pid));
-    closeSync(fd);
-    return () => { try { rmSync(AUTOCLEAN_LOCK, { force: true }); } catch {} };
-  };
-  try { return acquire(); } catch { /* held, or stale: break a stale lock below */ }
-  try {
-    breakStaleAutocleanLock();
-    return acquire();
-  } catch { return null; }
-}
-/**
- * Removes the autoclean lock only when it is older than 15 min. Never
- * stat-then-delete by path: another caller can break and re-take the lock in
- * between, and the delete would remove its fresh lock. The age is read from an
- * open descriptor, the lock is moved aside with one atomic rename, and the moved
- * file is deleted only when it is the same inode that was found stale. A fresh
- * lock moved by mistake is linked back.
- */
-function breakStaleAutocleanLock(): void {
-  const fd = openSync(AUTOCLEAN_LOCK, 'r');
-  let ino: number;
-  try {
-    const st = fstatSync(fd);
-    if (Date.now() - st.mtimeMs <= AUTOCLEAN_LOCK_STALE_MS) return;
-    ino = st.ino;
-  } finally { closeSync(fd); }
-  const moved = `${AUTOCLEAN_LOCK}.stale-${process.pid}`;
-  renameSync(AUTOCLEAN_LOCK, moved);
-  const movedFd = openSync(moved, 'r');
-  try {
-    if (fstatSync(movedFd).ino !== ino) { try { linkSync(moved, AUTOCLEAN_LOCK); } catch {} }
-  } finally { closeSync(movedFd); }
-  rmSync(moved, { force: true });
-}
-
-/** A checkout autoclean may touch: a registry slot, or a Claude Code isolation worktree. */
-interface Checkout {
-  kind: 'slot' | 'claude';
-  /** slot name, or `claude:<id>`. */
-  name: string;
-  path: string;
-  branch?: string;
-  entry?: SlotEntry;
-  lock: LockState;
-}
-interface AutocleanPlan {
-  verdict: AutocleanVerdict;
-  checkout: Checkout;
-  sweepDirs: string[];
-  sweepKb: number;
-  cap: CapVerdict[];
-  unpushed: number | null;
-  merged: boolean;
-}
-interface BranchPlan { name: string; remove: boolean; why: string }
-interface FullPlan {
-  pass: AutocleanPass;
-  freeBytes: number | null;
-  plans: AutocleanPlan[];
-  branches: BranchPlan[];
-  trims: CacheTrim[];
-  trimsBlocked: boolean;
-}
-
-const MERGED_CACHE = joinPath(WT_HOME, 'merged-prs.json');
-const MERGED_CACHE_TTL_MS = 10 * 60_000;
-let mergedIdx: Map<string, MergedPr[]> | null | undefined;
-/**
- * Recently merged PRs of the repo, by head branch: one `gh` call (~6 s for
- * 500 PRs), cached for 10 minutes so `create`/`start` rarely pay it. Null when
- * `gh` is missing, signed out or offline: callers fall back to git.
- */
-function mergedPrs(root: string): Map<string, MergedPr[]> | null {
-  if (mergedIdx !== undefined) return mergedIdx;
-  try {
-    // Age and content from one descriptor: a stat-then-read by path could read
-    // a cache another process replaced in between (CodeQL js/file-system-race).
-    const fd = openSync(MERGED_CACHE, 'r');
-    try {
-      if (Date.now() - fstatSync(fd).mtimeMs < MERGED_CACHE_TTL_MS) return (mergedIdx = mergedPrIndex(readFileSync(fd, 'utf8')));
-    } finally { closeSync(fd); }
-  } catch {}
-  if (!which('gh')) return (mergedIdx = null);
-  const r = sh(['gh', 'pr', 'list', '--state', 'merged', '--limit', '500', '--json', 'number,headRefName,headRefOid'], { cwd: root });
-  if (!r.ok) return (mergedIdx = null);
-  // Write aside and rename into place: a reader never sees a half-written
-  // cache, and the write never races the read above (CodeQL js/file-system-race).
-  try {
-    const tmp = `${MERGED_CACHE}.${process.pid}.tmp`;
-    writeFileSync(tmp, r.stdout);
-    renameSync(tmp, MERGED_CACHE);
-  } catch {}
-  return (mergedIdx = mergedPrIndex(r.stdout));
-}
-
-/**
- * Every file the branch changed (merge-base..tip) is identical in origin/dev:
- * merging it would change nothing. Catches a squash merge when `gh` is not
- * available. Rename detection is off (it costs minutes on old branches).
- */
-function treeInDev(root: string, tip: string): boolean {
-  const mb = sh(['git', '-C', root, 'merge-base', 'origin/dev', tip]).stdout.trim();
-  if (!mb) return false;
-  const files = sh(['git', '-C', root, 'diff', '--no-renames', '--name-only', '-z', mb, tip]).stdout.split('\0').filter(Boolean);
-  if (!files.length) return true;
-  if (files.length > 2000) return false;
-  const ls = (ref: string) => sh(['git', '-C', root, 'ls-tree', '-r', '--full-tree', ref, '--', ...files]);
-  const a = ls('origin/dev'), b = ls(tip);
-  return a.ok && b.ok && a.stdout === b.stdout;
-}
-
-/**
- * Is the work on `tip` in dev? In order: the tip is an ancestor of origin/dev;
- * a merged PR for `branch` covers the tip (`prCovering`); without `gh`, every
- * changed file matches origin/dev (`treeInDev`, only when the branch has
- * commits on no remote).
- */
-function branchMerged(root: string, branch: string | undefined, tip: string | undefined, unpushed: number | null): boolean {
-  if (!tip) return false;
-  if (sh(['git', '-C', root, 'merge-base', '--is-ancestor', tip, 'origin/dev']).ok) return true;
-  const idx = mergedPrs(root);
-  if (idx) {
-    if (!branch) return false;
-    return prCovering(idx.get(branch), tip, (oid) => {
-      if (!sh(['git', '-C', root, 'cat-file', '-e', `${oid}^{commit}`]).ok) return null;
-      const r = sh(['git', '-C', root, 'rev-list', '--count', tip, '--not', oid, '--remotes']);
-      return r.ok && /^\d+$/.test(r.stdout.trim()) ? Number(r.stdout.trim()) : null;
-    }) !== null;
-  }
-  return unpushed !== 0 && treeInDev(root, tip);
-}
-
-/** Start time of a live pid (Linux /proc), undefined when alive but unknowable, null when gone. Signal 0 only probes. */
-function procStart(pid: number): string | null | undefined {
-  try { process.kill(pid, 0); } catch (e: any) { return e?.code === 'EPERM' ? undefined : null; }
-  try { return procStatStart(readFileSync(`/proc/${pid}/stat`, 'utf8')) ?? undefined; } catch { return undefined; }
-}
-
-const mtimeMs = (p: string) => { try { return statSync(p).mtimeMs; } catch { return NaN; } };
-const isoOr = (ms: number) => (Number.isFinite(ms) ? new Date(ms).toISOString() : undefined);
-
-function freeBytesOf(dir: string): number | null {
-  return parseDfFreeBytes(sh(['df', '-Pk', dir]).stdout);
-}
-
-/** Build output dirs of one checkout, with size, for the cap rule. `skip` = dirs already being swept. */
-function capDirsOf(path: string, wts: string[], cwds: string[], commands: string[], capBytes: number, skip: Set<string>): CapDir[] {
-  return artifactDirs(path, wts).filter((d) => !skip.has(d)).map((d) => {
-    const kb = duKb(d);
-    const over = kb * 1024 > capBytes;
-    return { dir: d, kb, recentWrite: over && recentWrite(d, RECENT_WRITE_MIN), pkgBusy: over && sweepBusy(capOwnerDir(d), cwds, commands) };
-  });
-}
-
-/**
- * Probe every registry slot and every Claude Code isolation worktree, and
- * decide. Never touches the primary checkout, a worktree git does not list,
- * or a git worktree outside the registry and `<primary>/.claude/worktrees/`
- * (scratchpad checkouts).
- */
-function planAutoclean(cfg: AutocleanConfig, current: string | undefined, measure: boolean): FullPlan {
-  const reg = loadRegistry();
-  const primary = primaryRoot();
-  const freeBytes = freeBytesOf(dirname(primary));
-  const pass = autocleanPass(cfg, freeBytes);
-  const live = listenPorts();
-  const ps = psTable();
-  const cwds = cwdTable().map((r) => r.cwd);
-  const commands = ps.map((r) => r.command);
-  const gitWts = parseWorktreePorcelain(sh(['git', '-C', primary, 'worktree', 'list', '--porcelain']).stdout);
-  const wts = gitWts.map((w) => w.path);
-  const now = Date.now();
-  const commonDir = joinPath(primary, '.git');
-
-  const checkouts: Checkout[] = Object.entries(reg.slots).map(([name, e]) => ({ kind: 'slot', name, path: e.path, branch: e.branch, entry: e, lock: 'none' }));
-  for (const w of gitWts) {
-    if (!isClaudeWorktree(w.path, primary) || checkouts.some((c) => c.path === w.path)) continue;
-    checkouts.push({ kind: 'claude', name: `claude:${basename(w.path)}`, path: w.path, branch: w.branch, lock: lockState(w.locked, procStart) });
-  }
-
-  const plans: AutocleanPlan[] = [];
-  for (const co of checkouts) {
-    const e = co.entry;
-    const missing = !existsSync(co.path);
-    const listed = wts.includes(co.path);
-    const probe = missing || !listed ? null : probeCheckout(co.path, co.branch);
-    let activity: number | null;
-    if (co.kind === 'slot') {
-      activity = lastActivity({ createdAt: e!.createdAt, lastUsedAt: e!.lastUsedAt, headCommitMs: probe?.headCommitMs, changedMtimesMs: probe?.changedMtimesMs });
-    } else {
-      // No registry: the worktree's admin dir (HEAD, index, lock) changes when the agent works in it.
-      const admin = joinPath(commonDir, 'worktrees', basename(co.path));
-      const touched = Math.max(mtimeMs(admin), mtimeMs(joinPath(admin, 'HEAD')), mtimeMs(joinPath(admin, 'locked')));
-      activity = lastActivity({ lastUsedAt: isoOr(touched), headCommitMs: probe?.headCommitMs, changedMtimesMs: probe?.changedMtimesMs });
-    }
-    const unpushed = probe ? probe.unpushed : 0;
-    const cand: AutocleanCandidate = {
-      name: co.name,
-      primary: co.path.replace(/\/+$/, '') === primary,
-      live: e ? (live ? live.has(e.ports.web) || live.has(e.ports.api) : e.status === 'running') : false,
-      busy: (!missing && sweepBusy(co.path, cwds, commands)) || co.lock === 'agent-running' || co.lock === 'other',
-      missing,
-      unregistered: !missing && !listed,
-      meaningfulChanges: probe?.meaningful.length ?? 0,
-      unpushed,
-      lastActivity: activity,
-      current: co.kind === 'slot' && co.name === current,
-    };
-    // Merge detection costs git (and maybe one gh call): only ask when it can change the verdict.
-    const idle = activity === null ? 0 : now - activity;
-    const mayRemove = probe && !cand.live && !cand.busy && cand.meaningfulChanges === 0 && idle >= pass.mergedRemoveIdleMs;
-    cand.merged = mayRemove ? branchMerged(primary, co.branch, sh(['git', '-C', co.path, 'rev-parse', 'HEAD']).stdout.trim() || undefined, unpushed) : false;
-    const verdict = decideAutoclean(cand, pass, now);
-    const lockReason = co.kind === 'claude' ? gitWts.find((w) => w.path === co.path)?.locked : undefined;
-    if (co.lock === 'agent-running') verdict.why = 'Claude agent still running (worktree lock)';
-    if (co.lock === 'other') verdict.why = `locked by a person (${lockReason || 'no reason given'})`;
-    const sweepDirs = verdict.sweep ? artifactDirs(co.path, wts) : [];
-    if (verdict.sweep && !sweepDirs.length) { verdict.sweep = false; verdict.why = verdict.why.replace(/ — sweep build output$/, ' — no build output to sweep'); }
-    const sweepKb = measure ? sweepDirs.reduce((n, d) => n + duKb(d), 0) : 0;
-    const cap = verdict.remove || missing || !listed || cand.primary
-      ? []
-      : decideCap({ primary: cand.primary, live: cand.live }, capDirsOf(co.path, wts, cwds, commands, cfg.capBytes, new Set(sweepDirs)), cfg.capBytes);
-    plans.push({ verdict, checkout: co, sweepDirs, sweepKb, cap, unpushed, merged: !!cand.merged });
-  }
-
-  // Leftover worktree-agent-* branches: one rev-list finds every one that holds a commit on no remote.
-  const checkedOut = new Set(gitWts.map((w) => w.branch).filter(Boolean) as string[]);
-  const agentBranches = sh(['git', '-C', primary, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads/worktree-agent-*']).stdout
-    .split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]);
-  const unpushedTips = new Set(agentBranches.length
-    ? sh(['git', '-C', primary, 'rev-list', '--branches=worktree-agent-*', '--not', '--remotes']).stdout.split('\n').filter(Boolean)
-    : []);
-  const branches = agentBranches.map(([name, tip]) => {
-    const isOut = checkedOut.has(name);
-    const unp = unpushedTips.has(tip) ? 1 : 0;
-    const merged = !isOut && unp > 0 ? branchMerged(primary, name, tip, unp) : false;
-    const d = decideBranch({ name, checkedOut: isOut, unpushed: unp, merged });
-    return d.remove || d.why !== `${unp} commit(s) on no remote` ? d : { ...d, why: 'commits on no remote, not merged' };
-  });
-
-  const trims = pass.pressure ? cacheTrims((bin) => !!which(bin)) : [];
-  return { pass, freeBytes, plans, branches, trims, trimsBlocked: pass.pressure && installRunning(commands) };
-}
-
-/** Run `fn` with console.log captured; replay the lines only when it throws. */
-async function quietly(fn: () => Promise<void>): Promise<void> {
-  const lines: unknown[][] = [];
-  const log = console.log;
-  console.log = (...args: unknown[]) => { lines.push(args); };
-  try { await fn(); } catch (err) { console.log = log; for (const l of lines) log(...l); throw err; } finally { console.log = log; }
-}
-
-/**
- * Remove one Claude Code isolation worktree. A lock left by an agent that no
- * longer runs is lifted first; `git worktree remove` without --force refuses
- * a checkout with changes, so real work can never go. The branch goes too
- * when its commits are on a remote or merged.
- */
-function removeClaudeWorktree(p: AutocleanPlan): void {
-  const root = primaryRoot();
-  const { path, branch } = p.checkout;
-  const noise = probeCheckout(path).noise;
-  if (noise.length) sh(['git', '-C', path, 'checkout', '--', ...noise]);
-  if (p.checkout.lock === 'agent-gone') sh(['git', '-C', root, 'worktree', 'unlock', path]);
-  removeWorktree(root, path, false);
-  sh(['git', '-C', root, 'worktree', 'prune']);
-  if (!branch) return;
-  if (!sh(['git', '-C', root, 'branch', '-d', branch]).ok && (p.merged || p.unpushed === 0)) sh(['git', '-C', root, 'branch', '-D', branch]);
 }
 
 const gbs = (bytes: number | null) => (bytes === null ? '?' : fmtKb(bytes / 1024));
@@ -1432,9 +1228,7 @@ async function runAutoclean(opts: { mode: 'auto' | 'explicit'; dryRun: boolean; 
   const { config, warnings } = autocleanConfig(process.env);
   for (const w of warnings) warn(w);
   if (opts.mode === 'auto' && !config.enabled) return;
-  const release = tryAutocleanLock();
-  if (!release) { if (opts.mode === 'explicit') warn('another autoclean is running — skipped'); return; }
-  try {
+  await withAutocleanLock(async () => {
     const explicit = opts.mode === 'explicit';
     if (explicit) step(`Autoclean: sweep build output idle ≥ ${fmtMs(config.sweepIdleMs)}, cap build output at ${gbs(config.capBytes)}, remove clean pushed worktrees idle ≥ ${fmtMs(config.removeIdleMs)} (merged ≥ ${fmtMs(config.mergedRemoveIdleMs)})${opts.dryRun ? pc.dim(' (dry run)') : ''}`);
     const plan = planAutoclean(config, opts.current, explicit);
@@ -1470,60 +1264,7 @@ async function runAutoclean(opts: { mode: 'auto' | 'explicit'; dryRun: boolean; 
     const trim = plan.trims.length > 0 && !plan.trimsBlocked;
     if (!toSweep.length && !toRemove.length && !toCap.length && !toBranch.length && !trim) { if (explicit) ok('nothing to clean'); return; }
 
-    // Re-probe right before acting: a session may have started since the scan.
-    const live = listenPorts();
-    const cwds = cwdTable().map((r) => r.cwd);
-    const commands = psTable().map((r) => r.command);
-    const nowBusy = (co: Checkout) =>
-      (co.entry && live ? live.has(co.entry.ports.web) || live.has(co.entry.ports.api) : false) ||
-      (existsSync(co.path) && sweepBusy(co.path, cwds, commands));
-    const sweepMin = Math.max(RECENT_WRITE_MIN, Math.ceil(pass.sweepIdleMs / 60_000));
-    let swept = 0, sweptKb = 0, capped = 0, removed = 0, branchesDeleted = 0;
-    const failed: string[] = [];
-    for (const p of toSweep) {
-      if (nowBusy(p.checkout)) continue;
-      let n = 0;
-      for (const d of p.sweepDirs) {
-        if (recentWrite(d, sweepMin)) continue;
-        sweptKb += duKb(d);
-        rmSync(d, { recursive: true, force: true });
-        n++;
-      }
-      if (n) swept++;
-    }
-    for (const { p, c } of toCap) {
-      const co = p.checkout;
-      const isLive = co.entry && live ? live.has(co.entry.ports.web) || live.has(co.entry.ports.api) : false;
-      if (isLive || !existsSync(c.dir) || sweepBusy(capOwnerDir(c.dir), cwds, commands) || recentWrite(c.dir, RECENT_WRITE_MIN)) continue;
-      sweptKb += duKb(c.dir);
-      rmSync(c.dir, { recursive: true, force: true });
-      capped++;
-    }
-    for (const p of toRemove) {
-      const co = p.checkout;
-      if (nowBusy(co)) continue;
-      const kb = existsSync(co.path) ? duKb(joinPath(co.path, 'apps/web/.next')) : 0;
-      try {
-        if (co.kind === 'slot') await quietly(() => nukeOne(co.name, co.entry!, { 'branch-pushed': true, ...(p.merged ? { 'branch-merged': true } : {}) }));
-        else {
-          const w = parseWorktreePorcelain(sh(['git', '-C', primaryRoot(), 'worktree', 'list', '--porcelain']).stdout).find((x) => x.path === co.path);
-          if (!w || lockState(w.locked, procStart) === 'agent-running' || lockState(w.locked, procStart) === 'other') continue;
-          removeClaudeWorktree(p);
-        }
-        removed++; sweptKb += kb;
-      } catch (err: any) { failed.push(co.name); warn(`autoclean: "${co.name}" not removed: ${err?.message ?? err}`); }
-    }
-    const root = primaryRoot();
-    for (const b of toBranch) {
-      // `git branch -D` refuses a branch a worktree has checked out, so a new checkout since the scan is safe.
-      if (sh(['git', '-C', root, 'branch', '-D', b.name]).ok) branchesDeleted++;
-    }
-    sh(['git', '-C', root, 'worktree', 'prune']);
-    const trimmed: string[] = [];
-    if (trim && !installRunning(psTable().map((r) => r.command))) {
-      for (const t of plan.trims) if (sh(t.argv, { cwd: root }).ok) trimmed.push(t.label);
-    }
-    const freeAfter = freeBytesOf(dirname(root));
+    const { swept, sweptKb, capped, removed, branchesDeleted, failed, trimmed, freeAfter } = await executeAutoclean(plan, nukeOne, warn);
     const parts = [];
     if (swept) parts.push(`swept build output in ${plural(swept, 'checkout', 'checkouts')}`);
     if (capped) parts.push(`deleted ${plural(capped, 'over-cap build dir', 'over-cap build dirs')}`);
@@ -1535,7 +1276,7 @@ async function runAutoclean(opts: { mode: 'auto' | 'explicit'; dryRun: boolean; 
       const disk = `${gbs(plan.freeBytes)} → ${gbs(freeAfter)} free${pass.pressure ? ' (pressure mode)' : ''}`;
       ok(`${when}autoclean: ${parts.join(', ')} · ≥${gbOf(sweptKb)} build output · disk ${disk}${explicit ? '' : pc.dim(' · KORTIX_WORKTREE_AUTOCLEAN=0 turns this off')}`);
     }
-  } finally { release(); }
+  }, () => { if (opts.mode === 'explicit') warn('another autoclean is running — skipped'); });
 }
 
 const fmtMs = (ms: number) => (ms % 86_400_000 === 0 && ms > 2 * 86_400_000 ? `${ms / 86_400_000}d` : ms % 3_600_000 === 0 ? `${ms / 3_600_000}h` : `${Math.round(ms / 60_000)}m`);
@@ -1576,18 +1317,33 @@ function diskGuard(cmd: 'create' | 'start'): void {
   sub(fix);
 }
 
-function readCrontab(): string | null {
+/** How long a `crontab` call may take. macOS can hold it behind a permission prompt for ever. */
+const CRONTAB_TIMEOUT_MS = 15_000;
+/** Why the schedule was left alone when `crontab` did not answer. */
+const CRONTAB_STUCK = `crontab did not answer in ${CRONTAB_TIMEOUT_MS / 1000} s (on macOS a permission prompt may be waiting); the schedule is unchanged`;
+
+/**
+ * The user's crontab: its text, `''` when they have none, `null` without a
+ * `crontab` binary, `undefined` when it could not be read (a hang or another
+ * error). Never write a crontab after `undefined`: that would drop the
+ * user's own lines.
+ */
+function readCrontab(): string | null | undefined {
   if (!which('crontab')) return null;
-  const r = sh(['crontab', '-l']);
+  const r = sh(['crontab', '-l'], { timeoutMs: CRONTAB_TIMEOUT_MS });
+  if (r.ok) return r.stdout;
   // `crontab -l` exits 1 with "no crontab for <user>" when there is none.
-  return r.ok ? r.stdout : '';
+  if (!r.timedOut && /no crontab/i.test(r.stderr)) return '';
+  return undefined;
 }
-function writeCrontab(text: string): boolean {
+/** Installs `text` as the crontab. `null` when it worked, else why not. */
+function writeCrontab(text: string): string | null {
   const tmp = joinPath(WT_HOME, 'crontab.tmp');
   writeFileSync(tmp, text);
-  const r = sh(['crontab', tmp]);
+  const r = sh(['crontab', tmp], { timeoutMs: CRONTAB_TIMEOUT_MS });
   rmSync(tmp, { force: true });
-  return r.ok;
+  if (r.ok) return null;
+  return r.timedOut ? CRONTAB_STUCK : `crontab write failed${r.stderr.trim() ? `: ${r.stderr.trim()}` : ''}`;
 }
 
 const KORTIX_HOME_DIR = dirname(WT_HOME);
@@ -1662,10 +1418,13 @@ function ensureSchedule(force: boolean): { changed: string[]; error?: string; sc
   if (!existsSync(BUNDLE)) return { changed, scheduler };
   const target = scheduleTarget();
   if (scheduler === 'cron') {
-    const tab = readCrontab() ?? '';
+    const read = readCrontab();
+    if (read === undefined) return { changed, error: `could not read the crontab: ${CRONTAB_STUCK}`, scheduler };
+    const tab = read ?? '';
     const line = cronLine(target);
     if (currentCronLine(tab) !== line) {
-      if (!writeCrontab(withCronLine(tab, line))) return { changed, error: 'crontab write failed', scheduler };
+      const failed = writeCrontab(withCronLine(tab, line));
+      if (failed) return { changed, error: failed, scheduler };
       changed.push('cron line every 15 min installed');
     }
   } else if (scheduler === 'loop') {
@@ -1703,7 +1462,11 @@ async function cmdAutoclean(a: Args) {
     writeFileSync(SCHEDULE_OFF, new Date().toISOString() + '\n');
     writeFileSync(LOOP_GEN, 'off\n');
     const tab = readCrontab();
-    if (tab !== null && hasCronLine(tab) && !writeCrontab(withoutCronLine(tab))) die('crontab write failed');
+    if (tab === undefined) die(`could not read the crontab: ${CRONTAB_STUCK}`);
+    if (typeof tab === 'string' && hasCronLine(tab)) {
+      const failed = writeCrontab(withoutCronLine(tab));
+      if (failed) die(failed);
+    }
     ok('autoclean schedule removed: no cron line, and a running loop exits at its next tick (≤ 15 min)');
     sub(`create/start no longer reinstall it · ${pc.cyan('pnpm worktree autoclean --install-cron')} turns it back on`);
     return;
@@ -1742,7 +1505,7 @@ function capNextBeforeStart(e: SlotEntry): void {
   if (kb * 1024 <= config.capBytes) return;
   // Never under a process that works in apps/web (a `next build`), never while it is being written.
   if (recentWrite(next, RECENT_WRITE_MIN) || sweepBusy(joinPath(e.path, 'apps/web'), cwdTable().map((r) => r.cwd), psTable().map((r) => r.command))) return;
-  rmSync(next, { recursive: true, force: true });
+  removeBuildDir(next);
   sub(`deleted apps/web/.next (${gbOf(kb)} > cap ${gbs(config.capBytes)}) — the first page compiles cold · KORTIX_WORKTREE_NEXT_CAP_GB sets the cap`);
 }
 
@@ -1880,6 +1643,7 @@ try {
     case 'create': case 'new': await cmdCreate(a); break;
     case 'start': await cmdStart(a); break;
     case 'web': await cmdWeb(a); break;
+    case 'restart': await cmdRestart(a); break;
     case 'stop': await cmdStop(a); break;
     case 'nuke': case 'rm': await cmdNuke(a); break;
     case 'list': case 'ls': cmdList(a); break;

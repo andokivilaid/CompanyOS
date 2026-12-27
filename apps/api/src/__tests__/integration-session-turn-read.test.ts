@@ -158,8 +158,8 @@ describe('GET .../turn against real Postgres', () => {
     // `prepareInitialSandboxTurn` + `initialSandboxTurnMetadata` write the turn
     // into `activeTurns` and issue NO ledger INSERT; the first `session_turns`
     // row appears only when `acceptSandboxTurn` runs, after the daemon confirms
-    // acceptance — 18.9s (daytona) / 24.5s (platinum) into a session start. A
-    // ledger-only read answers "idle" for that entire window.
+    // acceptance — 18.9s (Daytona, since removed) / 24.5s (Platinum) into a
+    // session start. A ledger-only read answers "idle" for that entire window.
     await setAuthority('provisioning', [
       {
         token: t('boot'),
@@ -308,6 +308,42 @@ describe('GET .../turn against real Postgres', () => {
       end_reason: 'runtime_gone',
       ended_at: '2026-08-17T00:00:09.000Z',
     });
+  });
+
+  test('overlapping history keeps latest-ended turn separate from latest-started board state', async () => {
+    const { readSessionBoards } = await import('../projects/lib/session-board');
+    const { readSessionTurnStates } = await import('../projects/lib/session-turn-read');
+    await insertTurn({ token: t('slow'), state: 'ended', startedAt: '2026-08-17T00:00:01Z', endedAt: '2026-08-17T00:00:09Z', endReason: 'failed' });
+    await insertTurn({ token: t('fast'), state: 'ended', startedAt: '2026-08-17T00:00:02Z', endedAt: '2026-08-17T00:00:03Z', endReason: 'completed' });
+    const absent = crypto.randomUUID();
+    const states = await readSessionTurnStates([SESSION_ID, absent, SESSION_ID]);
+    expect(states.size).toBe(2);
+    expect(states.get(SESSION_ID)?.last_ended?.turn_token).toBe(t('slow'));
+    expect(states.get(absent)).toEqual({ turns: [] });
+    expect(await readSessionTurnStates([])).toEqual(new Map());
+    const boards = await readSessionBoards([SESSION_ID, absent].map(sessionId => ({ sessionId, status: 'running', metadata: { result_excerpt: 'Synthetic answer' } })), new Map());
+    expect(boards.get(SESSION_ID)?.board_state).toBe('completed');
+    expect(boards.get(absent)?.board_state).toBe('idle');
+    expect((await readSessionTurnStates([absent])).has(SESSION_ID)).toBe(false);
+  });
+
+  test('a null end timestamp outranks a dated end while the board still uses the newest start', async () => {
+    const { readSessionBoards } = await import('../projects/lib/session-board');
+    await insertTurn({ token: t('null-end'), state: 'ended', startedAt: '2026-08-17T00:00:01Z', endReason: 'failed' });
+    await insertTurn({ token: t('dated-end'), state: 'ended', startedAt: '2026-08-17T00:00:02Z', endedAt: '2026-08-17T00:00:03Z', endReason: 'completed' });
+    await insertTurn({ token: t('active-tail'), state: 'active', startedAt: '2026-08-17T00:00:04Z' });
+    expect((await getTurn()).last_ended?.turn_token).toBe(t('null-end'));
+    const boards = await readSessionBoards([{ sessionId: SESSION_ID, status: 'running', metadata: { result_excerpt: 'Synthetic answer' } }], new Map());
+    expect(boards.get(SESSION_ID)?.board_state).toBe('completed');
+  });
+
+  test('active-only history contributes no terminal state to either projection', async () => {
+    const { readSessionBoards } = await import('../projects/lib/session-board');
+    await insertTurn({ token: t('only-active'), state: 'active', startedAt: '2026-08-17T00:00:04Z' });
+    expect((await getTurn()).last_ended).toBeUndefined();
+    const boards = await readSessionBoards([{ sessionId: SESSION_ID, status: 'running', metadata: {} }], new Map());
+    expect(boards.get(SESSION_ID)?.board_state).toBe('idle');
+    expect(await readSessionBoards([], new Map())).toEqual(new Map());
   });
 
   test('an unsettled ended row breaks the tie on started_at', async () => {

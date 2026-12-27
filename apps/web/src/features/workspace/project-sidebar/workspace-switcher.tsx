@@ -15,9 +15,9 @@ import { useTranslations as useI18nTranslations } from '@/i18n/use-translations'
  *
  * The menu, top to bottom (`workspaceMenuGroups`): "Switch workspace" (the
  * list, with the pending-invitation count, and "Create workspace" at its
- * foot) → "Workspace settings" (`/workspaces/<id>/admin`) → "Invite people"
+ * foot) → "Workspace settings" (`/workspaces/<id>/settings`) → "Invite people"
  * (`project.members.manage`) → Inbox → "Preferences" (the person's own
- * settings overlay; it keeps Mod+,) → "Apps and extensions" → Help → Log out,
+ * settings overlay; it keeps Mod+,) → "Apps and extensions" → Log out,
  * as a plain row. Rename lives in Workspace settings ›
  * General and Leave in its Danger zone; a person who cannot open Workspace
  * settings gets "Leave {name}" here instead. Appearance lives in Preferences;
@@ -27,8 +27,7 @@ import { useTranslations as useI18nTranslations } from '@/i18n/use-translations'
  * control only renders under `ProjectShell`, which mounts `SettingsPanel` as a
  * sibling, so the overlay opens in place.
  *
- * Help and Log out are shared through `user-menu-shared.tsx` rather than
- * copied.
+ * Log out is shared through `user-menu-shared.tsx` rather than copied.
  *
  * This replaced three controls: a `<Link>` carrying the Kortix mark fused to a
  * separate dropdown trigger carrying the workspace name, plus a user menu in the
@@ -57,37 +56,39 @@ import {
   SidebarMenuItem,
 } from '@kortix/ui/sidebar';
 import { Skeleton } from '@kortix/ui/skeleton';
-import { HelpSubmenu, useLogoutFlow } from '@/features/layout/user-menu-shared';
+import { useLogoutFlow } from '@/features/layout/user-menu-shared';
 import { COMPUTER_SETUP_EVENT } from '@kortix/ui/internal/tunnel/computer-connect';
 import { LocalComputerModal } from '@/features/tunnel/local-computer-modal';
 import { PROJECT_ACTIONS } from '@kortix/sdk';
 import { useProjectCan } from '@kortix/ui/internal/lib/use-project-can';
 import { WorkspaceMenuSection } from '@kortix/ui/workspace/sidebar/workspace-menu-section';
+import { useNavRowMeta } from '@kortix/ui/workspace/sidebar/nav-row-meta';
+import { useReviewNeedsYouCount } from '@kortix/ui/internal/hooks/use-review-session-summary';
 import { workspaceMenuGroups, type WorkspaceMenuRow } from '@kortix/ui/workspace/sidebar/workspace-menu-model';
 import { useWorkspaceDirectory } from '@kortix/ui/workspace/sidebar/use-workspace-directory';
 import { useLeaveWorkspace } from '@kortix/ui/workspace/settings/use-leave-workspace';
 import { useCapabilityAccess } from '@kortix/ui/internal/layout/project-settings-nav';
 import { useMyInvites } from '@kortix/ui/internal/hooks/account/use-my-invites';
 import { CountBadge } from '@kortix/ui/count-badge';
-import { workspaceSettingsPath } from '@kortix/shared/workspace-settings';
 import { canCreateWorkspace } from '@kortix/ui/workspace/project-selector/project-selector-model';
 import { settingsShortcutLabel } from '@/features/workspace/settings/settings-shortcut';
 import { type SettingsTab } from '@kortix/ui/customize/settings/settings-tabs';
 import { useEnsureSelectedAccount } from '@/hooks/account/use-ensure-selected-account';
 import { useAdminRole } from '@kortix/ui/internal/hooks/admin/use-admin-role';
 import { isAccountCreationRestricted } from '@/lib/config';
-import { cn } from '@kortix/ui';
+import { cn, uiRoutes, useIsMobile } from '@kortix/ui';
 import { useSettingsPanelStore } from '@kortix/ui/internal/stores/settings-panel-store';
-import { useAppsModalStore } from '@kortix/ui/internal/stores/apps-modal-store';
+import { settingsPageHref } from '@kortix/ui/workspace/admin/simple-settings';
 import { getProject } from '@kortix/sdk';
-import { contract, qk, useNotificationInbox } from '@kortix/sdk/react';
+import { contract, qk, useFeatureFlag, useNotificationInbox } from '@kortix/sdk/react';
 import { tabUnreadCount } from '@kortix/ui/internal/notifications/notification-rows';
-import { ACCOUNT_INBOX_HREF } from '@/features/notifications/inbox-button';
+import { InboxLink } from '@/features/notifications/inbox-link';
 import { useAuth } from '@/features/providers/auth-provider';
 import {
   ArrowsLeftRightIcon,
   BellIcon,
   CaretUpDownIcon,
+  ChatsIcon,
   GearSixIcon as CogOne,
   DoorOpenIcon,
   SignOutIcon as LogOut,
@@ -189,17 +190,47 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
     return () => sidebar?.holdPeek(false);
   }, [menuOpen, sidebar]);
 
+  // With the Agents alone in the sidebar (`kortix_v2_ux`, no icon rail), its other pages are rows here.
+  const isMobile = useIsMobile();
+  const v2 = useFeatureFlag(projectId, 'kortix_v2_ux').enabled === true;
+  const sidebarRail = useFeatureFlag(projectId, 'sidebar_rail').enabled === true;
+  const agentRail = useFeatureFlag(projectId, 'agent_rail').enabled === true;
+  const agentsOnly = v2 && (isMobile || !(sidebarRail || agentRail));
+  const pages = useNavRowMeta(projectId);
+  const reviewCount = useReviewNeedsYouCount(projectId);
+  const sessionsHref = uiRoutes().sessions(projectId);
+
   const menuGroups = workspaceMenuGroups({
+    agentsOnly,
     canInvite,
     canOpenSettings,
     canLeave: leave.canLeave,
   });
   const renderRow = (row: WorkspaceMenuRow): React.ReactNode => {
     switch (row) {
+      case 'review':
+        return pages.review ? (
+          <DropdownMenuItem asChild onSelect={() => setMenuOpen(false)} size="sm">
+            <Link href={pages.review.href} prefetch>
+              {pages.review.icon}
+              <span className="min-w-0 flex-1 truncate">{pages.review.label}</span>
+              {reviewCount > 0 ? <CountBadge count={reviewCount} tone="waiting" /> : null}
+            </Link>
+          </DropdownMenuItem>
+        ) : null;
+      case 'sessions':
+        return sessionsHref ? (
+          <DropdownMenuItem asChild onSelect={() => setMenuOpen(false)} size="sm">
+            <Link href={sessionsHref} prefetch>
+              <ChatsIcon />
+              <span className="min-w-0 flex-1 truncate">{t('sessions')}</span>
+            </Link>
+          </DropdownMenuItem>
+        ) : null;
       case 'invite':
         return (
           <DropdownMenuItem asChild onSelect={() => setMenuOpen(false)} size="sm">
-            <Link href={`${workspaceSettingsPath(projectId, 'members')}?invite=1`} prefetch>
+            <Link href={settingsPageHref(projectId, 'people', undefined, { invite: '1' })} prefetch>
               <UserPlusIcon />
               {/* The trigger above already names the workspace. */}
               <span className="min-w-0 flex-1 truncate">{tWorkspaceMenu('invitePeople')}</span>
@@ -209,7 +240,7 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
       case 'settings':
         return (
           <DropdownMenuItem asChild onSelect={() => setMenuOpen(false)} size="sm">
-            <Link href={workspaceSettingsPath(projectId)} prefetch>
+            <Link href={`/workspaces/${projectId}/settings`} prefetch>
               <CogOne />
               {tWorkspaces('settings')}
             </Link>
@@ -256,7 +287,7 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
         // no permanent row.
         return (
           <DropdownMenuItem asChild onSelect={() => setMenuOpen(false)} size="sm">
-            <Link href={ACCOUNT_INBOX_HREF} prefetch>
+            <InboxLink prefetch>
               <BellIcon />
               {tNotifications('inbox.title')}
               {inboxCount > 0 ? (
@@ -267,7 +298,7 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
                   aria-label={tNotifications('inbox.unreadCount', { count: inboxCount })}
                 />
               ) : null}
-            </Link>
+            </InboxLink>
           </DropdownMenuItem>
         );
       case 'preferences':
@@ -291,20 +322,14 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
           </DropdownMenuItem>
         );
       case 'apps':
-        // Chrome, the desktop app, your computer, MCP: every way to use
-        // Kortix outside this tab. Also where Download app lives once its
-        // sidebar row is dismissed.
         return (
-          <DropdownMenuItem
-            onSelect={() => deferAfterClose(() => useAppsModalStore.getState().setOpen(true))}
-            size="sm"
-          >
-            <PuzzlePieceIcon />
-            {t('workspace.appsAndExtensions')}
+          <DropdownMenuItem asChild onSelect={() => setMenuOpen(false)} size="sm">
+            <Link href={settingsPageHref(projectId, 'connect')} prefetch>
+              <PuzzlePieceIcon />
+              {t('workspace.appsAndExtensions')}
+            </Link>
           </DropdownMenuItem>
         );
-      case 'help':
-        return <HelpSubmenu onClose={() => setMenuOpen(false)} />;
       case 'logout':
         return (
           <DropdownMenuItem onClick={openLogoutConfirm} size="sm">
@@ -322,13 +347,17 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
           <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
             <DropdownMenuTrigger asChild>
               <SidebarMenuButton
-                aria-label={
-                  inboxCount > 0
-                    ? `${tWorkspaces('switch')}. ${tNotifications('inbox.unreadLabel', { count: inboxCount })}`
-                    : tWorkspaces('switch')
-                }
+                // The visible name leads: an aria-label that only said "Switch
+                // workspace" hid which workspace is open from screen readers.
+                aria-label={[
+                  project?.name,
+                  tWorkspaces('switch'),
+                  inboxCount > 0 ? tNotifications('inbox.unreadLabel', { count: inboxCount }) : null,
+                ]
+                  .filter(Boolean)
+                  .join('. ')}
                 className={cn(
-                  'group/workspace hover:bg-sidebar-row relative flex cursor-pointer items-center gap-2 rounded-md px-1',
+                  'group/workspace hover:bg-sidebar-row relative flex cursor-pointer items-center gap-2 rounded-lg px-1',
                   'group-data-[collapsible=icon]:!justify-center group-data-[collapsible=icon]:!gap-0 group-data-[collapsible=icon]:!px-0',
                 )}
               >
@@ -367,13 +396,16 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
                         />
                       ) : null}
                     </span>
-                    <span className="text-foreground min-w-0 flex-1 truncate text-left text-sm font-medium tracking-tight group-data-[collapsible=icon]:hidden">
+                    <span
+                      title={project.name}
+                      className="text-foreground min-w-0 flex-1 truncate text-left text-sm font-medium tracking-tight group-data-[collapsible=icon]:hidden"
+                    >
                       {project.name}
                     </span>
                   </>
                 ) : (
                   <>
-                    <Skeleton className="size-6 shrink-0 rounded-sm py-0" />
+                    <Skeleton className="size-6 shrink-0 rounded-md py-0" />
                     <span className="min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
                       <Skeleton className="h-3 w-24 py-0" />
                     </span>
@@ -388,7 +420,7 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
               align="start"
               side="bottom"
               sideOffset={6}
-              className="border-foreground/10 w-[16rem] space-y-0.5 overflow-hidden shadow-lg"
+              className="w-[16rem] space-y-0.5 overflow-hidden"
             >
               {menuGroups.map((group, index) => (
                 <React.Fragment key={group.join('-')}>

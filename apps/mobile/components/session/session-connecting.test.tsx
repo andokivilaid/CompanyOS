@@ -6,7 +6,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const Pass = ({ children }: { children?: React.ReactNode }) => <>{children}</>;
 const Empty = () => null;
-mock.module('react-native', () => ({ View: Pass, ScrollView: Pass }));
+mock.module('@/contexts/AuthContext', () => ({ useAuthContext: () => ({ user: null }) }));
+mock.module('react-native', () => ({ View: Pass, ScrollView: Pass, FlatList: Pass }));
 mock.module('nativewind', () => ({ useColorScheme: () => ({ colorScheme: 'light' }) }));
 mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
 mock.module('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -16,11 +17,13 @@ mock.module('@/components/ui/text', () => ({ Text: Pass }));
 mock.module('@/components/ui/button', () => ({ Button: Pass }));
 mock.module('@/components/ui/icon', () => ({ Icon: Empty }));
 mock.module('@/components/kortix/composer', () => ({ COMPOSER_CARD_CLASS: 'composer', Composer: Empty }));
-mock.module('@/components/kortix/kortix-loader', () => ({ KortixLoader: Empty }));
+const Loader = () => null;
+mock.module('@/components/kortix/kortix-loader', () => ({ KortixLoader: Loader }));
 mock.module('@/components/session/FloatingMenuButton', () => ({ FLOATING_MENU_CLEARANCE: 0 }));
 mock.module('@/components/session/composer-bottom-fade', () => ({ ComposerBottomFade: Empty, composerSafeAreaPadding: () => 0 }));
 mock.module('@/components/session/attachment-tile', () => ({ AttachmentTile: Empty }));
-mock.module('@/components/session/turn/user-message', () => ({ MessageBody: Pass, UserMessageBubble: Pass }));
+mock.module('@/components/session/turn/user-message', () => ({ MessageBody: ({ text }: { text: string }) => <>{text}</>, UserMessageBubble: Pass }));
+mock.module('./session-busy-indicator', () => ({ SessionStartingRow: ({ label }: { label: string }) => <>{label}</> }));
 mock.module('@/components/session/SessionTurn', () => ({ SessionTurn: Empty }));
 mock.module('@/components/session/dot-matrix/session-dot-matrix', () => ({ SessionDotMatrix: Empty }));
 mock.module('@/components/session/tool/shared/navigation', () => ({ ToolFilePreviewHost: Empty, useToolFilePreviewStore: { getState: () => ({ openPreview() {} }) } }));
@@ -55,4 +58,28 @@ test('a genuine start failure keeps its detail and working restart action', asyn
   expect(restart).toBeDefined();
   await act(async () => restart?.props.onPress());
   expect(restarts).toBe(1);
+});
+
+test('a fresh prompt stays visible without a central boot loader', async () => {
+  const result = await render({ firstMessage: 'Synthetic first prompt', onCancel: cancel });
+  expect(JSON.stringify(result?.toJSON())).toContain('Synthetic first prompt');
+  expect(result?.root.findAllByType(Loader)).toHaveLength(0);
+});
+
+
+test('a fresh send acknowledges startup but a reopen or failure does not', async () => {
+  const result = await render({ firstMessage: 'Synthetic first prompt', onCancel: cancel });
+  const text = () => JSON.stringify(result?.toJSON());
+  expect(text()).toContain('bots.chat.starting');
+  expect(text().match(/bots\.chat\.starting/g)).toHaveLength(1);
+  await act(async () => tree?.update(<SessionConnecting onCancel={cancel} />));
+  expect(text()).not.toContain('bots.chat.starting');
+  await act(async () => tree?.update(<SessionConnecting firstMessage="Synthetic first prompt" onCancel={cancel} error={{ title: 'Could not start', message: 'Try again.' }} />));
+  expect(text()).not.toContain('bots.chat.starting');
+});
+
+test('opening the drawer hides the inline status, not the optimistic prompt', async () => {
+  const result = await render({ firstMessage: 'Synthetic first prompt', onCancel: cancel, showStatus: false });
+  expect(JSON.stringify(result?.toJSON())).toContain('Synthetic first prompt');
+  expect(result?.root.findAll((node) => node.props.accessibilityLiveRegion === 'polite')).toHaveLength(0);
 });

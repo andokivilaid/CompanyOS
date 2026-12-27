@@ -1,16 +1,12 @@
-// `kortix connectors apps` must search the COMPOSIO toolkit catalog, because
-// those slugs are the ones `add --provider composio --app <slug>` accepts —
-// the connector sync rejects anything else with `Invalid toolkit slugs`.
-// Before this, `apps` only browsed the legacy Pipedream catalog, whose slugs
-// (e.g. `microsoft_outlook`) do not exist in Composio (`outlook`), so the
-// documented discovery path handed users slugs that always failed.
+// `kortix connectors apps` searches the Composio toolkit catalog, because
+// those slugs are the ones `add --provider composio --app <slug>` accepts.
+// The connector sync rejects anything else with `Invalid toolkit slugs`.
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const PROJECT = 'proj_toolkits';
 
 let tmp: string;
@@ -83,19 +79,6 @@ function startServer(): string {
           totalPages: 3,
         });
       }
-      if (url.pathname === `${ex}/pipedream/apps`) {
-        return Response.json({
-          apps: [
-            {
-              slug: 'microsoft_outlook',
-              name: 'Microsoft Outlook Email',
-              description: 'Legacy catalog entry',
-              categories: ['Communication'],
-            },
-          ],
-          hasMore: false,
-        });
-      }
       if (url.pathname === `/v1/workspaces/${PROJECT}`) {
         return Response.json({ project_id: PROJECT, account_id: 'account_1', name: 'Toolkits' });
       }
@@ -117,7 +100,7 @@ async function runCli(args: string[], configFile: string) {
   for (const key of ['KORTIX_API_URL', 'KORTIX_CLI_TOKEN', 'KORTIX_FRONTEND_URL', 'KORTIX_PROJECT_ID', 'KORTIX_TOKEN', 'BASH_ENV']) {
     delete env[key];
   }
-  const proc = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd: tmp, env, stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn({ cmd: [...cliCommand, ...args], cwd: tmp, env, stdout: 'pipe', stderr: 'pipe' });
   const timeout = setTimeout(() => proc.kill(), 15_000);
   const [code, stdout, stderr] = await Promise.all([
     proc.exited,
@@ -143,9 +126,7 @@ describe('connectors apps → Composio toolkits', () => {
     const res = await runCli(['connectors', 'apps', 'outlook', '--project', PROJECT], config);
     expect(res.code).toBe(0);
     expect(calls.some((c) => c.startsWith(`/v1/connectors/workspaces/${PROJECT}/connect/toolkits?`))).toBe(true);
-    expect(calls.some((c) => c.includes('/pipedream/apps'))).toBe(false);
     expect(res.stdout).toContain('outlook');
-    expect(res.stdout).not.toContain('microsoft_outlook');
     expect(res.stdout).toContain('--provider composio');
   });
 
@@ -188,14 +169,5 @@ describe('connectors apps → Composio toolkits', () => {
     expect(res.code).toBe(0);
     const payload = JSON.parse(res.stdout.slice(res.stdout.indexOf('{')));
     expect(payload.items[0].slug).toBe('outlook');
-  });
-
-  test('--pipedream still reaches the legacy catalog', async () => {
-    const config = writeConfig(startServer());
-    const res = await runCli(['connectors', 'apps', 'outlook', '--pipedream', '--project', PROJECT], config);
-    expect(res.code).toBe(0);
-    expect(calls.some((c) => c.includes('/pipedream/apps'))).toBe(true);
-    expect(res.stdout).toContain('microsoft_outlook');
-    expect(res.stdout).toContain('legacy Pipedream app');
   });
 });

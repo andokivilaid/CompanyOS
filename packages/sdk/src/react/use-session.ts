@@ -19,7 +19,6 @@
  * and the `/start` poll for `(projectId, sessionId)`.
  */
 
-import type { Message, Part } from '../core/runtime/runtime-types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
@@ -39,7 +38,6 @@ import {
 } from '../browser/stores/sandbox-connection-store';
 import { getSandboxUrlForExternalId } from '../browser/stores/server-store';
 import { authenticatedFetch } from '../core/http/auth';
-import { readRuntimeLogPage } from '../core/session/runtime-actions';
 import { getBackendUrl } from '../core/session/server-store/url-helpers';
 import { ascendingId, useSyncStore } from '../browser/stores/sync-store';
 import { BillingError, parseBillingError } from '../core/http/api/errors';
@@ -57,7 +55,8 @@ import {
   startWorkspaceSession,
 } from '../core/rest/projects-client';
 import { RuntimeNotReadyError, getClient } from '../core/runtime/client';
-import { setCurrentRuntime } from '../core/session/current-runtime';
+import { getCurrentRuntimeSandboxId, setCurrentRuntime } from '../core/session/current-runtime';
+import { useCurrentRuntime } from './use-current-runtime';
 import { onRuntimeGone } from '../core/session/runtime-gone';
 import { openSessionBundle } from '../core/session/open-bundle';
 import { messagesBeforeRewind } from '../core/session/rewind';
@@ -105,6 +104,7 @@ import { useSessionCanStop, useSessionTurnOutcome, useSessionWorking } from './u
 import { cancelSessionTurn } from './session-stop';
 import { useTurnEndHandoff } from './turn-end-handoff';
 import { useVisibleAgents } from './use-visible-agents';
+import { addOptimisticUserMessage } from './optimistic-user-message';
 import { createKortix } from '../core/client/kortix';
 import { platformConfig } from '../core/http/config';
 
@@ -746,12 +746,6 @@ export function markDispatchedForPartIds(sessionId: string, parts: PromptPart[])
  * actually match, same root cause). With no id on the wire, neither path can
  * ever fire, and the user's text stayed doubled on screen until the next
  * idle sweep (`clearOptimisticMessages`).
- *
- * Mirrors `beginOptimisticSend` (`use-session-send.ts`) exactly — same store
- * calls, same stub-message shape, same "skip parts for empty/whitespace text"
- * rule — kept as a sibling here rather than imported, since
- * `use-session-send.ts` already imports FROM this module (`classifySendError`)
- * and a reverse import would make the two files mutually dependent.
  */
 export function beginOptimisticPlainTextSend(
   sessionId: string,
@@ -765,28 +759,7 @@ export function beginOptimisticPlainTextSend(
 ): { messageId: string; parts: PromptPart[] } {
   const messageId = wireMessageId ?? ascendingId('msg');
   const partId = ascendingId('prt');
-  const optimisticParts: Part[] = text.trim()
-    ? [
-        {
-          id: partId,
-          sessionID: sessionId,
-          messageID: messageId,
-          type: 'text' as const,
-          text,
-        },
-      ]
-    : [];
-  const info = {
-    id: messageId,
-    sessionID: sessionId,
-    role: 'user',
-    // No `time.created`: display order is by the BOX's `time.created`
-    // (`compareMessagesForDisplay`), and a stub stamped from the browser's
-    // clock sorted ABOVE real messages whenever the box ran behind it. An
-    // untimed stub is "the newest thing the user did", on every clock.
-    time: {},
-  } as unknown as Message;
-  useSyncStore.getState().optimisticAdd(sessionId, info, optimisticParts);
+  addOptimisticUserMessage(sessionId, messageId, text, partId);
   // No status write. `sessionStatus` is where the runtime's own SSE frames
   // land, and a fabricated `busy` there outranked a real `GET .../turn` read
   // stamped after it. `sendParts` files a `SendReceipt` instead — the claim
@@ -957,20 +930,6 @@ export function sendStateOnError(error: unknown): SendState {
  *  declaration here would drift from `acceptedAtMs`, which is the field that
  *  decides whether a server read may answer for the send at all. */
 export type { SendReceipt };
-
-/** The submission's tab-local name: the host's own key when it gave one, else
- *  the optimistic part id this send is correlated by. Never sent anywhere —
- *  it exists so a `working` state can say WHICH send it is standing on. */
-export function sendReceiptId(
-  sessionId: string,
-  parts: PromptPart[],
-  clientMessageId?: string,
-): string {
-  const identified = parts.find(
-    (part): part is PromptPart & { id: string } => 'id' in part && typeof part.id === 'string',
-  );
-  return clientMessageId ?? identified?.id ?? sessionId;
-}
 
 export async function rewindRuntimeSession(sessionId: string, messageId: string): Promise<void> {
   if (!messageId) throw new Error('Session rewind requires a message id');
@@ -1408,22 +1367,13 @@ export function useSession(projectId: string, sessionId: string, options: UseSes
   // render: the open asks the snapshot for no transcript window, no saved copy is read
   // (`useSessionSync` `sessionLog`), and older pages come from `GET …/log`. No project flag is
   // read, and no v1 transcript (`GET …/transcript`, P8.3) is read, whatever the log answers.
-  // The box's own page, while `/start` says the box is ready: ahead of the API's copy (the reply
-  // it streams, a prompt waiting on it), and a new session's log before the API holds one. Every
-  // box `/start` answers ready serves it (`runtime.log.v1`, the runtime floor).
-  const liveLogBoxId = startData?.stage === 'ready' ? (startData.sandbox?.external_id ?? null) : null;
-  const livePage = useMemo(
-    () =>
-      liveLogBoxId
-        ? (query: { limit: number }) =>
-            readRuntimeLogPage(getSandboxUrlForExternalId(liveLogBoxId), authenticatedFetch as typeof globalThis.fetch, query)
-        : null,
-    [liveLogBoxId],
-  );
+  // `/start` says the box is ready: the log is read live at once (`GET …/log?live=1`). The API
+  // reads the box's page, ahead of its stored log, and a new session's log before it stores one.
+  const boxReady = startData?.stage === 'ready' && !!startData.sandbox?.external_id;
   // The session log is the only transcript read. No v1 transcript, session record, status,
   // permission, question or diagnostics read goes to the box.
   const logReloadRef = useRef<(() => void) | null>(null);
-  const logDialect = useSessionLogSync(projectId, sessionId, { enabled: startEnabled, livePage, reloadRef: logReloadRef });
+  const logDialect = useSessionLogSync(projectId, sessionId, { enabled: startEnabled, boxReady, reloadRef: logReloadRef });
   // `'missing'`: no page yet (a new session, an unconverted mirror, a failed read). Nothing saved
   // is on its way; the runtime's rows are the history.
   const logOwned = chatEngine && logDialect !== 'v1';
@@ -1529,28 +1479,48 @@ export function useSession(projectId: string, sessionId: string, options: UseSes
   // re-provision). Keyed on `sandbox_id`, the switch never
   // re-ran for the new box, and every read stayed on the deleted one until a
   // reload ("Lost contact with this session's computer").
+  //
+  // Keyed on the box itself, not guarded by `switchedBoxId`: a view kept
+  // mounted in a hidden `<Activity>` gives the runtime up when it hides (the
+  // release below) and runs this again when it is shown, so it takes the
+  // runtime back for the box it already switched to (KRTX-5860). A layout
+  // effect: the shown view's first render still finds the runtime of the view
+  // it replaced (`switched` is false there, see below), and this binds it before
+  // that frame paints.
   const [switchedBoxId, setSwitchedBoxId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!startReady || !sandbox?.external_id || switchedBoxId === sandbox.external_id) return;
+  const readyBoxId = startReady ? (sandbox?.external_id ?? null) : null;
+  const readyDbSandboxId = sandbox?.sandbox_id ?? null;
+  const boundBoxRef = useRef<string | null>(null);
+  useIsomorphicLayoutEffect(() => {
+    if (!readyBoxId) return;
     // Point the app's runtime at THIS session's box — no global "switch", just set
     // the current runtime url. Every read (getClient, the SSE stream, files/
     // terminal/git) resolves through it. `stage==='ready'` is server-proven, so the
     // health effect below seeds connected+healthy with no client poll.
-    setCurrentRuntime(
-      getSandboxUrlForExternalId(sandbox.external_id),
-      sandbox.external_id,
-      sandbox.sandbox_id,
-    );
-    setSwitchedBoxId(sandbox.external_id);
-  }, [startReady, sandbox, switchedBoxId]);
-  // Clear the current runtime when this session view unmounts.
-  useEffect(() => () => setCurrentRuntime(null), []);
+    setCurrentRuntime(getSandboxUrlForExternalId(readyBoxId), readyBoxId, readyDbSandboxId);
+    boundBoxRef.current = readyBoxId;
+    setSwitchedBoxId(readyBoxId);
+  }, [readyBoxId, readyDbSandboxId]);
+  // Clear the current runtime when this session view unmounts or is hidden,
+  // unless the view shown in its place already bound its own.
+  useIsomorphicLayoutEffect(
+    () => () => {
+      if (getCurrentRuntimeSandboxId() === boundBoxRef.current) setCurrentRuntime(null);
+    },
+    [],
+  );
+  // The tab's runtime is this view's box. A hidden view keeps `switchedBoxId`,
+  // so without this the view shown again would report `switched` for a render
+  // while every runtime read (files, terminal, git) still names the box of the
+  // view it replaced.
+  const runtimeBoxId = useCurrentRuntime((state) => state.sandboxId);
 
   const switched =
     deletedSessionId !== sessionId &&
     startReady &&
     !!sandbox?.external_id &&
-    switchedBoxId === sandbox.external_id;
+    switchedBoxId === sandbox.external_id &&
+    runtimeBoxId === sandbox.external_id;
 
   // 2b. The connection store describes the runtime this view switched to. It is
   // one per tab: while this view owns it, another mounted session's stream
@@ -1658,9 +1628,8 @@ export function useSession(projectId: string, sessionId: string, options: UseSes
   // composer mounts its own `useSessionWorking` for the same session and they
   // share one `/turn` cache entry. Two private receipts meant the observer
   // without one wrote an uninformed read into that entry and defeated the
-  // other's. Nothing clears it on a server answer and nothing needs to — an
-  // observation the server could make AFTER accepting the send outranks it —
-  // so only the paths that know nothing is coming drop it.
+  // other's. Two things drop it: a turn frame that shows the runtime took this
+  // send (`frameKnowsSend`), and the paths that know nothing is coming.
   const { noteSendReceipt, acceptSendReceipt, clearSendReceipt } = useSessionWorkingStore.getState();
 
   // Always call the hook (rules-of-hooks) so it stays in the same position
@@ -1895,7 +1864,7 @@ export function useSession(projectId: string, sessionId: string, options: UseSes
   // Cleared when the send's echo lands — a real observation. The 30s timeout
   // that used to sit beside this is deleted: no in-repo consumer reads
   // `pending`, and where it could fire it fired wrongly — 30s is shorter than
-  // a legitimate inbox path (18.9s Daytona / 24.5s Platinum boot plus the
+  // a legitimate inbox path (24.5s Platinum boot plus the
   // drain). The sync store's optimistic message and the `SendReceipt` carry
   // the state it approximated, each with an honest bound.
   useEffect(() => {
@@ -1923,7 +1892,10 @@ export function useSession(projectId: string, sessionId: string, options: UseSes
       messageId?: string;
     },
   ): Promise<void> => {
-    if (!runtimeActionReady) throw new RuntimeNotReadyError();
+    // No box gate: the prompt is a row in the session's inbox, an API call.
+    // The server wakes a stopped box to deliver it, and the session stream's
+    // `kortix.control.runtime` frames move this view to the box as it comes
+    // up. A box the idle reaper stopped used to drop every prompt here.
     const opts = resolveSendOptions(picks, override);
     // The prompt is going out, so the optimistic message stops being `pending`.
     // Hosts own the optimistic add (they build the message id themselves), so
@@ -1932,19 +1904,15 @@ export function useSession(projectId: string, sessionId: string, options: UseSes
     // lands, `hydrate` refuses to supersede the message on an ordinal match —
     // which is what keeps it on screen for the whole of a slow upload instead
     // of being deleted by a rehydrate that only carries older turns.
-    markDispatchedForPartIds(ocSessionId, parts);
+    if (ocSessionId) markDispatchedForPartIds(ocSessionId, parts);
 
-    const receipt: SendReceipt = {
-      messageId: sendReceiptId(ocSessionId, parts, override?.clientMessageId),
-      atMs: Date.now(),
-    };
+    const prompt = sessionPromptFromParts(ocSessionId, parts, opts, override?.clientMessageId, Date.now(), override?.messageId);
+    const receipt: SendReceipt = { messageId: prompt.messageId, atMs: Date.now() };
     noteSendReceipt(sessionId, receipt);
     try {
       // Every turn start goes through the session's durable prompt inbox, the
       // path the web composer and the CLI use: the server decides when it runs.
-      const result = await sendMutation.mutateAsync(
-        sessionPromptFromParts(ocSessionId, parts, opts, override?.clientMessageId, Date.now(), override?.messageId),
-      );
+      const result = await sendMutation.mutateAsync(prompt);
       if (result.state === 'failed') {
         throw new Error('This prompt was refused: its earlier delivery already failed.');
       }
@@ -1971,9 +1939,14 @@ export function useSession(projectId: string, sessionId: string, options: UseSes
       variant?: string | null;
     },
   ) => {
-    if (!runtimeActionReady) return;
     pendingBaseCount.current = userMsgCount;
     setSendState(sendStateOnStart(text));
+    if (!ocSessionId) {
+      // No runtime id known yet (a box that never booted): no optimistic
+      // message to key, the server mints the wire id and the stream shows it.
+      void sendParts([{ type: 'text', text }], override).catch((error) => setSendState(sendStateOnError(error)));
+      return;
+    }
     // T15 — one user bubble: the optimistic message and the outgoing
     // part share one minted id, so the server's echo can be correlated back
     // to it instead of leaving both on screen until the idle sweep.

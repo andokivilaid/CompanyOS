@@ -36,7 +36,7 @@ export function Chip({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium',
+        'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium',
         primary ? 'bg-foreground text-background' : 'text-foreground border',
         className,
       )}
@@ -52,21 +52,21 @@ export function Chip({
  */
 export function QuickEntryBar({ text, target = 'New session' }: { text: string; target?: string }) {
   return (
-    <div className="bg-popover flex w-full max-w-2xl flex-col gap-3 rounded-xl border p-4">
+    <div className="bg-popover flex w-full max-w-2xl flex-col gap-3 rounded-2xl border p-4">
       <div className="flex items-start gap-3">
-        <span className="bg-foreground text-background mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md">
+        <span className="bg-foreground text-background mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-lg">
           <KortixLogo size={11} variant="symbol" />
         </span>
         <span className="text-foreground min-w-0 flex-1 text-base text-pretty">{text}</span>
       </div>
       <div className="flex items-center gap-2">
-        <span className="text-muted-foreground flex size-7 items-center justify-center rounded-md border">
+        <span className="text-muted-foreground flex size-7 items-center justify-center rounded-lg border">
           <PaperclipIcon aria-hidden className="size-3.5" />
         </span>
-        <span className="text-muted-foreground flex size-7 items-center justify-center rounded-md border">
+        <span className="text-muted-foreground flex size-7 items-center justify-center rounded-lg border">
           <CameraIcon aria-hidden className="size-3.5" />
         </span>
-        <span className="text-foreground ml-auto flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs">
+        <span className="text-foreground ml-auto flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs">
           {target}
           <CaretDownIcon aria-hidden className="size-3" />
         </span>

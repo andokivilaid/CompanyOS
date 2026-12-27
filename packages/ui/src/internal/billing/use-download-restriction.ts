@@ -44,7 +44,7 @@ export function useDownloadRestriction(
 ): UseDownloadRestrictionReturn {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const accountState = useSubscriptionStore((state) => state.accountState);
-  const { openUpgradeDialog } = useUpgradeDialogStore();
+  const openUpgradeDialog = useUpgradeDialogStore((s) => s.openUpgradeDialog);
 
   // The RESOLVED plan family — `free` and `none` are the only two keys in it,
   // so this covers the same plans the tier_key compare did, and additionally
@@ -72,6 +72,7 @@ export function useDownloadRestriction(
     openUpgradeDialog({
       reason: 'subscription_required',
       message: tI18nComplete('textc6c90c48b495', { value0: featureName }),
+      trigger: 'download',
     });
   }, [openUpgradeDialog, options?.featureName, tI18nComplete]);
 

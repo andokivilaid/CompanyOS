@@ -184,7 +184,7 @@ export function HostForm({
   });
 
   const inner = Math.max(width - FIELD_LABEL_WIDTH - 2, 12);
-  const title = locked ? `Replace the token for ${initialName}` : 'Add a host';
+  const title = locked ? `Paste a token for ${initialName}` : 'Add a host';
 
   return (
     <box flexDirection="column" width={width}>
@@ -229,7 +229,7 @@ export function HostForm({
 
       <Field label="Token" active={field === 'token'}>
         <text fg={token ? theme.fg : theme.faint}>
-          {token ? maskToken(token, inner) : 'paste a PAT (kortix_pat_…) or a JWT'}
+          {token ? maskToken(token, inner) : locked ? 'paste a PAT (kortix_pat_…) or a JWT' : 'empty: Enter signs in with the browser · or paste a PAT'}
         </text>
       </Field>
 

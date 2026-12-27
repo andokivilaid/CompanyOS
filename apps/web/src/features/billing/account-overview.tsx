@@ -77,8 +77,8 @@ export function AccountOverviewTab({ accountId }: AccountOverviewTabProps = {}) 
   if (accountState.isLoading) {
     return (
       <div className="space-y-4">
-        <Skeleton className="h-[9.5rem] w-full rounded-md" />
-        <Skeleton className="h-28 w-full rounded-md" />
+        <Skeleton className="h-[9.5rem] w-full rounded-lg" />
+        <Skeleton className="h-28 w-full rounded-lg" />
       </div>
     );
   }
@@ -119,7 +119,7 @@ export function AccountOverviewView({ state }: { state: AccountState }) {
   const usage = state.usage_this_period;
 
   return (
-    <section className="bg-popover flex min-w-0 flex-col gap-4 rounded-md border px-4 py-4">
+    <section className="bg-popover flex min-w-0 flex-col gap-4 rounded-lg border px-4 py-4">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div className="min-w-0">
           <h3 className="text-foreground text-sm font-medium">
@@ -226,7 +226,7 @@ function AccountLimits({ state }: { state: AccountState }) {
   return (
     <section className="space-y-2">
       <h3 className="text-foreground text-sm font-medium">{tI18nComplete.raw('textdffb64dc7001')}</h3>
-      <div className="bg-popover divide-border divide-y rounded-md border">
+      <div className="bg-popover divide-border divide-y rounded-lg border">
         {limits.map((row) => {
           const atCap = row.limit > 0 && row.active >= row.limit;
           return (
@@ -279,6 +279,8 @@ function planStatusDetail(
   if (sub?.status === 'active') {
     return periodEnd ? text.renews(periodEnd) : text.active;
   }
+  // A trial's period ends with its first charge.
+  if (sub?.status === 'trialing' && periodEnd) return text.trialEnds!(periodEnd);
   // Raw Stripe statuses are snake_case ('past_due', 'incomplete_expired').
   // Shown to a person, so they read as words.
   if (sub?.status) return text.status(sub.status);
@@ -296,7 +298,7 @@ export function describePlanStatus(
   const periodEnd = sub?.current_period_end
     ? formatDate(sub.current_period_end, text.locale)
     : null;
-  const isActive = sub?.status === 'active';
+  const isActive = sub?.status === 'active' || sub?.status === 'trialing';
   const graceEnds = formatIsoDate(state.grace?.ends_at, text.locale);
   // A cut waits for the renewal (an upgrade is instant), so the plan line
   // names what it changes to and when. The amount is a price: dollars.

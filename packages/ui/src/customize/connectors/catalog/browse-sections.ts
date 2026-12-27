@@ -1,4 +1,4 @@
-import type { DiscoverSectionsPage, PipedreamCategory } from '@kortix/sdk';
+import type { DiscoverSectionsPage } from '@kortix/sdk';
 
 import { catalogEntryFromDiscover, type CatalogEntry } from './catalog-entry';
 
@@ -11,7 +11,8 @@ export interface BrowseSectionsPage {
   /** The top of the whole catalogue by rank. Only Discover ranks its apps. */
   popular: CatalogEntry[];
   sections: Array<{ key: string; label: string; total: number; items: CatalogEntry[] }>;
-  categories: PipedreamCategory[];
+  /** Every category, with its true size. */
+  categories: Array<{ key: string; label: string; count: number }>;
 }
 
 

@@ -19,6 +19,10 @@ export interface AppLink {
   kind: AppLinkKind;
   number?: string;
   name?: string;
+  /** The account that owns a GitHub pull request, issue or commit. */
+  owner?: string;
+  /** The repository of a GitHub pull request, issue or commit. */
+  repo?: string;
 }
 
 // First path segments that are GitHub pages, not an account.
@@ -47,18 +51,24 @@ export function appLink(href: string): AppLink | null {
   const path = url.pathname;
   if (url.hostname === 'github.com') {
     const resource =
-      /^\/[^/]+\/[^/]+\/(pull|issues)\/([1-9]\d{0,8})(?:\/(?:files|commits|checks))?\/?$/.exec(
+      /^\/([^/]+)\/([^/]+)\/(pull|issues)\/([1-9]\d{0,8})(?:\/(?:files|commits|checks))?\/?$/.exec(
         path,
       );
     if (resource)
       return {
         app: 'github',
-        kind: resource[1] === 'pull' ? 'pullRequest' : 'issue',
-        number: resource[2],
+        kind: resource[3] === 'pull' ? 'pullRequest' : 'issue',
+        number: resource[4],
+        ...ownerRepo(resource[1], resource[2]),
       };
-    const commit = /^\/[^/]+\/[^/]+\/commit\/([a-f0-9]{7,40})\/?$/.exec(path);
+    const commit = /^\/([^/]+)\/([^/]+)\/commit\/([a-f0-9]{7,40})\/?$/.exec(path);
     if (commit)
-      return { app: 'github', kind: 'commit', name: commit[1].slice(0, 7) };
+      return {
+        app: 'github',
+        kind: 'commit',
+        name: commit[3].slice(0, 7),
+        ...ownerRepo(commit[1], commit[2]),
+      };
     const owner = /^\/([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38}))(?:\/([a-zA-Z0-9._-]{1,100}))?\/?$/.exec(path);
     if (owner && !GITHUB_RESERVED.has(owner[1].toLowerCase())) {
       const repo = owner[2];
@@ -135,6 +145,13 @@ export function appLink(href: string): AppLink | null {
       };
   }
   return null;
+}
+
+/** `owner` and `repo` from their path segments, or neither when either is not a plain name. */
+function ownerRepo(owner: string, repo: string): { owner?: string; repo?: string } {
+  return /^[a-zA-Z0-9-]{1,39}$/.test(owner) && /^[a-zA-Z0-9._-]{1,100}$/.test(repo) && repo !== '.' && repo !== '..'
+    ? { owner, repo }
+    : {};
 }
 
 function urlTitle(slug?: string): string | undefined {

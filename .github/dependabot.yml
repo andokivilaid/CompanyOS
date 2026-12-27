@@ -3,7 +3,9 @@
 # vulnerable deps are opened regardless of the schedule below.
 version: 2
 updates:
-  # JS/TS dependencies (pnpm uses the npm ecosystem).
+  # JS/TS dependencies (pnpm uses the npm ecosystem). The root entry covers
+  # every pnpm workspace manifest, including exact pins such as the web
+  # Supabase auth clients.
   - package-ecosystem: "npm"
     directory: "/"
     # dev is the dev trunk. A pull request into dev runs no CI.
@@ -31,6 +33,11 @@ updates:
       interval: "weekly"
       day: "monday"
     labels: ["dependencies", "github-actions"]
+    groups:
+      # codeql.yml runs init and analyze: they must be the same version, or
+      # every CodeQL run fails (#10925 moved init alone, 2026-12-14).
+      codeql-action:
+        patterns: ["github/codeql-action*"]
 
   - package-ecosystem: "terraform"
     directories:

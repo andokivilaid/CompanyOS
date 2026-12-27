@@ -5,7 +5,7 @@ import { create } from 'zustand';
  *   boot → setup → (chat session) → morph → done
  *
  *   showBoot   = BIOS animation
- *   showSetup  = Provider / tool-keys / Pipedream wizard
+ *   showSetup  = Provider / tool-keys wizard
  *   (neither)  = chat session (sessionId is set, dashboard is chromeless)
  *   morphing   = sidebars animate in
  *   done       = normal dashboard

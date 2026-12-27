@@ -24,7 +24,7 @@ export function OfflineBanner() {
 
   const [mode, setMode] = useState<Mode>('hidden');
   const wasOffline = useRef(false);
-  const translateY = useRef(new Animated.Value(-160)).current;
+  const [translateY] = useState(() => new Animated.Value(-160));
 
   // Drive the banner state from connectivity transitions.
   useEffect(() => {

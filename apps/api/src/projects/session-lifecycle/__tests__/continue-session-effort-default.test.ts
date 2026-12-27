@@ -23,14 +23,19 @@ let boxRow: Record<string, unknown> | null = null;
 let actor: string | null = 'automation-user-1';
 /** The JSON body of every prompt forward, decoded. */
 let forwardedBodies: Array<Record<string, unknown>> = [];
+/** Whose personal memory each forwarded turn may read. */
+let memoryPrompters: unknown[] = [];
 
+const realConfig = await import('../../../config');
 mock.module('../../../config', () => ({
+  ...realConfig,
   config: { KORTIX_URL: 'https://kortix.test' },
   SANDBOX_VERSION: 'test',
-  KNOWN_PROVIDERS: ['platinum', 'daytona'],
+  KNOWN_PROVIDERS: ['platinum'],
 }));
 
 mock.module('../../../shared/db', () => ({
+  afterDbCommit: () => false,
   withDbTransaction: <T,>(action: () => Promise<T>): Promise<T> => action(),
   hasDatabase: () => true,
   db: {
@@ -64,7 +69,12 @@ mock.module('../../../sandbox-proxy/forward', () => ({
     _query: string,
     _headers: Headers,
     body: ArrayBuffer,
+    _origin: string,
+    _originHeaders: unknown,
+    _signal: unknown,
+    opts: { memoryPrompter?: string | null },
   ) => {
+    memoryPrompters.push(opts.memoryPrompter);
     forwardedBodies.push(JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>);
     return new Response(null, { status: 204 });
   },
@@ -82,6 +92,10 @@ mock.module('../../session-open', () => ({
   },
 }));
 
+// Local dev only: a box left on an old tunnel. Its own imports reach the real reaper.
+mock.module('../stale-tunnel-box', () => ({
+  settleStaleTunnelBox: async () => 'fresh',
+}));
 mock.module('../status-transitions', () => ({
   sessionTransitionLeaves: (_action: string, status: string) => status === 'stopped',
   transitionSession: async (action: string) => {
@@ -102,6 +116,9 @@ mock.module('../../lib/on-behalf-of', () => ({
     input.source?.startsWith('trigger:') ? null : undefined,
   clearSessionOnBehalfOfForPrompt: async () => true,
   bindSessionTurnIdentity: async () => true,
+  markSessionReachedByTurn: async () => false,
+  dropCreatorFoldersOfMarkedSession: async () => undefined,
+  deliveryAuthorSessions: () => [],
 }));
 
 mock.module('../actor', () => ({
@@ -167,6 +184,7 @@ beforeEach(() => {
   boxRow = null;
   actor = 'automation-user-1';
   forwardedBodies = [];
+  memoryPrompters = [];
 });
 
 describe('continueSession — project default reasoning effort', () => {
@@ -252,5 +270,19 @@ describe('continueSession — project default reasoning effort', () => {
       'delivered',
     );
     expect(lastVariant()).toBeUndefined();
+  });
+});
+
+describe('continueSession — whose personal memory the turn may read', () => {
+  test('the person of a first prompt; never the sender of another unbound prompt or an automation', async () => {
+    awakeSession();
+    for (const command of [
+      { source: 'ui', userId: 'person-1', firstPromptPersonId: 'person-1' },
+      { source: 'ui', userId: 'person-1' },
+      { source: 'trigger:cron', userId: 'person-1', firstPromptPersonId: 'person-1' },
+    ] as const) {
+      expect(await continueSession({ sessionId: SESSION_ID, text: 'hello', ...command })).toBe('delivered');
+    }
+    expect(memoryPrompters).toEqual(['person-1', null, null]);
   });
 });

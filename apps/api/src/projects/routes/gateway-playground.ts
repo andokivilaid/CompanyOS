@@ -27,6 +27,7 @@ import {
   persistGatewayTrace,
   recordGatewayUsage,
 } from '../../llm-gateway/hooks';
+import { releaseBudgetReservation } from '../../llm-gateway/budgets';
 import { workspaceIdParam } from '../../shared/route-params';
 
 /**
@@ -60,6 +61,9 @@ export function registerGatewayPlaygroundRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/gateway/playground',
+      operationId: 'gateway.playground.run',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MODEL_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['gateway'],
       summary: 'Run a prompt in the project LLM gateway playground',
       ...auth,
@@ -85,7 +89,7 @@ export function registerGatewayPlaygroundRoutes(): void {
       },
       responses: { 200: json(z.any(), 'Playground results'), ...errors(400, 402, 404) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -116,13 +120,19 @@ export function registerGatewayPlaygroundRoutes(): void {
         accountId: loaded.row.accountId,
         projectId,
       };
+      // One admission for the whole run: every model's settlement carries its
+      // id, so the first releases its entry and the rest release nothing.
+      let budgetReservationId: string | undefined;
       try {
-        await assertGatewayBudget(principal);
+        budgetReservationId = await assertGatewayBudget(principal);
       } catch (err) {
         if (!(err instanceof GatewayBudgetExceededError)) throw err;
         return c.json({ error: err.message, code: 'budget_exceeded' }, 402);
       }
 
+      // The request middleware only races the handler; abort the buffered
+      // provider fetch too, including its body, when its budget or client ends.
+      const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(25_000)]);
       const results = await Promise.all(
         models.map(async (model) => {
           const requestId = crypto.randomUUID();
@@ -157,7 +167,7 @@ export function registerGatewayPlaygroundRoutes(): void {
             const start = Date.now();
             // A provider's refusal (a rejected key, a quota) is the answer the
             // person tests for: kept as a response, so its message and trace stay.
-            const res = await callUpstream(request, descriptor).catch((err) =>
+            const res = await callUpstream(request, descriptor, { signal }).catch((err) =>
               err instanceof UpstreamHttpError ? new Response(err.body, { status: err.status }) : null);
             const tried = [shownProvider(descriptor)];
             if (!res) throw new Error('Request failed');
@@ -236,6 +246,7 @@ export function registerGatewayPlaygroundRoutes(): void {
                 billingMode: descriptor.billingMode,
                 streaming: false,
                 requestId,
+                budgetReservationId,
               });
             }
             if (!res.ok) {
@@ -278,6 +289,9 @@ export function registerGatewayPlaygroundRoutes(): void {
           }
         }),
       );
+
+      // A run where no model settled still frees its entry now, not at the TTL.
+      if (budgetReservationId) releaseBudgetReservation(projectId, principal.userId, null, budgetReservationId);
 
       return c.json({ results, gateway_url: publicGatewayBaseUrl(config.LLM_GATEWAY_BASE_URL) });
     },

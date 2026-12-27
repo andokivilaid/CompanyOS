@@ -8,6 +8,7 @@ import type {
 import { withFailureDetail } from '@kortix/llm-gateway';
 import { BillingGateError, assertBillingActive } from '../billing/services/billing-gate';
 import { accountMayUseManagedModels, getCachedAccountTier } from '../billing/services/entitlements';
+import { accountDataBoundary } from '../accounts/data-boundary-core';
 import { resolveAccountBilling } from '../billing/services/billing-cache';
 import { byokFeeUsd, byokMonthToDateUsd, noteByokUsage } from '../billing/services/byok-fee';
 import { llmPriceMarkup } from '../billing/services/tiers';
@@ -23,11 +24,13 @@ import {
 } from '../projects/sandbox-deadline';
 import { validateAccountToken } from '../repositories/account-tokens';
 import { tokenRefusalReason } from '../shared/session-lease-refusal';
+import { tokenNamesItsAgent } from '../iam/agent-principal';
 import { keyScopeAllows } from '../iam/key-scope';
 import { PROJECT_ACTIONS } from '../iam/actions';
 import { isGatewayKey } from '../shared/crypto';
 import { recordGatewayTrace } from '../shared/gateway-logs';
 import { recordUsageEvent } from '../shared/usage-events';
+import { errorChain } from '../shared/error-cause';
 import { isPureHoldRefund, reconcileBillingHold } from './billing-hold-reconciliation';
 import { type BudgetCrossing, checkBudget, releaseBudgetReservation } from './budgets';
 import { validateGatewayKey } from './gateway-keys';
@@ -106,9 +109,9 @@ async function resolvePrincipalWithReason(
     // reaper's activity signal + precise per-session billing.
     // Personal provider keys follow the session's on-behalf-of human in a
     // private session under the agent-principal model (spec 2026-09-22 §2.3).
-    // Flag OFF returns `userId`, and the field stays absent (legacy).
-    const personalUserId =
-      account.projectId && account.sessionId
+    // An unattended token names its service account, never a personal key owner.
+    const personalUserId = tokenNamesItsAgent(account) ? null
+      : account.projectId && account.sessionId
         ? await resolveSessionPersonalOwner({
             projectId: account.projectId,
             sessionId: account.sessionId,
@@ -160,6 +163,14 @@ async function withResolvedTier(
   options: { skipDefault?: boolean } = {},
 ): Promise<AuthedPrincipal> {
   const t0 = performance.now();
+  // The EU data boundary is read fresh on every authentication, beside the
+  // tier reads. It refuses no model: it keeps an `eu-*` Bedrock key from
+  // falling back to a `global.` profile (dispatch.ts bedrockProfilePrefixes)
+  // and makes the EU Bedrock model the default (default-model.ts).
+  // A failed read fails authentication (fail closed); observed here so a
+  // tier-read error thrown first leaves no unhandled rejection behind.
+  const boundaryRead = accountDataBoundary(principal.accountId);
+  boundaryRead.catch(() => undefined);
   const tiered: AuthedPrincipal = config.KORTIX_BILLING_INTERNAL_ENABLED
     ? await (async () => {
         // Both reads share the entitlements tier-snapshot cache: one DB read,
@@ -173,6 +184,7 @@ async function withResolvedTier(
         return { ...principal, tier, freeModelsOnly: !managedModels };
       })()
     : { ...principal, freeModelsOnly: false };
+  tiered.dataBoundary = await boundaryRead;
   if (timing) timing.tier_billing = Math.round(performance.now() - t0);
   // Admission resolves the default only when the route needs it (resolve-route.ts).
   if (options.skipDefault) return tiered;
@@ -233,7 +245,13 @@ function alertBudgetCrossings(principal: Pick<AuthedPrincipal, 'projectId'>, cro
  */
 async function settleWarnBudgets(trace: GatewayTrace): Promise<void> {
   if (!trace.projectId || !(trace.finalCost || trace.upstreamCost)) return;
-  const principal = { accountId: trace.accountId, projectId: trace.projectId, userId: trace.actorUserId };
+  // The session names the agent an agent budget caps (KRTX-1843).
+  const principal = {
+    accountId: trace.accountId,
+    projectId: trace.projectId,
+    userId: trace.actorUserId,
+    sessionId: trace.sessionId,
+  };
   try {
     const { warnings, crossings } = await checkBudget(principal, 'warn');
     logGatewayBudgetWarnings(principal, warnings);
@@ -248,13 +266,15 @@ async function settleWarnBudgets(trace: GatewayTrace): Promise<void> {
   }
 }
 
-/** Throw with the budget message when a project/member gateway budget is exhausted. */
+/** Throw with the budget message when a project, member, agent or group gateway budget is exhausted. */
 export class GatewayBudgetExceededError extends Error {}
 
-export async function assertGatewayBudget(principal: AuthedPrincipal): Promise<void> {
-  const { exceeded, message, crossings } = await checkBudget(principal);
+/** Returns the admission's in-flight budget entry, for its settlement to release. */
+export async function assertGatewayBudget(principal: AuthedPrincipal): Promise<string | undefined> {
+  const { exceeded, message, crossings, reservationId } = await checkBudget(principal);
   alertBudgetCrossings(principal, crossings);
   if (exceeded) throw new GatewayBudgetExceededError(message ?? 'Budget exceeded');
+  return reservationId;
 }
 
 /**
@@ -288,9 +308,19 @@ export async function authorizeRequest(
     : null;
   earlyBudget?.catch(() => {});
   const t1 = performance.now();
-  let principal = resolved.principal
-    ? await withResolvedTier(resolved.principal, options.timing, { skipDefault: options.skipDefault })
-    : null;
+  let principal: AuthedPrincipal | null;
+  try {
+    principal = resolved.principal
+      ? await withResolvedTier(resolved.principal, options.timing, { skipDefault: options.skipDefault })
+      : null;
+  } catch (err) {
+    // No request follows this failure: free the entry the parallel budget check took.
+    const { projectId, userId, sessionId } = resolved.principal ?? {};
+    void earlyBudget?.then(({ reservationId }) => {
+      if (reservationId) releaseBudgetReservation(projectId, userId, sessionId, reservationId);
+    }, () => {});
+    throw err;
+  }
   if (options.timing) options.timing.tier = Math.round(performance.now() - t1);
   if (!principal) {
     // Name the SANDBOX refusal when that is what happened. "Invalid token" for
@@ -348,7 +378,7 @@ export async function authorizeRequest(
     }
   }
   const t3 = performance.now();
-  const { exceeded, message, crossings } = await (earlyBudget ?? checkBudget(principal));
+  const { exceeded, message, crossings, reservationId } = await (earlyBudget ?? checkBudget(principal));
   if (options.timing) options.timing.budget_wait = Math.round(performance.now() - t3);
   alertBudgetCrossings(principal, crossings);
   if (exceeded) {
@@ -362,7 +392,8 @@ export async function authorizeRequest(
       principal,
     };
   }
-  return { ok: true, principal };
+  // The settlement carries the entry id back, so it releases exactly this request's entry.
+  return { ok: true, principal: reservationId ? { ...principal, budgetReservationId: reservationId } : principal };
 }
 
 /**
@@ -477,6 +508,7 @@ const OPERATION_ROUTES = new Map<unknown, string>([
   ['images.edits', '/v1/llm/images/edits'],
   ['audio.transcriptions', '/v1/llm/audio/transcriptions'],
   ['audio.speech', '/v1/llm/audio/speech'],
+  ['audio.dictation', '/v1/projects/{workspaceId}/dictation'],
 ]);
 
 const routeOf = (event: UsageEvent) => OPERATION_ROUTES.get(event.operation) ?? '/v1/llm/chat/completions';
@@ -485,7 +517,7 @@ export async function recordGatewayUsage(event: UsageEvent): Promise<void> {
   // The request is over: its cost is in the logged spend (or it cost nothing),
   // so its in-flight budget reservation must stop counting.
   // Claude passthrough authenticates without taking a block-budget reservation.
-  if (event.provider !== 'claude-agent') releaseBudgetReservation(event.projectId, event.actorUserId);
+  if (event.provider !== 'claude-agent') releaseBudgetReservation(event.projectId, event.actorUserId, event.sessionId, event.budgetReservationId);
   const pureHoldRefund = isPureHoldRefund(event);
   // A pure hold refund observed nothing — no upstream call happened.
   if (!pureHoldRefund) extendDeadlineForLlmActivity(event.sessionId);
@@ -526,8 +558,29 @@ export async function recordGatewayUsage(event: UsageEvent): Promise<void> {
             ? { upstreamProvider: event.upstream.provider, upstreamModel: event.upstream.model }
             : {}),
         },
+      }).catch((error: unknown) => {
+        // The account can be deleted after admission while the upstream runs.
+        // Its usage/wallet rows cascade away too: acknowledge this terminal
+        // outcome, never recreate the account or try to debit its missing wallet.
+        // Only this insert's account FK is expected; all other failures retry.
+        for (const cause of errorChain(error)) {
+          if (cause.code === '23503' && (
+            cause.constraint_name === 'usage_events_account_id_accounts_account_id_fk' ||
+            cause.constraint_name === 'usage_events_account_id_fkey'
+          )) {
+            logger.info('[gateway] usage settlement discarded: account no longer exists', {
+              requestId: event.requestId,
+              billingMode: event.billingMode,
+              finalCostUsd: event.finalCost,
+              upstreamCostUsd: event.upstreamCost,
+            });
+            return undefined;
+          }
+        }
+        throw error;
       });
 
+  if (usageEventId === undefined) return;
   if (!config.KORTIX_BILLING_INTERNAL_ENABLED) return;
 
   // What this request owes Kortix: the BYOK fee on the customer's own key,
@@ -536,7 +589,7 @@ export async function recordGatewayUsage(event: UsageEvent): Promise<void> {
   // reconciles against what is owed, never against finalCost alone.
   const ownKey = event.billingMode === 'none';
   const owed = ownKey ? byokFee : event.finalCost;
-  const label = ownKey ? 'BYOK fee' : 'LLM';
+  const label = ownKey ? 'BYOK fee' : event.operation === 'audio.dictation' ? 'Dictation' : 'LLM';
 
   if (event.billingHoldUsd != null) {
     const { toDeduct, toRefund } = reconcileBillingHold(owed, event.billingHoldUsd);
@@ -579,7 +632,11 @@ async function settleLlmUsage(
   await settleAndCheckAutoTopup({
     accountId: event.accountId,
     amount: costUsd,
-    description: `${label} · ${event.provider ? `${event.provider}/` : ''}${event.model}`,
+    // A dictation reads "Dictation" alone: its model is the product, not a choice.
+    description:
+      event.operation === 'audio.dictation'
+        ? label
+        : `${label} · ${event.provider ? `${event.provider}/` : ''}${event.model}`,
     kind: 'llm_debit',
     key: usageEventId ? { request: `llm:${usageEventId}` } : null,
     audit: hasAudit

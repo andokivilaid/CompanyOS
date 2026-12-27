@@ -15,12 +15,14 @@ import { KORTIX_SUPABASE_AUTH_COOKIE } from '@/lib/supabase/constants';
  * `pkce_code_verifier_not_found` and the visitor is bounced to /auth with a
  * false "expired" message while their link is still fresh.
  *
- * The verifier is not a secret from this browser — `@supabase/ssr` stores it
- * in a non-httpOnly cookie by design (the browser client must read it). So the
- * auth page snapshots it when the send succeeds and, when the callback bounces
- * the code back, re-seeds the cookie and navigates back to the callback, which
- * then runs the normal exchange and the normal server-side success path
- * (return-URL demotion, terms stamp, billing-aware landing) unchanged.
+ * The verifier is not a session token: it only binds an emailed code to this
+ * browser, and the send action already hands its value to the page. The server
+ * writes the verifier cookie HttpOnly like the session cookie; the auth page
+ * snapshots the returned value when the send succeeds and, when the callback
+ * bounces the code back, re-seeds the cookie and navigates back to the
+ * callback, which then runs the normal exchange and the normal server-side
+ * success path (return-URL demotion, terms stamp, billing-aware landing)
+ * unchanged.
  */
 
 const PKCE_VERIFIER_COOKIE = `${KORTIX_SUPABASE_AUTH_COOKIE}-code-verifier`;
@@ -61,8 +63,9 @@ function decodeVerifierCookieValue(raw: string): string | null {
 }
 
 /**
- * Read the PKCE verifier cookie the server action just set. Returns null when
- * the cookie is absent, chunked (never true for a verifier), or unreadable.
+ * Read a PKCE verifier cookie this page seeded itself (the server's own is
+ * HttpOnly and invisible here). Returns null when the cookie is absent,
+ * chunked (never true for a verifier), or unreadable.
  */
 export function readBrowserPkceVerifier(): string | null {
   if (typeof document === 'undefined') return null;
@@ -75,10 +78,17 @@ export function readBrowserPkceVerifier(): string | null {
   return null;
 }
 
-/** Snapshot the current verifier for a later same-tab resume. Idempotent per send. */
-export function stashBrowserPkceVerifier(): void {
+/**
+ * Snapshot the verifier for a later same-tab resume. Idempotent per send.
+ *
+ * `encodedVerifier` is the value the send action returned (the cookie value it
+ * wrote, `base64-` + base64url of JSON). The server writes the verifier cookie
+ * HttpOnly, so the page cannot read it back; without a value this falls back
+ * to a cookie the page seeded itself.
+ */
+export function stashBrowserPkceVerifier(encodedVerifier?: string | null): void {
   if (typeof window === 'undefined') return;
-  const verifier = readBrowserPkceVerifier();
+  const verifier = (encodedVerifier && decodeVerifierCookieValue(encodedVerifier)) || readBrowserPkceVerifier();
   if (!verifier) return;
   try {
     window.sessionStorage.setItem(
@@ -109,10 +119,10 @@ function loadStashedVerifier(): string | null {
 }
 
 /**
- * Write the verifier cookie exactly the way the server action's ssr write does:
- * host-only, path=/, SameSite=Lax, `secure` on https — mirroring
- * `lib/supabase/client.ts`; a `Secure` cookie write is dropped on the http
- * local stack. The value must already carry the ssr encoding (`base64-` +
+ * Write the verifier cookie the way the server action's ssr write does —
+ * host-only, path=/, SameSite=Lax, `secure` on https (a `Secure` cookie write
+ * is dropped on the http local stack) — except HttpOnly, which a page cannot
+ * set. The value must already carry the ssr encoding (`base64-` +
  * base64url of JSON) — both callers pass it through unchanged.
  */
 function writePkceVerifierCookie(encoded: string): void {
@@ -129,10 +139,10 @@ function writePkceVerifierCookie(encoded: string): void {
  * the response carried no usable Set-Cookie), so the callback's exchange failed
  * `pkce_code_verifier_not_found` and every magic-link sign-in silently returned
  * to the form. The page now writes the cookie itself from the returned value —
- * the same pattern `signInWithPassword` already uses for the session tokens.
- * The verifier is not a secret from this browser (`@supabase/ssr` stores it
- * non-httpOnly by design), so carrying it in the action result adds no
- * exposure. Returns false when there is nothing to seed.
+ * The verifier is not a session token, so carrying it in the action result adds
+ * no session exposure. When the server's HttpOnly cookie did arrive, the
+ * browser refuses this write and keeps the server's. Returns false when there
+ * is nothing to seed.
  */
 export function seedBrowserPkceVerifier(encodedVerifier: string): boolean {
   if (typeof window === 'undefined' || !encodedVerifier) return false;
@@ -150,10 +160,10 @@ export function seedBrowserPkceVerifier(encodedVerifier: string): boolean {
  * when there is nothing to seed — the caller then owes the visitor the resend
  * screen instead of a silent form.
  *
- * The seed must be a cookie write, not a storage call: `auth.storage` is
- * protected on the Supabase client, and the value has to satisfy the client's
- * cookie-backed read path (`@supabase/ssr` `base64-` + base64url + JSON), which
- * is exactly what the server action originally wrote.
+ * The seed must be a cookie write: the `/auth/callback` exchange reads the
+ * verifier from the request's cookies in the `@supabase/ssr` format
+ * (`base64-` + base64url + JSON), which is exactly what the server action
+ * originally wrote.
  */
 export function seedPkceVerifierForResume(): boolean {
   if (typeof window === 'undefined') return false;

@@ -349,7 +349,7 @@ export function ChatGptSubscriptionConnect({
   if (legacyOnly && !connected) return null;
 
   return (
-    <div className="bg-popover rounded-md border px-4 py-4">
+    <div className="bg-popover rounded-lg border px-4 py-4">
       <div className="flex items-start gap-3">
         <ProviderLogo providerID={subscription.logo} name={subscription.logoName} size="default" />
         <div className="min-w-0 flex-1">
@@ -365,7 +365,7 @@ export function ChatGptSubscriptionConnect({
       {usageSlot ? <div className="mt-3">{usageSlot}</div> : null}
 
       {waiting && (
-        <div className="border-border bg-muted/30 mt-3 rounded-md border p-3">
+        <div className="border-border bg-muted/30 mt-3 rounded-lg border p-3">
           {challenge ? (
             <>
               <div className="text-foreground text-xs font-medium">
@@ -407,15 +407,13 @@ export function ChatGptSubscriptionConnect({
 
       <div className="mt-3 flex flex-wrap gap-2">
         {waiting ? (
-          <Button type="button" size="sm" variant="outline" className="px-4" onClick={reset}>
+          <Button type="button" variant="outline" onClick={reset}>
             {tHardcodedUi.raw('i18nComplete.text19766ed6ccb2')}
           </Button>
         ) : action === 'disconnect' ? (
           <Button
             type="button"
-            size="sm"
             variant="outline"
-            className="px-4"
             disabled={disconnect.isPending}
             onClick={() => disconnect.mutate()}
           >
@@ -426,9 +424,7 @@ export function ChatGptSubscriptionConnect({
         ) : (
           <Button
             type="button"
-            size="sm"
             variant="outline"
-            className="px-4"
             onClick={handleConnect}
           >
             {action === 'reconnect' ? copy.reconnect : copy.connect}

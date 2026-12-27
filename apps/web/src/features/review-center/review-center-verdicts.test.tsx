@@ -6,7 +6,7 @@
  * without `project.review.act`. That switched the inbox into its prototype
  * mode, which still drew every verdict control and "applied" each one locally:
  * the item moved to Done, a success toast showed, and no request was sent. The
- * next poll put it back. Ship it showed to a merge-only role the same way. The
+ * next poll put it back. Merge showed to a merge-only role the same way. The
  * inbox now stays live, and each control and shortcut reads the shared rule.
  *
  * Runs the real inbox against `happy-dom`, the pattern of
@@ -71,6 +71,10 @@ mock.module('@kortix/ui/providers/ui-provider', () => ({
   }),
 }));
 
+// The rows are in the page's list, closed at first.
+Object.assign(globalThis, { localStorage: window.localStorage });
+window.localStorage.setItem('kortix:review-list-open', '1');
+
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 const { NextIntlClientProvider } = await import('@/i18n/use-translations');
 const { PROJECT_ACTIONS, reviewVerdictAllowed } = await import('@kortix/sdk');
@@ -85,6 +89,8 @@ const OUTPUT = mockItem('rv-output-1');
 /** A change request: a `cr:` id merges through its own route. No `crId`, so no diff query. */
 const CHANGE = { ...mockItem('rv-change-1'), id: 'cr:42' } as ReviewItem;
 const CONFLICTED = { ...mockItem('rv-change-conflict'), id: 'cr:43' } as ReviewItem;
+/** A change request an agent session proposed: Reply writes to that session. */
+const PROPOSED = { ...CHANGE, sessionId: 'ses_origin' } as ReviewItem;
 
 const { PROJECT_WRITE, PROJECT_GITOPS_PUSH, PROJECT_GITOPS_MERGE, PROJECT_REVIEW_ACT } =
   PROJECT_ACTIONS;
@@ -126,6 +132,9 @@ function mount(items: ReviewItem[], cans: Leaves) {
             }}
             verdictAllowed={(item, verdict) => reviewVerdictAllowed(item, verdict, cans)}
             onOpenSession={(sessionId) => calls.push(`open ${sessionId}`)}
+            onReply={async (id, input) => {
+              calls.push(`reply ${id} ${input.mode}`);
+            }}
           />
         </NextIntlClientProvider>
       </QueryClientProvider>,
@@ -148,11 +157,11 @@ const press = (key: string) =>
   act(() => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key }));
   });
-/** The visible label of every enabled button on the page. */
+/** The name of every enabled button on the page: its aria-label, else its text. Icon buttons have only the label. */
 const buttons = () =>
   [...document.querySelectorAll('button')]
     .filter((button) => !button.disabled)
-    .map((button) => button.textContent?.trim() ?? '');
+    .map((button) => button.getAttribute('aria-label') ?? button.textContent?.trim() ?? '');
 const text = () => document.body.textContent ?? '';
 
 describe('the inbox shortcuts a, e and d', () => {
@@ -172,39 +181,6 @@ describe('the inbox shortcuts a, e and d', () => {
   });
 });
 
-describe('the row menu', () => {
-  /** Opens the ⋯ menu of the first row and returns its item labels. */
-  function openRowMenu(): string[] {
-    const trigger = document.querySelector<HTMLButtonElement>(
-      `button[aria-label="More actions for ${OUTPUT.title}"]`,
-    )!;
-    act(() => {
-      // A real tap: pointerdown, mousedown, then click. A touch press opens the menu on click.
-      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
-      trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
-      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
-    return [...document.querySelectorAll('[role="menuitem"]')].map(
-      (item) => item.textContent?.replace(/[ed↵]$/, '').trim() ?? '',
-    );
-  }
-
-  test('a built-in member gets Open, and no Ask for changes and no Dismiss', () => {
-    mount([OUTPUT], MEMBER);
-    const labels = openRowMenu();
-    expect(labels).toContain('Open');
-    expect(labels).not.toContain('Ask for changes');
-    expect(labels).not.toContain('Dismiss');
-  });
-
-  test('a manager gets Ask for changes and Dismiss', () => {
-    mount([OUTPUT], MANAGER);
-    const labels = openRowMenu();
-    expect(labels).toContain('Ask for changes');
-    expect(labels).toContain('Dismiss');
-  });
-});
-
 describe('an item opens in the detail pane beside the list', () => {
   /** The detail pane's item: `ReviewDetail` renders one `article`. */
   const pane = () => document.querySelector<HTMLElement>('article');
@@ -214,7 +190,7 @@ describe('an item opens in the detail pane beside the list', () => {
     mount([OUTPUT, CHANGE], MANAGER);
     expect(pane()?.textContent).toContain(OUTPUT.title);
     expect(pane()?.textContent).toContain('the page');
-    expect(pane()?.textContent).toContain('Approve & publish');
+    expect(buttons()).toContain('Approve');
     // The list is still drawn: the change request's row sits beside the pane.
     expect(text()).toContain(CHANGE.title);
     // The open item's row is marked as the current one.
@@ -250,48 +226,112 @@ describe('the review page of one item', () => {
     search = `id=${OUTPUT.id}`;
     mount([OUTPUT], MEMBER);
     expect(text()).toContain(OUTPUT.title);
-    expect(buttons()).not.toContain('Approve & publish');
+    expect(buttons()).not.toContain('Approve');
     expect(buttons()).not.toContain('Request changes');
   });
 
   test('a manager gets both verdicts on a native output', () => {
     search = `id=${OUTPUT.id}`;
     mount([OUTPUT], MANAGER);
-    expect(buttons()).toContain('Approve & publish');
+    expect(buttons()).toContain('Approve');
     expect(buttons()).toContain('Request changes');
   });
 
-  test('a merge-only role gets Ship it and no Ask for changes on a change request', () => {
-    search = `id=${CHANGE.id}`;
-    mount([CHANGE], MERGER);
-    expect(buttons()).toContain('Ship it');
-    expect(buttons()).not.toContain('Ask for changes');
+  // A change request's one verb is in the pane's action pill: "Merge".
+  // Ask for changes is a mode of Reply, the composer that writes to the
+  // session that proposed the change; E opens it in that mode.
+  /** The pane's reply composer, or null while the pill is closed. */
+  const composer = () => document.querySelector<HTMLElement>('article [data-pane-part="composer"]');
+  /** Reply in the pane's action pill: grows it into the composer. */
+  function openReply() {
+    const reply = document.querySelector<HTMLButtonElement>('article [data-testid="pill-reply"]');
+    if (!reply) throw new Error('no Reply in the action pill');
+    act(() => reply.click());
+  }
+  /** Opens the composer's mode menu and returns its rows. No menu: Ask only, no rows. */
+  function openModeMenu(): HTMLElement[] {
+    const trigger = document.querySelector<HTMLButtonElement>('[data-testid="composer-mode"]');
+    if (!trigger) return [];
+    act(() => {
+      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+    });
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+  }
+
+  test('a merge-only role gets Merge and no Ask for changes on a change request', () => {
+    search = `id=${PROPOSED.id}`;
+    mount([PROPOSED], MERGER);
+    expect(buttons()).toContain('Merge');
+    // E opens nothing and sends nothing.
+    press('e');
+    expect(composer()).toBeNull();
+    expect(calls).toEqual([]);
+    // Reply asks a question only: no mode menu.
+    openReply();
+    expect(composer()?.getAttribute('data-mode')).toBe('ask');
+    expect(openModeMenu()).toEqual([]);
   });
 
-  test('a reviewer gets Ask for changes and no Ship it on a change request', () => {
-    search = `id=${CHANGE.id}`;
-    mount([CHANGE], REVIEWER);
-    expect(buttons()).toContain('Ask for changes');
-    expect(buttons()).not.toContain('Ship it');
+  test('a reviewer gets Ask for changes and no Merge on a change request', () => {
+    search = `id=${PROPOSED.id}`;
+    mount([PROPOSED], REVIEWER);
+    expect(buttons()).not.toContain('Merge');
+    press('e');
+    expect(composer()?.getAttribute('data-mode')).toBe('changes');
+    const changes = openModeMenu().find((row) => row.dataset.testid === 'composer-changes');
+    expect(changes?.textContent).toStartWith('Ask for changes');
+    expect(changes?.getAttribute('aria-checked')).toBe('true');
   });
 
-  test('a change request opens the session that proposed it, before Ask for changes', () => {
-    const fromSession = { ...CHANGE, sessionId: 'ses_origin' } as ReviewItem;
-    search = `id=${fromSession.id}`;
-    mount([fromSession], REVIEWER);
-    const labels = buttons();
-    expect(labels.indexOf('Open session')).toBeGreaterThan(-1);
-    expect(labels.indexOf('Open session')).toBeLessThan(labels.indexOf('Ask for changes'));
-    const open = [...host!.querySelectorAll('button')].find((b) => b.textContent === 'Open session');
+  /** Opens the change pane's ⋯ menu and returns its rows. */
+  function openPaneMenu(): HTMLElement[] {
+    const trigger = document.querySelector<HTMLButtonElement>('[data-testid="change-overflow"]');
+    if (!trigger) return [];
+    act(() => {
+      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+    });
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  }
+
+  test('a change request opens the session that proposed it from the line under its title', () => {
+    search = `id=${PROPOSED.id}`;
+    mount([PROPOSED], REVIEWER);
+    const open = document.querySelector<HTMLButtonElement>('article [data-testid="review-session"]');
+    expect(open?.textContent).toBe('Open session');
     act(() => open!.click());
     expect(calls).toContain('open ses_origin');
   });
 
-  test('a built-in member gets neither on a change request', () => {
+  // Dismiss on a change request closes it. The pane had no control for it: the
+  // row menu's Dismiss only said "skipped", and the close handler had no caller.
+  // It is the eye-slash icon in the pane's action pill (key D).
+  test('a reviewer gets Dismiss in the pane\'s action pill, and it sends dismiss', () => {
     search = `id=${CHANGE.id}`;
-    mount([CHANGE], MEMBER);
-    expect(buttons()).not.toContain('Ask for changes');
-    expect(buttons()).not.toContain('Ship it');
+    mount([CHANGE], REVIEWER);
+    const dismiss = document.querySelector<HTMLButtonElement>('article [data-testid="action-pill"] [aria-label="Dismiss"]');
+    expect(dismiss?.getAttribute('aria-keyshortcuts')).toBe('D');
+    act(() => dismiss!.click());
+    expect(calls).toEqual([`act ${CHANGE.id} dismiss`]);
+  });
+
+  test('a merge-only role gets no Dismiss on a change request', () => {
+    search = `id=${CHANGE.id}`;
+    mount([CHANGE], MERGER);
+    expect(buttons()).not.toContain('Dismiss');
+    expect(openPaneMenu().some((row) => row.textContent?.startsWith('Dismiss'))).toBe(false);
+  });
+
+  test('a built-in member gets neither on a change request', () => {
+    search = `id=${PROPOSED.id}`;
+    mount([PROPOSED], MEMBER);
+    expect(buttons()).not.toContain('Merge');
+    openReply();
+    expect(composer()?.getAttribute('data-mode')).toBe('ask');
+    expect(openModeMenu()).toEqual([]);
   });
 
   // A connector call: the API lets a project manager or the session's launcher
@@ -385,16 +425,18 @@ describe('the review page of one item', () => {
     );
   });
 
-  // Resolving the conflicts stands in for Ship it, the same rule as mobile.
+  // Fix conflicts stands in for Merge, the same rule as mobile.
   test('a conflicted change offers the conflict fix only to a viewer who may merge', () => {
     search = `id=${CONFLICTED.id}`;
     mount([CONFLICTED], REVIEWER);
-    expect(buttons()).not.toContain('Solve with agent');
-    expect(buttons()).toContain('Ask for changes');
+    expect(buttons()).not.toContain('Fix conflicts');
+    // The reviewer still gets the verdict they hold.
+    expect(buttons()).toContain('Dismiss');
     act(() => root?.unmount());
     document.body.innerHTML = '';
     mount([CONFLICTED], MANAGER);
-    expect(buttons()).toContain('Solve with agent');
+    expect(buttons()).toContain('Fix conflicts');
+    expect(buttons()).not.toContain('Merge');
   });
 });
 
@@ -403,8 +445,9 @@ describe('a pending approval row', () => {
   const expiringIn = (ms: number) =>
     ({ ...APPROVAL, expiresAt: new Date(Date.now() + ms).toISOString() }) as ReviewItem;
   const expiryLabel = () =>
-    [...document.querySelectorAll('span')].find((span) =>
-      span.textContent?.startsWith('Expires in'),
+    // The innermost span: the row's meta line now starts with the label too.
+    [...document.querySelectorAll('span')].find(
+      (span) => span.textContent?.startsWith('Expires in') && !span.querySelector('span'),
     );
 
   /** The orange glyph in the row's meta line, beside the label. */
@@ -449,7 +492,9 @@ describe('j and k with an item open', () => {
     search = `id=${encodeURIComponent(order[1])}`;
     mount(items, MANAGER);
     press('j');
-    expect(replaced.at(-1)).toContain(`id=${encodeURIComponent(order[2])}`);
+    const titleOf = (id: string) => items.find((item) => item.id === id)!.title;
+    expect(document.querySelector('article')?.textContent).toContain(titleOf(order[2]!));
+    expect(document.querySelector('article')?.textContent).not.toContain(titleOf(order[1]!));
   });
 });
 
@@ -457,14 +502,15 @@ describe('Enter with an item open', () => {
   test('on a focused button in the pane is that button\'s, not "open the cursor row"', () => {
     search = `id=${OUTPUT.id}`;
     mount([OUTPUT, CHANGE], MANAGER);
-    const verdict = [...document.querySelectorAll<HTMLButtonElement>('article button')].find(
-      (b) => b.textContent?.trim() === 'Approve & publish',
+    const verdict = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === 'Approve',
     )!;
     act(() => verdict.focus());
     act(() => {
       verdict.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
     // The shortcut stood aside: no navigation to any row.
+    expect(document.querySelector('article')?.textContent).toContain(OUTPUT.title);
     expect(replaced).toEqual([]);
   });
 });

@@ -266,6 +266,11 @@ describe('persistTitle — compare-and-set', () => {
 // The CAS matches placeholders with this SQL pattern; the TS `needsTitle` gate
 // uses `isPlaceholderSessionTitle`. If they disagree, the gate sends a row to
 // the gateway that the UPDATE then refuses: a billed title on every prompt.
+test('a naming reply that was cut off is no name; a real name with a brace is', () => {
+  expect(isPlaceholderSessionTitle('{"title":"Fern & K')).toBe(true);
+  expect(isPlaceholderSessionTitle('{title} template')).toBe(false);
+});
+
 describe('PLACEHOLDER_TITLE_SQL_PATTERN agrees with isPlaceholderSessionTitle in PostgreSQL', () => {
   test.each([
     'New session',
@@ -283,6 +288,9 @@ describe('PLACEHOLDER_TITLE_SQL_PATTERN agrees with isPlaceholderSessionTitle in
     'New agents at work',
     'New agent planning doc',
     'Set Up MS Graph',
+    '{"title":"Fern & K',
+    '{ "title": "Tea Sign","labels":[]}',
+    '{title} template',
     '',
   ])('%p', async (title) => {
     const [check] = await db.execute(

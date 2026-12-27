@@ -96,13 +96,18 @@ describe('local test runner contract', () => {
 
     expect(source).toContain('api_test_workers="${KORTIX_API_TEST_WORKERS:-$(detect_api_test_workers)}"');
     expect(source).toContain('--parallel="$api_test_workers"');
-    const choose = (availableMb: number) => Number(execFileSync('bash', [
-      '-c', `source apps/api/scripts/test-workers.sh; select_api_test_workers ${availableMb}`,
+    const choose = (availableMb: number, cpuCount: number) => Number(execFileSync('bash', [
+      '-c', `source apps/api/scripts/test-workers.sh; select_api_test_workers ${availableMb} ${cpuCount}`,
     ], { cwd: root, encoding: 'utf8' }).trim());
-    expect([choose(2048), choose(8192), choose(10600), choose(32768)]).toEqual([1, 1, 2, 4]);
+    // Memory budget, CPU-core cap and the 8-worker ceiling.
+    expect(choose(2048, 8)).toBe(1);
+    expect(choose(8192, 8)).toBe(4);
+    expect(choose(10600, 6)).toBe(6);
+    expect(choose(32000, 4)).toBe(4);
+    expect(choose(32768, 64)).toBe(8);
   });
 
-  it('restarts Bun after 80 files and still runs later batches after a failure', () => {
+  it('restarts Bun after 40 files per worker and still runs later batches after a failure', () => {
     const temp = mkdtempSync(resolve(tmpdir(), 'kortix-api-batches-'));
     try {
       const executable = resolve(temp, 'bun');
@@ -121,6 +126,27 @@ describe('local test runner contract', () => {
       expect(batches.every((batch) => batch.includes('--parallel=2'))).toBe(true);
       expect(batches.every((batch) => batch.filter((arg) => arg.endsWith('.test.ts')).length <= 80)).toBe(true);
       expect(batches.reduce((total, batch) => total + batch.filter((arg) => arg.endsWith('.test.ts')).length, 0)).toBe(count);
+
+      // Six workers get 240 files per batch, and the slowest files are dealt
+      // round-robin: the first two listed slow files land in different batches
+      // instead of piling into batch 1.
+      writeFileSync(calls, '');
+      const six = spawnSync('bash', ['scripts/test.sh'], {
+        cwd: resolve(root, 'apps/api'),
+        env: { ...process.env, PATH: `${temp}:${process.env.PATH}`, BATCH_CAPTURE: calls, KORTIX_API_TEST_WORKERS: '6' },
+        encoding: 'utf8',
+      });
+      expect(six.status).toBe(1);
+      const wide = readFileSync(calls, 'utf8').split('END\n').filter(Boolean).map((batch) => batch.split('\n').filter(Boolean));
+      expect(wide.length).toBe(Math.ceil(count / 240));
+      expect(wide.every((batch) => batch.includes('--parallel=6'))).toBe(true);
+      expect(wide.every((batch) => batch.filter((arg) => arg.endsWith('.test.ts')).length <= 240)).toBe(true);
+      const slow = readRepoFile('apps/api/scripts/slow-tests.txt')
+        .split('\n')
+        .filter((line) => line && !line.startsWith('#') && existsSync(resolve(root, 'apps/api', line)));
+      const batchOf = (file: string) => wide.findIndex((batch) => batch.some((arg) => arg.endsWith(`/${file}`) || arg === file));
+      expect(batchOf(slow[0])).toBe(0);
+      expect(batchOf(slow[1])).toBe(1);
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -170,6 +196,11 @@ describe('local test runner contract', () => {
     expect(dbPackage.scripts.test).toBe(
       guarded("bun test --isolate --max-concurrency 2 --path-ignore-patterns='**/*.integration.test.ts'"),
     );
+  });
+
+  it('runs the UI suite with isolated parallel workers', () => {
+    const uiPackage = JSON.parse(readRepoFile('packages/ui/package.json'));
+    expect(uiPackage.scripts.test).toBe(guarded('bun test --isolate --parallel=4'));
   });
 
   it('routes every workspace package test script through the Mac guard', () => {

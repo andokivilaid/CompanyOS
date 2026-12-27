@@ -11,9 +11,9 @@
  *            session the viewer may see: title, starter, session id. A parent
  *            that matched only through a child opens on that child.
  *   scope    All / Mine / Shared / Automated chips: `started_by` (KRTX-639).
- *            All is every person-started session (KRTX-4705): the machine's
- *            runs — factory passes, triggers, API keys — keep the Automated
- *            chip, so they never flood the default list.
+ *            All is every session, whatever started it: the drawer leaves
+ *            Slack-started sessions out, so this page is the way to them
+ *            (KRTX-5918).
  *   filter   Filter sheet (`SettingsGroup` of toggleable status rows: Needs
  *            you / Running / Stopped / Failed; Running covers starting
  *            sessions). Empty selection shows every status; toggling narrows
@@ -61,6 +61,9 @@
  * sandbox, Stop, Delete), opened through `openSessionActions` on `ProjectRouteValue` — the
  * same sheet instance the thread's `···` and the drawer's session-row long
  * press use (COR-140 Task 5, `components/session/SessionActionsSheet.tsx`).
+ * iOS with the native module: the long press opens the system context menu
+ * instead (`NativeContextMenu`, the drawer rows' menu: `useSessionContextMenu`),
+ * and the row lifts out of its tile.
  *
  * The list is always newest activity first (no sort control). Title, status,
  * grouping, relative time, search and status filtering all come from
@@ -69,7 +72,7 @@
 
 import { HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
 import * as React from 'react';
-import { FlatList, RefreshControl, View, type ListRenderItem } from 'react-native';
+import { FlatList, RefreshControl, ScrollView, View, type ListRenderItem } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColorScheme } from 'nativewind';
@@ -79,6 +82,7 @@ import { useSessionsNeedingInput } from '@kortix/sdk/react';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { ArchiveIcon, FunnelIcon as Funnel, NavigationArrowIcon, PlusIcon, XIcon } from '@/lib/icons';
+import { BUTTON_LABEL_MAX_FONT_SCALE } from '@/lib/ui/font-scale';
 
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -92,7 +96,7 @@ import { SearchListHeader } from '@/components/kortix/search-list-header';
 import { BottomSearchBar, useBottomSearchInset, usesBottomSearch } from '@/components/kortix/bottom-search-bar';
 import { SettingsGroup, SettingsGroupItem, SettingsRow } from '@/components/kortix/settings-list';
 import { KortixBottomSheetModal } from '@/components/kortix/sheet';
-import { useCoveringRoute, useProjectRoute } from '@/components/session/ProjectRoutes';
+import { useCoveringRoute, useProjectDrawerOpen, useProjectRoute } from '@/components/session/ProjectRoutes';
 import { SessionStatusMark } from '@/components/session/SessionStatusMark';
 import {
   CONNECTOR_STROKE,
@@ -103,6 +107,8 @@ import {
 } from '@/components/session/SessionSubsessionTree';
 import { ExpandControl, SessionChildren, StarterLabel } from '@/components/session/SessionTreeParts';
 import { useSessionStarterOf } from '@/components/session/DrawerSessionRows';
+import { useSessionContextMenu } from '@/components/session/use-session-actions';
+import { NativeContextMenu } from '@/modules/kortix-context-menu';
 import { haptics } from '@/lib/haptics';
 import { useProjectSessionsPaged } from '@/lib/projects/hooks';
 import { sessionListState, shouldLoadMoreSessions } from '@/lib/session/session-pages';
@@ -221,6 +227,9 @@ const SessionRow = React.memo(function SessionRow({
     (childId: string) => onOpen(session, childId),
     [onOpen, session]
   );
+  // iOS: the system context menu owns the long press; the row drops its own.
+  const nativeMenu = useSessionContextMenu(session);
+  const nativeOn = NativeContextMenu != null && nativeMenu != null;
   const accessibilityLabel = [
     title,
     nested ? 'sub-agent session' : null,
@@ -232,7 +241,7 @@ const SessionRow = React.memo(function SessionRow({
     .filter(Boolean)
     .join(', ');
 
-  const row = (
+  const settingsRow = (
     <SettingsRow
       leading={
         nested ? (
@@ -277,12 +286,26 @@ const SessionRow = React.memo(function SessionRow({
         ) : null
       }
       onPress={() => onOpen(session)}
-      onLongPress={() => onActions(session)}
-      longPressLabel="Session actions"
+      onLongPress={nativeOn ? undefined : () => onActions(session)}
+      longPressLabel={nativeOn ? undefined : 'Session actions'}
+      // The native menu has no screen-reader long press: its actions are the
+      // row's named actions instead (Rename, Share, Delete, …).
+      namedActions={nativeOn ? nativeMenu?.accessibilityActions : undefined}
+      onNamedAction={nativeOn ? nativeMenu?.runAccessibilityAction : undefined}
       accessibilityLabel={accessibilityLabel}
       accessibilityHint="Opens the session"
     />
   );
+  // Only the row lifts, not its children or sub-session tree; the tile's
+  // outer corners are 16pt (`rounded-2xl`).
+  const row =
+    nativeOn && NativeContextMenu ? (
+      <NativeContextMenu actions={nativeMenu.actions} previewCornerRadius={16} onPressAction={nativeMenu.onPressAction}>
+        {settingsRow}
+      </NativeContextMenu>
+    ) : (
+      settingsRow
+    );
   if (subsessionCount === 0 && !(expanded && childRows)) return row;
   return (
     <View>
@@ -353,7 +376,8 @@ export interface ProjectSessionsPageProps {
 }
 
 export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessionsPageProps = {}) {
-  const { projectId, openDrawer, newSession, openSessionActions, isDrawerOpen } = useProjectRoute();
+  const { projectId, openDrawer, newSession, openSessionActions } = useProjectRoute();
+  const isDrawerOpen = useProjectDrawerOpen();
   // Opens a row's session once; also replaces this page with the view when a
   // session opens without a row tap (drawer row, notification, deep link).
   const openSession = useCoveringRoute();
@@ -392,11 +416,14 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
   // No haptic on a row tap: ProjectScreen's open handler fires the one tap.
 
   // ── Clock for grouping and relative time ──
+  // Ticks only while the page is in front; coming back catches up at once.
   const [now, setNow] = React.useState(tickNow);
   React.useEffect(() => {
+    if (!isFocused) return undefined;
+    setNow(tickNow());
     const id = setInterval(() => setNow(tickNow()), NOW_TICK_MS);
     return () => clearInterval(id);
-  }, []);
+  }, [isFocused]);
   React.useEffect(() => {
     setNow(tickNow());
   }, [sessionsQuery.dataUpdatedAt]);
@@ -675,10 +702,20 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
                 value={query}
                 onChangeText={setQuery}
                 placeholder="Search sessions"
-                inputProps={{ accessibilityLabel: 'Search sessions', autoFocus: autoFocusSearch }}
+                inputProps={{
+                  accessibilityLabel: 'Search sessions',
+                  autoFocus: autoFocusSearch,
+                  returnKeyType: 'search',
+                }}
               />
             ) : null}
-            <View className="flex-row gap-2 px-4 pb-2" accessibilityRole="tablist">
+            {/* Scrolls sideways when large text makes the chips wider than the screen. */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              className="grow-0"
+              contentContainerClassName="gap-2 px-4 pb-2"
+              accessibilityRole="tablist">
               {SESSION_SCOPES.map(({ value, label }) => (
                 <Button
                   key={value}
@@ -691,10 +728,10 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
                   }}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: storedFilter.scope === value }}>
-                  <Text>{label}</Text>
+                  <Text maxFontSizeMultiplier={BUTTON_LABEL_MAX_FONT_SCALE.sm}>{label}</Text>
                 </Button>
               ))}
-            </View>
+            </ScrollView>
             {sheetFilterActive ? (
               // The active status filter and the Archived view, visible
               // without opening the sheet. Tap = Reset (search, statuses,

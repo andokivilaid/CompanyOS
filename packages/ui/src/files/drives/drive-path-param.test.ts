@@ -1,10 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 
-import { drivePathFromParam, drivePathToParam, driveUrlWithPath } from './drive-path-param';
+import { driveFileHref, driveFolderHref, drivePathFromParam, drivePathToParam, driveUrlWithPath } from './drive-path-param';
 
 const ME = '/Users/ana';
 
 describe('Drive ?path= value', () => {
+  test('an agent folder opens the Drive at the same path from either surface', () => {
+    expect(driveFolderHref('workspace-1', '/Agents/helper')).toBe(
+      '/workspaces/workspace-1/drive?path=Agents/helper',
+    );
+    expect(driveFolderHref('workspace-1', '/')).toBe('/workspaces/workspace-1/drive');
+  });
+
   test('the own folder is ~, and round-trips', () => {
     expect(drivePathToParam('Users/ana/Memory/2026', ME)).toBe('~/Memory/2026');
     expect(drivePathToParam('Users/ana', ME)).toBe('~');
@@ -49,4 +56,13 @@ describe('Drive ?path= value', () => {
     expect(drivePathToParam(`x${slashes}a`, ME)).toBe(`x${slashes}a`);
     expect(performance.now() - started).toBeLessThan(500);
   });
+});
+
+
+test('a file link keeps the Drive folder and escapes the filename separately', () => {
+  expect(driveFileHref('p', '/Project/Memory/Sales & support.md')).toBe(
+    '/workspaces/p/drive?path=Project/Memory&file=Sales+%26+support.md',
+  );
+  expect(driveFileHref('p', '/Wiki.md')).toBe('/workspaces/p/drive?file=Wiki.md');
+  expect(driveFileHref('p', '/Project/Memory/')).toBeNull();
 });

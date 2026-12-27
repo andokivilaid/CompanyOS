@@ -105,8 +105,8 @@ function AccountSettings() {
 
         {accountsQ.isLoading && (
           <div className="space-y-4">
-            <Skeleton className="h-40 rounded-xl" />
-            <Skeleton className="h-48 rounded-xl" />
+            <Skeleton className="h-40 rounded-2xl" />
+            <Skeleton className="h-48 rounded-2xl" />
           </div>
         )}
 

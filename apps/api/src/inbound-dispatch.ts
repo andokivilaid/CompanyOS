@@ -1,4 +1,10 @@
 import { asLegacyWorkspaceRoute } from '@kortix/shared/workspace-routes';
+import {
+  KORTIX_DAEMON_TICKET_HEADER,
+  parseKortixWebSocketProtocols,
+  webSocketUrlCredentialParams,
+} from '@kortix/api-contract/websocket-auth';
+import { isPhoneAudioPath, upgradePhoneAudioWs, upgradePhoneMediaWs } from './channels/phone/media';
 import { config } from './config';
 import { getRequestUrl } from './lib/request-url';
 import { runInboundAudit } from './shared/audit-edge';
@@ -7,7 +13,7 @@ import type { OpenAPIHono } from '@hono/zod-openapi';
 import { isUuid } from './shared/validate';
 import { clientIpFromHeaders } from './shared/client-ip';
 import { schemaReady } from './bootstrap';
-import { handleAppPublicRequest, resolveAppRequest } from './apps/public-proxy';
+import { handleAppPublicRequest, resolveServedAppRequest } from './apps/public-proxy';
 import { prepareAppWsUpgrade } from './apps/ws-proxy';
 // Subdomain preview routing — `p{port}-{sandboxId}.localhost:{apiPort}/...`
 // Handled at the Bun.serve level so the proxied app sees itself at root `/`
@@ -27,6 +33,9 @@ import {
  * it lands). These carry SSE and long-lived upstream bodies, so they need the
  * same `server.timeout(req, 0)` treatment as /v1/p/ and /v1/llm-gateway.
  */
+/** `GET /v1/{projects|workspaces}/:id/events/stream`. */
+const EVENT_STREAM_PATH = /^\/v1\/(?:projects|workspaces)\/[^/]+\/events\/stream$/;
+
 const SECRET_RELAY_PATH = /^\/v1\/projects\/[^/]+\/secrets\/[^/]+\/relay(?:\/|$)/;
 
 /**
@@ -60,7 +69,14 @@ export async function dispatchInbound(
   // ── Subdomain preview routing ──────────────────────────────────────
   // Matches `p{port}-{sandboxId}.localhost:{apiPort}` regardless of path.
   // Same per-request long-poll/SSE timeout posture as /v1/p/.
-  if (resolveAppRequest(req, url)) {
+  // An App host, or a custom domain connected to an App. A custom domain costs
+  // a database read only when the request could be one (see
+  // resolveServedAppRequest), and the answer is cached for 30 s.
+  const appRequest = await resolveServedAppRequest(req, url).catch(() => 'unavailable' as const);
+  if (appRequest === 'unavailable') {
+    return Response.json({ error: 'App lookup unavailable', code: 'app_lookup_unavailable' }, { status: 503 });
+  }
+  if (appRequest) {
     server.timeout(req, 0);
     if (isWsUpgrade) {
       setInboundAuditEntrypoint('app_origin', 'app_origin:websocket');
@@ -104,11 +120,23 @@ export async function dispatchInbound(
     return upgradeChromeWs(req, server);
   }
 
+  // Telnyx's live call audio: the token names the call (channels/phone/media.ts).
+  if (isWsUpgrade && url.pathname === '/v1/phone/media') {
+    return upgradePhoneMediaWs(req, url, server);
+  }
+
+  // A socket-mode call's audio_url: the token names the call (channels/phone/media.ts).
+  if (isWsUpgrade && isPhoneAudioPath(url.pathname)) {
+    return upgradePhoneAudioWs(req, url, server);
+  }
+
   // ── Preview WebSocket proxy ─────────────────────────────────────────
-  // Path-based preview upgrades (`/v1/p/{sandboxId}/{port}/...`) — today the
-  // xterm PTY terminal. Authenticate via the `?token=` query param (browsers
-  // can't set WS headers), resolve the sandbox upstream, then upgrade and
-  // pipe bytes. See sandbox-proxy/ws-proxy.ts.
+  // Path-based preview upgrades (`/v1/p/{sandboxId}/{port}/...`): the PTY
+  // terminal, the voice call, the Chrome bridge, the computer link, the CLI
+  // port proxy. Authenticate from headers only — a browser's ticket in
+  // `Sec-WebSocket-Protocol`, a native client's `Authorization` — resolve the
+  // sandbox upstream, then upgrade and pipe bytes. A credential in the URL is
+  // refused (426). See sandbox-proxy/ws-proxy.ts.
   if (isWsUpgrade && matchPreviewWsPath(url.pathname)) {
     return handlePreviewProxyUpgrade(req, url, server);
   }
@@ -140,6 +168,11 @@ function applyStreamTimeouts(req: Request, url: URL, server: any): void {
   // Covers BOTH the internal `/v1/llm-gateway` prefix used by cloud sandboxes
   // and `/v1/llm`, the documented public path — which was unguarded.
   if (url.pathname.startsWith('/v1/llm')) {
+    server.timeout(req, 0);
+  }
+
+  // The event log's live tail (projects/routes/events.ts) holds the socket open between events.
+  if (EVENT_STREAM_PATH.test(url.pathname)) {
     server.timeout(req, 0);
   }
 }
@@ -293,17 +326,27 @@ async function handlePreviewProxyUpgrade(req: Request, url: URL, server: any): P
         headers: { 'Content-Type': 'application/json', 'Retry-After': '5' },
       });
     }
-    const prep = await preparePreviewWsUpgrade(url);
+    const prep = await preparePreviewWsUpgrade(url, req.headers);
     if (!prep.ok) {
+      // Which credential arrived and where, never its value. The path is
+      // logged without its query; the client's User-Agent names an old build.
+      const offered = parseKortixWebSocketProtocols(req.headers.get('sec-websocket-protocol'));
       console.warn(
-        `[preview-ws] REFUSED ${prep.status} ${prep.message} path=${url.pathname} hasToken=${url.searchParams.has('token')}`,
+        `[preview-ws] REFUSED ${prep.status} ${prep.code ?? prep.message} path=${url.pathname} ` +
+          `urlCredentials=${webSocketUrlCredentialParams(url.searchParams).join('+') || 'none'} ` +
+          `protocolTicket=${offered.wsTicket !== null} daemonTicket=${offered.daemonTicket !== null || req.headers.has(KORTIX_DAEMON_TICKET_HEADER)} ` +
+          `bearer=${req.headers.has('authorization')} ua=${JSON.stringify((req.headers.get('user-agent') ?? '').slice(0, 80))}`,
       );
-      return new Response(JSON.stringify({ error: prep.message }), {
+      return new Response(JSON.stringify({ error: prep.message, ...(prep.code ? { code: prep.code } : {}) }), {
         status: prep.status,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       });
     }
-    const success = server.upgrade(req, { data: prep.data });
+    // The selected subprotocol, when the client offered `kortix.v1`. Never a ticket.
+    const success = server.upgrade(req, {
+      data: prep.data,
+      ...(prep.data.protocol ? { headers: { 'Sec-WebSocket-Protocol': prep.data.protocol } } : {}),
+    });
     if (success) return undefined;
     return new Response(JSON.stringify({ error: 'WebSocket upgrade failed' }), {
       status: 500,

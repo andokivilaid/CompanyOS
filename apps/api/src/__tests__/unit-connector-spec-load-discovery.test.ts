@@ -30,6 +30,12 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
  * of a non-public host) keep their typed envelopes; genuine git/DB faults
  * still propagate.
  *
+ * Same treatment for Better Stack API prod pattern `b62a8fce…`
+ * (`Error: Invalid path` from `apps/api/src/projects/git/mirror.ts:normalizeTreePath`
+ * via `gitRefReader.readFile` → `readRepoFile`): a repository spec path that
+ * is absolute, climbs with `..`, or exceeds the store path limit is the same
+ * expected user-input state, never an unhandled 500.
+ *
  * Hermetic: no real DNS (`mock.module` of `node:dns/promises`, the
  * `egress.test.ts` pattern) and a stubbed `globalThis.fetch`.
  */
@@ -40,12 +46,43 @@ mock.module('node:dns/promises', () => ({
   lookup: async (host: string) => dnsResults[host] ?? [],
 }));
 
-const { discoverConnectorAuthFromSource } = await import('../connectors/sync');
+const { discoverConnectorAuthFromSource, resolveCatalog } = await import('../connectors/sync');
 const { AllowedSourceValidationError } = await import('../shared/source-address-guard');
 const { UnsafeEgressError } = await import('../shared/ssrf-guard');
 import type { GitBackedProject } from '../projects/git';
+import type { ConnectorSpec } from '../projects/connectors';
 
 const PROJECT = { projectId: 'proj-1', defaultBranch: 'main' } as GitBackedProject;
+// Explicitly git-served: the config store picks git without a feature-flag DB lookup.
+const GIT_PROJECT = {
+  projectId: 'proj-1',
+  repoUrl: 'https://example.test/repo.git',
+  defaultBranch: 'main',
+  manifestPath: 'kortix.yaml',
+  metadata: { experimental: { config_volume: false } },
+};
+
+const repositorySpec = (provider: 'openapi' | 'http', spec: string): ConnectorSpec => ({
+  slug: 'things',
+  path: 'kortix.yaml#connectors.things',
+  name: 'Things',
+  enabled: true,
+  provider,
+  credentialMode: 'shared',
+  authorizationStrategy: 'project',
+  sensitive: false,
+  app: null,
+  account: null,
+  url: null,
+  transport: null,
+  endpoint: null,
+  baseUrl: null,
+  platform: null,
+  spec,
+  auth: { type: 'none', in: 'header', name: null, prefix: null, secret: null },
+  headers: {},
+  policies: [],
+});
 
 let fetchCalls: string[] = [];
 let responses: Array<{
@@ -182,6 +219,38 @@ describe('auth discovery degrades on a spec source that cannot be loaded', () =>
       }),
     ).rejects.toBeInstanceOf(AllowedSourceValidationError);
     expect(fetchCalls).toEqual([]);
+  });
+
+  test('a repository spec path no config store opens degrades auth discovery with the reason, not a throw', async () => {
+    // Better Stack API prod pattern `b62a8fce…`: `normalizeTreePath` threw a bare
+    // `Error('Invalid path')` for an absolute or `..`-climbing spec path. It is
+    // user input, so discovery degrades like every other unreadable spec.
+    for (const spec of ['/openapi.yaml', '../secrets/openapi.yaml']) {
+      const discovery = await discoverConnectorAuthFromSource(GIT_PROJECT, {
+        provider: 'openapi',
+        spec,
+      });
+      expect(discovery.status).toBe('none');
+      expect(discovery.recommended).toBeNull();
+      expect(discovery.candidates).toEqual([]);
+      expect(discovery.warnings).toEqual([`connector spec path is invalid: ${spec}`]);
+    }
+  });
+
+  test('the sync path records an invalid repository spec path as the connector error', async () => {
+    const openapi = await resolveCatalog(GIT_PROJECT, repositorySpec('openapi', '/openapi.yaml'));
+    expect(openapi).toEqual({
+      actions: [],
+      server: null,
+      error: 'connector spec path is invalid: /openapi.yaml',
+    });
+
+    const http = await resolveCatalog(GIT_PROJECT, repositorySpec('http', '../routes.json'));
+    expect(http).toEqual({
+      actions: [],
+      server: null,
+      error: 'http routes spec path is invalid: ../routes.json',
+    });
   });
 
   test('a spec host that the DNS-resolving egress guard rejects (private IP) still throws UnsafeEgressError', async () => {

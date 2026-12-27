@@ -10,6 +10,7 @@ import {
   isConnectionRefusedError,
   isProxiedBaseReset,
   isSessionLogRead,
+  isWorkspaceFileRead,
   longTurnTimeoutResponse,
   portUnreachableResponse,
   sanitizeRedirectLocation,
@@ -166,9 +167,10 @@ describe('isProxiedBaseReset', () => {
     expect(isProxiedBaseReset(8000, '/kortix/refresh', 'base=1')).toBe(true);
   });
 
-  test('refuses it on opencode 4096 too, which Daytona does not reroute', () => {
-    // Gating on 8000 alone left the direct-:4096 Daytona path open — the same
-    // drift that made the session-visibility gate a cross-end-user leak.
+  test('refuses it on opencode 4096 too, whatever the provider routing does', () => {
+    // Gating on 8000 alone left a direct :4096 path open on a provider that
+    // did not reroute it (Daytona, since removed) — the same drift that made
+    // the session-visibility gate a cross-end-user leak.
     expect(isProxiedBaseReset(4096, '/kortix/refresh', 'base=1')).toBe(true);
   });
 
@@ -464,6 +466,28 @@ test('without host headers the page simply omits the address', async () => {
     hop: 'upstream_port',
   });
   expect(await res.text()).not.toContain('https://');
+});
+
+describe('isWorkspaceFileRead', () => {
+  test('is a GET or HEAD of the daemon file and find reads', () => {
+    for (const path of ['/file', '/file/content', '/file/raw', '/file/status', '/find', '/find/file']) {
+      expect(isWorkspaceFileRead(8000, 'GET', path)).toBe(true);
+    }
+    expect(isWorkspaceFileRead(8000, 'HEAD', '/file/raw')).toBe(true);
+  });
+
+  test('is never a write, another path or a non-session port', () => {
+    expect(isWorkspaceFileRead(8000, 'POST', '/file/upload')).toBe(false);
+    expect(isWorkspaceFileRead(8000, 'POST', '/file/mkdir')).toBe(false);
+    expect(isWorkspaceFileRead(8000, 'DELETE', '/file')).toBe(false);
+    expect(isWorkspaceFileRead(8000, 'GET', '/file/upload')).toBe(false);
+    expect(isWorkspaceFileRead(8000, 'GET', '/file/../kortix/env')).toBe(false);
+    expect(isWorkspaceFileRead(8000, 'GET', '/files')).toBe(false);
+    expect(isWorkspaceFileRead(8000, 'GET', '/proxy/3000/file')).toBe(false);
+    expect(isWorkspaceFileRead(8000, 'GET', '/kortix/runtime/log')).toBe(false);
+    expect(isWorkspaceFileRead(3000, 'GET', '/file')).toBe(false);
+    expect(isWorkspaceFileRead(4096, 'GET', '/file')).toBe(false);
+  });
 });
 
 describe('isSessionLogRead', () => {

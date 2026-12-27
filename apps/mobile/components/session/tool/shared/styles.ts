@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useColorScheme } from 'nativewind';
 import { webSpace } from '@/lib/session/user-message';
+import mobileType from '@/lib/ui/type-scale.json';
 import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
 import { THEME, withAlpha } from '@/lib/utils/theme';
 
@@ -54,8 +55,12 @@ export const TURN_TYPE = {
   diff: { fontSize: 12.8, lineHeight: 19.84 },
   /** `text-[10px] font-medium tracking-wider uppercase` — `ToolSection` label (0.05em). */
   label10: { fontSize: 10, lineHeight: 15, letterSpacing: 0.5 },
-  /** Activity sheet timeline entry: app body size on the reference's 24pt line pitch. */
-  sheetEntry: { fontSize: 15, lineHeight: 24 },
+  /** Sources sheet entry uses the standard app body role. */
+  sheetEntry: mobileType.body,
+  /** Activity sheet timeline step: the same prose size as the conversation. */
+  sheetStep: mobileType.conversation,
+  /** A failed step's error, the muted second line under it. */
+  sheetStepNote: { fontSize: 15, lineHeight: 22 },
 } as const;
 
 export const FONT_MEDIUM = 'Roobert-Medium';

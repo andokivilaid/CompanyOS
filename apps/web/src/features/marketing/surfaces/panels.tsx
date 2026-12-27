@@ -35,7 +35,7 @@ const caption = 'text-muted-foreground font-mono text-xs tracking-wide uppercase
 
 function Card({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn('bg-background flex flex-col rounded-lg border', className)}>{children}</div>
+    <div className={cn('bg-background flex flex-col rounded-xl border', className)}>{children}</div>
   );
 }
 
@@ -83,7 +83,7 @@ function ConnectPanel() {
         <span className="text-foreground text-base font-medium">
           {tMarketing('textec38ae3185be')}
         </span>
-        <span className="bg-muted text-foreground rounded-md px-2 py-0.5 text-xs">
+        <span className="bg-muted text-foreground rounded-lg px-2 py-0.5 text-xs">
           {tMarketing('textc080649df657')}
         </span>
       </div>
@@ -109,7 +109,7 @@ function AccessPanel() {
   return (
     <div className="flex flex-col gap-4">
       <Card className="gap-4 p-5">
-        <span className="bg-foreground text-background flex size-9 items-center justify-center rounded-lg">
+        <span className="bg-foreground text-background flex size-9 items-center justify-center rounded-xl">
           <KortixLogo size={16} variant="symbol" />
         </span>
         <div className="flex flex-col gap-2">
@@ -129,13 +129,13 @@ function AccessPanel() {
       <div className="flex flex-col gap-2">
         <span className={caption}>{tMarketing('textec5ba0abb717')}</span>
         <div className="flex flex-wrap gap-1.5">
-          <span className="bg-background text-foreground rounded-md border px-3 py-1.5 text-sm">
+          <span className="bg-background text-foreground rounded-lg border px-3 py-1.5 text-sm">
             {tMarketing('text3be0feca7417')}
           </span>
-          <span className="text-muted-foreground rounded-md px-3 py-1.5 text-sm">
+          <span className="text-muted-foreground rounded-lg px-3 py-1.5 text-sm">
             {tMarketing('text94387772bc12')}
           </span>
-          <span className="text-muted-foreground rounded-md px-3 py-1.5 text-sm">
+          <span className="text-muted-foreground rounded-lg px-3 py-1.5 text-sm">
             {tMarketing('textca7981b46ecf')}
           </span>
         </div>
@@ -150,19 +150,19 @@ function BadgePanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="bg-background mx-auto flex items-end gap-3 rounded-xl border px-4 py-3">
+      <div className="bg-background mx-auto flex items-end gap-3 rounded-2xl border px-4 py-3">
         {[0, 1, 2].map((n) => (
-          <span key={n} aria-hidden className="bg-muted size-11 rounded-lg" />
+          <span key={n} aria-hidden className="bg-muted size-11 rounded-xl" />
         ))}
         <span className="relative">
-          <span className="bg-foreground text-background flex size-11 items-center justify-center rounded-lg">
+          <span className="bg-foreground text-background flex size-11 items-center justify-center rounded-xl">
             <KortixLogo size={20} variant="symbol" />
           </span>
           <span className="bg-kortix-red text-background absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full text-xs font-medium">
             2
           </span>
         </span>
-        <span aria-hidden className="bg-muted size-11 rounded-lg" />
+        <span aria-hidden className="bg-muted size-11 rounded-xl" />
       </div>
       <Card className="divide-y">
         {[tMarketing('text864030882d32'), tMarketing('textaa92022ff787')].map((t) => (
@@ -377,7 +377,7 @@ const SLACK_PANELS: Record<string, () => ReactNode> = {
           <div className="flex flex-col gap-2 px-4 py-3">
             <dt className="text-muted-foreground text-sm">{tMarketing('text2d190d51d387')}</dt>
             <dd className="flex flex-wrap gap-1.5">
-              <span className="text-foreground rounded-md border px-2.5 py-1 text-sm">
+              <span className="text-foreground rounded-lg border px-2.5 py-1 text-sm">
                 {tMarketing('texted077f3d8125')}
               </span>
               <span className="text-muted-foreground px-2.5 py-1 text-sm">
@@ -499,7 +499,7 @@ const TEAMS_PANELS: Record<string, () => ReactNode> = {
           [tMarketing('textb655efcadbd3'), tMarketing('text807c564fc208')],
           [tMarketing('text31fd5145f2e2'), tMarketing('text22ce6aa00218')],
         ].map(([k, v], i) => (
-          <li key={k} className="bg-background flex items-start gap-3 rounded-lg border px-4 py-3">
+          <li key={k} className="bg-background flex items-start gap-3 rounded-xl border px-4 py-3">
             <span className="text-muted-foreground font-mono text-xs leading-6 tabular-nums">
               {i + 1}
             </span>

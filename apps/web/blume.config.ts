@@ -1,3 +1,4 @@
+import { SETUP_PROMPT } from '@kortix/shared/setup-guide';
 import { defineConfig } from 'blume';
 
 import { OUTLINE } from './blume-components/outline';
@@ -5,11 +6,24 @@ import { OUTLINE } from './blume-components/outline';
 // The two docs outlines: blume-components/outline.ts.
 const sidebar = OUTLINE;
 
+// One face per weight and style, from docs-fonts/ (paths relative to apps/web).
+const faces = (file: string, weights: number[]) =>
+  weights.flatMap((weight) =>
+    (['normal', 'italic'] as const).map((style) => ({
+      src: `docs-fonts/${file}-latin-${weight}-${style}.woff2`,
+      weight,
+      style,
+    })),
+  );
+const INTER = { name: 'Inter', variants: faces('inter', [400, 500, 600, 700]) };
+const IBM_PLEX_MONO = { name: 'IBM Plex Mono', variants: faces('ibm-plex-mono', [400, 500, 600]) };
+
 // The docs render through Blume, not through the Next app. Nothing in
-// content/docs may import an app component. Blume built-ins only.
+// content/docs may import an app component: Blume built-ins and the tags
+// components.ts registers (blume-components/) only.
 export default defineConfig({
   title: 'Kortix CompanyOS',
-  description: 'Open-source CompanyOS: your agents, skills, memory, and connectors in one repo you own. Any model. Self-host or cloud.',
+  description: 'Open-source CompanyOS: connect data, orchestrate agents and share skills, memory and connectors as a team. Any model (BYOK). Managed cloud or self-hosted.',
 
   // Content stays where it has always been. src/lib/seo/public-content.ts
   // reads these same files off disk for /llms.txt, /markdown/docs/*.md and
@@ -39,6 +53,11 @@ export default defineConfig({
   theme: {
     radius: 'md',
     mode: 'system',
+    // Blume's default fonts (Inter, IBM Plex Mono), as committed files. The
+    // default fetches them from Google on every build, and a fetch timeout
+    // failed the staging build twice on 2026-12-09. Same families, weights,
+    // styles and latin subset as that default (Fontsource 5, OFL).
+    fonts: { body: INTER, display: INTER, mono: IBM_PLEX_MONO },
   },
   logo: {
     href: '/docs',
@@ -108,6 +127,12 @@ export default defineConfig({
     // Kortix link is ORIGIN-RELATIVE (/projects/start?q=…), so it resolves to
     // localhost in dev and kortix.com in production with nothing to configure.
     openInChat: ['kortix', 'chatgpt', 'claude', 'cursor'],
+    // The page's own Markdown (/docs/<page>.md, "Copy page"): a registered tag
+    // that is not Blume's would stay raw JSX. src/lib/seo/public-content.ts
+    // renders the same block for /markdown/docs.
+    markdownComponents: {
+      SetupPrompt: () => `\`\`\`text\n${SETUP_PROMPT}\n\`\`\``,
+    },
   },
 
   navigation: {

@@ -66,13 +66,12 @@ describe('the reset decision is the shared one, at BOTH entry points', () => {
     expect(publish).toBeGreaterThan(adopt);
   });
 
-  test('the auth listener adopts INITIAL_SESSION and SIGNED_IN before publishing', () => {
-    // INITIAL_SESSION matters on its own: a cross-user COLD LOAD arrives as
-    // that event, and it arrives before `getInitialSession()` finishes its
-    // `getUser()` round trip. Without a case here the new user is published
-    // while the previous one's caches are still mounted.
-    const listener = slice('supabase.auth.onAuthStateChange(', 'switch (event)');
-    expect(listener).toContain("event === 'INITIAL_SESSION'");
+  test('the auth listener adopts a SIGNED_IN user before publishing', () => {
+    // A cross-user switch in another tab arrives here as SIGNED_IN (the
+    // browser session relays it). Without the adopt the new user is published
+    // while the previous one's caches are still mounted. The cold load is the
+    // bootstrap above: the browser session emits no event for its first answer.
+    const listener = slice('onBrowserAuthChange(', 'switch (event)');
     expect(listener).toContain("event === 'SIGNED_IN'");
 
     const adopt = listener.indexOf('await adoptUser(nextUserId);');
@@ -81,8 +80,8 @@ describe('the reset decision is the shared one, at BOTH entry points', () => {
     expect(publish).toBeGreaterThan(adopt);
   });
 
-  test('initial auth events cannot declare readiness before bootstrap validation finishes', () => {
-    const listener = slice('supabase.auth.onAuthStateChange(', 'return () =>');
+  test('auth events cannot declare readiness before bootstrap validation finishes', () => {
+    const listener = slice('onBrowserAuthChange(', 'return () =>');
     expect(listener).not.toContain('setIsLoading(');
     const bootstrap = slice('const getInitialSession = async ()', 'getInitialSession();');
     expect(bootstrap).toContain('setIsLoading(false);');

@@ -1,12 +1,12 @@
+import { isIP } from 'node:net';
 /**
  * Platinum sandbox provider.
  *
- * Provisions Cloud Hypervisor microVMs via the Platinum REST API. Mirrors the
- * Daytona provider's contract one-for-one; the only differences are Platinum's
- * request shapes:
+ * Provisions Cloud Hypervisor microVMs via the Platinum REST API, behind the
+ * `SandboxProvider` contract. Platinum's request shapes:
  *   - create boots from a per-project TEMPLATE (opts.snapshot = a Platinum
  *     template id/name) with `?wait_for_state=running` so create returns a
- *     running sandbox synchronously (provisioning.async = false, like Daytona).
+ *     running sandbox synchronously (provisioning.async = false).
  *   - every port is reached through Platinum's edge via a PRIVATE expose: the
  *     edge requires the HMAC preview token, which the proxy carries in the
  *     `x-pt-preview-token` header (see resolveIngress). The agent port is also
@@ -59,7 +59,8 @@ import { SANDBOX_VERSION, config } from '../../config';
 import { currentInstanceId } from '../../projects/instance-scope';
 import { isOpencodePort } from '../../shared/opencode-ports';
 import { logger } from '../../lib/logger';
-import { platinumJson, platinumJsonResponse, type PlatinumHttpError } from '../../shared/platinum';
+import { platinumFetch, platinumJson, platinumJsonResponse, type PlatinumHttpError } from '../../shared/platinum';
+import { listPlatinumSandboxesInState, platinumListOrigins } from '../../shared/platinum-list';
 import { isPlatinumNotRunningVerdict } from '../../shared/platinum-not-running';
 import { sandboxFrontendBaseUrl } from '../sandbox-frontend-url';
 import { serviceKeyForExternalId } from '../service-key';
@@ -73,14 +74,18 @@ import type {
   ResolvedEndpoint,
   ResolvedSandboxIngress,
   SandboxIngressRequest,
+  BlockedConnection,
+  SandboxNetworkPolicy,
   SandboxProvider,
   SandboxStartOptions,
+  SandboxStopOptions,
   SandboxStatus,
 } from './contract';
 import {
   SandboxTemplateNotFoundError,
   SnapshotStillBuildingError,
   assertWorkloadCredential,
+  platinumNetworkBody,
   sandboxWorkloadType,
 } from './contract';
 import { providerAutoStopBackstopMinutes } from './contract';
@@ -120,6 +125,16 @@ const START_RETRY_CODES: ReadonlySet<string> = new Set([
 ]);
 export const START_RETRY_BACKOFF_MS = 2_000;
 /**
+ * 429 `pool_exceeded`: the org holds all the compute its Platinum pool allows
+ * (min of its tier and its share of the region). Room comes back as the org's
+ * other boxes stop, exactly like a full host, so the start waits for it. A
+ * fresh create already retries this refusal (sandbox-init-state.ts).
+ */
+function isRetryLaterStart(http: { status?: number; code?: unknown }): boolean {
+  if (http.status === 503) return START_RETRY_CODES.has(String(http.code));
+  return http.status === 429 && http.code === 'pool_exceeded';
+}
+/**
  * How long `stop()` waits for Platinum to confirm the VM actually powered
  * off, and the poll interval. Read per-call (not a module-load constant) so
  * tests can shrink both without an env var set before this module is first
@@ -140,8 +155,8 @@ export const START_CALL_TIMEOUT_MS = 60_000;
 // session box restores in ~100 s alone on dev; observed slow restores take
 // 546 s. Allow those restores to finish before the bounded wake expires.
 export const START_RESTORE_BUDGET_MS = 10 * 60_000;
-// How often a caller's lease is renewed (opts.onProgress) while a restore is
-// seen in progress. The wake and restart leases run 240 s.
+// How often a caller's lease is renewed (opts.onProgress) while start() waits
+// on a restore, host capacity or another start. The wake and restart leases run 240 s.
 export const START_PROGRESS_INTERVAL_MS = 30_000;
 const START_RESTORE_POLL_MS = 1_000;
 
@@ -186,14 +201,6 @@ interface PlatinumSandbox {
   via?: string;
 }
 
-/** `GET /v1/sandboxes?paginated=true` — Platinum's list envelope. */
-interface PlatinumSandboxPage {
-  rows?: PlatinumSandbox[];
-  total?: number;
-  has_more?: boolean;
-  /** Present on a merged multi-region list: the peers asked and the ones that did not answer. */
-  regions?: { asked?: string[]; unavailable?: Array<{ region: string; error?: string }> };
-}
 /**
  * A box created before `auto_resume: false` shipped (see create) still lets any
  * stray request wake it. The stop that parks it closes that, once, so no
@@ -393,12 +400,18 @@ function droppedOptionalVolumes(opts: CreateSandboxOpts, error: unknown): Droppe
  * The optional mounts a create answered without attaching (Platinum #2427):
  * held `pending` (Platinum retries it; `code` says why) or `failed` (a folder
  * over the folder-mount cap, gone, or a file), and those in
- * `volume_mount_failures` (no volume). A mount still on its way in, with no
- * failure code, is not held. Nothing on an older Platinum.
+ * `volume_mount_failures` (no volume). Nothing on an older Platinum.
+ *
+ * A running box's mount `pending` with no code and no `retry_at` is held too.
+ * A host that serves Files answers such a create `mounted`. Dev 2026-12-17: a
+ * host that served none answered `pending`, never tried the mount again, and
+ * refused a hot attach with 503 `sharedfs_unavailable`; the session recorded
+ * the folder as mounted. Only a box still booting (the wait timed out) may
+ * have a mount on its way in.
  */
 export function heldOptionalVolumes(
   opts: Pick<CreateSandboxOpts, 'optionalVolumes' | 'volumes'>,
-  sandbox: Pick<PlatinumSandbox, 'volume_mounts' | 'volume_mount_failures'>,
+  sandbox: Pick<PlatinumSandbox, 'state' | 'volume_mounts' | 'volume_mount_failures'>,
 ): DroppedVolume[] {
   const optional = new Set((opts.optionalVolumes ?? []).filter((path) => opts.volumes?.[path]));
   if (!optional.size) return [];
@@ -408,12 +421,15 @@ export function heldOptionalVolumes(
   ];
   const held: DroppedVolume[] = [];
   const seen = new Set<string>();
+  const running = String(sandbox.state ?? '').toLowerCase() === 'running';
   for (const row of rows) {
     const mountPath = typeof row.mount_path === 'string' ? row.mount_path : '';
     if (!optional.has(mountPath) || seen.has(mountPath)) continue;
     const state = String(row.state ?? '');
     const code = typeof row.code === 'string' && row.code ? row.code : null;
-    const isHeld = state === 'failed' || (state === 'pending' && (code !== null || typeof row.retry_at === 'string'));
+    const retrying = code !== null || typeof row.retry_at === 'string';
+    const stuck = state === 'pending' && !retrying && running;
+    const isHeld = state === 'failed' || (state === 'pending' && retrying) || stuck;
     if (!isHeld) continue;
     seen.add(mountPath);
     const bytes = Number(row.bytes);
@@ -422,7 +438,7 @@ export function heldOptionalVolumes(
       mountPath,
       status: null,
       code: code ?? (state === 'failed' ? 'failed' : 'pending'),
-      reason: String(row.error ?? `${state} ${code ?? ''}`).slice(0, 300),
+      reason: String(row.error ?? (stuck ? 'Platinum holds the mount pending with no reason: the box’s host does not mount it' : `${state} ${code ?? ''}`)).slice(0, 300),
       ...(Number.isFinite(bytes) && row.bytes !== null ? { bytes } : {}),
       ...(Number.isFinite(maxBytes) && row.max_bytes !== null ? { maxBytes } : {}),
     });
@@ -585,7 +601,15 @@ export class PlatinumProvider implements SandboxProvider {
         '(a ready Platinum template id, e.g. kortix-computer).',
       );
     }
-    return this.provisionFromTemplate(template, opts);
+    try {
+      return await this.provisionFromTemplate(template, opts);
+    } catch (error) {
+      const http = platinumHttp(error);
+      if (http.status === 404 && http.code === 'template_not_found') {
+        throw new SandboxTemplateNotFoundError(`[platinum] template ${template} not found (404)`);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -688,7 +712,10 @@ export class PlatinumProvider implements SandboxProvider {
       // The sandbox template's `residential_proxy` (platform/services/residential-proxy.ts).
       // Platinum answers 400 residential_proxy_unavailable when it has no
       // residential provider; the session then does not start.
-      ...(opts.residentialProxy ? { network: { residential_proxy: opts.residentialProxy } } : {}),
+      // The agent environment's `network` (platform/services/session-network.ts): Platinum applies
+      // it on the host before the guest's first packet. `allow_out` beats `deny_out`, so an allow
+      // list goes with `deny_out: ["0.0.0.0/0"]`.
+      ...(opts.residentialProxy || opts.network ? { network: platinumNetworkBody(opts) } : {}),
       // Database + instance ownership. The versioned marker also excludes
       // these boxes from older clients' environment-wide orphan sweeps.
       metadata: {
@@ -712,7 +739,8 @@ export class PlatinumProvider implements SandboxProvider {
       createBody.name = dedup.name;
     }
     if (opts.resourceSpec) {
-      // An App machine is sized at create, so a resize never rebuilds its image.
+      // Sized at create (an App machine, a session with its own size), so a
+      // size never rebuilds its image. A template's size is the floor.
       createBody.cpu = opts.resourceSpec.cpuCores;
       createBody.ram_mb = Math.round(opts.resourceSpec.memoryGb * 1024);
       createBody.disk_gb = opts.resourceSpec.diskGb;
@@ -1025,29 +1053,29 @@ export class PlatinumProvider implements SandboxProvider {
 
     // Return as soon as the VM is running and the agent port is exposed — do NOT
     // block on the in-guest runtime (repo clone + runtime start). That readiness
-    // is polled by the frontend (the SDK's `useRuntimeReady` gate) EXACTLY as it
-    // is for Daytona, whose create()
-    // also returns a not-yet-usable box and defers readiness to the FE.
+    // is polled by the frontend (the SDK's `useRuntimeReady` gate): create()
+    // returns a not-yet-usable box and defers readiness to the FE.
     //
     // Why this matters: the old code polled /kortix/health for runtimeReady up
     // to 75s here. Under a restored-VM virtio-net RX stall the clone can hang,
     // so that poll burned the full 75s and surfaced as the dreaded provision
     // timeout. Returning at vm-running makes the 75s timeout IMPOSSIBLE (we never
     // poll) and — since a Platinum restore resumes in ~50ms — create() returns in
-    // ~1s, FASTER than Daytona's cloud-start. The daemon's clone-retry +
+    // ~1s. The daemon's clone-retry +
     // transfer-stall-timeout (kortix-sandbox-agent-server) recover any transient
     // clone stall in the background while the FE waits, so the session still
     // becomes usable without any create-path hang.
     console.log(
       `[platinum-timing] ${externalId} ` +
         `vm-running=${_vmMs}ms expose=${inlineExposed ? 'inline' : `${_exposeMs}ms`} via=${sandbox.via ?? 'unknown'} ` +
-        `edge=${exposedUrl ? 'ready' : 'lazy'} total=${Date.now() - _t0}ms (runtime-ready deferred to FE poll, like daytona)` +
+        `edge=${exposedUrl ? 'ready' : 'lazy'} total=${Date.now() - _t0}ms (runtime-ready deferred to FE poll)` +
         (sandbox.replayed ? ' [S1: Idempotency-Key replay — adopted an already-committed box]' : ''),
     );
 
     return {
       externalId,
       baseUrl,
+      timing: { platinum_vm_ms: _vmMs, ...(inlineExposed ? {} : { platinum_expose_ms: _exposeMs }) },
       metadata: {
         provisionedBy: opts.userId,
         platinumSandboxId: externalId,
@@ -1098,18 +1126,21 @@ export class PlatinumProvider implements SandboxProvider {
     const restoreDeadline = Date.now() + START_RESTORE_BUDGET_MS;
     let firstConflict: unknown = null;
     // Renews the caller's lease while this call waits on Platinum. The first
-    // report is immediate, then one per START_PROGRESS_INTERVAL_MS.
+    // report of each kind is immediate, then one per START_PROGRESS_INTERVAL_MS.
     let reportedAt = Number.NEGATIVE_INFINITY;
-    const progress = async () => {
-      if (!opts.onProgress || Date.now() - reportedAt < START_PROGRESS_INTERVAL_MS) return;
+    let reported: 'archive' | 'wait' | null = null;
+    const progress = async (kind: 'archive' | 'wait') => {
+      if (!opts.onProgress) return;
+      if (kind === reported && Date.now() - reportedAt < START_PROGRESS_INTERVAL_MS) return;
       reportedAt = Date.now();
-      await opts.onProgress().catch(() => undefined);
+      reported = kind;
+      await opts.onProgress(kind).catch(() => undefined);
     };
     // true = the box is back on disk and gets a fresh /start. That /start
     // gets a fresh stop grace too: another waiter may win the race to it, and
     // this one must then see the box through `starting`, not fail at once.
     const restored = async () => {
-      if (!(await this.waitForRestore(externalId, restoreDeadline, opts.onProgress))) return false;
+      if (!(await this.waitForRestore(externalId, restoreDeadline, progress))) return false;
       deadline = Date.now() + START_CONFLICT_GRACE_MS;
       return true;
     };
@@ -1141,6 +1172,8 @@ export class PlatinumProvider implements SandboxProvider {
           );
         } else {
           if (started.status !== 202 && !state.includes('archiv')) return;
+          // Platinum spent its inline wait restoring this box, however soon it lands.
+          if (state.includes('archiv')) await progress('archive');
           if (await restored()) continue;
           return;
         }
@@ -1152,12 +1185,8 @@ export class PlatinumProvider implements SandboxProvider {
           return;
         }
         const http = platinumHttp(error);
-        if (
-          http.status === 503 &&
-          START_RETRY_CODES.has(String(http.code)) &&
-          Date.now() + START_RETRY_BACKOFF_MS < restoreDeadline
-        ) {
-          await progress();
+        if (isRetryLaterStart(http) && Date.now() + START_RETRY_BACKOFF_MS < restoreDeadline) {
+          await progress('wait');
           await Bun.sleep(START_RETRY_BACKOFF_MS);
           continue;
         }
@@ -1179,12 +1208,13 @@ export class PlatinumProvider implements SandboxProvider {
         // still being written. Either outlasts the stop grace, and re-posting
         // /start meanwhile only collects 409s: wait on the box instead.
         if (state.includes('archiv')) {
+          await progress('archive');
           if (await restored()) continue attempt;
           return;
         }
         if (START_IN_FLIGHT_STATES.has(state)) {
           if (Date.now() >= restoreDeadline) throw firstConflict;
-          await progress();
+          await progress('wait');
         } else if (state !== 'stopping' || Date.now() >= deadline) {
           throw firstConflict;
         }
@@ -1203,15 +1233,13 @@ export class PlatinumProvider implements SandboxProvider {
    * `archived`) and needs its /start now; false = it moved on without one
    * (someone else started it, or it failed) and status polling takes over.
    * Throws when `until` passes first: the box is not coming up on this call.
-   * `onProgress` fires on the first in-progress read, then every
-   * START_PROGRESS_INTERVAL_MS while it lasts.
+   * Every in-progress read reports `archive` (start() throttles it).
    */
   private async waitForRestore(
     externalId: string,
     until: number,
-    onProgress?: () => Promise<void>,
+    progress: (kind: 'archive') => Promise<void>,
   ): Promise<boolean> {
-    let reportedAt = Number.NEGATIVE_INFINITY;
     while (Date.now() < until) {
       await Bun.sleep(START_RESTORE_POLL_MS);
       const sandbox = await platinumJson<PlatinumSandbox>(`/v1/sandboxes/${externalId}`).catch(
@@ -1220,10 +1248,7 @@ export class PlatinumProvider implements SandboxProvider {
       const state = String(sandbox?.state ?? '').toLowerCase();
       if (state === 'stopped' || state === 'archived') return true;
       if (state && !state.includes('archiv')) return false;
-      if (state && onProgress && Date.now() - reportedAt >= START_PROGRESS_INTERVAL_MS) {
-        reportedAt = Date.now();
-        await onProgress().catch(() => undefined);
-      }
+      if (state) await progress('archive');
     }
     throw new Error(
       `platinum sandbox ${externalId} still restoring from archive after ${START_RESTORE_BUDGET_MS / 1000}s`,
@@ -1249,6 +1274,109 @@ export class PlatinumProvider implements SandboxProvider {
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? result.error ?? '',
     };
+  }
+
+  /**
+   * `GET /v1/sandboxes/:id/files` through the in-VM agent: no shell needed in
+   * the image. A tail read stats the file first, then reads its last bytes
+   * (`offset`/`limit`). A `/proc` file reports size 0, so it is read whole.
+   */
+  async readGuestFile(externalId: string, path: string, opts: { tailBytes?: number } = {}): Promise<string | null> {
+    const query = new URLSearchParams({ path });
+    if (opts.tailBytes && opts.tailBytes > 0) {
+      const stat = await platinumFetch(`/v1/sandboxes/${externalId}/files/stat?${new URLSearchParams({ path })}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (stat.status === 404) return null;
+      if (!stat.ok) throw new Error(`Platinum stat ${path} returned ${stat.status}: ${(await stat.text()).slice(0, 200)}`);
+      const size = Number(((await stat.json()) as { size?: number }).size ?? 0);
+      if (size > opts.tailBytes) {
+        query.set('offset', String(size - opts.tailBytes));
+        query.set('limit', String(opts.tailBytes));
+      }
+    }
+    const response = await platinumFetch(`/v1/sandboxes/${externalId}/files?${query}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`Platinum read ${path} returned ${response.status}: ${(await response.text()).slice(0, 200)}`);
+    return response.text();
+  }
+
+  /**
+   * `POST /v1/sandboxes/:id/network` replaces the whole policy. A running box
+   * applies it on the host in under a second; a stopped box stores it for its
+   * next start (`202`/`pending`). A Platinum that predates stopped-box policies
+   * answers `409 sandbox_not_running`, reported as `not-running`.
+   */
+  async updateNetwork(externalId: string, policy: SandboxNetworkPolicy): Promise<'applied' | 'stored' | 'not-running'> {
+    try {
+      const { status, body } = await platinumJsonResponse<{ pending?: boolean; applied_at?: string | null }>(`/v1/sandboxes/${externalId}/network`, {
+        method: 'POST',
+        body: JSON.stringify(platinumNetworkBody(policy)),
+      });
+      return status === 202 || body.pending === true ? 'stored' : 'applied';
+    } catch (err) {
+      // `PlatinumSandboxNotRunningError` (409 `sandbox_not_running`), matched by name: this module
+      // takes only the request helpers from shared/platinum.
+      if ((err as Error | undefined)?.name === 'PlatinumSandboxNotRunningError') return 'not-running';
+      throw err;
+    }
+  }
+
+  /**
+   * `POST /v1/sandboxes/:id/resize` with `cpu`, `ram_mb` and `disk_gb`, only
+   * the fields given. On a stopped box Platinum discards the stop's memory
+   * image and cold-boots the box at once at the new size (`starting`). A
+   * running template box takes only a bigger disk: Kortix stops it first.
+   * `400 no_change` (the box has that size) is a success. Every other refusal
+   * throws `PlatinumHttpError` with its `status` and `code`:
+   * `below_template_minimum`, `spec_over_tier_cap`, `disk_shrink_unsupported`,
+   * `insufficient_credits`, `operation_in_progress`, `sandbox_not_resizable`,
+   * `capacity`.
+   */
+  async resize(externalId: string, size: { cpuCores?: number; memoryGb?: number; diskGb?: number }): Promise<void> {
+    const body: Record<string, number> = {};
+    if (size.cpuCores !== undefined) body.cpu = size.cpuCores;
+    if (size.memoryGb !== undefined) body.ram_mb = Math.round(size.memoryGb * 1024);
+    if (size.diskGb !== undefined) body.disk_gb = size.diskGb;
+    try {
+      await platinumJson(`/v1/sandboxes/${externalId}/resize`, { method: 'POST', body: JSON.stringify(body) });
+    } catch (err) {
+      const http = platinumHttp(err);
+      if (http.status === 400 && http.code === 'no_change') return;
+      throw err;
+    }
+  }
+
+  /**
+   * `GET /v1/sandboxes/:id/network/blocked` (Platinum #3878): the host's log of
+   * refused destinations, newest kept, never a path, header or body. Null on a
+   * Platinum that predates it (404) or a host that does not record it.
+   */
+  async getBlockedConnections(externalId: string): Promise<BlockedConnection[] | null> {
+    try {
+      const body = await platinumJson<{ reason?: string; entries?: Array<Record<string, unknown>> }>(`/v1/sandboxes/${externalId}/network/blocked`);
+      if (body.reason === 'host_unsupported') return null;
+      return (body.entries ?? [])
+        .map((entry) => {
+          const destination = typeof entry.destination === 'string' ? entry.destination : '';
+          const isAddress = isIP(destination) !== 0;
+          return {
+            host: destination && !isAddress ? destination : null,
+            address: isAddress ? destination : null,
+            port: typeof entry.port === 'number' ? entry.port : null,
+            protocol: typeof entry.protocol === 'string' ? entry.protocol : typeof entry.via === 'string' ? entry.via : 'tcp',
+            count: typeof entry.count === 'number' ? entry.count : 1,
+            firstSeen: String(entry.first_seen ?? ''),
+            lastSeen: String(entry.last_seen ?? ''),
+          };
+        })
+        .sort((a, b) => (a.lastSeen < b.lastSeen ? 1 : a.lastSeen > b.lastSeen ? -1 : 0));
+    } catch (err) {
+      if ((err as PlatinumHttpError | undefined)?.status === 404) return null;
+      throw err;
+    }
   }
 
   async renewLifecycle(externalId: string): Promise<void> {
@@ -1289,25 +1417,33 @@ export class PlatinumProvider implements SandboxProvider {
    * NEXT pass retries the same box — never a false "stopped" for a VM that is
    * still on.
    */
-  async stop(externalId: string): Promise<void> {
+  async stop(externalId: string, opts: SandboxStopOptions = {}): Promise<void> {
     // Auto-resume off BEFORE the stop: Platinum resumed a box on a stray request
     // 1.3 s after `stop.done`, with its row already stopped and its token dead.
     await disableAutoResume(
       externalId,
       await platinumJson<PlatinumSandbox>(`/v1/sandboxes/${externalId}`).catch(() => null),
     );
-    await platinumJson(`/v1/sandboxes/${externalId}/stop`, { method: 'POST' });
+    await platinumJson(
+      `/v1/sandboxes/${externalId}/stop`,
+      opts.discardMemory
+        ? { method: 'POST', body: JSON.stringify({ memory: 'discard' }) }
+        : { method: 'POST' },
+    );
     const deadlineMs = stopConfirmDeadlineMs();
     const pollMs = stopConfirmPollMs();
     const deadline = Date.now() + deadlineMs;
     for (;;) {
-      const sandbox = await platinumJson<PlatinumSandbox>(`/v1/sandboxes/${externalId}`).catch(
-        // A box that vanished mid-poll (archived, deleted) is stopped for our
-        // purposes — nothing left to confirm against.
-        () => null,
-      );
+      let sandbox: PlatinumSandbox | undefined;
+      try {
+        sandbox = await platinumJson<PlatinumSandbox>(`/v1/sandboxes/${externalId}`);
+      } catch (err) {
+        // Only a definitive provider verdict confirms power-off. A failed
+        // read is uncertainty, not absence; the token must stay active.
+        if (platinumHttp(err).status === 404 || isPlatinumNotRunningVerdict(err)) return;
+      }
       const state = String(sandbox?.state ?? '').toLowerCase();
-      if (!sandbox || state === 'stopped' || state.includes('archiv') || state === 'failed') {
+      if (sandbox && (state === 'stopped' || state.includes('archiv') || state === 'failed')) {
         await disableAutoResume(externalId, sandbox);
         return;
       }
@@ -1338,26 +1474,27 @@ export class PlatinumProvider implements SandboxProvider {
   > {
     const owner = await sandboxOwnershipMarker();
     const out: Array<{ externalId: string; createdAt: Date | null }> = [];
-    const limit = 200; // Platinum's maximum page size.
-    // `state=running` keeps the scan to the running set (tens of rows). An
-    // unfiltered list holds every archived box too (10k+ in the shared org),
-    // sorts newest first, and hid any running box past the page cap.
-    // `regions=all` merges every region; a merged scan above row 10000 is
-    // refused (`pagination_limit`), which the running set never reaches.
-    // Bounded page count as well as page size: a paginator that never reports
-    // `has_more: false` must not spin this sweep forever.
-    for (let offset = 0, page = 0; page < 50; offset += limit, page++) {
-      const body = await platinumJson<PlatinumSandboxPage>(
-        `/v1/sandboxes?paginated=true&limit=${limit}&offset=${offset}&state=running&regions=all`,
-      );
-      const unavailable = body.regions?.unavailable ?? [];
-      if (unavailable.length) {
-        logger.warn(
-          `[platinum] running-box scan missed regions: ${unavailable.map((r) => r.region).join(',')}`,
-        );
-      }
-      const rows = body.rows ?? [];
-      for (const sandbox of rows) {
+    // `state=running` keeps the scan to the running set (a handful of boxes; the
+    // org's stopped and archived boxes are thousands). Each region is listed on
+    // its own control plane (`regions=local`) with no total: a merged list made
+    // the home control plane re-read every earlier page from each peer, and
+    // `paginated=true` counted the whole org for every page
+    // (shared/platinum-list.ts). Bounded page count as well as page size.
+    const listings = await Promise.allSettled(
+      platinumListOrigins().map(async (region) => ({
+        region: region.name,
+        rows: await listPlatinumSandboxesInState<PlatinumSandbox>({ state: 'running', origin: region.origin, maxPages: 50 }),
+      })),
+    );
+    const failed = listings.filter((listing): listing is PromiseRejectedResult => listing.status === 'rejected');
+    // Every region failing is the provider failing (the reaper escalates it); one is a missed region.
+    if (failed.length === listings.length) throw failed[0]!.reason;
+    if (failed.length) {
+      logger.warn(`[platinum] running-box scan missed ${failed.length} region(s): ${failed.map((f) => String(f.reason)).join('; ').slice(0, 300)}`);
+    }
+    for (const listing of listings) {
+      if (listing.status !== 'fulfilled') continue;
+      for (const sandbox of listing.value.rows) {
         if (!sandbox.id) continue;
         const metadata = sandbox.metadata ?? {};
         if (metadata['kortix.managed'] !== owner) continue;
@@ -1374,7 +1511,6 @@ export class PlatinumProvider implements SandboxProvider {
           createdAt: createdAt && !Number.isNaN(createdAt.getTime()) ? createdAt : null,
         });
       }
-      if (!body.has_more || rows.length === 0) break;
     }
     return out;
   }
@@ -1396,7 +1532,7 @@ export class PlatinumProvider implements SandboxProvider {
       // until the provider confirms a terminal state.
       if (state === 'stopped' || state.includes('archiv')) return 'stopped';
       if (state === 'deleted' || state === 'failed-start' || state === 'lost') return 'removed';
-      // Terminal, not transitional. Same audit as Daytona's `error`: a dead box
+      // Terminal, not transitional. A dead box
       // reported as `unknown` is a box `decideReconcile` never acts on, and
       // compute billing then accrues wall-clock against it indefinitely.
       if (state === 'error' || state === 'failed') return 'terminal';
@@ -1569,25 +1705,19 @@ export class PlatinumProvider implements SandboxProvider {
       // reload the live half may be the standby, and matching only 4096 would
       // send it upstream unrewritten (see shared/opencode-ports).
       effectivePort: isOpencodePort(request.port) || ptyWebsocket ? AGENT_PORT : request.port,
-      // Platinum's edge drops custom headers on a WebSocket upgrade, so every
-      // daemon socket (PTY, the Kortix in Chrome bridge) carries the signed user
-      // context in the query instead.
-      websocket: ptyWebsocket
-        ? {
-            userContextQueryParam: '__kortix_user_context',
-            queryDefaults: { cursor: '0' },
-          }
-        : request.transport === 'websocket' && request.port === AGENT_PORT
-          ? { userContextQueryParam: '__kortix_user_context' }
-          : undefined,
+      // Every daemon socket (PTY, the Kortix in Chrome bridge, the computer
+      // link) carries the signed user context in its header: Platinum's edge
+      // forwards client headers on a WebSocket upgrade (platinum #3509). It is
+      // never a query parameter (CASA ADA 2.1.1).
+      ...(ptyWebsocket ? { websocket: { queryDefaults: { cursor: '0' } } } : {}),
     };
   }
 
   async resolveEndpoint(externalId: string): Promise<ResolvedEndpoint> {
     // Expose the agent port through Platinum's edge, privately: the preview
     // token travels in the header resolveIngress returns, and the daemon also
-    // checks the KORTIX serviceKey bearer below (the same two layers as
-    // Daytona's preview token + serviceKey).
+    // checks the KORTIX serviceKey bearer below (two layers: preview token +
+    // serviceKey).
     // POST /:id/expose takes a SINGLE {port,public} and returns a single
     // {url,port,...} — the array {expose:[...]} shape is only valid on the
     // create route's inline expose. Sending the array here 400s.

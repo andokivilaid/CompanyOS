@@ -18,7 +18,7 @@ import {
   ShareNetworkIcon,
   UsersIcon,
 } from '@phosphor-icons/react/dist/ssr';
-import { useReducedMotion } from 'motion/react';
+import { useReducedMotion } from '@kortix/ui/internal/hooks/use-reduced-motion';
 import { useEffect, useState } from 'react';
 
 import { localizeMarketingContent as localizeModel } from './model';
@@ -58,7 +58,7 @@ function Sidebar() {
       <span className="text-foreground px-2 py-1.5 text-sm font-medium">
         {tMarketing('text1265287db3a9')}
       </span>
-      <span className="text-foreground flex items-center gap-2 rounded-md px-2 py-1.5 text-sm">
+      <span className="text-foreground flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm">
         <PlusIcon className="size-4" />
         {tMarketing('textcffdba22adf2')}
       </span>
@@ -69,7 +69,7 @@ function Sidebar() {
         <span
           key={s}
           className={cn(
-            'truncate rounded-md px-2 py-1.5 text-sm',
+            'truncate rounded-lg px-2 py-1.5 text-sm',
             i === 0 ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
           )}
         >
@@ -86,7 +86,7 @@ function SharePopover() {
   return (
     <div
       className={cn(
-        'bg-popover absolute top-12 right-3 z-10 flex w-64 flex-col gap-3 rounded-lg border p-3 shadow-lg',
+        'bg-popover absolute top-12 right-3 z-10 flex w-64 flex-col gap-3 rounded-xl border p-3 shadow-md',
         FADE,
       )}
     >
@@ -94,7 +94,7 @@ function SharePopover() {
         <p className="text-foreground text-sm font-medium">{tMarketing('textbc9424d3f527')}</p>
         <p className="text-muted-foreground text-xs">{tMarketing('textef82bb889266')}</p>
       </div>
-      <div className="bg-muted flex items-center gap-2 rounded-md px-2 py-1.5">
+      <div className="bg-muted flex items-center gap-2 rounded-lg px-2 py-1.5">
         <UsersIcon className="text-muted-foreground size-4" aria-hidden />
         <span className="text-foreground flex-1 text-sm">
           {tMarketing('textb696d75511dc')}
@@ -108,7 +108,7 @@ function SharePopover() {
 
 /** The held call. It mounts with the last step, waits, then a person approves it. */
 function Approval() {
-  const reduced = Boolean(useReducedMotion());
+  const reduced = useReducedMotion();
   const [approved, setApproved] = useState(reduced);
   useEffect(() => {
     const timer = setTimeout(() => setApproved(true), APPROVE_MS);
@@ -176,7 +176,7 @@ function SessionWindow({ step }: { step: number }) {
   return (
     <div
       aria-hidden
-      className="bg-background flex h-132 w-full overflow-hidden rounded-xl border text-left lg:h-140"
+      className="bg-background flex h-132 w-full overflow-hidden rounded-2xl border text-left lg:h-140"
     >
       <Sidebar />
       <section className="relative flex min-w-0 flex-1 flex-col">
@@ -192,7 +192,7 @@ function SessionWindow({ step }: { step: number }) {
             ) : null}
             <span
               className={cn(
-                'text-foreground flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium',
+                'text-foreground flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium',
                 step === 1 && 'bg-muted',
               )}
             >
@@ -211,7 +211,7 @@ function SessionWindow({ step }: { step: number }) {
         </div>
 
         <div className="mx-auto w-full max-w-xl px-4 pb-4 lg:px-0">
-          <div className="flex items-center gap-2 rounded-xl border px-3 py-2.5">
+          <div className="flex items-center gap-2 rounded-2xl border px-3 py-2.5">
             <span className="text-muted-foreground min-w-0 flex-1 truncate text-sm">
               {tMarketing('text09582e9a6cd0')}
             </span>
@@ -277,7 +277,7 @@ export function MultiplayerHero() {
               <Link href="/docs/guide#teams">{tMarketing('textea9df23bdcb8')}</Link>
             </MarketingButton>
             <MarketingButton size="md" className="hit-area-y-1" asChild>
-              <Link href="/auth">{tMarketing('textffbda9db2206')}</Link>
+              <Link href="/auth">{tMarketing('text5e2b8e96503d')}</Link>
             </MarketingButton>
           </>
         }

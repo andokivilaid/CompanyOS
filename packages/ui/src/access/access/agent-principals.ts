@@ -3,98 +3,21 @@
 // Agents as principals.
 //
 // An agent session authorizes as the AGENT (its service account), not as the
-// person who launched it:
-//
-//   effective(agent) = kortix_permissions(agent)   -- kortix.yaml, source of truth
-//                    ∩ ceiling(agent)              -- IAM role(s) bound to its service account
-//                    − HUMAN_ONLY                  -- never an agent's, whatever the role
-//
-// The launcher contributes "may run this agent" and their own personal
-// resources, never their role. This module is the web's read of that model:
-// the pure intersection (unit-tested beside it) and the one hook that loads
-// the IAM half. Enforcement is server-side (`apps/api/src/iam/authorize.ts`);
-// nothing here decides access.
+// person who launched it. Its role (a role assignment on the service account,
+// or the default for agents) is the most it can reach; its rules on each
+// connector decide what runs, asks or is blocked; people-only actions always
+// ask. This module reads the identities and role assignments; `agent-role.ts`
+// reads and writes the role. Enforcement is server-side
+// (`apps/api/src/iam/authorize.ts`); nothing here decides access.
 
 import {
-  getRolePermissions,
   listAgentIdentities,
   listProjectAgentIdentities,
   listAssignments,
-  listRoles,
   type AgentIdentity,
-  type IamRole,
   type RoleAssignment,
 } from '@kortix/sdk';
-import { HUMAN_ONLY } from '@kortix/shared/workspace-actions';
-import { useQueries, useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
-
-import { KORTIX_PERMISSIONS_CATALOG } from '../../customize/sections/view/agent-editor-catalog';
-
-/** Never an agent's, whatever its role or its `kortix_permissions` say: the
- *  HUMAN_ONLY set the API enforces (minting credentials, moving money). None of
- *  them is in the grantable catalog, so only an explicit list can name one. */
-export const HUMAN_ONLY_PERMISSIONS: readonly string[] = [...HUMAN_ONLY];
-
-/** Every project permission `kortix_permissions` may name. */
-export const GRANTABLE_PROJECT_PERMISSIONS: readonly string[] = KORTIX_PERMISSIONS_CATALOG.flatMap(
-  (group) => group.actions,
-);
-
-/** Always granted to an agent inside its own project (spec §2.1). */
-const ALWAYS_GRANTED = 'project.read';
-
-export type PermissionGrant = string[] | 'all' | '*' | 'none' | undefined;
-
-export interface AgentAuthority {
-  /** The manifest grant, expanded: `all` → every grantable permission. */
-  declared: string[];
-  /** What the agent may do on shared project resources, sorted. */
-  effective: string[];
-  /** Declared, but outside the ceiling role(s). */
-  outsideCeiling: string[];
-  /** Declared, but human-only — dropped whatever the ceiling says. */
-  humanOnly: string[];
-}
-
-export function expandPermissionGrant(grant: PermissionGrant): string[] {
-  // `"*"`, alone or inside a list, is a synonym of `all` (as on the server).
-  if (grant === 'all' || grant === '*' || (Array.isArray(grant) && grant.includes('*'))) {
-    return [...GRANTABLE_PROJECT_PERMISSIONS];
-  }
-  if (!grant || grant === 'none') return [];
-  return [...new Set(grant)];
-}
-
-/**
- * The intersection, as the server computes it. `ceiling === null` means no
- * role is bound to the agent's service account: the built-in default ceiling
- * applies, which is every grantable project permission minus HUMAN_ONLY.
- */
-export function computeAgentAuthority(
-  grant: PermissionGrant,
-  ceiling: readonly string[] | null,
-): AgentAuthority {
-  const declared = expandPermissionGrant(grant);
-  const humanOnlySet = new Set(HUMAN_ONLY_PERMISSIONS);
-  const ceilingSet = ceiling ? new Set(ceiling) : null;
-  const humanOnly = declared.filter((p) => humanOnlySet.has(p));
-  const outsideCeiling = ceilingSet
-    ? declared.filter((p) => !humanOnlySet.has(p) && !ceilingSet.has(p) && p !== ALWAYS_GRANTED)
-    : [];
-  const effective = new Set(
-    declared.filter(
-      (p) => !humanOnlySet.has(p) && (!ceilingSet || ceilingSet.has(p) || p === ALWAYS_GRANTED),
-    ),
-  );
-  effective.add(ALWAYS_GRANTED);
-  return {
-    declared: declared.sort(),
-    effective: [...effective].sort(),
-    outsideCeiling: outsideCeiling.sort(),
-    humanOnly: humanOnly.sort(),
-  };
-}
+import { useQuery } from '@tanstack/react-query';
 
 /** The service account an agent runs as in one project, or null. */
 export function agentIdentityFor(
@@ -123,26 +46,6 @@ export function ceilingAssignments(
       a.principal_id === serviceAccountId &&
       !a.object_type &&
       (a.scope_type === 'account' || a.scope_id === projectId),
-  );
-}
-
-/**
- * The id `GET /iam/roles/:roleId/permissions` answers for an assignment's role.
- * A custom role is addressed by its assignment `role_id`. A system role is
- * not: the assignment carries the seeded row's uuid, while the route knows
- * system roles by their wire id (`builtin:user` is the project `member`), so
- * it is looked up in the roles list by key and scope. Null when the roles list
- * does not name it.
- */
-export function rolePermissionsId(
-  assignment: Pick<RoleAssignment, 'role_id' | 'role_key' | 'role_is_system' | 'scope_type'>,
-  roles: readonly Pick<IamRole, 'role_id' | 'key' | 'is_system' | 'resource_type'>[] | undefined,
-): string | null {
-  if (!assignment.role_is_system) return assignment.role_id;
-  const resource = assignment.scope_type === 'project' ? 'project' : 'account';
-  return (
-    roles?.find((r) => r.is_system && r.key === assignment.role_key && r.resource_type === resource)
-      ?.role_id ?? null
   );
 }
 
@@ -224,102 +127,4 @@ export function useProjectAgentAssignments(
     staleTime: 30_000,
     retry: false,
   });
-}
-
-export type AgentCeilingState =
-  | { kind: 'loading' }
-  /** The viewer may not read IAM. The ceiling exists; it is not theirs to see. */
-  | { kind: 'hidden' }
-  | { kind: 'default' }
-  | { kind: 'roles'; roleKeys: string[]; actions: string[] };
-
-export interface AgentAuthorityState {
-  ceiling: AgentCeilingState;
-  identity: AgentIdentity | null;
-  authority: AgentAuthority;
-}
-
-/** The whole agent-authority read for one agent: ceiling and intersection.
- *
- *  There is no project switch for this model. Enforcement stays server-side
- *  (`apps/api/src/iam/agent-principal.ts`). */
-export function useAgentAuthority({
-  projectId,
-  accountId,
-  agentName,
-  grant,
-}: {
-  projectId: string;
-  accountId: string | undefined;
-  agentName: string;
-  grant: PermissionGrant;
-}): AgentAuthorityState {
-  const identities = useAgentIdentities(accountId);
-  const identity = agentIdentityFor(identities.data, projectId, agentName);
-  const assignmentsQuery = useProjectAgentAssignments(accountId, projectId, !!identity);
-  const rows = useMemo(
-    () =>
-      identity
-        ? ceilingAssignments(assignmentsQuery.data, identity.service_account_id, projectId)
-        : [],
-    [assignmentsQuery.data, identity, projectId],
-  );
-  const rolesQuery = useQuery({
-    queryKey: agentRolesQueryKey(accountId),
-    queryFn: () => listRoles(accountId as string),
-    enabled: !!accountId && rows.length > 0,
-    staleTime: 30_000,
-    retry: false,
-  });
-  const roleIds = [
-    ...new Set(
-      rows
-        .map((r) => rolePermissionsId(r, rolesQuery.data))
-        .filter((id): id is string => id !== null),
-    ),
-  ];
-  const permissionQueries = useQueries({
-    queries: roleIds.map((roleId) => ({
-      queryKey: ['iam-role-permissions', accountId, roleId],
-      queryFn: () => getRolePermissions(accountId as string, roleId),
-      staleTime: 30_000,
-      enabled: !!accountId,
-    })),
-  });
-
-  let ceiling: AgentCeilingState;
-  if (identities.isError || assignmentsQuery.isError) ceiling = { kind: 'hidden' };
-  else if (identities.isLoading || (identity && assignmentsQuery.isLoading)) {
-    ceiling = { kind: 'loading' };
-  } else if (!identity || rows.length === 0) ceiling = { kind: 'default' };
-  else if (rolesQuery.isLoading || permissionQueries.some((q) => q.isLoading)) {
-    ceiling = { kind: 'loading' };
-  } else if (
-    rolesQuery.isError ||
-    roleIds.length === 0 ||
-    permissionQueries.some((q) => q.isError)
-  ) {
-    ceiling = { kind: 'hidden' };
-  }
-  else {
-    ceiling = {
-      kind: 'roles',
-      roleKeys: [...new Set(rows.map((r) => r.role_key))].sort(),
-      actions: [...new Set(permissionQueries.flatMap((q) => q.data?.actions ?? []))],
-    };
-  }
-
-  const ceilingActions = ceiling.kind === 'roles' ? ceiling.actions : null;
-  const authority = useMemo(
-    () => computeAgentAuthority(grant, ceilingActions),
-    // `ceilingActions` is rebuilt every render; key on its content.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [grant, ceilingActions?.join(',')],
-  );
-
-  return {
-    ceiling,
-    identity,
-    authority,
-  };
 }

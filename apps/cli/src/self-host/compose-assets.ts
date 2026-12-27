@@ -194,6 +194,25 @@ const APPS_SITE_BLOCK = `# *.<apps base domain>: every deployed Kortix App, serv
 ${WILDCARD_SITE_BODY}`;
 
 /**
+ * The custom-domain site block: a domain an App's owner connected
+ * (`app.acme.com`, apps/domains.ts in the API) and pointed at this box with a
+ * CNAME to `cname.<apps base domain>`. The address `https://` matches every
+ * host no other site block names, so it never takes the web app, the API or
+ * the wildcards. Its certificate is issued on the first request; the global
+ * on_demand_tls `ask` answers 200 only for a domain whose ownership TXT record
+ * Kortix verified, on a live App, so a hostname pointed here by a stranger
+ * mints nothing. The API resolves the App from the preserved Host header.
+ */
+const CUSTOM_DOMAIN_SITE_BLOCK = `# Custom domains connected to Kortix Apps, served over per-domain on-demand TLS.
+# Only present when KORTIX_APPS_BASE_DOMAIN is configured. The on_demand_tls
+# \`ask\` above issues a certificate only for a domain whose ownership Kortix
+# verified. Any name pointed at this box reaches the ask. The API answers it
+# from a list of connected domains that it reloads at most every 2 s, so a
+# flood of made-up names neither loads its database nor refuses a real domain.
+https:// {
+${WILDCARD_SITE_BODY}`;
+
+/**
  * The wildcard preview-serving site block. Every sandbox port a browser can
  * open publishes on <env>-p<port>-<sandbox-label>.{$KORTIX_PREVIEW_BASE_DOMAIN},
  * so the app is alone on its own origin and root-absolute links, XHR to `/api`,
@@ -359,8 +378,16 @@ export function renderCaddyfile(options: RenderCaddyfileOptions = {}): string {
     aliases.preview,
     '# Sandbox previews under one wildcard certificate (DNS-01 via the bundled acme-dns).',
   );
-  const onDemandBlocks = [apps.onDemand, previews.onDemand].filter((block): block is string => block !== null);
-  const blocks = [...(apps.onDemand ? [apps.onDemand] : []), ...apps.dns, ...(previews.onDemand ? [previews.onDemand] : []), ...previews.dns];
+  // Custom domains ride on Apps hosting: their CNAME target is under the Apps base domain.
+  const customDomains = options.appsHostingConfigured ? CUSTOM_DOMAIN_SITE_BLOCK : null;
+  const onDemandBlocks = [apps.onDemand, previews.onDemand, customDomains].filter((block): block is string => block !== null);
+  const blocks = [
+    ...(apps.onDemand ? [apps.onDemand] : []),
+    ...apps.dns,
+    ...(previews.onDemand ? [previews.onDemand] : []),
+    ...previews.dns,
+    ...(customDomains ? [customDomains] : []),
+  ];
   if (aliases.app.length > 0) {
     if (!caddyfile.includes(CADDY_APP_SITE)) {
       throw new Error('Caddyfile web-app site address changed; cannot add alias hosts');
@@ -490,6 +517,23 @@ const EXTERNAL_CAPTURE_API_ENV: Readonly<Record<string, string>> = {
   KORTIX_CAPTURE_STS_ROLE_ARN: '${KORTIX_CAPTURE_STS_ROLE_ARN:-}',
   KORTIX_CAPTURE_STS_ENDPOINT: '${KORTIX_CAPTURE_STS_ENDPOINT:-}',
   KORTIX_CAPTURE_S3_CREATE_BUCKET: 'false',
+};
+
+/**
+ * Config archives in external mode: the same store as the project snapshots,
+ * read from the operator's KORTIX_PROJECT_SNAPSHOT_S3_* values in .env, under
+ * the `config-releases/` prefix. No snapshot bucket = no archive cache: the API
+ * warns at boot and rebuilds every archive from its Git mirror. Retention
+ * stays 0: the snapshot bucket's expiry rule owns it, and the documented grant
+ * has no s3:DeleteObject (references/self-host.md in the kortix-capture skill).
+ */
+const EXTERNAL_CONFIG_ARCHIVE_API_ENV: Readonly<Record<string, string>> = {
+  KORTIX_CONFIG_ARCHIVE_S3_BUCKET: '${KORTIX_PROJECT_SNAPSHOT_S3_BUCKET:-}',
+  KORTIX_CONFIG_ARCHIVE_S3_REGION: '${KORTIX_PROJECT_SNAPSHOT_S3_REGION:-}',
+  KORTIX_CONFIG_ARCHIVE_S3_ENDPOINT: '${KORTIX_PROJECT_SNAPSHOT_S3_ENDPOINT:-}',
+  KORTIX_CONFIG_ARCHIVE_S3_FORCE_PATH_STYLE: '${KORTIX_PROJECT_SNAPSHOT_S3_FORCE_PATH_STYLE:-false}',
+  KORTIX_CONFIG_ARCHIVE_S3_ACCESS_KEY_ID: '${KORTIX_PROJECT_SNAPSHOT_S3_ACCESS_KEY_ID:-}',
+  KORTIX_CONFIG_ARCHIVE_S3_SECRET_ACCESS_KEY: '${KORTIX_PROJECT_SNAPSHOT_S3_SECRET_ACCESS_KEY:-}',
 };
 
 /**
@@ -787,6 +831,8 @@ export function renderFullDockerCompose(composeProject: string, options: RenderC
       for (const key of Object.keys(apiEnv)) {
         if (key.startsWith('KORTIX_PROJECT_SNAPSHOT_')) delete apiEnv[key];
       }
+      // Config archives follow the snapshots to that store.
+      Object.assign(apiEnv, EXTERNAL_CONFIG_ARCHIVE_API_ENV);
       api.environment = apiEnv;
       if (isRecord(api.depends_on)) {
         const dependencies = { ...api.depends_on };

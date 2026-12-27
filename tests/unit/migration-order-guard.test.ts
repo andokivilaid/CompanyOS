@@ -1,13 +1,17 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { REPO_ROOT } from '../src/fixtures/repo';
 
 // On 2026-10-07 a migration older than dev's newest merged, and every Deploy Dev
 // stopped at migrate (checkOrder). pre-push runs scripts/check-migration-order.sh,
 // which refuses a branch whose new migration sorts at or before origin/dev's newest.
+// The clock rule is in migration-order-clock.test.ts, the untrusted-name cases in
+// migration-order-names.test.ts, the CI job's --merged mode in
+// migration-order-ci.test.ts, and the commit check and real hooks in
+// migration-order-hooks.test.ts: each file stays under ~10 s.
 
 const SCRIPT = join(REPO_ROOT, 'scripts', 'check-migration-order.sh');
 const DIR = 'packages/db/migrations';
@@ -17,7 +21,7 @@ function repo(devRef = 'refs/remotes/origin/dev') {
   const git = (...args: string[]) =>
     spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8' });
   const add = (name: string) => {
-    mkdirSync(join(dir, DIR), { recursive: true });
+    mkdirSync(dirname(join(dir, DIR, name)), { recursive: true });
     writeFileSync(join(dir, DIR, name), 'select 1;\n');
     git('add', '-A');
     git('commit', '-q', '-m', name);
@@ -27,9 +31,25 @@ function repo(devRef = 'refs/remotes/origin/dev') {
   add('20261007073001000_newest_on_dev.sql');
   if (devRef) git('update-ref', devRef, 'HEAD');
   git('switch', '-q', '-c', 'feature');
-  const push = (sha: string, ref = 'refs/heads/feature') =>
-    spawnSync('sh', [SCRIPT], { cwd: dir, encoding: 'utf8', input: `${ref} ${sha} ${ref} ${'0'.repeat(40)}\n` });
-  return { add, push, git };
+  const push = (sha: string, ref = 'refs/heads/feature', now?: string, shell = 'sh') =>
+    spawnSync(shell, [SCRIPT], {
+      cwd: dir,
+      encoding: 'utf8',
+      input: `${ref} ${sha} ${ref} ${'0'.repeat(40)}\n`,
+      env: now ? { ...process.env, MIGRATION_ORDER_NOW: now } : process.env,
+    });
+  // A staging branch with a release commit of its own; returns its tip.
+  const staging = () => {
+    const at = git('branch', '--show-current').stdout.trim();
+    git('switch', '-q', '-c', 'staging', 'feature');
+    writeFileSync(join(dir, 'release.txt'), 'release\n');
+    git('add', 'release.txt');
+    git('commit', '-q', '-m', 'staging release');
+    const tip = git('rev-parse', 'HEAD').stdout.trim();
+    git('switch', '-q', at);
+    return tip;
+  };
+  return { add, push, git, dir, staging };
 }
 
 describe('migration-order guard', () => {
@@ -77,12 +97,16 @@ describe('migration-order guard', () => {
 
   it('allows a stage-fix branch that carries a migration origin/dev already has', () => {
     // A release fix lands on dev first, then is cherry-picked onto staging.
-    const { add, push, git } = repo();
-    const staging = git('rev-parse', 'HEAD').stdout.trim();
+    // staging has its own commit, so the stage-fix commit differs from dev's
+    // and the guard must look the file up on origin/dev.
+    const { add, push, git, staging } = repo();
     git('switch', '-q', 'dev');
-    git('update-ref', 'refs/remotes/origin/dev', add('20261007140000000_fix.sql'));
-    git('switch', '-q', '-c', 'stage-fix', staging);
-    expect(push(add('20261007140000000_fix.sql'), 'refs/heads/stage-fix/x').status).toBe(0);
+    const fix = add('20261007140000000_fix.sql');
+    git('update-ref', 'refs/remotes/origin/dev', fix);
+    git('switch', '-q', '-c', 'stage-fix', staging());
+    const picked = add('20261007140000000_fix.sql');
+    expect(picked).not.toBe(fix);
+    expect(push(picked, 'refs/heads/stage-fix/x').status).toBe(0);
     expect(push(add('20261007100000000_not_on_dev.sql'), 'refs/heads/stage-fix/x').status).toBe(1);
   });
 

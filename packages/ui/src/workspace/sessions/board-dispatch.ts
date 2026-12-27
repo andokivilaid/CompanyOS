@@ -35,8 +35,8 @@ export interface BoardInput {
 
 /** Split the leading `s:` / `a:` filter tokens off the input. An unknown state word is prompt text. */
 export function parseBoardInput(input: string): BoardInput {
-  const states: SessionBoardState[] = [];
-  const agents: string[] = [];
+  const states = new Set<SessionBoardState>();
+  const agents = new Set<string>();
   const words = input.trimStart().split(/(\s+)/);
   let index = 0;
   for (; index < words.length; index += 2) {
@@ -44,12 +44,12 @@ export function parseBoardInput(input: string): BoardInput {
     const state = /^s:(\S+)$/i.exec(word)?.[1]?.toLowerCase();
     const agent = /^a:(\S+)$/i.exec(word)?.[1];
     if (state && STATE_WORDS[state]) {
-      for (const value of STATE_WORDS[state]!) if (!states.includes(value)) states.push(value);
+      for (const value of STATE_WORDS[state]!) states.add(value);
     } else if (agent) {
-      if (!agents.includes(agent)) agents.push(agent);
+      agents.add(agent);
     } else break;
   }
-  return { states, agents, rest: words.slice(index).join('').trim() };
+  return { states: [...states], agents: [...agents], rest: words.slice(index).join('').trim() };
 }
 
 export type DispatchResult =

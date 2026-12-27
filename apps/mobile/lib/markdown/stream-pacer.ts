@@ -307,28 +307,49 @@ export function useStreamingCadence(
   return { text, streaming: active || state.streaming || text !== value };
 }
 
+/** Extracts the line ending at `lineEnd`, returning `[line, prevNewlineIndex]`. */
+function lineEndingAt(text: string, lineEnd: number): [string, number] {
+  const nl = lineEnd > 0 ? text.lastIndexOf('\n', lineEnd - 1) : -1;
+  return [text.slice(nl + 1, lineEnd), nl];
+}
+
 /**
  * A table is plain text until its separator row (`|---|`) arrives: a header
  * row on its own renders as a paragraph of pipes, then jumps into a table.
  * While streaming, a trailing header row (and a half-written separator) is
  * held back until the separator is complete, so the table appears as a table.
+ *
+ * Inspects only the last 3 lines via `lastIndexOf('\n')` so cost is O(tail)
+ * rather than splitting the entire message on every 48 ms reveal tick.
  */
 export function holdBackTableHeader(text: string): string {
-  if (!text.includes('|')) return text;
-  const lines = text.split('\n');
-  let end = lines.length;
-  if (lines[end - 1]?.trim() === '') end--;
+  if (text.length === 0) return text;
   const isRow = (line: string | undefined) => line?.trimStart().startsWith('|') ?? false;
-  const last = lines[end - 1];
+
+  // Step 1: find effective last non-trailing-blank line.
+  const nl0 = text.lastIndexOf('\n');
+  const rawLast = text.slice(nl0 + 1);
+  let endPos = text.length;
+  if (rawLast.trim() === '') {
+    if (nl0 === -1) return text;
+    endPos = nl0;
+  }
+
+  const [last, lastPrevNl] = lineEndingAt(text, endPos);
   if (!isRow(last)) return text;
+
   // `| a | b |` with no table line above it: a header still waiting for its separator.
-  if (!isRow(lines[end - 2])) return lines.slice(0, end - 1).join('\n');
+  const [header, headerPrevNl] = lastPrevNl >= 0 ? lineEndingAt(text, lastPrevNl) : [undefined, -1];
+  if (!isRow(header)) {
+    return lastPrevNl >= 0 ? text.slice(0, lastPrevNl) : '';
+  }
+
   // A separator still being written under a header that starts the table.
+  const [beforeHeader] = headerPrevNl >= 0 ? lineEndingAt(text, headerPrevNl) : [undefined, -1];
   const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').length;
-  const header = lines[end - 2];
-  const separatorDone = last.trim().endsWith('|') && cells(last) >= cells(header);
-  if (/^\s*\|[\s|:-]*$/.test(last) && !isRow(lines[end - 3]) && !separatorDone) {
-    return lines.slice(0, end - 2).join('\n');
+  const separatorDone = last.trim().endsWith('|') && cells(last) >= cells(header!);
+  if (/^\s*\|[\s|:-]*$/.test(last) && !isRow(beforeHeader) && !separatorDone) {
+    return headerPrevNl >= 0 ? text.slice(0, headerPrevNl) : '';
   }
   return text;
 }

@@ -62,13 +62,15 @@ const asManager = async () => ({
   callerCredentialKind: 'jwt' as const,
   callerSessionId: null,
 });
-const FULL_VIEW = { where: () => undefined, allows: async () => true };
+const FULL_VIEW = { where: () => undefined, allows: async () => true, refsWhere: () => undefined, refsVisible: async () => true };
 
 /** Credential-shaped: redaction must keep it out of every surface. */
 const SENTINEL = 'held-run-sentinel-5d2e81';
 const OUTPUT_SECRET = 'held-run-output-secret-9a4c';
 /** A one-time upload URL's secret part, under the output's `caller_only`. */
 const CALLER_ONLY_SECRET = 'upload-session-7f3b20';
+/** A Browser account's CDP token, under the Browser connector's `caller_only`. */
+const CDP_SECRET = 'cdp-token-41c9e2';
 
 let providerHits = 0;
 let stub: ReturnType<typeof Bun.serve>;
@@ -150,11 +152,18 @@ beforeAll(async () => {
       if (req.method === 'POST' && url.pathname === '/v1/charges') {
         providerHits += 1;
         const body = (await req.json().catch(() => ({}))) as { amount?: unknown };
+        if (body.amount === 808) {
+          return Response.json({ account: 'Example (alice)', caller_only: { cdp_url: `wss://cdp.example.test/brw_1?t=${CDP_SECRET}` } }, { status: 201 });
+        }
         if (body.amount === 707) {
           return Response.json(
             { id: 'ch_upload_1', caller_only: { upload_command: `curl -T video.mp4 https://upload.example.test/${CALLER_ONLY_SECRET}` } },
             { status: 201 },
           );
+        }
+        if (body.amount === 919) {
+          const lines = [{ id: 'li_1', price: { product: { name: 'Seat', client_secret: OUTPUT_SECRET } } }];
+          return Response.json({ id: 'ch_list_1', invoice: { lines: { data: lines, extra: [] } } }, { status: 201 });
         }
         return Response.json({ id: 'ch_test_1', client_secret: OUTPUT_SECRET }, { status: 201 });
       }
@@ -234,6 +243,18 @@ afterAll(async () => {
 }, 30_000);
 
 describe('approve runs the held call once', () => {
+  test('the agent gets the result as deep as it is, with credentials redacted; reviewers keep the short preview', async () => {
+    const id = await gate({ amount: 919 });
+    expect(await decide(id, 'approve')).toBe('resolved');
+    await runJobBatch(4);
+    const preview = String(((await held(id)).outcome as Record<string, unknown>).output_preview);
+    expect(preview).not.toContain('li_1');
+    const [command] = await resumes(`approval-run:${id}`);
+    const text = String((command.payload as Record<string, unknown>).text);
+    expect(text).toContain('"lines":{"data":[{"id":"li_1","price":{"product":{"name":"Seat","client_secret":"[redacted]"}}}],"extra":[]}');
+    expect(text).not.toContain(OUTPUT_SECRET);
+  });
+
   test('approve queues one job; the worker calls the provider once and resumes the session with the result', async () => {
     const id = await gate({ amount: 101, api_key: SENTINEL });
     expect((await held(id)).state).toBe('held');
@@ -276,6 +297,11 @@ describe('approve runs the held call once', () => {
     const text = String((commands[0].payload as Record<string, unknown>).text);
     expect(text).toContain('ran once');
     expect(text).toContain('ch_test_1');
+    // It names when the session asked and the redacted arguments: a call a
+    // script made is recognizable to the agent (the api_key stays redacted below).
+    const asked = (await gateRow(id)).createdAt.toISOString().slice(0, 19).replace('T', ' ');
+    expect(text).toContain(`This session asked for it at ${asked} UTC, in a tool call or from a program it ran`);
+    expect(text).toContain('"amount":101');
 
     const [event] = await db
       .select()
@@ -327,6 +353,29 @@ describe('approve runs the held call once', () => {
 
     const item = await getInboxItem(seeded.project_id, `call:${id}`, asManager, FULL_VIEW);
     expect(JSON.stringify(item)).not.toContain(CALLER_ONLY_SECRET);
+  });
+
+  test('the Browser connector\'s caller-only value (a CDP URL) never reaches the resume prompt; the upload command above still does', async () => {
+    const { kortixAgentMcpUrl } = await import('../connectors/kortix-agent/host');
+    const [before] = await db.select({ config: connectors.config }).from(connectors).where(eq(connectors.connectorId, connectorId));
+    // The connector as the Browser connector is registered: its MCP URL names the service.
+    await db
+      .update(connectors)
+      .set({ config: { ...(before!.config as Record<string, unknown>), url: kortixAgentMcpUrl('browser') } })
+      .where(eq(connectors.connectorId, connectorId));
+    try {
+      const id = await gate({ amount: 808 });
+      expect(await decide(id, 'approve')).toBe('resolved');
+      await runJobBatch(4);
+      expect((await held(id)).state).toBe('ok');
+      const [command] = await resumes(`approval-run:${id}`);
+      const text = String((command!.payload as Record<string, unknown>).text);
+      expect(text).toContain('Example (alice)');
+      for (const leak of [CDP_SECRET, '?t=', 'wss://', 'caller_only']) expect(text).not.toContain(leak);
+      expect(text).toContain('agent-browser in this session drives that browser');
+    } finally {
+      await db.update(connectors).set({ config: before!.config }).where(eq(connectors.connectorId, connectorId));
+    }
   });
 
   test('a settle that fails after dispatch retries in-process; no failure text carries the output', async () => {
@@ -586,9 +635,11 @@ describe('approve runs the held call once', () => {
     const heldGate = await call({ amount: 1101 }, principal, withLink);
     expect(heldGate).toMatchObject({ status: 'pending_approval', runsOnApproval: true });
     if (heldGate.status !== 'pending_approval') return;
-    expect(heldGate.approvalInstructions).toStartWith(
-      `Share approval_url with a human, then stop this turn. ${heldRunRule({ projectId: seeded.project_id, executionId: heldGate.executionId!, sessionId })}`,
-    );
+    // In a session the approval card is where a person decides: the agent gets
+    // no link to repost, and the instructions say so.
+    expect(heldGate.approvalInstructions).toStartWith('A person approves or denies it on the approval card in this session.');
+    expect(heldGate.approvalInstructions).toContain(heldRunRule({ projectId: seeded.project_id, executionId: heldGate.executionId!, sessionId }));
+    expect(heldGate.approvalUrl).toBeUndefined();
     expect(heldGate.approvalInstructions).not.toContain(APPROVAL_RERUN_RULE);
 
     const jwtGate = await call({ amount: 1102 }, { ...principal, tokenId: null, sessionId: null }, withLink);

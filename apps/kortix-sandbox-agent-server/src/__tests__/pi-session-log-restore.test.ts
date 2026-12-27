@@ -30,6 +30,7 @@ import { requirePiConfig } from '@/harness/pi/config'
 import { createPiHarnessService, type PiHarnessService } from '@/harness/pi/service'
 import { createPiSessionLogPort, piSessionLog, PI_CAPABILITIES, PI_VERSION } from '@/harness/pi/session-log'
 import { readPiSnapshot, restorePiSessionLog } from '@/harness/pi/session-log-restore'
+import { piDumpPath } from '@/harness/pi/runtime'
 import { reconcileSessionLog } from '@/harness/shared/session-log-boot'
 import { flushSessionLogJournal, resetSessionLogJournalForTests, startSessionLogJournal } from '@/harness/shared/session-log-journal'
 import { fakeSessionLogApi } from './helpers/fake-session-log-api'
@@ -77,7 +78,7 @@ afterEach(async () => {
 })
 
 /** A fresh workspace and pi home, pointed only at the fake model. */
-function freshBox(sessionId: string) {
+function freshBox(sessionId: string, overrides: NodeJS.ProcessEnv = {}) {
   const workspace = mkdtempSync(join(tmpdir(), 'pi-restore-box-'))
   dirs.push(workspace)
   // Compaction keeps one token so a summary cuts (pi's global settings: no project file is read).
@@ -98,6 +99,7 @@ function freshBox(sessionId: string) {
     KORTIX_SESSION_ID: sessionId,
     KORTIX_PROJECT_ID: 'proj-pi-restore',
     KORTIX_PI_TURN_RETRY_BASE_MS: '5',
+    ...overrides,
   }
   /** Built, not started: the boot builds the service before its reconcile restores. */
   const service = () => {
@@ -229,6 +231,26 @@ describe('the next request after a restore equals modelView (the 7 golden fixtur
       expect(JSON.stringify(body)).not.toContain('The file exists now.')
       expect(oracle(log, root.thread_id, rt, 'x', body!).diffs).toEqual([])
       for (const service of services.splice(0)) await service.lifecycle.stop()
+    }
+  }, 60_000)
+
+  test('saved model overrides survive repeated daemon stop/start with an unchanged boot model', async () => {
+    const box = freshBox('sess-pi-stopped-model')
+    const service = box.service()
+    await service.lifecycle.start()
+    for (const modelID of ['other-model', MODEL_ID, 'other-model']) {
+      await service.lifecycle.stop()
+      await service.lifecycle.start()
+      const runtime = service.runtime()!
+      model.script([{ text: 'saved model applied' }])
+      const before = model.bodies.length
+      expect(await runtime.admit({
+        text: 'Use the saved session model', files: [],
+        model: { providerID: 'kortix', modelID },
+      }).done).toBe('completed')
+      expect(runtime.selectedModel()?.modelID).toBe(modelID)
+      expect(model.bodies).toHaveLength(before + 1)
+      expect(model.bodies[before]).toMatchObject({ model: modelID })
     }
   }, 60_000)
 
@@ -663,6 +685,81 @@ describe('the boot reconcile on pi (P6.4)', () => {
     }
   }, 60_000)
 
+  test('lifecycle stop journals terminal tool records produced by abort before disposing pi', async () => {
+    const log = storedImage();
+    const box = freshBox(log.session_id);
+    const api = fakeSessionLogApi(log, { projectId: PROJECT, stateDir: join(box.workspace, '.runtime') });
+    try {
+      const service = box.service();
+      await service.lifecycle.start();
+      const rt = service.runtime()!;
+      expect(startSessionLogJournal(createPiSessionLogPort(() => rt.sessionLogSnapshot()), { generation: 0 })).not.toBeNull();
+      model.script([{ tool: 'bash', args: { command: 'sleep 30' } }, { text: 'unreachable after stop' }]);
+      const admitted = rt.admit({ text: 'Run a synthetic long tool.', files: [] });
+      await waitFor(() => JSON.stringify(rt.sessionLogSnapshot()).includes('sleep 30'));
+      expect(await flushSessionLogJournal()).toBe(true);
+      const before = api.journal.length;
+      await service.lifecycle.stop();
+      expect(await admitted.done).toBe('aborted');
+      const native = readPiSnapshot(box.stateDir, log.session_id);
+      expect(native).not.toBeNull();
+      const nativeFinal = piSessionLog(native!).log;
+      const persisted = api.stored().threads.flatMap(thread => thread.messages);
+      for (const message of nativeFinal.threads.flatMap(thread => thread.messages)) {
+        expect(persisted.find(record => record.message_id === message.message_id)).toEqual(message);
+      }
+      const uploaded = api.journal.slice(before).flatMap(batch => batch.puts.map(put => put.message));
+      expect(uploaded.some(message => message.role === 'assistant' && message.status !== 'streaming')).toBe(true);
+    } finally { api.stop(); }
+  }, 30_000);
+
+  test('lifecycle stop journals after bounded abandonment of an uncooperative tool', async () => {
+    const log = storedImage();
+    const box = freshBox(log.session_id, {
+      KORTIX_PI_STOP_SETTLE_MS: '50',
+      KORTIX_COMPILED_AGENT_CONFIG: JSON.stringify({ agent: { build: {} }, project_tools: { slow: 'tools/slow.ts' } }),
+    });
+    mkdirSync(join(box.workspace, 'tools'), { recursive: true });
+    writeFileSync(join(box.workspace, 'tools/slow.ts'), "export default { description: 'Synthetic slow tool.', parameters: { type: 'object', properties: {} }, execute: () => new Promise(resolve => setTimeout(() => resolve('late synthetic output'), 500)) }");
+    const api = fakeSessionLogApi(log, { projectId: PROJECT, stateDir: join(box.workspace, '.runtime') });
+    try {
+      const service = box.service();
+      await service.lifecycle.start();
+      const rt = service.runtime()!;
+      expect(startSessionLogJournal(createPiSessionLogPort(() => rt.sessionLogSnapshot()), { generation: 0 })).not.toBeNull();
+      model.script([{ tool: 'slow', args: {} }]);
+      const admitted = rt.admit({ text: 'Run synthetic slow work.', files: [] });
+      await waitFor(() => piSessionLog(rt.sessionLogSnapshot()!).log.threads.some(thread => thread.messages.some(message => message.blocks.some(block => block.type === 'tool_call' && block.name === 'slow' && block.status === 'running'))));
+      const started = Date.now();
+      await service.lifecycle.stop();
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(await admitted.done).toBe('aborted');
+      const native = readPiSnapshot(box.stateDir, log.session_id);
+      expect(native).not.toBeNull();
+      const records = piSessionLog(native!).log.threads.flatMap(thread => thread.messages);
+      expect(records.some(message => message.role === 'assistant')).toBe(true);
+      const persisted = api.stored().threads.flatMap(thread => thread.messages);
+      for (const message of records) expect(persisted.find(record => record.message_id === message.message_id)).toEqual(message);
+    } finally { api.stop(); }
+  });
+
+  test('lifecycle stop closes the journal and disposes pi even when abort throws', async () => {
+    const log = storedImage();
+    const box = freshBox(log.session_id);
+    const api = fakeSessionLogApi(log, { projectId: PROJECT, stateDir: join(box.workspace, '.runtime') });
+    try {
+      const service = box.service();
+      await service.lifecycle.start();
+      const rt = service.runtime()!;
+      const journal = startSessionLogJournal(createPiSessionLogPort(() => rt.sessionLogSnapshot()), { generation: 0 });
+      expect(journal).not.toBeNull();
+      rt.abort = async () => { throw new Error('synthetic abort failure'); };
+      await expect(service.lifecycle.stop()).rejects.toThrow('synthetic abort failure');
+      expect(service.runtime()).toBeNull();
+      expect(await flushSessionLogJournal()).toBe(false);
+    } finally { api.stop(); }
+  });
+
   test('stale native state (a store from before the last turns) is restored; native ahead (a turn not yet journaled) is kept', async () => {
     const log = storedImage()
     const rootId = log.threads[0]!.thread_id
@@ -681,8 +778,12 @@ describe('the boot reconcile on pi (P6.4)', () => {
       expect(oracle(log, rootId, rt, 'Anything else?', body!).diffs).toEqual([])
       // That turn never reached the API (no journal ran): the store is ahead of the log.
       await service.lifecycle.stop()
+      const dumpPath = piDumpPath(box.stateDir, log.session_id)
+      const retainedDump = readFileSync(dumpPath)
+      const beforeWake = api.calls.length
       expect(await reconcileSessionLog(probe(box, log.session_id), { retryMs: 1 })).toMatchObject({ generation: 1, cursors: [] })
-      expect(restores(api)).toBe(1)
+      expect(api.calls.slice(beforeWake)).toEqual(['GET log/manifest'])
+      expect(readFileSync(dumpPath)).toEqual(retainedDump)
       const again = await box.start()
       expect(JSON.stringify(again.transcript.all())).toContain('UNSENT-ANSWER')
     } finally {

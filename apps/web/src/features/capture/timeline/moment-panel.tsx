@@ -46,7 +46,7 @@ export function MomentPanel({
   return (
     <aside
       aria-labelledby="capture-moment-title"
-      className={cn('bg-background flex flex-col rounded-md border', className)}
+      className={cn('bg-background flex flex-col rounded-lg border', className)}
     >
       <div className="space-y-1.5 border-b px-4 py-4">
         <p className="text-muted-foreground text-xs">{t('moment.eyebrow')}</p>
@@ -88,7 +88,7 @@ export function MomentPanel({
                     aria-current={on ? 'step' : undefined}
                     onClick={() => onJump(Date.parse(action.ts))}
                     className={cn(
-                      'hover:bg-hover grid w-full grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3 rounded-sm px-2 py-1.5 text-left transition-colors',
+                      'hover:bg-hover grid w-full grid-cols-[auto_minmax(0,1fr)] items-baseline gap-3 rounded-md px-2 py-1.5 text-left transition-colors',
                       on && 'bg-active',
                     )}
                   >
@@ -118,7 +118,7 @@ export function MomentPanel({
               key={line.line_id}
               type="button"
               onClick={() => onJump(Date.parse(line.ts))}
-              className="hover:bg-hover -mx-2 block w-full rounded-sm px-2 py-1 text-left text-sm transition-colors"
+              className="hover:bg-hover -mx-2 block w-full rounded-md px-2 py-1 text-left text-sm transition-colors"
             >
               <span className="text-muted-foreground mr-2 text-xs tabular-nums">
                 {clockTime(line.ts, locale, true)}

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
-  BUSY_DEFAULT_STATUS,
+  BUSY_WORKING_LABEL,
   BUSY_RETRY_LABEL,
   STATUS_STALL_AFTER_MS,
   STATUS_THROTTLE_MS,
@@ -20,7 +20,7 @@ describe('busy indicator constants (apps/web session-chat.tsx + session-busy-ind
   test('match web', () => {
     expect(STATUS_THROTTLE_MS).toBe(2500);
     expect(STATUS_STALL_AFTER_MS).toBe(20_000);
-    expect(BUSY_DEFAULT_STATUS).toBe('Thinking');
+    expect(BUSY_WORKING_LABEL).toBe('Working…');
     expect(BUSY_RETRY_LABEL).toBe('Waiting to retry');
   });
 });

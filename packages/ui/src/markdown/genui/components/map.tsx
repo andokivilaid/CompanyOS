@@ -66,7 +66,7 @@ function PlaceRow({ place }: { place: MapPlace }) {
         <span className="text-foreground text-sm font-medium text-balance">{place.label}</span>
         {place.description ? <span className="text-muted-foreground text-sm text-pretty">{place.description}</span> : null}
       </div>
-      <Button size="sm" className="shrink-0" asChild>
+      <Button className="shrink-0" asChild>
         <a href={directionsLink(place.lat, place.lng)} target="_blank" rel="noopener noreferrer">
           {t('directions')}
         </a>
@@ -100,10 +100,10 @@ export function GenuiMapView({
   const canvas = Boolean(styleUrl) && all.length > 0;
   return (
     <figure className="flex flex-col gap-2" aria-label={label}>
-      <div className={cn('border-border rounded-xl border', canvas && 'p-0 overflow-hidden ')}>
+      <div className={cn('border-border rounded-2xl border', canvas && 'p-0 overflow-hidden ')}>
         {canvas ? (
           // The well keeps MAP_BOX's 280px, the box the pending block reserves.
-          <div className={cn(MAP_BOX, 'bg-card rounded-md border-0')}>
+          <div className={cn(MAP_BOX, 'bg-card rounded-lg border-0')}>
             <Suspense
               fallback={
                 <div className="flex h-full items-center justify-center">

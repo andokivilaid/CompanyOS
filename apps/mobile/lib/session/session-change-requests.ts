@@ -11,7 +11,7 @@
  *
  * Pure data: unit-tested under `bun test`.
  */
-import type { ReviewItem, ReviewItemStatus } from '@kortix/sdk';
+import type { ChangeRequest, ReviewItem, ReviewItemStatus } from '@kortix/sdk';
 
 export type ChangeItem = Extract<ReviewItem, { kind: 'change' }>;
 
@@ -24,6 +24,11 @@ export function sessionChangeRequests(
   return items
     .filter((item): item is ChangeItem => item.kind === 'change' && item.sessionId === projectSessionId)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** Those that wait on this viewer, newest first: the ask above the chat input. */
+export function changeRequestsAwaitingViewer(items: readonly ChangeItem[]): ChangeItem[] {
+  return items.filter((item) => item.status === 'needs_you').reverse();
 }
 
 /** A turn's key (its user message id) and its start, epoch ms. */
@@ -73,9 +78,55 @@ const STATUS_LABEL: Partial<Record<ReviewItemStatus, string>> = {
   changes_requested: 'Changes requested',
 };
 
-/** "Change request #8 · Waiting for you": the card's line under the title. */
-export function changeRequestStatusLabel(item: ReviewItem): string {
+/**
+ * What auto-merge and revert add to the state word, from the request itself
+ * (`merge_mode`, `auto_merge`, `revert`; web `changeRequestOutcome`, the CLI's
+ * `crOutcomeLine`). Null when they add nothing: the review status speaks.
+ */
+function outcomeLabel(cr: ChangeRequest | undefined): string | null {
+  if (!cr) return null;
+  if (cr.status === 'merged') {
+    if (cr.revert) return `Reverted in commit ${cr.revert.commit_sha.slice(0, 7)}`;
+    return cr.merge_mode === 'auto' || cr.auto_merge?.status === 'merged' ? 'Merged automatically' : null;
+  }
+  if (cr.status !== 'open') return null;
+  if (cr.auto_merge?.status === 'checking') return 'Checking';
+  if (cr.auto_merge?.status === 'held') {
+    const reason = cr.auto_merge.reason ? ` ${cr.auto_merge.reason}` : '';
+    return `${heldSentence(cr.auto_merge)}${reason}`;
+  }
+  return null;
+}
+
+/**
+ * `auto_merge.code` values the author clears by pushing a fix: the CLI's
+ * `AUTHOR_FIXES` (apps/cli/src/commands/cr.ts), web `heldMessageKey`.
+ */
+const AUTHOR_FIXES = new Set(['MANIFEST_INVALID', 'MERGE_CONFLICT', 'CR_SECRET_DETECTED']);
+
+/** What happens to a held request next, in the CLI's and web's words. */
+function heldSentence(held: { code: string | null; retryable?: boolean }): string {
+  if (held.retryable) return 'Not merged yet. It is checked again on the next push.';
+  if (held.code && AUTHOR_FIXES.has(held.code)) return 'Not merged. Fix it and push: the push checks it again.';
+  return 'Waits for a person to review and merge it.';
+}
+
+/**
+ * "Change request #8 · Waiting for you": the card's line under the title.
+ * With the request (`cr`), auto-merge and revert name themselves: "Merged
+ * automatically", "Reverted in commit 9f8e7d6", "Checking", or a hold's reason.
+ */
+export function changeRequestStatusLabel(item: ReviewItem, cr?: ChangeRequest): string {
   const number = item.kind === 'change' ? item.detail.number : undefined;
   const name = number != null ? `Change request #${number}` : 'Change request';
-  return `${name} · ${STATUS_LABEL[item.status] ?? 'Waiting for you'}`;
+  return `${name} · ${outcomeLabel(cr) ?? STATUS_LABEL[item.status] ?? 'Waiting for you'}`;
+}
+
+/**
+ * Whether the row offers Revert: a merged request not yet reverted, to a
+ * viewer who may merge (`changeRequestControlsFrom(cans).canMerge`). The
+ * revert route asserts the merge's permission.
+ */
+export function canRevertChangeRequest(cr: ChangeRequest | undefined, canMerge: boolean): boolean {
+  return Boolean(cr && canMerge && cr.status === 'merged' && !cr.revert);
 }

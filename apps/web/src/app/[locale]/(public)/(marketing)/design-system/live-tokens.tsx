@@ -101,7 +101,7 @@ export function TokenSwatch({
   const light = t.raw('text99a7026172d4');
   const dark = t.raw('texte6bb5689beec');
   return (
-    <div className="border-border overflow-hidden rounded-md border pb-2.5">
+    <div className="border-border overflow-hidden rounded-lg border pb-2.5">
       <div className={cn('grid gap-x-px', pageDark ? 'grid-cols-1' : 'grid-cols-2')}>
         <SwatchPane token={token} label={pageDark ? dark : light} />
         {pageDark ? null : <SwatchPane token={token} scope="dark" label={dark} />}
@@ -139,7 +139,7 @@ export function AccentRow({
   return (
     <div className="border-border flex items-center gap-3 border-b py-3 last:border-b-0">
       <div ref={ref} className={cn('size-3 shrink-0 rounded-full', dotClass)} />
-      <div className={cn('flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-2', tintClass)}>
+      <div className={cn('flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2', tintClass)}>
         <span className={cn('size-1.5 rounded-full', dotClass)} />
         <span className="text-foreground text-xs">{name}</span>
       </div>
@@ -223,7 +223,7 @@ export function SpacingRow({ step }: { step: number }) {
       </span>
       <div
         ref={ref}
-        className="bg-foreground h-5 rounded-sm"
+        className="bg-foreground h-5 rounded-md"
         style={{ width: `calc(var(--spacing) * ${step})` }}
       />
       <span className="text-muted-foreground font-mono text-xs">{px}</span>
@@ -281,7 +281,7 @@ export function MotionBar({
       >
         {label}
       </button>
-      <div className="bg-muted relative h-7 flex-1 overflow-hidden rounded-md">
+      <div className="bg-muted relative h-7 flex-1 overflow-hidden rounded-lg">
         <div
           ref={ref}
           className={cn(

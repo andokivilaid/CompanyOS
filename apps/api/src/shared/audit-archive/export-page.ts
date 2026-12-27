@@ -10,15 +10,17 @@
  * The cursor of an archived row keeps microseconds (`...123456Z|<event_id>`).
  */
 import { type Database, auditEvents, auditEventsAll } from '@kortix/db';
-import { and, asc, getTableColumns, sql } from 'drizzle-orm';
+import { type SQL, and, asc, getTableColumns, sql } from 'drizzle-orm';
 import { type AuditFilterInput, buildFilters } from '../../accounts/audit-filters';
 import { type AuditEventRow, buildAuditCursorCondition } from '../audit-query';
-import { decodeRows, weekEnd, weekStartOf } from './format';
+import { decodeRows, isExpired, manifestKey, weekEnd, weekStartOf } from './format';
 import { normalizeInstant, rowMatches } from './row-filter';
 
 export interface ArchiveReader {
   list(prefix: string): Promise<Array<{ key: string }>>;
   getBytes(key: string): Promise<Uint8Array | null>;
+  /** Throws unless the bucket that should hold `key` holds exactly these bytes (SHA-256, hex). */
+  verify?(key: string, sha256: string): Promise<void>;
 }
 
 export interface ExportCursor {
@@ -32,16 +34,22 @@ export interface ExportPageInput {
   filters: AuditFilterInput;
   cursor: ExportCursor | null;
   limit: number;
+  /**
+   * The rows the reader may be shown, when not all of them: `where` for the PostgreSQL read, `keep`
+   * (the same rule, of the given rows the ones to keep) for archived rows. Applied before a row is
+   * counted, so the page and its cursor never reach past rows the reader is not shown.
+   */
+  visible?: { where: SQL; keep: (events: AuditEventRow[]) => Promise<AuditEventRow[]> };
 }
 
 const rows = <T>(result: unknown): T[] => Array.from(result as Iterable<T>);
 const KEY_RE = /\/(\d{4}-\d{2}-\d{2})\.(\d{3})\.jsonl\.gz$/;
 
 /** Weeks whose rows PostgreSQL no longer holds, from `from` (inclusive) on, oldest first. */
-async function archivedWeeks(db: Pick<Database, 'execute'>, fromWeek: string): Promise<string[]> {
-  return rows<{ week: string }>(
+async function archivedWeeks(db: Pick<Database, 'execute'>, fromWeek: string): Promise<Array<{ week: string; manifest: string | null }>> {
+  return rows<{ week: string; manifest: string | null }>(
     await db.execute(sql`
-      SELECT c.week_start::text AS week
+      SELECT c.week_start::text AS week, c.manifest_sha256 AS manifest
         FROM kortix.audit_archive_chunks c
        WHERE c.status IN ('archived', 'removed')
          AND c.week_start >= ${fromWeek}::date
@@ -51,7 +59,7 @@ async function archivedWeeks(db: Pick<Database, 'execute'>, fromWeek: string): P
             WHERE i.inhparent = 'kortix.audit_events'::regclass
               AND p.relname = 'audit_events_p' || to_char(c.week_start, 'YYYYMMDD'))
        ORDER BY c.week_start`),
-  ).map((r) => r.week);
+  );
 }
 
 const camel = (name: string) => name.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
@@ -77,27 +85,37 @@ export async function readExportPage(
 
   if (store) {
     const startWeek = weekStartOf(input.cursor?.occurredAt ?? new Date(0));
-    const weeks = (await archivedWeeks(db, startWeek)).filter((week) => {
+    const weeks = (await archivedWeeks(db, startWeek)).filter(({ week }) => {
       if (input.filters.untilRaw && new Date(`${week}T00:00:00Z`) > new Date(input.filters.untilRaw)) return false;
       if (input.filters.sinceRaw && weekEnd(week) <= new Date(input.filters.sinceRaw)) return false;
       return true;
     });
     let keys: string[] | null = null;
-    for (const week of weeks) {
+    for (const { week, manifest } of weeks) {
       if (found.length >= want) break;
+      // An account without rows that week has no object, and so does a week looked for in the wrong
+      // bucket. The week's manifest tells them apart: without it the export stops, never skips.
+      if (manifest && !isExpired(week, new Date())) await store.verify?.(manifestKey(week), manifest);
       keys ??= (await store.list(`audit/${input.accountId}/`)).map((o) => o.key);
       const parts = keys.filter((key) => KEY_RE.exec(key)?.[1] === week).sort();
       for (const key of parts) {
         const bytes = await store.getBytes(key);
         if (!bytes) throw new Error(`audit archive object ${key} is missing`);
+        const matched: Array<{ event: AuditEventRow; cursor: string }> = [];
         for (const raw of decodeRows(bytes)) {
-          if (found.length >= want) break;
+          if (!input.visible && found.length + matched.length >= want) break;
           if (!rowMatches(raw, input.accountId, input.filters)) continue;
           const at = normalizeInstant(String(raw.occurred_at));
           const rowKey = `${at}|${raw.event_id}`;
           if (cursorKey && rowKey <= cursorKey) continue;
-          found.push({ event: archiveRowToEvent(raw), cursor: rowKey });
+          matched.push({ event: archiveRowToEvent(raw), cursor: rowKey });
         }
+        const kept = input.visible ? new Set(await input.visible.keep(matched.map((m) => m.event))) : null;
+        for (const m of matched) {
+          if (found.length >= want) break;
+          if (!kept || kept.has(m.event)) found.push(m);
+        }
+        if (found.length >= want) break;
       }
     }
   }
@@ -105,6 +123,7 @@ export async function readExportPage(
   if (found.length < want) {
     const conditions = buildFilters(input.accountId, input.filters, { floorFreeTextSearch: false });
     if (input.cursor) conditions.push(buildAuditCursorCondition(input.cursor, input.accountId, 'ascending'));
+    if (input.visible) conditions.push(input.visible.where);
     const fetched = await db
       .select()
       .from(auditEventsAll)

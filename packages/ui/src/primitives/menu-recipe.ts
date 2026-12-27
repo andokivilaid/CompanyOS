@@ -10,8 +10,8 @@ import { cn } from '../lib/utils';
  * styling, so the same menu rendered two different ways depending on whether
  * you reached it by click or by right-click:
  *
- *   dropdown Item   rounded-md  px-2.5 py-1.5  focus:bg-primary/10  text-foreground/80
- *   context  Item   rounded-sm  px-2   py-1.5  focus:bg-accent      (inherited colour)
+ *   dropdown Item   rounded-lg  px-2.5 py-1.5  focus:bg-primary/10  text-foreground/80
+ *   context  Item   rounded-md  px-2   py-1.5  focus:bg-accent      (inherited colour)
  *
  * Duplicating the recipe into the second file would recreate exactly the drift
  * the first file's comment describes. It lives here instead, imported by both.
@@ -40,7 +40,7 @@ export type MenuRowTone = 'default' | 'destructive';
  *   lg  min-h-10  ≈ 37px   touch-first lists
  */
 const MENU_ROW_SIZE: Record<MenuRowSize, string> = {
-  sm: 'min-h-8 py-[0.275rem]',
+  sm: 'min-h-8 py-1',
   md: 'min-h-9 py-1.5',
   lg: 'min-h-10 py-2',
 };
@@ -63,14 +63,14 @@ export const MENU_INSET_END = 'pr-8';
  * rather than trailing it.
  */
 /**
- * `rounded-sm` (6px) is concentric with the panel: `rounded-lg` (10px) minus
+ * `rounded-md` (6px) is concentric with the panel: `rounded-xl` (10px) minus
  * its `p-1` inset. `[&_svg:not([class*='size-'])]` defaults a bare icon to the
  * slot size without overriding an explicit one — the old `[&_svg]:size-4`
  * out-ranked every `size-3.5` check and caret, so they all rendered at 16px
  * inside 14px boxes.
  */
 const MENU_ROW_BASE =
-  "relative flex w-full items-center gap-2 rounded-sm px-2 text-sm font-medium outline-none select-none transition-colors duration-normal ease-out data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+  "relative flex w-full items-center gap-2 rounded-md px-2 text-sm font-medium outline-none select-none transition-colors duration-normal ease-out data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
 
 /**
  * Keyboard focus and pointer hover resolve to the same treatment on purpose —
@@ -90,6 +90,44 @@ export function menuRow(size: MenuRowSize, tone: MenuRowTone, className?: string
 }
 
 /**
+ * Drawer row geometry. A finger picks a drawer row, so it has one height, one
+ * step roomier than a desktop menu row, and no `size` steps:
+ *
+ *   | px-2.5 | slot (size-4) | gap-3 | label …      | slot | px-2.5 |
+ *
+ *   min-h-10  ≈ 37px
+ */
+const DRAWER_ROW_GEOMETRY = 'min-h-10 gap-3 rounded-lg px-2.5 py-1.5';
+
+/** `px-2.5` + slot + `gap-3`: where a drawer label starts when a slot precedes it. */
+export const DRAWER_INSET = 'pl-9.5';
+
+/** The same offset on the trailing side, for a drawer row with a trailing check. */
+export const DRAWER_INSET_END = 'pr-9.5';
+
+/**
+ * A drawer row (`drawer.tsx`) is a menu row on a button. A button has no
+ * `data-highlighted`, and a tap must not leave the first row lit: a pointer
+ * hover, a press and keyboard focus light it.
+ */
+const DRAWER_ROW_TONE: Record<MenuRowTone, string> = {
+  default:
+    'text-foreground/80 hover:bg-primary/10 hover:text-foreground active:bg-primary/10 active:text-foreground focus-visible:bg-primary/10 focus-visible:text-foreground data-[state=open]:bg-primary/10',
+  destructive:
+    'text-destructive hover:bg-destructive/10 active:bg-destructive/10 focus-visible:bg-destructive/10',
+};
+
+export function drawerRow(tone: MenuRowTone, className?: string) {
+  return cn(
+    MENU_ROW_BASE,
+    DRAWER_ROW_GEOMETRY,
+    DRAWER_ROW_TONE[tone],
+    'text-start disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50',
+    className,
+  );
+}
+
+/**
  * The floating surface. Every panel that opens over the page wears it:
  * `DropdownMenuContent` / `SubContent`, `ContextMenuContent` / `SubContent`,
  * `SelectContent`, `PopoverContent`.
@@ -97,10 +135,10 @@ export function menuRow(size: MenuRowSize, tone: MenuRowTone, className?: string
  * They are the same object — a hairline-bordered card lifted off the canvas —
  * and they had four different descriptions of it:
  *
- *   dropdown  bg-background  radius calc(--radius+0.2rem)  shadow-lg  p-1
- *   context   bg-popover     radius --radius-md            shadow-md  p-1
- *   select    bg-background  radius calc(--radius+0.2rem)  shadow-lg  p-1  + hover:text-foreground
- *   popover   bg-popover     radius --radius-lg            (none)     p-4
+ *   dropdown  bg-background  radius calc(--radius+0.2rem)  shadow-md  p-1
+ *   context   bg-popover     radius --radius-lg            shadow-md  p-1
+ *   select    bg-background  radius calc(--radius+0.2rem)  shadow-md  p-1  + hover:text-foreground
+ *   popover   bg-popover     radius --radius-xl            (none)     p-4
  *
  * `bg-popover` is the resolved answer. In light mode `--popover` and
  * `--background` are both `oklch(1 0 0)`, so nothing moves; in dark mode
@@ -110,7 +148,7 @@ export function menuRow(size: MenuRowSize, tone: MenuRowTone, className?: string
  * was the same colour as the page behind it.
  *
  * Popover also had no shadow at all, so it sat flat on the canvas while the
- * menus lifted. `shadow-lg` for all of them.
+ * menus lifted. One step for all of them: `shadow-xs` (the smooth stack).
  *
  * Four things are deliberately absent, because each is dictated by what the
  * panel holds rather than by what it is:
@@ -140,8 +178,12 @@ export function menuRow(size: MenuRowSize, tone: MenuRowTone, className?: string
  * toward its first row, so the 150ms `animate-in` is 150ms of the row sliding
  * away from the cursor.
  */
+// `outline-none`: a menu popup takes focus itself when it opens from the
+// keyboard or loses its highlighted row. The browser then drew its focus
+// outline around the whole panel, a second heavy edge outside the hairline.
+// Focus inside a panel shows on the row (`data-highlighted`), never the panel.
 export const FLOATING_PANEL_SURFACE =
-  'bg-popover text-popover-foreground border-border rounded-lg border shadow-md';
+  'bg-popover text-popover-foreground border-border rounded-xl border shadow-xs outline-none';
 
 /** Enter/exit for panels that appear away from the pointer's path. */
 export const FLOATING_PANEL_MOTION =
@@ -159,11 +201,18 @@ export const MENU_PANEL = cn(FLOATING_PANEL, 'p-1');
  * The animated `MENU_PANEL` / `FLOATING_PANEL` remain for the context menu and
  * the animated hover card.
  */
-export const MENU_PANEL_STATIC = cn(FLOATING_PANEL_SURFACE, 'p-1 py-[0.25rem]');
+export const MENU_PANEL_STATIC = cn(FLOATING_PANEL_SURFACE, 'p-1');
 
 /** Group label: `px-2` matches every row, so labels and rows share a left edge. */
 export const MENU_LABEL = 'text-muted-foreground px-2 py-1 text-xs font-medium tracking-normal';
 
-export const MENU_SEPARATOR = 'bg-border -mx-1.5 my-1 h-px';
+/** The same label on the drawer row's left edge. */
+export const DRAWER_LABEL = cn(MENU_LABEL, 'px-2.5');
+
+// The global border at its token width, not a 1px filled box.
+export const MENU_SEPARATOR = 'border-border -mx-1.5 my-1 border-t';
+
+/** A drawer's rule stops at the text edges, so it reads as spacing, not a cut across the sheet. */
+export const DRAWER_SEPARATOR = 'border-border mx-2.5 my-2 border-t';
 
 export const MENU_SHORTCUT = 'ml-auto text-xs tracking-widest opacity-60';

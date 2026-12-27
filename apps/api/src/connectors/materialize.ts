@@ -35,7 +35,6 @@ export function connectorConfig(
   };
   const base: Record<string, unknown> = (() => {
     switch (spec.provider) {
-      case 'pipedream':
       case 'composio':
         return { app: spec.app, account: spec.account };
       case 'mcp':
@@ -66,6 +65,10 @@ export function connectorConfig(
         // on each account (`connector_connections.tunnel_id`). Carry explicit
         // `none` auth so authOf() resolves hasAuth=false.
         return { auth: { type: 'none', in: 'header', name: null, prefix: null } };
+      case 'app':
+        // The workspace App that serves the connector: the gateway calls it, and
+        // its events are accepted only from it (config->>'app').
+        return { app: spec.app, auth };
       default:
         return {};
     }

@@ -9,6 +9,7 @@ import { cachedTokenIdentity } from './api/token-identity.ts';
 import { resolveProjectAuth } from './command-helpers.ts';
 import { envWorkspaceId, loadLink } from './project-link.ts';
 import { C, pad, visibleWidth } from './style.ts';
+import { terminalName } from './terminal-text.ts';
 
 export interface HostNotice {
   name: string;
@@ -25,7 +26,7 @@ function hostAuthState(host: Host, mode: 'env' | 'stored'): string {
       ? 'authenticated (session token)'
       : 'authenticated (workspace token)';
   }
-  if (host.user_email || host.user_id) return `${host.user_email || host.user_id} (user)`;
+  if (host.user_email || host.user_id) return `${terminalName(host.user_email || host.user_id || '')} (user)`;
   return 'authenticated';
 }
 
@@ -37,7 +38,9 @@ function hostAuthState(host: Host, mode: 'env' | 'stored'): string {
  */
 function tokenAgent(host: Host): string | undefined {
   if (!host.token) return undefined;
-  return cachedTokenIdentity(host.token)?.agent ?? undefined;
+  // An agent name comes from the workspace's kortix.yaml: anyone's words.
+  const agent = cachedTokenIdentity(host.token)?.agent;
+  return agent ? terminalName(agent) : undefined;
 }
 
 export function findHostArg(argv: readonly string[]): string | undefined {
@@ -68,8 +71,8 @@ export function resolveHostNotice(hostArg?: string): HostNotice {
   if (hostArg) {
     const host = getHost(hostArg);
     return {
-      name: hostArg,
-      url: host?.url ?? 'unconfigured',
+      name: terminalName(hostArg),
+      url: terminalName(host?.url ?? 'unconfigured'),
       authState: host ? hostAuthState(host, 'stored') : 'not logged in',
       ...(host ? { agent: tokenAgent(host) } : {}),
     };
@@ -77,8 +80,8 @@ export function resolveHostNotice(hostArg?: string): HostNotice {
 
   const { name, host, envWins } = activeHostEntry();
   return {
-    name,
-    url: host.url,
+    name: terminalName(name),
+    url: terminalName(host.url),
     // The auth state follows the actual winner: an in-sandbox `hosts use`
     // (KRTX-1705) serves commands from the stored credential, so the notice
     // must stop calling it a session/project token.
@@ -109,7 +112,7 @@ export function renderHostNotice(commandArgv: readonly string[]): string | null 
   // we don't claim it.
   if (!hostArg) {
     const flagged = findWorkspaceArg(commandArgv.slice(1));
-    const proj = flagged ? { label: idPrefix(flagged), source: 'flag' as const } : activeProjectLabel();
+    const proj = flagged ? { label: terminalName(idPrefix(flagged)), source: 'flag' as const } : activeProjectLabel();
     if (proj) line += `${C.dim} · workspace ${C.reset}${proj.label}${C.dim} (${proj.source})${C.reset}`;
     // Session is the leaf: shown only when we're actually inside one (a
     // sandbox run injects KORTIX_SESSION_ID), never as a persisted pointer.
@@ -131,13 +134,14 @@ function activeSessionLabel(): string | null {
 function activeProjectLabel(): { label: string; source: 'linked' | 'default' | 'session' } | null {
   const link = loadLink();
   if (link?.project_id) {
-    return { label: idPrefix(link.project_id), source: 'linked' };
+    return { label: terminalName(idPrefix(link.project_id)), source: 'linked' };
   }
   // A session box without the repository has no link file; its project is injected.
   const envProjectId = envWorkspaceId();
-  if (envProjectId) return { label: idPrefix(envProjectId), source: 'session' };
+  if (envProjectId) return { label: terminalName(idPrefix(envProjectId)), source: 'session' };
   const def = defaultProject();
-  if (def) return { label: def.name || idPrefix(def.project_id), source: 'default' };
+  // A workspace name is any member's words, kept in the config as the API sent it.
+  if (def) return { label: terminalName(def.name || idPrefix(def.project_id)), source: 'default' };
   return null;
 }
 
@@ -191,7 +195,7 @@ export function renderContext(): string {
   rows.push({
     glyph: signedIn ? `${C.green}●${C.reset}` : `${C.faded}○${C.reset}`,
     label: 'host',
-    value: `${C.bold}${name}${C.reset}  ${C.faded}(${host.url}, ${authState})${C.reset}`,
+    value: `${C.bold}${terminalName(name)}${C.reset}  ${C.faded}(${terminalName(host.url)}, ${authState})${C.reset}`,
     hint: signedIn ? navHint('kortix hosts use') : gapHint('kortix hosts login'),
   });
 

@@ -13,8 +13,8 @@ import type { UiTranslator } from '@/i18n/translator';
  * every line below traces to shipped code, and the citation is in the comment
  * above it. This is the page an enterprise reviewer will hold us to.
  *
- *  - SOC 2 Type I is verified (the report has landed). Do not mention SOC 2
- *    Type II at all (kortix-brand D17). No ISO, no HIPAA — we do not hold them. GDPR is a posture we run,
+ *  - SOC 2 Type II verified.
+ *    No ISO or HIPAA certification. GDPR is a posture we run,
  *    not a third-party certificate, so it carries no "in progress" state.
  *  - Never name a licence — "open source" and stop.
  *  - Say "cloud computer" / "sandbox". NEVER "container".
@@ -32,10 +32,10 @@ import type { UiTranslator } from '@/i18n/translator';
  *     are resolved server-side and never enter the machine, Kortix's own
  *     upstream keys never enter it either, and a session only receives the
  *     secrets both the person's role and the agent's declared grant allow.
- *  2. "Each session runs in its own VM" / blanket "microVM" is NOT true of the
- *     legacy Daytona provider. Platinum is a Cloud Hypervisor microVM; Daytona,
- *     the legacy fallback, is not. The copy claims one isolated sandbox per session, and
- *     names microVM only where it is accurate.
+ *  2. No "Each session runs in its own VM" / blanket "microVM" (claims.md,
+ *     Isolation and network). Platinum is a Cloud Hypervisor microVM. The copy
+ *     claims one isolated sandbox per session, and names microVM only beside
+ *     Platinum.
  *  3. "Egress controlled at the network" (a `kortix-brand` proof point) is NOT
  *     substantiated anywhere in this tree — the network design is
  *     "Proposed — not scheduled". Dropped.
@@ -128,7 +128,7 @@ export const isolation = {
    Grounded in apps/api/src/projects/secrets.ts (AES-256-GCM, per-project key
    from HKDF-SHA256 over API_KEY_SECRET salted with the project id, versioned
    envelope), apps/api/src/iam/agent-scope.ts (the userRole ∩ agentGrant rule),
-   apps/api/src/connectors/pipedream.ts (connector credentials resolved
+   apps/api/src/connectors/credentials.ts (connector credentials resolved
    server-side), apps/api/src/projects/lib/sessions.ts
    (buildSessionSandboxEnvVars builds the sandbox env from project secrets, never
    from the API's own env) with apps/api/src/projects/lib/sandbox-env-names.ts
@@ -381,10 +381,8 @@ export const audit = {
 } as const;
 
 /* ── 7 · deployment + posture ──────────────────────────────────────────────
-   HONESTY GATE. SOC 2 Type I is verified (the report has landed). SOC 2 Type II
-   is not mentioned (D17). GDPR is a posture we operate, not a pending third-party
-   certificate, so it has no state string. No ISO. No HIPAA. Do not add a badge
-   here without a report to point at. */
+   HONESTY GATE. SOC 2 Type II verified.
+   GDPR is a posture, not a certificate. Do not add a badge without a report. */
 export const posture = {
   eyebrow: 'Deployment & posture',
   title: 'Run it where your policy says it has to run.',
@@ -411,10 +409,11 @@ export const posture = {
     label: 'Where we actually stand',
     /** Add an item only with its report in hand. */
     items: [
-      { k: 'SOC 2 Type I', v: 'Verified' },
+      { k: 'SOC 2 Type II', v: 'Verified' },
+      { k: 'SOC 2 Type I', v: 'Completed' },
       { k: 'GDPR', v: 'Operated' },
     ],
-    note: 'We do not hold ISO 27001 or HIPAA, and we do not imply that we do. When a report lands, this line changes that day and not before.',
+    note: 'GDPR operated. We hold no other certification and imply none.',
   },
 } as const;
 

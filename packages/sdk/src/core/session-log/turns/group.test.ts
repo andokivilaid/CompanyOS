@@ -7,6 +7,8 @@ import { describe, expect, test } from 'bun:test';
 import type { SessionPrompt } from '../../rest/projects-client/sessions';
 import { SESSION_LOG_MINOR, SESSION_LOG_SCHEMA, type SessionLogBlock, type SessionLogMessage, type SessionLogThread, type ToolCallBlock } from '../types';
 import { COST_MARKUP } from '../../turns';
+import { applySessionLogEvent, EMPTY_SESSION_LOG_STATE, type SessionLogState } from '../store';
+import { messageOfBlock } from './v1-parts';
 import { sessionLogOfV1Rows } from '../v1-view';
 import { sessionLogTurns, sessionLogCallStatus, sessionLogPromptMessage, sessionLogRetrying } from './index';
 
@@ -31,6 +33,59 @@ const call = (id: string, name: string, over: Partial<ToolCallBlock> = {}): Tool
 });
 const thread = (messages: SessionLogMessage[], over: Partial<SessionLogThread> = {}): SessionLogThread => ({
   ...V, thread_id: 't', parent_thread_id: null, spawned_by: null, agent: null, title: null, created_at: '', messages, ...over,
+});
+
+describe('streaming turn reuse', () => {
+  const stateOf = (messages: SessionLogMessage[]): SessionLogState => ({ ...EMPTY_SESSION_LOG_STATE, messages: { t: messages } });
+  const extend = (state: SessionLogState, delta: string, block = 'text') => applySessionLogEvent(state, {
+    type: 'log.block.delta', properties: { thread_id: 't', message_id: 'answer', block_id: block, delta },
+  });
+  const live = (to: string) => reply('answer', to, [
+    { type: 'reasoning', id: 'thought', text: '' },
+    { type: 'text', id: 'text', text: '' },
+  ], { status: 'streaming' });
+  const list = (state: SessionLogState) => state.messages.t ?? [];
+
+  test('skipped frames, reasoning and replay keep the full grouping result without reading settled prompts', () => {
+    const first = user('first');
+    let reads = 0;
+    Object.defineProperty(first, 'message_id', { enumerable: true, get() { reads++; return 'first'; } });
+    const base = stateOf([first, reply('done', 'first'), user('next'), live('next')]);
+    const one = extend(base, ' ');
+    const before = sessionLogTurns(thread(list(one)));
+    const three = extend(extend(one, 'thinking', 'thought'), 'hello');
+    reads = 0;
+    const after = sessionLogTurns(thread(list(three)));
+    expect(reads).toBe(0);
+    expect(after[0]).toBe(before[0]);
+    expect(before[1]?.response).toBeNull();
+    expect(after[1]?.response?.text).toBe(' hello');
+    const latest = list(three).at(-1);
+    if (!latest) throw new Error('Missing reply');
+    expect(after[1]?.assistant[0]).toBe(latest);
+    for (const block of after[1]?.blocks ?? []) expect(messageOfBlock.get(block)).toBe(latest);
+    expect(sessionLogTurns(thread(list(three)))[1]).toBe(after[1]);
+    expect(after).toEqual(sessionLogTurns(thread(structuredClone(list(three)))));
+    expect(sessionLogTurns(thread(list(one)))).toEqual(before);
+  });
+
+  test('changing options, a reply to an earlier prompt, queued prompts and a final put follow full grouping', () => {
+    for (const to of ['first', 'next']) {
+      let state = stateOf([user('first'), reply('done', 'first'), user('next'), live(to)]);
+      for (const options of [{}, {}, { busy: true }, { busy: true, liveMessageId: 'first' }, { held: ['next'] }, { foldCompactions: true }]) {
+        state = extend(state, 'x');
+        expect(sessionLogTurns(thread(list(state)), options)).toEqual(sessionLogTurns(thread(structuredClone(list(state))), options));
+      }
+      const put = (message: SessionLogMessage) => {
+        state = applySessionLogEvent(state, { type: 'log.message', properties: { rev: 1, message } });
+      };
+      put(user('queued'));
+      state = extend(state, 'y');
+      expect(sessionLogTurns(thread(list(state)))).toEqual(sessionLogTurns(thread(structuredClone(list(state)))));
+      put({ ...live(to), status: 'complete' });
+      expect(sessionLogTurns(thread(list(state)))).toEqual(sessionLogTurns(thread(structuredClone(list(state)))));
+    }
+  });
 });
 
 describe('grouping', () => {

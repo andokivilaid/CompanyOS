@@ -11,8 +11,8 @@
 # and `open_access` — the name FAILS CLOSED: without PI_JS_ACCESS_TOKEN the
 # Worker answers 503 unless this input is set, which deploys OPEN_ACCESS=true
 # (pi.kortix.com parity, stated out loud here rather than fallen into).
-# Secrets — CLOUDFLARE_APPS_EDGE_API_TOKEN on the repo (same as pi-router); the
-# two below in the `pi-js` ENVIRONMENT (the job declares it):
+# Secrets — read from the kortix-ci-env blob through GitHub OIDC (aws-env):
+#   CLOUDFLARE_APPS_EDGE_API_TOKEN (same as pi-router),
 #   PI_JS_PREVIEW_TOKEN (the cell's exposure token — the Worker sends it to the
 #   Platinum edge as x-pt-preview-token, so the port stays private),
 #   PI_JS_ACCESS_TOKEN (the bearer the public name requires; optional only when
@@ -43,9 +43,10 @@ jobs:
   deploy:
     runs-on: ${{ vars.CI_RUNNER_S || 'ubuntu-24.04' }}
     timeout-minutes: 10
-    # The `pi-js` environment stays as the deploy gate. The credentials live
-    # in the AWS Secrets Manager blob kortix-ci-env (.github/actions/aws-env).
-    environment: pi-js
+    # The credentials live in the AWS Secrets Manager blob kortix-ci-env
+    # (.github/actions/aws-env). No GitHub environment is declared: the OIDC
+    # subject is the ref, and the deploy role trusts only the deploying
+    # branches (dispatch from dev).
     permissions:
       contents: read
       id-token: write # OIDC -> AWS Secrets Manager (.github/actions/aws-env)
@@ -94,19 +95,19 @@ jobs:
           [ -n "$ok" ] || { echo "::error::${TARGET_ORIGIN} does not answer /health with the token — leaving pi-js.kortix.com on its previous target"; exit 1; }
       - name: Publish the Worker with the new target and access policy
         working-directory: infra/cloudflare/workers/pi-js-router
-        run: npx --yes wrangler@4 deploy --var "TARGET_ORIGIN:${TARGET_ORIGIN%/}" --var "OPEN_ACCESS:${OPEN_ACCESS}"
+        run: npx --yes wrangler@4.34.0 deploy --var "TARGET_ORIGIN:${TARGET_ORIGIN%/}" --var "OPEN_ACCESS:${OPEN_ACCESS}"
       - name: Store the Worker's secrets
         working-directory: infra/cloudflare/workers/pi-js-router
         run: |
           set -euo pipefail
-          printf '%s' "$PT_PREVIEW_TOKEN" | npx --yes wrangler@4 secret put PT_PREVIEW_TOKEN
+          printf '%s' "$PT_PREVIEW_TOKEN" | npx --yes wrangler@4.34.0 secret put PT_PREVIEW_TOKEN
           if [ "$OPEN_ACCESS" = "true" ]; then
             # The operator chose an open name: a bearer left on the Worker from
             # an earlier gated deploy must not stay stored beside it.
-            npx --yes wrangler@4 secret delete ACCESS_TOKEN --force >/dev/null 2>&1 || true
+            npx --yes wrangler@4.34.0 secret delete ACCESS_TOKEN --force >/dev/null 2>&1 || true
             echo "::warning::pi-js.kortix.com is OPEN (open_access=true) — the JS agent has no auth of its own"
           elif [ -n "${ACCESS_TOKEN:-}" ]; then
-            printf '%s' "$ACCESS_TOKEN" | npx --yes wrangler@4 secret put ACCESS_TOKEN
+            printf '%s' "$ACCESS_TOKEN" | npx --yes wrangler@4.34.0 secret put ACCESS_TOKEN
             echo "pi-js.kortix.com requires a bearer (PI_JS_ACCESS_TOKEN is set)"
           fi
       - name: Read the name back

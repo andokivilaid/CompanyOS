@@ -1,5 +1,5 @@
 /**
- * Signing a managed (Composio, Pipedream) connector account in through its
+ * Signing a managed (Composio) or MCP connector account in through its
  * hosted Connect Link: which route mints the link for a shared account, and
  * the finalize poll that waits for the provider to report the account active.
  *
@@ -12,8 +12,8 @@ import {
   type ConnectorFinalizeResult,
   connectorConnect,
   connectorFinalize,
-  pipedreamConnectConnection,
-  pipedreamFinalizeConnection,
+  connectionConnect,
+  connectionFinalize,
   reconcileConnection,
 } from '../rest/projects-client/connectors';
 import { backendApi } from '../http/api-client';
@@ -142,8 +142,8 @@ export const DEFAULT_WORKSPACE_CONNECTION_LABEL = DEFAULT_PROJECT_CONNECTION_LAB
  */
 export const projectConnectionConnectRestDeps: ProjectConnectionConnectDeps = {
   reconcile: reconcileConnection,
-  connectConnection: (projectId, connectionId) => pipedreamConnectConnection(projectId, connectionId),
-  finalizeConnection: pipedreamFinalizeConnection,
+  connectConnection: (projectId, connectionId) => connectionConnect(projectId, connectionId),
+  finalizeConnection: connectionFinalize,
   connectConnector: connectorConnect,
   finalizeConnector: connectorFinalize,
 };

@@ -128,6 +128,9 @@ describe('auth callback honors who was bounced', () => {
 
     expect(cleared).toBeDefined();
     expect(cleared).toContain('Max-Age=0');
+    // A cleared cookie keeps the set cookie's attributes: no weaker Set-Cookie for a scanner to flag.
+    expect(cleared).toContain('HttpOnly');
+    expect(cleared!.toLowerCase()).toContain('samesite=lax');
   });
 
   test('a signup is still demoted regardless of attribution', async () => {

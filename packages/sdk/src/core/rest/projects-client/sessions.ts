@@ -10,6 +10,7 @@ import { isSessionLogPage } from '../../session-log/guard';
 import { loadSessionLogPage, type SessionLogPage, type SessionLogPageQuery } from '../../session-log/source';
 import type { AuditEvent } from './audit';
 import type { SessionAttention, SessionBoardState, SessionInbound, SessionWorkState } from './multi-agent';
+import type { SandboxProviderName } from '../platform-client/types';
 import { type ConnectorSharing, unwrap } from './shared';
 
 // ---------------------------------------------------------------------------
@@ -109,7 +110,8 @@ export interface ProjectSession {
   project_id: string;
   branch_name: string;
   base_ref: string;
-  sandbox_provider: 'platinum' | 'daytona' | 'e2b' | null;
+  /** `'daytona'` appears only on a session created before Daytona was removed (2026-12-06). */
+  sandbox_provider: SandboxProviderName | null;
   /** Null until the session has a sandbox. */
   sandbox_id: string | null;
   sandbox_url: string | null;
@@ -169,6 +171,12 @@ export interface ProjectSession {
   /** The per-session secrets allowlist that was applied (identifiers); null = none. */
   secrets_allowlist?: string[] | null;
   sharing?: ConnectorSharing | null;
+  /**
+   * A trigger's run: who else may read it, on top of `sharing` (the trigger's
+   * `session_readers` when the run started). `humans: 'members'` is every
+   * workspace member. Null when nobody was added; absent on older servers.
+   */
+  trigger_readers?: { humans: 'none' | 'members'; agents: string[] } | null;
   is_owner?: boolean;
   /**
    * May the viewer change WHO CAN OPEN this session? The session owner's call —
@@ -350,6 +358,17 @@ export interface CreateProjectSessionInput {
    * with 404 `group_not_found`.
    */
   group_id?: string | null;
+  /**
+   * Which of your own Files folder the session sees, as paths relative to it
+   * (`['plan.md', 'notes/']`): a picked folder mounts, a picked file arrives
+   * as a copy whose saves go back to Files. `[]`: none of your files. `null`:
+   * your whole folder. Your `Memory` folder stays in every scope. Omitted: your saved default for the agent
+   * (`setAgentFileScope`), else your whole folder. Only with the workspace's
+   * `path_access` flag on; off, the API refuses a list (400
+   * `file_scope_unavailable`) and `null` changes nothing. The session's metadata `file_scope.paths`
+   * reads it back.
+   */
+  file_scope?: string[] | null;
   base_ref?: string;
   agent_name?: string;
   /** Slug of the sandbox template to boot from. Defaults to "default". */
@@ -370,7 +389,8 @@ export interface CreateProjectSessionInput {
   labels?: string[];
   /** Client-generated RFC 4122 v4 UUID for optimistic navigation. */
   session_id?: string;
-  provider?: 'platinum' | 'daytona' | 'e2b';
+  /** The sandbox provider. `'platinum'`, or `'e2b'` where the API enables it. The API refuses the deprecated `'daytona'`. */
+  provider?: SandboxProviderName;
   /** @deprecated Withdrawn — persistent machines left the product. The API ignores it. Removed in the next major. */
   persistent_machine?: boolean;
   branch_already_created?: boolean;
@@ -648,6 +668,7 @@ export async function setWorkspaceSessionSharing(
     await backendApi.put<ProjectSession>(
       `/workspaces/${projectId}/sessions/${sessionId}/sharing`,
       intent,
+      { deadlineCoversBody: true, showErrors: false },
     ),
   );
 }
@@ -1337,6 +1358,7 @@ export interface SessionOpenBundle {
    *  can paint without a sandbox. Absent from servers older than this leg. */
   runtime?: SessionOpenBundleRuntime;
   audit: SessionOpenBundleAudit;
+  log?: { known: true; page: SessionLogPage | null } | SessionOpenBundleUnknown;
 }
 
 /**
@@ -1546,6 +1568,12 @@ export interface CreateSessionPromptInput {
    * their POSTs finish in either order). Milliseconds since epoch.
    */
   clientSentAtMs?: number;
+  /**
+   * Also save `overrides.model` as the session model when the prompt is
+   * accepted (`metadata.model`, source explicit). Opt-in: a `model` override
+   * stays one prompt unless the caller (the web composer) asks to save it.
+   */
+  saveModel?: boolean;
 }
 
 /** Put one prompt in the session's server-side inbox (`POST .../prompts`).
@@ -1567,6 +1595,7 @@ export async function createSessionPrompt(
         ...(placement ? { placement } : {}),
         ...(input.delivery ? { delivery: input.delivery } : {}),
         ...(input.overrides ? { overrides: input.overrides } : {}),
+        ...(input.saveModel ? { save_model: true } : {}),
         ...(input.remintOnDelivery ? { remint_on_delivery: true } : {}),
         ...(typeof input.clientSentAtMs === 'number'
           ? { client_sent_at_ms: Math.trunc(input.clientSentAtMs) }
@@ -1581,11 +1610,16 @@ export async function createSessionPrompt(
  * `initial_prompt`: it left the inbox at delivery and is in the log once the box journals it.
  * `message_id` is the id the log will hold it under. `prompt_id` is null for an
  * `initial_prompt`. Listed by `GET …/prompts` `sent` and the `kortix.control.queue` frame.
+ * It leaves the list as soon as the log holds `message_id`. To pair a send with its placed
+ * id after that, read `paired`.
  */
 export interface SessionSentPrompt {
+  /** The placed message id: the id the log holds (or will hold) the prompt under, after any re-mint. */
   message_id: string;
   /** The id the prompt was sent under (the host's optimistic message), when it differs. Absent from an older API. */
   wire_message_id?: string | null;
+  /** The id the host named the send with (`clientMessageId`). Null for an `initial_prompt`; absent from an older API. */
+  client_message_id?: string | null;
   prompt_id: string | null;
   text: string;
   attachments: Array<{ filename: string; mime: string }>;
@@ -1596,13 +1630,26 @@ export interface SessionSentPrompt {
 /** Every prompt this session still owes the user, oldest first. Delivered
  *  prompts are omitted — they are in the transcript. `observed_at` is the
  *  SERVER's clock captured BEFORE the read: the ordering stamp this snapshot
- *  ranks with against other server observations. Absent from older servers. */
+ *  ranks with against other server observations. Absent from older servers.
+ *  `paired`: each send delivered in the last 2 min under a `clientMessageId`,
+ *  with the id the log holds it under, held or not. Ids only: never drawn.
+ *  Absent from older servers. */
 export async function listSessionPrompts(
   projectId: string,
   sessionId: string,
-): Promise<{ prompts: SessionPrompt[]; sent?: SessionSentPrompt[]; observed_at?: string }> {
+): Promise<{
+  prompts: SessionPrompt[];
+  sent?: SessionSentPrompt[];
+  paired?: Array<{ client_message_id: string; message_id: string; wire_message_id: string | null }>;
+  observed_at?: string;
+}> {
   return unwrap(
-    await backendApi.get<{ prompts: SessionPrompt[]; sent?: SessionSentPrompt[]; observed_at?: string }>(
+    await backendApi.get<{
+      prompts: SessionPrompt[];
+      sent?: SessionSentPrompt[];
+      paired?: Array<{ client_message_id: string; message_id: string; wire_message_id: string | null }>;
+      observed_at?: string;
+    }>(
       `/workspaces/${projectId}/sessions/${sessionId}/prompts`,
       // A background poll: a failed tick must not toast every second.
       { showErrors: false },
@@ -1873,6 +1920,41 @@ export async function restartWorkspaceSession(
 
 /** @deprecated Use `restartWorkspaceSession`. Kept permanently. */
 export const restartProjectSession = restartWorkspaceSession;
+
+/** What `resizeWorkspaceSession` asks for: at least one field, whole numbers of at least 1. */
+export interface SessionResizeInput {
+  /** vCPU. */
+  cpu?: number;
+  /** Memory in GB. */
+  memory?: number;
+  /** Disk in GB. The disk only grows. */
+  disk?: number;
+}
+
+/** The answer of `resizeWorkspaceSession`. Memory and disk in GB. */
+export interface SessionResizeResult {
+  size: { cpu: number; memoryGb: number; diskGb: number };
+  /** `202`: the running computer restarts at `size`; /workspace is kept. */
+  restarting?: boolean;
+  /** `200` with `false`: nothing restarted (the same size, or no computer yet: its next one gets `size`). */
+  restarted?: boolean;
+}
+
+/**
+ * Give a session's computer another size. A running computer restarts at it:
+ * files in /workspace are kept, running processes stop, and a turn that ran
+ * continues after the restart. A refusal rejects with an `ApiError`: 400
+ * `invalid_session_size`, `session_size_over_max` (past 16 vCPU / 32 GB /
+ * 100 GB) or `disk_shrink_unsupported`; 403 `session_token_other_session` (a
+ * session token resizes only its own session) or `session_size_over_cap` (an
+ * agent past 8 vCPU / 16 GB / 100 GB, or the workspace default environment's
+ * size when larger); 409 `operation_in_progress`.
+ */
+export async function resizeWorkspaceSession(projectId: string, sessionId: string, input: SessionResizeInput) {
+  return unwrap(
+    await backendApi.post<SessionResizeResult>(`/workspaces/${projectId}/sessions/${sessionId}/resize`, input),
+  );
+}
 
 /** Manual pause: stops the running sandbox in place, resumable via start(). */
 export async function stopWorkspaceSession(projectId: string, sessionId: string) {
@@ -2298,6 +2380,11 @@ export interface SessionScope {
    * this rather than reporting a plain success.
    */
   retroactive: boolean;
+  /** Whether the secrets scope change reached the running sandbox. Absent on reads. */
+  applied_live?: boolean;
+  /** A required live push failed. The running sandbox still has the previous scope. */
+  push_failed?: true;
+  push_reason?: string;
   detail: string;
 }
 
@@ -2382,6 +2469,37 @@ export async function switchWorkspaceSessionModel(
 
 /** @deprecated Use `switchWorkspaceSessionModel`. Kept permanently. */
 export const switchProjectSessionModel = switchWorkspaceSessionModel;
+
+/** `PUT …/sessions/:id/agent`: what the switch did. */
+export interface SessionAgentSwitchResult {
+  agent_name: string;
+  previous_agent: string | null;
+  /** True when the running box loaded the agent now; false when it applies at the next start. */
+  applied_live: boolean;
+  detail?: string;
+}
+
+/**
+ * Switch a session's agent and keep the conversation. The next turns run the
+ * new agent with its own prompt, tools, connectors and secrets. Refused with
+ * `409 SESSION_BUSY` while a turn runs, a message waits, or the session starts or
+ * does not answer, `409 AGENT_NOT_LOADED` when the running session keeps its
+ * config, `403` when the caller or the session's owner may not run the agent,
+ * `400` when the workspace has no such agent. A refusal changes nothing.
+ */
+export async function switchWorkspaceSessionAgent(
+  projectId: string,
+  sessionId: string,
+  agentName: string,
+): Promise<SessionAgentSwitchResult> {
+  return unwrap(
+    await backendApi.put<SessionAgentSwitchResult>(
+      `/workspaces/${projectId}/sessions/${encodeURIComponent(sessionId)}/agent`,
+      { agent_name: agentName },
+      { showErrors: false },
+    ),
+  );
+}
 
 /** Read the durable model pin. Null means this session follows its configured default. */
 export async function getWorkspaceSessionModel(

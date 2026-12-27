@@ -2,6 +2,7 @@
 // so a file saved in Files is searchable within one pass (~20 s) instead of
 // waiting for the drive's turn in the rotation.
 
+import { failureText } from '../../shared/error-cause';
 import { logger } from '../../lib/logger';
 import { markIndexDue } from './store';
 
@@ -19,6 +20,6 @@ export function noteDriveIndexDue(driveId: string): void {
     for (const [id, at] of dueNoted) if (at < now - DUE_DEBOUNCE_MS) dueNoted.delete(id);
   }
   markIndexDue(driveId).catch((err) =>
-    logger.warn(`[drive-index] marking drive ${driveId} due failed:`, { error: err instanceof Error ? err.message : String(err) }),
+    logger.warn(`[drive-index] marking drive ${driveId} due failed:`, { error: failureText(err) }),
   );
 }

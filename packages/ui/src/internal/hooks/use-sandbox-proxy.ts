@@ -1,16 +1,18 @@
 'use client';
 
-import { useCallback } from 'react';
+import { getSandboxUrlForExternalId, isProxiableLocalhostUrl } from '@kortix/sdk';
+import { useActiveSandboxProxyContext } from '@kortix/sdk/react';
+import { useCallback, useContext, useMemo } from 'react';
 
 import {
   getSandboxServiceUrl,
   proxySandboxUrl,
   rewriteSandboxPath,
 } from '../lib/utils/sandbox-proxy';
-import { useActiveSandboxProxyContext } from '@kortix/sdk/react';
+import { SandboxProxyIdContext } from './sandbox-proxy-scope';
 
 /**
- * Proxy helpers bound to the session runtime that is active *right now*.
+ * Proxy helpers bound to the embedded session when present, otherwise to the active runtime.
  *
  * This used to memoize the context on mount with an empty dep array, on the
  * theory that "there is a single runtime per session, so this is stable for the
@@ -27,11 +29,17 @@ import { useActiveSandboxProxyContext } from '@kortix/sdk/react';
  * session's sandbox.
  */
 export function useSandboxProxy() {
-  const context = useActiveSandboxProxyContext();
+  const active = useActiveSandboxProxyContext();
+  const sandboxId = useContext(SandboxProxyIdContext);
+  const context = useMemo(() => sandboxId === null ? active : {
+    subdomainOpts: { ...active.subdomainOpts, sandboxId },
+    serverUrl: sandboxId ? getSandboxUrlForExternalId(sandboxId) : '',
+    isReady: !!sandboxId,
+  }, [active, sandboxId]);
 
   const proxyUrl = useCallback(
-    (url: string | undefined) => proxySandboxUrl(url, context),
-    [context],
+    (url: string | undefined) => sandboxId === '' && url && isProxiableLocalhostUrl(url) ? undefined : proxySandboxUrl(url, context),
+    [context, sandboxId],
   );
 
   const rewritePortPath = useCallback(

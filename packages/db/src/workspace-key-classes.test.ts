@@ -73,3 +73,7 @@ describe('workspace key classes', () => {
     expect(listed).toEqual([...WORKSPACE_KEY_CLASSES.expand].sort());
   });
 });
+
+test('channel delivery health belongs to its project, not its external channel workspace', () => {
+  expect(workspaceKeyClassOf('chat_delivery_health')).toBe('project_only');
+});

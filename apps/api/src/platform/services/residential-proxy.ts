@@ -1,9 +1,6 @@
-import { isIP } from 'node:net';
 import { config } from '../../config';
-import { getConfigArchiveStore } from '../../config-releases/store';
 import type { SandboxResidentialProxy } from '@kortix/shared/sandbox';
-import { presignProjectSnapshotDownload } from '../../git-proxy/project-snapshot-store';
-import { resolveLlmGatewayBaseUrl } from '../../llm-gateway/sandbox-base-url';
+import { boxHost, kortixBoxHosts } from './session-network';
 import {
   RESIDENTIAL_PROXY_NOT_OFFERED_MESSAGE,
   RESIDENTIAL_PROXY_PLATINUM_ONLY_MESSAGE,
@@ -25,8 +22,6 @@ export interface ResidentialProxyOption {
 export function residentialProxyOffered(): boolean {
   return Boolean(config.PLATINUM_API_KEY) && config.KORTIX_PLATINUM_RESIDENTIAL_PROXY;
 }
-
-const PROBE_KEY = 'residential-proxy-bypass-probe';
 
 /**
  * The provider create option for a session whose sandbox template asks for a
@@ -51,34 +46,12 @@ export async function resolveSessionResidentialProxy(
   if (!request) return undefined;
   if (!residentialProxyOffered()) throw new Error(RESIDENTIAL_PROXY_NOT_OFFERED_MESSAGE);
   if (providerName !== 'platinum') throw new Error(RESIDENTIAL_PROXY_PLATINUM_ONLY_MESSAGE);
-  const urls = await Promise.all(
-    [
-      config.KORTIX_URL,
-      resolveLlmGatewayBaseUrl(config.KORTIX_URL),
-      presignProjectSnapshotDownload(PROBE_KEY, 60).then((signed) => signed.url),
-      // Signed for KORTIX_CONFIG_ARCHIVE_PUBLIC_URL when set: the host the box downloads from.
-      getConfigArchiveStore().signedUrl(PROBE_KEY, 60),
-    ].map((url) => Promise.resolve(url).catch(() => '')),
-  );
+  const bypass = await kortixBoxHosts();
   return {
-    bypass: [...new Set(urls.map(bypassHost).filter((host): host is string => host !== null))],
+    bypass,
     ...(request.country ? { country: request.country } : {}),
   };
 }
 
-/**
- * The hostname of `url` as Platinum accepts it in `bypass` (ASCII, punycode
- * for an IDN, no scheme or port), or null for an IP literal, localhost or a
- * value that is not a URL. A box never reaches those through the internet.
- */
-export function bypassHost(url: string): string | null {
-  let host: string;
-  try {
-    host = new URL(url).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-  if (!host || host === 'localhost' || host.endsWith('.localhost')) return null;
-  if (isIP(host.replace(/^\[|\]$/g, ''))) return null;
-  return host;
-}
+/** The hostname of `url` as Platinum accepts it in `bypass` (`boxHost`). */
+export const bypassHost = boxHost;

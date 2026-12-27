@@ -1,6 +1,19 @@
 import { describe, expect, test } from 'bun:test';
 
-import { PROD_TARGET, loopPrompt, sandboxHourlyUsd, setupGuide, setupHostName, setupPromptFor, setupTarget, templatePrompt } from './setup-guide';
+import {
+  AGENT_SETUP_EVENTS,
+  PROD_TARGET,
+  SETUP_PROMPT_VERSION,
+  agentSetupEventProperties,
+  loopPrompt,
+  sandboxHourlyUsd,
+  setupGuide,
+  setupHostName,
+  setupPrompt,
+  setupPromptFor,
+  setupTarget,
+  templatePrompt,
+} from './setup-guide';
 import { CLOUD_HOST_NAME } from './host-config/config';
 
 // A prompt copied on a deployment must name that deployment's guide, and the
@@ -52,12 +65,12 @@ describe('setup target', () => {
 // The one prompt offers the templates; a template's prompt is the same guide
 // with that template chosen (founder call 2026-11-16).
 describe('templates in the setup guide', () => {
-  test('the guide lists the templates, reads the recommended one, and asks for the template first', () => {
+  test('the guide lists the templates, reads a recommended one, and asks for the setup first', () => {
     const guide = setupGuide();
     expect(guide).toContain('kortix templates ls --json');
-    expect(guide).toContain('kortix templates onboard <id> --steps');
-    expect(guide).toContain('1. Template:');
-    expect(guide).toContain('kortix templates add <id> --repo <owner/repo>');
+    expect(guide).toContain('kortix templates onboard\n   <id> --steps');
+    expect(guide).toContain('1. Setup:');
+    expect(guide).toContain('kortix templates add <id> --repo\n<owner/repo>');
     for (const name of ['Software Factory', 'Marketing Factory', 'Sales Factory', 'Recruiting Factory', 'Support Factory']) {
       expect(guide).toContain(name);
     }
@@ -87,15 +100,34 @@ describe('templates in the setup guide', () => {
     expect(guide).toContain('--channels\` takes the Slack channels the reply named');
   });
 
-  test('the guide lets the person keep Kortix in their repository, reuses its skills, and proves the dev environment', () => {
+  // A workspace on the person's own GitHub repository needs the Kortix GitHub
+  // App on its owner, which only an organization owner can install: a new
+  // workspace always gets a Kortix-hosted repository (KRTX-5336).
+  test('a new workspace lives in a repository Kortix hosts, never in the person\'s GitHub repository', () => {
     const guide = setupGuide();
-    // Where Kortix lives: this repository for one repository or a monorepo, a new one for several.
-    expect(guide).toContain('a) this repository (recommended for one repository or a monorepo)');
-    expect(guide).toContain('b) a new repository Kortix hosts (recommended for a product over');
+    expect(guide).toContain('Kortix lives in a new repository that Kortix hosts, never in the person\'s\nGitHub repository.');
+    expect(guide).toContain('runs \`git init\` with no \`origin\` remote');
+    expect(guide).toContain('kortix templates add <id> --repo\n<owner/repo> --branch <default branch>');
+    expect(guide).toContain('no GitHub App install');
+    // No question offers the person's repository any more.
+    expect(guide).not.toContain('where Kortix lives');
+    expect(guide).not.toContain('a) this repository');
+    expect(guide).not.toContain('In this repository, \`ship\` links the workspace');
+  });
+
+  test('a workspace that exists already on the person\'s repository keeps its setup there', () => {
+    const guide = setupGuide();
+    expect(setupPrompt({ repository: 'acme/app', branch: 'main' })).toContain('it reads kortix.yaml from acme/app on main. Push the setup there.');
+    expect(guide).toContain('**The one exception: the workspace exists already.**');
+    expect(guide).toContain('push the setup there and create no other');
     expect(guide).toContain('skills: { <name>: .claude/skills/<name> }');
     expect(guide).toContain('agents.<name>.prompt_file: .claude/agents/<name>.md');
-    // Every app found, not only the ones a loop calls.
-    expect(guide).toContain('whether a loop calls it or not');
+  });
+
+  test('the guide connects every app and proves the dev environment', () => {
+    const guide = setupGuide();
+    // Every app found, not only the ones a trigger uses.
+    expect(guide).toContain('whether a trigger uses it or not');
     expect(guide).toContain('"Anything missing?"');
     // The dev environment runs for real on the workspace image, judged from the tool output.
     expect(guide).toContain('kortix sessions new --agent <agent> --json --prompt');
@@ -128,5 +160,63 @@ describe('templates in the setup guide', () => {
     const rest = guide.replace(rule, '');
     const banned = /\b(seamless(ly)?|robust|leverag\w*|powerful|unlock\w*|empower\w*|streamlin\w*|supercharg\w*|effortless\w*|magic\w*|game-changer|dive in|let's|I'd be happy to|great|simply|just|exciting|24\/7)\b/gi;
     expect(rest.match(banned) ?? []).toEqual([]);
+  });
+});
+
+// KRTX-5433: one prompt, from the homepage and the docs, sets up a
+// general-purpose workspace. A template is a recommendation on evidence, never
+// an assumption.
+describe('general-purpose setup', () => {
+  test('the prompt asks for a general-purpose workspace and says what the person can expect', () => {
+    const prompt = setupPromptFor();
+    expect(prompt.split('\n')).toHaveLength(6);
+    expect(prompt).toContain('Read https://kortix.com/setup.md (curl -fsSL https://kortix.com/setup.md)');
+    expect(prompt).toContain('Do not assume a software factory or a template.');
+    expect(prompt).toContain('Stop only for a sign-in, a permission or a decision that needs me.');
+    expect(prompt).toContain('Never print a secret value.');
+    expect(prompt).toContain('Prove the setup with one useful task, then report what is ready and what is blocked.');
+  });
+
+  test('the events carry the source, the page path and a fingerprint of the production prompt', () => {
+    expect(SETUP_PROMPT_VERSION).toMatch(/^[0-9a-f]{8}$/);
+    expect(AGENT_SETUP_EVENTS).toEqual({ ctaClicked: 'agent_setup_cta_clicked', promptCopied: 'agent_setup_prompt_copied' });
+    expect(agentSetupEventProperties('docs', '/docs/guide')).toEqual({
+      source: 'docs',
+      page_path: '/docs/guide',
+      prompt_version: SETUP_PROMPT_VERSION,
+    });
+  });
+
+  test('the guide defaults to a general-purpose workspace and recommends a template only on evidence', () => {
+    const guide = setupGuide();
+    expect(guide).toContain('The default is a **general-purpose workspace**');
+    expect(guide).toContain('Never assume one.');
+    expect(guide).toContain('a) General-purpose workspace (recommended)');
+    expect(guide).toContain('Recommend a\n   template only when its evidence is clear');
+    expect(guide).toContain('kortix init <repo>-kortix --yes');
+  });
+
+  test('the guide reads what exists first and creates nothing twice', () => {
+    const guide = setupGuide();
+    expect(guide).toContain('11. **Find what exists. Make nothing twice.**');
+    expect(guide).toContain('kortix workspaces ls --json');
+    expect(guide).toContain("never reuse it without the person's yes");
+    expect(guide).toContain('claude mcp get kortix >/dev/null 2>&1 || claude mcp add --transport http kortix');
+    expect(guide).toContain('codex mcp get kortix >/dev/null 2>&1 || { codex mcp add kortix --url');
+    expect(guide).toContain('skip a skill the folder\nhas already');
+  });
+
+  test('the guide names the stops that need the person and never promises an unattended sign-in', () => {
+    const guide = setupGuide();
+    expect(guide).toContain('never promise a setup\n    that finishes while they are away');
+    expect(guide).toContain('You: <the stops that need you');
+  });
+
+  test('the guide proves the setup with one useful task and reports what is ready and what is blocked', () => {
+    const guide = setupGuide();
+    expect(guide).toContain('**Then one useful task, for real.**');
+    expect(guide).toContain('kortix sessions new --json --prompt "<the task>"');
+    expect(guide).toContain('2. Ready: the workspace link');
+    expect(guide).toContain('6. Blocked: each item left open');
   });
 });

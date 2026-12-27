@@ -2,7 +2,7 @@
 #
 # Compile the `kortix` CLI to a self-contained binary at dist/kortix — the
 # artifact the layered snapshot builder bakes into every cloud sandbox
-# (apps/api/src/snapshots/providers/daytona.ts reads
+# (apps/api/src/runtime-assets/manifest.ts reads
 # KORTIX_SNAPSHOT_CLI_BIN_PATH, default apps/cli/dist/kortix). Mirrors
 # apps/kortix-sandbox-agent-server/scripts/build.sh so both runtime binaries
 # are produced the same way (CI, dev-local.sh, the snapshot test harness).
@@ -13,8 +13,8 @@ mkdir -p dist
 if [ -n "${BUN_COMPILE_TARGET:-}" ]; then
   target="$BUN_COMPILE_TARGET"
 else
-  # Default to bun-linux-x64: Daytona's standard runners are x86_64 and the
-  # snapshot builder COPYs this binary verbatim into the per-project image.
+  # Default to bun-linux-x64: sandbox images are built for linux/amd64 only
+  # and the snapshot builder COPYs this binary verbatim into the per-project image.
   # Override with BUN_COMPILE_TARGET for a different arch (e.g. local docker
   # on Apple Silicon, or a darwin host binary).
   target="bun-linux-x64"
@@ -38,9 +38,16 @@ esac
 #
 # Unset (a plain local `bun run build`) keeps the previous behaviour: no
 # `--define`, so the binary reports `dev`.
-define_args=()
+build_args=(--compile --target="$target")
 if [ -n "${KORTIX_CLI_VERSION:-}" ]; then
-  define_args+=(--define "process.env.KORTIX_CLI_VERSION=\"${KORTIX_CLI_VERSION}\"")
+  build_args+=(--define "process.env.KORTIX_CLI_VERSION=\"${KORTIX_CLI_VERSION}\"")
+fi
+
+# Cache top-level parsing for short-lived sandbox commands, not every function.
+# Keep cross-builds and older local Bun versions on the original path.
+if [[ "$target" == bun-linux-x64 && "$(uname -sm)" == 'Linux x86_64' ]] &&
+  bun build --help 2>/dev/null | grep -F -- '--bytecode-depth' >/dev/null; then
+  build_args+=(--bytecode --format=esm --bytecode-depth=0 --minify-whitespace)
 fi
 
 compile_with_retry() {
@@ -49,10 +56,7 @@ compile_with_retry() {
   local delay=5
 
   while true; do
-    # `${a[@]+"${a[@]}"}` — expanding an EMPTY array as `"${a[@]}"` under `set -u`
-    # is an unbound-variable error on bash 3.2 (the macOS system bash), which
-    # would break every local `bun run build`.
-    if bun build --compile --target="$target" ${define_args[@]+"${define_args[@]}"} --outfile=dist/kortix src/index.ts; then
+    if bun build "${build_args[@]}" --outfile=dist/kortix src/index.ts; then
       return 0
     fi
 

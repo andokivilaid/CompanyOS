@@ -103,6 +103,41 @@ describe('handleErrorResponse · provider_auth_unavailable 503', () => {
   });
 });
 
+describe('handleErrorResponse · AGENT_GRANT_UNRESOLVED 409', () => {
+  test('a background scope read refusal is SILENT to onError, but still returns the ApiError with its code', async () => {
+    errors.length = 0;
+    const result = await handleErrorResponse(
+      response(409, {
+        error: 'This repository could not be read, so the session scope cannot be determined.',
+        code: 'AGENT_GRANT_UNRESOLVED',
+      }),
+      signal,
+      true,
+      undefined,
+      'GET',
+    );
+    expect(result.success).toBe(false);
+    expect(result.error).toBeInstanceOf(ApiError);
+    expect((result.error as ApiError).code).toBe('AGENT_GRANT_UNRESOLVED');
+    expect((result.error as ApiError).message).toBe(
+      'This repository could not be read, so the session scope cannot be determined.',
+    );
+    expect(errors).toHaveLength(0);
+  });
+
+  test('a 409 with another code still reports (the suppression is code-scoped)', async () => {
+    errors.length = 0;
+    await handleErrorResponse(
+      response(409, { error: 'Another conflict', code: 'SOME_OTHER_CONFLICT' }),
+      signal,
+      true,
+      undefined,
+      'GET',
+    );
+    expect(errors).toHaveLength(1);
+  });
+});
+
 describe('handleErrorResponse · approval expired 409', () => {
   test('the body code reaches ApiError.code, so a host can tell an expired approval apart', async () => {
     const result = await handleErrorResponse(

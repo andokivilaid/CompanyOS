@@ -1,5 +1,6 @@
 import { expect, setSystemTime, test } from 'bun:test';
 import {
+  composioCatalogLogo,
   composioCatalogSections,
   composioHiddenToolkits,
   customAuthConfigIds,
@@ -79,7 +80,7 @@ test('sections break count ties by key and drop blank categories', async () => {
   expect(result.categories.map((category) => category.key)).toEqual(['productivity', 'support']);
 });
 
-test('sections clamp their limits to the pipedream-compatible bounds', async () => {
+test('sections clamp their limits to their bounds', async () => {
   const items = Array.from({ length: 50 }, (_, index) =>
     toolkit(`app-${index}`, [`category-${index}`, 'shared']),
   );
@@ -598,8 +599,7 @@ test('Microsoft Teams is never listed: not in sections, not in search, always hi
 
 // Slack is a native Kortix channel the same way (Channels → Add to Slack). Its
 // Composio toolkit offered beside the channel install read as Slack being
-// "double added as a connector VIA Composio" (KRTX-2353) — and the pipedream
-// catalogue already drops its Slack apps, so this was the gap left.
+// "double added as a connector VIA Composio" (KRTX-2353).
 test('Slack is never listed: not in sections, not in search, always hidden', async () => {
   const catalogClient = catalogOf([
     toolkit('slack', ['team-chat']),
@@ -620,4 +620,35 @@ test('catalogue hides custom-auth toolkits when the auth config API is absent', 
   delete catalogClient.authConfigs;
   expect(await searchComposioCatalog({ q: 'tw', catalogClient })).toMatchObject({ total: 0, toolkits: [] });
   expect(await searchComposioCatalog({ q: 'gmail', catalogClient })).toMatchObject({ total: 1 });
+});
+
+test('a logo past the first 1000 toolkits is read from the paged catalogue', async () => {
+  const pages: Record<string, { items: Array<{ slug: string; name: string; meta: { logo?: string } }>; next_cursor?: string }> = {
+    first: {
+      items: Array.from({ length: 1000 }, (_, i) => ({ slug: `app_${i}`, name: `App ${i}`, meta: {} })),
+      next_cursor: 'page-2',
+    },
+    'page-2': { items: [{ slug: 'Mobbin_MCP', name: 'Mobbin MCP', meta: { logo: 'https://logos.example.test/mobbin_mcp' } }] },
+  };
+  const catalogClient: ComposioCatalogClient = {
+    toolkits: {
+      async list(query) {
+        return pages[query.cursor ?? 'first']!;
+      },
+    },
+  };
+  expect(await composioCatalogLogo('mobbin_mcp', catalogClient)).toBe('https://logos.example.test/mobbin_mcp');
+  expect(await composioCatalogLogo('app_3', catalogClient)).toBeNull();
+  expect(await composioCatalogLogo('snaps_design', catalogClient)).toBeNull();
+});
+
+test('a catalogue that fails gives no logo and never rejects', async () => {
+  const catalogClient: ComposioCatalogClient = {
+    toolkits: {
+      async list() {
+        throw new Error('provider down');
+      },
+    },
+  };
+  expect(await composioCatalogLogo('mobbin_mcp', catalogClient)).toBeNull();
 });

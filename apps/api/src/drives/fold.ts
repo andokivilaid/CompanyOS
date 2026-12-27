@@ -27,6 +27,7 @@
 // deletes the rows of sources that every target finished, and the drives
 // delete trigger queues their volumes for the cleanup worker.
 
+import { failureText } from '../shared/error-cause';
 import { logger } from '../lib/logger';
 import { driveGrants, drives, projectSessions, sessionSandboxes } from '@kortix/db';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -302,7 +303,7 @@ export async function foldAll(opts: { accountId?: string; storage?: FoldStorage;
         opts.log?.(r);
       }
     } catch (err) {
-      logger.error(`[drives] folding drive ${source.driveId} (${source.kind}) failed; run again to resume:`, { error: err instanceof Error ? err.message : String(err) });
+      logger.error(`[drives] folding drive ${source.driveId} (${source.kind}) failed; run again to resume:`, { error: failureText(err) });
     }
   }
   return out;

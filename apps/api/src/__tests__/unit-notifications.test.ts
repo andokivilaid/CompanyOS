@@ -151,7 +151,7 @@ describe('notification emails', () => {
       email: 'manager@kortix.com',
       projectName: 'Slack <Auth>',
       requesterEmail: 'requester@example.test',
-      reviewUrl: 'https://app.example.test/workspaces/proj-1/customize/members',
+      reviewUrl: 'https://app.example.test/workspaces/proj-1/review',
       message: 'Please approve <this account>.',
     });
 
@@ -161,7 +161,7 @@ describe('notification emails', () => {
     expect(payload.to).toEqual([{ email: 'manager@kortix.com' }]);
     expect(payload.subject).toBe('requester@example.test requested access to Slack <Auth>');
     expect(payload.category).toBe('project-access-request');
-    expect(payload.html).toContain('https://app.example.test/workspaces/proj-1/customize/members');
+    expect(payload.html).toContain('https://app.example.test/workspaces/proj-1/review');
     expect(payload.html).toContain('Slack &lt;Auth&gt;');
     expect(payload.html).toContain('Please approve &lt;this account&gt;.');
   });

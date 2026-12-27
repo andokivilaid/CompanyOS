@@ -237,6 +237,7 @@ describe('agent output and state', () => {
 
   test('computer_status is the CLI status report, read once (X5)', () => {
     const access = { mode: 'ask', grantedUntil: null, deniedUntil: null, keepAwake: false, keepAwakeSupported: true, pendingRequest: null };
+    const link = { sessionId: 's1', projectId: 'p1', sessionTitle: 'Dev server', ports: [{ port: 3000, local: 3000, web: true }] };
     const report = (state, service = { installed: true, active: true, enabled: true, upToDate: true }) => ({
       paired: true,
       tunnelId: 't1',
@@ -246,6 +247,7 @@ describe('agent output and state', () => {
       service,
       state,
       access,
+      links: [link],
     });
     expect(computer.computerStatusFrom(report({ tunnelId: 't1', status: 'online', agentVersion: '0.1.3' }))).toEqual({
       available: true,
@@ -260,6 +262,7 @@ describe('agent output and state', () => {
       needsRepair: false,
       capabilities: ['filesystem', 'desktop'],
       access,
+      links: [link],
     });
     expect(computer.computerStatusFrom(report({ tunnelId: 't1', status: 'rejected', agentVersion: '0.1.3' })).state).toBe('rejected');
     // A state file from a previous pairing says nothing about this one.
@@ -274,6 +277,7 @@ describe('agent output and state', () => {
       needsRepair: false,
       capabilities: [],
       access: null,
+      links: [],
     });
   });
 
@@ -331,6 +335,27 @@ describe('tray', () => {
     expect(grant.label).toMatch(/^Allowed until /);
     expect(items.find((item) => item.id === 'revoke').label).toBe('Revoke now');
     expect(computer.trayMenuTemplate(online, opts, actions).find((item) => item.id === 'revoke')).toBeUndefined();
+  });
+
+  test('linked sessions list their ports; only a web server opens, on its local number', () => {
+    const opened = [];
+    const links = [
+      { sessionId: 's1', projectId: 'p1', sessionTitle: 'Dev server', ports: [{ port: 3000, local: 3001, web: true }, { port: 5432, local: 5432 }] },
+      { sessionId: 's2', projectId: 'p1', sessionTitle: '', ports: [] },
+    ];
+    const menu = computer.trayMenuTemplate({ ...online, links }, opts, { ...actions, openPort: (local) => opened.push(local) });
+    const item = menu.find((entry) => entry.id === 'links');
+    expect(item.label).toBe('2 sessions linked');
+    expect(item.submenu.map((entry) => entry.label ?? entry.type)).toEqual([
+      'Dev server',
+      'Open localhost:3001 (port 3000 in the session)',
+      'localhost:5432',
+      'separator',
+      'Untitled session',
+    ]);
+    item.submenu.forEach((entry) => entry.click?.());
+    expect(opened).toEqual([3001]);
+    expect(computer.trayMenuTemplate(online, opts, actions).find((entry) => entry.id === 'links')).toBeUndefined();
   });
 
   test('a paused computer offers Resume; Linux has no login item; Windows says keep-awake is unavailable', () => {

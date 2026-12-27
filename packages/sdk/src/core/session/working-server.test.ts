@@ -18,21 +18,36 @@ const working = (state: 'working' | 'idle', extra: Record<string, unknown> = {})
 
 describe('projectServerWorking', () => {
   test('with no local receipt the server verdict decides, attributed to the server', () => {
-    expect(projectServerWorking({ working: working('working'), atMs: NOW - 10, optimistic: null, abort: null, nowMs: NOW })).toMatchObject({
+    expect(projectServerWorking({ turns: [], working: working('working'), atMs: NOW - 10, optimistic: null, abort: null, nowMs: NOW })).toMatchObject({
       state: 'working',
       source: 'server',
-      turnId: 'tt_1',
+      turnId: null,
       serverOpenTurnToken: 'tt_1',
     });
-    expect(projectServerWorking({ working: working('idle'), atMs: NOW - 10, optimistic: null, abort: null, nowMs: NOW })).toMatchObject({
+    expect(projectServerWorking({ turns: [], working: working('idle'), atMs: NOW - 10, optimistic: null, abort: null, nowMs: NOW })).toMatchObject({
       state: 'idle',
       source: 'server',
       serverOpenTurnToken: null,
     });
   });
 
+  test('a connected verdict names its prompt, not the lifecycle token or another open turn', () => {
+    const turns = [
+      { turn_token: 'tt_other', message_id: 'msg_queued' },
+      { turn_token: 'tt_1', message_id: 'msg_running' },
+    ];
+    expect(projectServerWorking({ working: working('working'), turns, atMs: NOW, optimistic: null, abort: null, nowMs: NOW })).toMatchObject({
+      turnId: 'msg_running',
+      serverOpenTurnToken: 'tt_1',
+    });
+    expect(projectServerWorking({ working: working('working'), turns: [{ turn_token: 'tt_1', message_id: null }], atMs: NOW, optimistic: null, abort: null, nowMs: NOW })).toMatchObject({
+      turnId: null,
+      serverOpenTurnToken: 'tt_1',
+    });
+  });
+
   test('pending delivery is working, flagged, and holds no turn token', () => {
-    const projection = projectServerWorking({
+    const projection = projectServerWorking({ turns: [],
       working: working('working', { turn_token: null, pending_delivery: true }),
       atMs: NOW,
       optimistic: null,
@@ -45,18 +60,31 @@ describe('projectServerWorking', () => {
   test('a send not yet seen by the server shows working until the server answers', () => {
     const receipt = { messageId: 'm1', atMs: NOW - 100, acceptedAtMs: null };
     expect(
-      projectServerWorking({ working: working('idle'), atMs: NOW, optimistic: receipt, abort: null, nowMs: NOW }),
-    ).toMatchObject({ state: 'working', source: 'optimistic', turnId: 'm1' });
+      projectServerWorking({ turns: [], working: working('idle'), atMs: NOW, optimistic: receipt, abort: null, nowMs: NOW }),
+    ).toMatchObject({ state: 'working', source: 'optimistic', turnId: 'm1', pendingDelivery: true });
+  });
+
+  test('a Stop on a turn still on its way reads idle and keeps that it is pending', () => {
+    const abort = { atMs: NOW - 100, settledAtMs: null };
+    expect(
+      projectServerWorking({ turns: [], working: working('working', { pending_delivery: true }), atMs: NOW, optimistic: null, abort, nowMs: NOW }),
+    ).toMatchObject({ state: 'idle', pendingDelivery: true, serverOpenTurnToken: 'tt_1' });
+  });
+
+  test('a turn on its way to the runtime is pending and keeps its token, so Stop can name it', () => {
+    expect(
+      projectServerWorking({ turns: [], working: working('working', { pending_delivery: true }), atMs: NOW, optimistic: null, abort: null, nowMs: NOW }),
+    ).toMatchObject({ state: 'working', pendingDelivery: true, serverOpenTurnToken: 'tt_1' });
   });
 
   test('an idle frame inside the grace after acceptance does not cancel the send', () => {
     const receipt = { messageId: 'm1', atMs: NOW - 500, acceptedAtMs: NOW - 400 };
     expect(
-      projectServerWorking({ working: working('idle'), atMs: NOW, optimistic: receipt, abort: null, nowMs: NOW }).state,
+      projectServerWorking({ turns: [], working: working('idle'), atMs: NOW, optimistic: receipt, abort: null, nowMs: NOW }).state,
     ).toBe('working');
     // Past the grace, the server's idle is believed: the send ran and ended.
     expect(
-      projectServerWorking({
+      projectServerWorking({ turns: [],
         working: working('idle'),
         atMs: NOW - 400 + SERVER_WORKING_SEND_GRACE_MS + 1,
         optimistic: receipt,
@@ -69,10 +97,10 @@ describe('projectServerWorking', () => {
   test('a stop the server has not reflected yet shows idle; after the grace the server decides', () => {
     const abort = { atMs: NOW - 100, settledAtMs: NOW - 50 };
     expect(
-      projectServerWorking({ working: working('working'), atMs: NOW, optimistic: null, abort, nowMs: NOW }),
+      projectServerWorking({ turns: [], working: working('working'), atMs: NOW, optimistic: null, abort, nowMs: NOW }),
     ).toMatchObject({ state: 'idle', source: 'optimistic' });
     expect(
-      projectServerWorking({
+      projectServerWorking({ turns: [],
         working: working('working'),
         atMs: NOW - 50 + SERVER_WORKING_SEND_GRACE_MS + 1,
         optimistic: null,
@@ -85,7 +113,7 @@ describe('projectServerWorking', () => {
   test('a receipt past its cap answers nothing', () => {
     const receipt = { messageId: 'm1', atMs: NOW - 120_000, acceptedAtMs: null };
     expect(
-      projectServerWorking({ working: working('idle'), atMs: NOW, optimistic: receipt, abort: null, nowMs: NOW }).state,
+      projectServerWorking({ turns: [], working: working('idle'), atMs: NOW, optimistic: receipt, abort: null, nowMs: NOW }).state,
     ).toBe('idle');
   });
 });

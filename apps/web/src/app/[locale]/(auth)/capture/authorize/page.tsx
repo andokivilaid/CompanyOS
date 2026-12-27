@@ -115,7 +115,7 @@ function CaptureAuthorize() {
             <FieldLabel htmlFor="capture-user-code">{t('codeLabel')}</FieldLabel>
             <Input
               id="capture-user-code"
-              size="md"
+              size="lg"
               autoFocus
               autoComplete="off"
               value={typedCode}

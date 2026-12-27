@@ -23,7 +23,12 @@ import {
   startWaitDeadline,
   type SessionImageStep,
 } from '@/lib/session/connect-step';
-import { firstPromptSeed, SEED_BUSY_WATCHDOG_MS, seedUndelivered } from '@/lib/session/first-prompt-seed';
+import {
+  firstPromptSeed,
+  rememberSeededPrompt,
+  SEED_BUSY_WATCHDOG_MS,
+  seedUndelivered,
+} from '@/lib/session/first-prompt-seed';
 import {
   addOptimisticMessage,
   markSeededPrompt,
@@ -32,6 +37,7 @@ import {
   setLocalSessionStatus,
 } from '@/lib/session/session-store';
 import { threadOpenTarget, returnThreadForPage, type PendingThreadFocus } from '@/lib/session/project-stack';
+import { usablePrestart, type Prestart } from '@/lib/session/prestart';
 import { resolveSessionTitle } from '@/lib/session/session-list';
 import type { OpenedThread } from '@/lib/session/session-sandbox';
 import type { AttachedFile } from '@/lib/session/attachments';
@@ -147,6 +153,8 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
       // The server holds the prompt under an id this device never sees: the
       // first user message the runtime reports is its echo and replaces it.
       markSeededPrompt(root, seed.info.id);
+      // The thread retires it when the log holds the echo (`seedEchoed`).
+      rememberSeededPrompt(root, { id: seed.info.id, text: first.text.trim() });
       setLocalSessionStatus(root, { type: 'busy' });
       clearTimeout(seedWatchdogsRef.current[root]);
       seedWatchdogsRef.current[root] = setTimeout(() => {
@@ -238,6 +246,20 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
   // Resolve the session's canonical runtime through the unified /start endpoint,
   // then open the chat. The sandbox can still be warming, so retry patiently.
   const ensuringRef = useRef<string | null>(null);
+  // The tap's /start (`prestart`): sent when an open is requested, not after
+  // the connecting view's render commits and the effect below runs.
+  const prestartRef = useRef<Prestart<SessionStartResult> | null>(null);
+  const prestart = useCallback(
+    (sessionId: string) => {
+      // Already connecting this session: its loop has sent /start.
+      if (!projectId || connectingIdRef.current === sessionId) return;
+      const start = startProjectSession(projectId, sessionId);
+      // The connect loop reads a failure; an unused prestart must not warn.
+      start.catch(() => {});
+      prestartRef.current = { sessionId, at: Date.now(), start };
+    },
+    [projectId]
+  );
   // End a connect loop in the inline failure state (web parity: InlineSessionError).
   const failConnect = useCallback((sessionId: string, err: SessionConnectError) => {
     erroredSessionRef.current = sessionId;
@@ -248,6 +270,8 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
   // and returns a readiness payload. The client only polls that one contract.
   const ensureAndOpen = useCallback(
     async (sessionId: string) => {
+      const early = usablePrestart(prestartRef.current, sessionId, Date.now());
+      prestartRef.current = null;
       if (!projectId || ensuringRef.current === sessionId) return;
       ensuringRef.current = sessionId;
       // An image build moves this deadline (`startWaitDeadline`).
@@ -263,7 +287,8 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
           // sandbox AND resolves the runtime's root session server-side.
           let start: SessionStartResult;
           try {
-            start = await startProjectSession(projectId, sessionId);
+            // The first attempt takes the tap's /start when there is one.
+            start = await (attempt === 1 && early ? early : startProjectSession(projectId, sessionId));
             requestFailures = 0;
           } catch (err) {
             if (getUpgradeGate(err)) throw err; // the outer catch opens the upgrade sheet
@@ -382,6 +407,7 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
         ? { sessionId: ps.session_id, runtimeId: focusRuntimeSessionId }
         : null;
       haptics.tap();
+      prestart(ps.session_id);
       setConnectError(null);
       erroredSessionRef.current = null;
       // A reopened session, never a fresh one: Cancel must not stop it server-side.
@@ -391,12 +417,13 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
       setConnectingProjectSessionId(ps.session_id);
       navigateToSession(null);
     },
-    [navigateToSession]
+    [navigateToSession, prestart]
   );
 
   // Open a session by raw id (e.g. Fix-with-agent returns a new session).
   const handleOpenSessionById = useCallback(
     (sessionId: string) => {
+      prestart(sessionId);
       pendingThreadFocusRef.current = null;
       setConnectError(null);
       erroredSessionRef.current = null;
@@ -404,7 +431,7 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
       setConnectingProjectSessionId(sessionId);
       navigateToSession(null);
     },
-    [navigateToSession]
+    [navigateToSession, prestart]
   );
 
   // Restart a session whose runtime failed to boot (web parity:

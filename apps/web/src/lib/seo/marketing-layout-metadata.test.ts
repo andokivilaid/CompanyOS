@@ -21,6 +21,7 @@ const modules = {
   'case-studies': await import('@/app/[locale]/(public)/(marketing)/case-studies/layout'),
   compliance: await import('@/app/[locale]/(public)/(marketing)/compliance/page'),
   contact: await import('@/app/[locale]/(public)/(marketing)/contact/layout'),
+  'working-session': await import('@/app/[locale]/(public)/(marketing)/working-session/page'),
   developers: await import('@/app/[locale]/(public)/(marketing)/developers/page'),
   enterprise: await import('@/app/[locale]/(public)/(marketing)/enterprise/page'),
   framework: await import('@/app/[locale]/(public)/(marketing)/framework/page'),

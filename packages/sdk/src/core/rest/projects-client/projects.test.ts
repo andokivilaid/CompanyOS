@@ -713,6 +713,28 @@ describe('provisionProjectStream', () => {
     expect(project.project_id).toBe('p1');
   });
 
+  test('a phase after acceptance names the account and the reserved project id', async () => {
+    const seen: Array<{ phase: string; account_id?: string; project_id?: string }> = [];
+    const body = [
+      'data: {"type":"phase","phase":"validating"}\n\n',
+      'data: {"type":"phase","phase":"creating_repository","account_id":"a1","project_id":"p1"}\n\n',
+      'data: {"type":"done","project":{"project_id":"p1","name":"suna-web"}}\n\n',
+    ].join('');
+
+    await provisionWorkspaceStream(
+      { name: 'suna-web' },
+      (event) => {
+        if (event.type === 'phase') seen.push({ phase: event.phase, account_id: event.account_id, project_id: event.project_id });
+      },
+      { fetch: stubStreamingFetch([body]) },
+    );
+
+    expect(seen).toEqual([
+      { phase: 'validating', account_id: undefined, project_id: undefined },
+      { phase: 'creating_repository', account_id: 'a1', project_id: 'p1' },
+    ]);
+  });
+
   test('rejects with the server error when the stream ends in an error event', async () => {
     const body = 'data: {"type":"error","error":"Owner or admin role required"}\n\n';
     await expect(
@@ -1029,15 +1051,15 @@ describe('provisionProjectStream', () => {
 test('FEATURE_FLAG_KEYS lists every flag key exactly once', () => {
   const expected: FeatureFlagKey[] = [
     'reminders',
-    'secrets_egress',
     'us_region',
     'event_triggers',
+    'channels',
     'chat',
     'shared_drives',
     'goals',
     'email_channel',
+    'phone_channel',
     'session_groups',
-    'chrome',
     'agent_teams',
     'voice_call',
     'chat_input',
@@ -1045,9 +1067,27 @@ test('FEATURE_FLAG_KEYS lists every flag key exactly once', () => {
     'spaces_proactive',
     'program_agents',
     'evals',
-    'desktop_tabs',
-    'calendar',
     'review_swipe',
+    'platinum_cache',
+    'managed_pi',
+    'sidebar_rail',
+    'kortix_v2_ux',
+    'kortix_bot',
+    'agent_rail',
+    'config_volume',
+    'memory_v2',
+    'change_request_automerge',
+    'change_request_lifecycle',
+    'path_access',
+    'config_one_tree',
+    'agent_vault',
+    'agent_payments',
+    'platinum_browser',
+    'untrusted_sessions',
+    'canvas',
+    'google_ai_ultra',
+    'review_automation',
+    'review_outcome',
   ];
   expect([...FEATURE_FLAG_KEYS].sort()).toEqual(expected.sort());
   expect(new Set(FEATURE_FLAG_KEYS).size).toBe(FEATURE_FLAG_KEYS.length);
@@ -1071,6 +1111,17 @@ test('a graduated flag key still typechecks but is no longer a served flag', () 
   expect(FEATURE_FLAG_KEYS).not.toContain(graduated);
 });
 
+test('chrome graduated: Kortix in Chrome needs no flag, the key still typechecks', () => {
+  // Every project gets Kortix in Chrome since 2026-11-24 wherever the API serves
+  // it. The API sends `experimental.chrome` (whether it serves /v1/chrome) for
+  // older clients, but it no longer lists, resolves, or accepts the key.
+  const graduated: FeatureFlagKey = 'chrome';
+  expect(FEATURE_FLAG_KEYS).not.toContain(graduated);
+  const project = { experimental: {} } as Pick<KortixProject, 'experimental'>;
+  const sent: boolean | undefined = project.experimental?.chrome;
+  expect(sent).toBeUndefined();
+});
+
 test('workspace_volume graduated: every Platinum session is stateless, the key still typechecks', () => {
   // Stateless sandboxes are the default since 2026-11-23: every new Platinum
   // session keeps /workspace on its own volume. The API sends
@@ -1080,6 +1131,61 @@ test('workspace_volume graduated: every Platinum session is stateless, the key s
   expect(FEATURE_FLAG_KEYS).not.toContain(graduated);
   const project = { experimental: {} } as Pick<KortixProject, 'experimental'>;
   const sent: boolean | undefined = project.experimental?.workspace_volume;
+  expect(sent).toBeUndefined();
+});
+
+test('secrets_egress graduated: enforced exposure needs no flag, the key still typechecks', () => {
+  // Network-Enforced Secrets is on for every project since 2026-11-23. The API
+  // sends `experimental.secrets_egress: true` for older clients, but it no
+  // longer lists, resolves, or accepts the key.
+  const graduated: FeatureFlagKey = 'secrets_egress';
+  expect(FEATURE_FLAG_KEYS).not.toContain(graduated);
+  const project = { experimental: {} } as Pick<KortixProject, 'experimental'>;
+  const sent: boolean | undefined = project.experimental?.secrets_egress;
+  expect(sent).toBeUndefined();
+});
+
+test('desktop_tabs graduated: the desktop tab strip needs no flag, the key still typechecks', () => {
+  // The desktop tab strip is on for every project since 2026-12-15; each person
+  // turns it off in Preferences. The API sends `experimental.desktop_tabs: true`
+  // for older clients, but it no longer lists, resolves, or accepts the key.
+  const graduated: FeatureFlagKey = 'desktop_tabs';
+  expect(FEATURE_FLAG_KEYS).not.toContain(graduated);
+  const project = { experimental: {} } as Pick<KortixProject, 'experimental'>;
+  const sent: boolean | undefined = project.experimental?.desktop_tabs;
+  expect(sent).toBeUndefined();
+});
+
+test('desktop_toolbar graduated: the desktop title-bar toolbar needs no flag, the key still typechecks', () => {
+  // The desktop toolbar is on for every project since 2026-12-07. The API sends
+  // `experimental.desktop_toolbar: true` for older clients, but it no longer
+  // lists, resolves, or accepts the key.
+  const graduated: FeatureFlagKey = 'desktop_toolbar';
+  expect(FEATURE_FLAG_KEYS).not.toContain(graduated);
+  const project = { experimental: {} } as Pick<KortixProject, 'experimental'>;
+  const sent: boolean | undefined = project.experimental?.desktop_toolbar;
+  expect(sent).toBeUndefined();
+});
+
+test('artifact_feature_flag graduated: the artifact editors need no flag, the key still typechecks', () => {
+  // Docs, sheets and slides open as editors for every project since 2026-12-21. The API sends
+  // `experimental.artifact_feature_flag: true` for older clients, but it no longer lists,
+  // resolves, or accepts the key.
+  const graduated: FeatureFlagKey = 'artifact_feature_flag';
+  expect(FEATURE_FLAG_KEYS).not.toContain(graduated);
+  const project = { experimental: {} } as Pick<KortixProject, 'experimental'>;
+  const sent: boolean | undefined = project.experimental?.artifact_feature_flag;
+  expect(sent).toBeUndefined();
+});
+
+test('review_home graduated: Review is the workspace home with no flag, the key still typechecks', () => {
+  // Review is the workspace home for every project since 2026-12-15. The API
+  // sends `experimental.review_home: true` for older clients, but it no longer
+  // lists, resolves, or accepts the key.
+  const graduated: FeatureFlagKey = 'review_home';
+  expect(FEATURE_FLAG_KEYS).not.toContain(graduated);
+  const project = { experimental: {} } as Pick<KortixProject, 'experimental'>;
+  const sent: boolean | undefined = project.experimental?.review_home;
   expect(sent).toBeUndefined();
 });
 

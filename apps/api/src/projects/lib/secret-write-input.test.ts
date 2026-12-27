@@ -18,6 +18,25 @@ describe('resolveSecretWriteInput: names another part of Kortix owns', () => {
   });
 });
 
+// A NUL byte in a value made every spawn in the workspace's sandboxes fail, and
+// the spawn error printed the value (dev, 2026-12-02). Refused for every
+// delivery, before the route reads the database; the message names the
+// identifier, never the value.
+describe('resolveSecretWriteInput: a value with a NUL byte', () => {
+  const NUL = String.fromCharCode(0);
+  const bodies: Array<[label: string, body: Record<string, unknown>]> = [
+    ['KV_T_NUL', { name: 'KV_T_NUL', value: `before${NUL}after` }],
+    ['KV_T_NUL', { name: 'KV_T_NUL', value: `before${NUL}after`, strategy: 'broker', consumer: 'connector' }],
+    ['kv-alias', { name: 'KV_T_NUL', identifier: 'kv-alias', value: NUL }],
+  ];
+  test.each(bodies)('is refused with 400 and names %s', (label, body) => {
+    const result = resolveSecretWriteInput(body, false);
+    expect(result).toMatchObject({ ok: false, status: 400, body: { code: 'secret_value_contains_nul' } });
+    expect(JSON.stringify(result)).toContain(label);
+    expect(JSON.stringify(result)).not.toContain('before');
+  });
+});
+
 // CHARACTERIZATION of the strategy→consumer contract: which consumer each
 // delivery strategy accepts, and the consumer a bare strategy is completed
 // with. The route-level table in routes/secret-create-validation.test.ts pins

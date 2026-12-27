@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { beforeAll, describe, expect, test } from 'bun:test';
 // The CLI argument grammar, black-box: the real CLI entry point runs as a
 // process against a throwaway config. Every host is synthetic
@@ -8,9 +9,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 //    `--flag=value` parse the same, and an unknown argument is rejected.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-
-const CLI_ENTRY = resolve(import.meta.dir, '..', 'index.ts');
+import { join } from 'node:path';
 
 type CliResult = { code: number; stdout: string; stderr: string };
 
@@ -53,7 +52,7 @@ async function runCli(args: string[]): Promise<CliResult> {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdin: 'ignore',

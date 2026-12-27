@@ -50,7 +50,9 @@ describe('SessionApprovalNotice', () => {
 
     expect(html).toContain('The agent needs your approval');
     expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('gmail.send_email');
+    // Named as Review names it; the exact call stays on hover.
+    expect(html).toContain('(Gmail) Send Email');
+    expect(html).toContain('title="gmail.send_email"');
     // An email send reads as one email card, without a Parameters header.
     expect(html).not.toContain('>Parameters<');
     expect(html).toContain('>From<');

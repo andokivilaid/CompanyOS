@@ -29,15 +29,44 @@ import {
   sessionLogBurstSummary,
   sessionLogBurstWorkLabel,
   type SessionLogBlock,
+  type SessionLogBurstStep,
 } from '@kortix/sdk';
-import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useContext, useMemo, useState } from 'react';
+import { getChildSessionId } from '../../internal/session-types';
 import { StepBody } from './burst-step-body';
 import { burstSummaryLabel } from '@kortix/sdk';
 import { BurstSummaryTrigger } from './burst-summary-trigger';
 import { samePartsList } from './same-parts';
 import { ThoughtChainStep } from './thought-chain-step';
-import { WorkFoldContext, WorkTouchContext } from './turn-work-accordion';
+import { WorkFoldContext } from './turn-work-accordion';
 export { ActivityGroupStep, sameActivityGroupStepProps } from './activity-group-step';
+
+/**
+ * What the working turn does right now, for its live run of steps: the step's words ("Searching
+ * the web", "Thinking" only while a thought is open, empty between two steps) and when it started.
+ * While a run of steps is the turn's last segment and the agent works, that run's row is the turn's
+ * one live line, the way Claude.ai shows it: the dots, the current step and its time, over the
+ * steps it opens to (KRTX-5238).
+ */
+export const LiveStepsContext = createContext<{ sessionId: string; label: string; startedAt?: number | null } | null>(null);
+
+/** The agents that still work, by session id (the agents list): a run that started them says so. */
+export const AgentsWorkingContext = createContext<ReadonlySet<string>>(new Set());
+
+/** The burst draws a row at all: a run made only of plumbing merges to no steps (`ActivityBurst`). */
+export function burstDrawsRow(blocks: SessionLogBlock[]): boolean {
+  return sessionLogBurstSteps(blocks).length > 0;
+}
+
+/** The turn's last burst already says that work goes on: a live line, or an open thought. A closed thought alone does not. */
+export function burstShowsProgress(blocks: SessionLogBlock[], working: boolean): boolean {
+  const steps = sessionLogBurstSteps(blocks);
+  if (steps.length === 1 && steps[0]?.kind === 'thought') return steps[0].running;
+  if (steps.length > 0 && blocks.some((block) => block.type === 'tool_call')) return true;
+  // A thought after a compaction, or one before its first word (no step yet, but it draws a row).
+  const newest = blocks.at(-1);
+  return newest?.type === 'reasoning' && sessionLogBurstRunning([newest], { working });
+}
 
 /**
  * A burst of ONE call has nothing to summarise, so it drops the summary line
@@ -55,7 +84,9 @@ export { ActivityGroupStep, sameActivityGroupStepProps } from './activity-group-
  * A lone thought qualifies too, now that `ThoughtChainStep` gives reasoning a
  * label and a caret of its own. It did not while the thought was unlabelled
  * prose: unwrapping THAT would have pinned the model's reasoning open with
- * nothing left to close it.
+ * nothing left to close it. It is its row even while the model still thinks,
+ * from the frame before it has words: one element says "Thinking" and then
+ * "Thought", and nothing moves or blinks between the two (KRTX-6060).
  *
  * `bare` drops the summary line, and with it the row's leading glyph. It
  * does not, on its own, decide that a row has no thread — a lone sub-agent is
@@ -83,6 +114,7 @@ function ActivityBurstImpl({
   isTrailing = false,
   disableNavigation,
   density = 'normal',
+  defaultOpen = false,
 }: {
   /** The burst segment's blocks (`sessionLogTurnSegments`). The rows are
    *  `sessionLogBurstSteps`; whether the burst is still in progress is
@@ -99,30 +131,29 @@ function ActivityBurstImpl({
    * passed in by the chat surface rather than read here so this component
    * stays pure and testable under `renderToStaticMarkup`.
    *
-   * 'normal' — the burst opens itself while it runs: steps and streaming
-   * thinking appear live. 'minimal' — the live view is the one-line summary
-   * ("Working · N steps"); nothing auto-expands, including the thought rows
-   * a bare burst pins open. A history turn renders identically in both
-   * modes on initial load; a live burst stays open, and a click always wins.
+   * 'normal' opens the run that is working, so its steps show as they happen, and folds it to
+   * its summary line when it settles; 'minimal' keeps it one line, and keeps closed the thought
+   * rows a bare burst pins open. A reader's click overrides both for good (KRTX-5238).
    */
   density?: ConversationDensity;
+  /** The burst's state when it mounts. Read once: nothing re-applies it later. */
+  defaultOpen?: boolean;
 }) {
   const running = sessionLogBurstRunning(blocks, { working, trailing: isTrailing });
   const autoExpand = density !== 'minimal';
-  const [open, setOpen] = useState(autoExpand && running);
-  const userToggled = useRef(false);
+  // The reader's choice, once they click: it stands for good. Until then the run that is working
+  // opens on its own in 'normal' density, so its steps show as they happen, and folds back to its
+  // summary line when it settles (KRTX-5238: a closed "Thinking" line read as nothing happening).
+  // 'minimal' keeps it one line.
+  const [chosen, setChosen] = useState<boolean | null>(defaultOpen ? true : null);
 
-  // Open while the burst runs, close when the next text closes it: a long
-  // turn streams as a list of one-line bursts, not a wall of open chains. A
-  // burst the reader touched (its own line, or any row inside it) keeps the
-  // reader's state. Minimal density never auto-opens.
-  useEffect(() => {
-    if (userToggled.current) return;
-    setOpen(autoExpand && running);
-  }, [running, autoExpand]);
-  const markTouched = useContext(WorkTouchContext);
-
-  const steps = useMemo(() => sessionLogBurstSteps(blocks), [blocks]);
+  const steps = useMemo((): SessionLogBurstStep[] => {
+    const rows = sessionLogBurstSteps(blocks);
+    const newest = blocks.at(-1);
+    const wordless = rows.length === 0 && newest?.type === 'reasoning' && sessionLogBurstRunning([newest], { working });
+    return wordless ? [{ kind: 'thought', key: `thought-${newest.id}`, texts: [], running: true }] : rows;
+  }, [blocks, working]);
+  const loneThought = steps.length === 1 && steps[0]?.kind === 'thought';
   const summary = useMemo(() => sessionLogBurstSummary(blocks), [blocks]);
   // Under an opened "Worked for" row the burst sits between two sentences of
   // the agent's narration, so its closed line names the work ("Ran 9 commands,
@@ -130,26 +161,51 @@ function ActivityBurstImpl({
   // per-call rows stay one click down. Elsewhere the summary goes through
   // unchanged: `burstSummaryLabel` already ignores failures while running.
   const inFold = useContext(WorkFoldContext);
-  const title = useMemo(
-    () => (inFold ? sessionLogBurstWorkLabel(blocks) : burstSummaryLabel(summary, running)),
-    [inFold, blocks, summary, running],
+  // A run that started agents says while they still work: "Worked with 3 helper agents · 2 working".
+  const agentsWorking = useContext(AgentsWorkingContext);
+  const agentsOut = useMemo(
+    () =>
+      blocks.filter((block) => {
+        if (block.type !== 'tool_call') return false;
+        const child = getChildSessionId(block);
+        return !!child && agentsWorking.has(child);
+      }).length,
+    [blocks, agentsWorking],
   );
+  const title = useMemo(() => {
+    const label = inFold ? sessionLogBurstWorkLabel(blocks) : burstSummaryLabel(summary, running);
+    return agentsOut ? `${label} · ${agentsOut} working` : label;
+  }, [inFold, blocks, summary, running, agentsOut]);
 
-  const bare = steps.length === 1 && summary.total === 1;
+  // The live run is the turn's live line, one call or many: its summary line stands, with the
+  // dots, the current step and its time. It settles into the bare row of its one step, the same
+  // one line high.
+  const liveSteps = useContext(LiveStepsContext);
+  // The live line names the work so far, then the current step ("Ran 2 commands, searched 15
+  // sources · Thinking"): the step alone read "Thinking" over a long run of work. Between two
+  // steps it names only the work.
+  const live = useMemo(() => {
+    if (!(running && isTrailing && liveSteps) || loneThought) return undefined;
+    const now = liveSteps.label;
+    // No call yet (a compaction alone): the run's one row says what it is.
+    if (!now && !blocks.some((block) => block.type === 'tool_call')) return undefined;
+    const done = sessionLogBurstWorkLabel(blocks);
+    const afterWork = summary.total > 1 || blocks.at(-1)?.type === 'reasoning';
+    const label = now && afterWork && done !== now ? `${done} · ${now}` : now || done;
+    return { ...liveSteps, label };
+  }, [running, isTrailing, liveSteps, loneThought, summary, blocks]);
+  // A run whose agents still work keeps its summary line: it is how the person sees them working.
+  const bare = loneThought || (!live && !agentsOut && steps.length === 1 && summary.total === 1);
   if (steps.length === 0) return null;
 
   return (
     <Disclosure
       // Bare is permanently open — there is no trigger to close it with.
-      open={bare || open}
-      onOpenChange={(next) => {
-        userToggled.current = true;
-        markTouched?.();
-        setOpen(next);
-      }}
+      open={bare || (chosen ?? (autoExpand && running && isTrailing))}
+      onOpenChange={setChosen}
       className="group/burst flex-row"
     >
-      <BurstSummaryTrigger bare={bare} running={running} title={title} />
+      <BurstSummaryTrigger bare={bare} running={running || agentsOut > 0} title={title} live={live} />
 
       <DisclosureContent>
         {/*
@@ -164,14 +220,8 @@ function ActivityBurstImpl({
 				*/}
         <ToolActivateContext.Provider value={null}>
           {/* `mt-3` is the gap under the summary line. Bare has no summary
-					    line, so it has no gap to open. A click on a row inside counts
-					    as the reader's choice: the burst then stays as they left it. */}
-          <div
-            className={bare ? undefined : 'mt-3'}
-            onClickCapture={(event) => {
-              if ((event.target as Element | null)?.closest?.('[aria-expanded]')) userToggled.current = true;
-            }}
-          >
+					    line, so it has no gap to open. */}
+          <div className={bare ? undefined : 'mt-3'}>
             <ChainOfThought>
               {/* A thought row IS a `ChainOfThoughtStep` — it owns the step's
 							    open state so it can open itself while the model thinks. */}

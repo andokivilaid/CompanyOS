@@ -16,10 +16,10 @@ import {
   FileCodeIcon,
   type Icon,
   PackageIcon,
-  RobotIcon,
   ShippingContainerIcon,
 } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
+import { AgentIcon } from '../icons';
 
 /**
  * ONE menu for choosing a sandbox template, wherever the choice appears
@@ -61,13 +61,13 @@ export function SandboxTemplateMenu({
       <DropdownMenuContent align={align} className="w-80">
         <DropdownMenuLabel>{tI18nComplete.raw('textb94b96f978cd')}</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem className="flex items-start gap-2" onSelect={() => onSelect(null)}>
-          <RobotIcon className="text-muted-foreground mt-0.5 size-4 shrink-0" />
+        <DropdownMenuItem className="items-start" onSelect={() => onSelect(null)}>
+          <AgentIcon className="text-muted-foreground mt-0.5 size-4 shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="text-sm font-medium">{inherit.label}</span>
               {selectedSlug === null && (
-                <Badge variant="outline" size="xs">
+                <Badge variant="outline">
                   {tI18nComplete.raw('textd7cbbb688b2e')}
                 </Badge>
               )}
@@ -87,7 +87,7 @@ export function SandboxTemplateMenu({
           return (
             <DropdownMenuItem
               key={tpl.template_id ?? `tpl-${tpl.slug}`}
-              className="flex items-start gap-2"
+              className="items-start"
               onSelect={() => onSelect(tpl.slug)}
             >
               <d.Icon className="text-muted-foreground mt-0.5 size-4 shrink-0" />
@@ -95,7 +95,7 @@ export function SandboxTemplateMenu({
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-medium">{tpl.name}</span>
                   {tpl.slug === selectedSlug && (
-                    <Badge variant="outline" size="xs">
+                    <Badge variant="outline">
                       {tI18nComplete.raw('textd7cbbb688b2e')}
                     </Badge>
                   )}
@@ -128,26 +128,26 @@ export function describeSandboxTemplate(tpl: SandboxTemplate): {
     : tpl.has_image
       ? `Image: ${tpl.image}`
       : `Dockerfile: ${tpl.dockerfile_path}`;
-  const building = ['pulling', 'building'].includes(tpl.daytona_state);
+  const building = ['pulling', 'building'].includes(tpl.provider_state);
   const tone =
-    tpl.daytona_state === 'active'
+    tpl.provider_state === 'active'
       ? 'green'
       : building
         ? 'blue'
-        : tpl.daytona_state === 'missing'
+        : tpl.provider_state === 'missing'
           ? 'muted'
           : 'red';
   return {
     Icon,
     subtitle,
     stateLabel:
-      tpl.daytona_state === 'active'
+      tpl.provider_state === 'active'
         ? 'Ready'
         : building
           ? 'Building — session will wait'
-          : tpl.daytona_state === 'missing'
+          : tpl.provider_state === 'missing'
             ? 'Not built — first session will build it'
-            : tpl.daytona_state.replace('_', ' '),
+            : tpl.provider_state.replace('_', ' '),
     stateText: {
       green: 'text-kortix-green',
       blue: 'text-kortix-blue',

@@ -6,7 +6,7 @@
  *   input, a cancelled start's prompt) wins over the stored draft.
  * - Save: every change after the restore, debounced; blank text removes it.
  * - Flush: pending writes run when the app leaves the foreground, the last
- *   moment before the OS may kill it.
+ *   moment before the OS may kill it, and when the composer leaves its key.
  */
 
 import { useEffect, useRef } from 'react';
@@ -67,6 +67,14 @@ export function useComposerDraft(
     }
     return useComposerDraftStore.persist.onFinishHydration(restore);
   }, [key, setText]);
+
+  // Leaving this key (a thread swap remounts the composer): write its pending
+  // text now, so a quick return to the same thread restores it instead of
+  // reading the store before the debounce ran.
+  useEffect(() => {
+    if (!key) return;
+    return () => flushComposerDrafts();
+  }, [key]);
 
   useEffect(() => {
     if (!key || restoredFor.current !== key) return;

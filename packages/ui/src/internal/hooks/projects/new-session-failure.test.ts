@@ -1,12 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
-import {
-  confirmCommitted,
-  errorCode,
-  getRequiredConnectorConnections,
-  isAmbiguousCreateFailure,
-  resolveCreateFailure,
-} from './new-session-failure';
+import { confirmCommitted, errorCode, isAmbiguousCreateFailure } from '@kortix/shared';
+
+import { getRequiredConnectorConnections, resolveCreateFailure } from './new-session-failure';
 
 const connectorConnections = [
   {

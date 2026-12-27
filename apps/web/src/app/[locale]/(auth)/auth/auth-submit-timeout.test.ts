@@ -33,6 +33,7 @@ mock.module('@kortix/sdk', () => ({
   submitAccessRequest: async () => ({}),
   recordPlatformLogout: async () => ({}),
   updateUserMetadata: async () => ({}),
+  issueMobileHandoffCode: async () => ({ code: 'synthetic-handoff-code' }),
 }));
 // The flow-mode probe hits the dead BACKEND_URL and fails open to 'unknown'
 // (the pattern bounce-attribution and rate-limit-actions use), so the test

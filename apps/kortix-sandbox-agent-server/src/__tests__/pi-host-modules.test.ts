@@ -23,5 +23,5 @@ test("the daemon's host modules are pi's VIRTUAL_MODULES", async () => {
 
 test("the daemon pins pi's typebox: bun.lock holds one copy, and extensions get the TypeBox pi validates with", () => {
   const deps = (path: string) => (JSON.parse(readFileSync(join(import.meta.dir, '../..', path), 'utf8')) as { dependencies: Record<string, string> }).dependencies
-  expect(deps('package.json').typebox).toBe(deps('node_modules/@earendil-works/pi-ai/package.json').typebox)
+  expect(deps('package.json').typebox).toBe(deps('node_modules/@earendil-works/pi-coding-agent/package.json').typebox)
 })

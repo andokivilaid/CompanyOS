@@ -1824,3 +1824,51 @@ describe('log.* frames (the session log)', () => {
     expect(h.applySyncEvent.calls).toHaveLength(0);
   });
 });
+
+test('file edits invalidate only the stream workspace current artifact data and text', () => {
+  const { queryClient, handleEvent } = buildHandler({ projectId: 'artifact-project' });
+  const current = qk.project.artifact('artifact-project', 'a');
+  const history = qk.project.artifact('artifact-project', 'a', 'commit');
+  const text = qk.project.artifactText('artifact-project', 'a', 'etag');
+  const other = qk.project.artifact('other-project', 'a');
+  for (const key of [current, history, text, other]) queryClient.setQueryData(key, 'loaded');
+  handleEvent({ id: 'edit', type: 'file.edited', properties: { file: '/report/index.html' } });
+  expect(queryClient.getQueryState(current)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(text)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(history)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(other)?.isInvalidated).toBe(false);
+  queryClient.clear();
+});
+
+test('session.idle during the 300ms file.edited coalescing window flushes pending artifact invalidations', () => {
+  const { queryClient, handleEvent } = buildHandler({ projectId: 'artifact-project' });
+  const current = qk.project.artifact('artifact-project', 'a');
+  const history = qk.project.artifact('artifact-project', 'a', 'commit');
+  const text = qk.project.artifactText('artifact-project', 'a', 'etag');
+  const other = qk.project.artifact('other-project', 'a');
+  for (const key of [current, history, text, other]) queryClient.setQueryData(key, 'loaded');
+
+  // Leading-edge edit invalidates immediately and opens the 300ms trailing window.
+  handleEvent({ id: 'edit_1', type: 'file.edited', properties: { file: '/report/a.html' } });
+  expect(queryClient.getQueryState(current)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(text)?.isInvalidated).toBe(true);
+
+  // Refetch succeeds cleanly before the second edit arrives.
+  for (const key of [current, history, text, other]) queryClient.setQueryData(key, 'fresh');
+  expect(queryClient.getQueryState(current)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(text)?.isInvalidated).toBe(false);
+
+  // Second edit inside the 300ms window is queued, not flushed yet.
+  handleEvent({ id: 'edit_2', type: 'file.edited', properties: { file: '/report/b.html' } });
+  expect(queryClient.getQueryState(current)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(text)?.isInvalidated).toBe(false);
+
+  // Turn ends immediately: cancelPendingFileEdits must flush pending artifact invalidations.
+  useSyncStore.getState().setStatus('ses_1', { type: 'busy' });
+  handleEvent({ id: 'idle_1', type: 'session.idle', properties: { sessionID: 'ses_1' } });
+  expect(queryClient.getQueryState(current)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(text)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(history)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(other)?.isInvalidated).toBe(false);
+  queryClient.clear();
+});

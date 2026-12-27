@@ -21,13 +21,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CommandContext } from '../../commands/registry.ts';
 import { kortix } from '../../kortix.ts';
 import { printable } from '../../lib/printable.ts';
-import { orderedMessages } from '../../lib/turn-layout.ts';
+import { orderedMessages, toggleKey } from '../../lib/turn-layout.ts';
 import { theme } from '../../theme.ts';
 import { Spinner } from '../../ui/index.ts';
 import { PromptInput } from '../session/composer/prompt-input.tsx';
 import { TranscriptSessionProvider } from '../session/transcript/session-context.tsx';
 import { Turn } from '../session/transcript/turn.tsx';
 import type { PeekTarget } from './agent-nav.tsx';
+import { isAtBottom } from '../session/transcript/transcript.tsx';
 
 const NO_COMMANDS: CommandContext = { hasProject: true, hasSession: true, hasAccount: true, capabilities: [] };
 
@@ -45,21 +46,19 @@ export function PeekView({ projectId, target, width, height, onClose, onOpen, on
   const view = useSessionView(projectId, target.sessionId, { throttleMs: 100 });
   const scrollRef = useRef<ScrollBoxRenderable>(null);
   const [armedStop, setArmedStop] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 15_000);
-    return () => clearInterval(timer);
-  }, []);
+  // The peek takes no row keys; a click opens a row (a shell call's output, a run of steps).
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
 
   const messages = useMemo(() => (view.thread ? orderedMessages(sessionLogTurns(view.thread)) : []), [view.thread]);
   const title = printable(target.title || view.thread?.title || 'Agent');
   const last = messages.at(-1);
   const working = last?.role === 'assistant' && last.status === 'streaming';
 
+  // Follow new output only while the reader is at the bottom: a reader who
+  // scrolled up stays where they are (the transcript's rule).
   useEffect(() => {
     const box = scrollRef.current;
-    if (box) box.scrollTo(box.scrollHeight);
+    if (box && isAtBottom(box)) box.scrollTo(box.scrollHeight);
   });
 
   useKeyboard((key) => {
@@ -137,10 +136,10 @@ export function PeekView({ projectId, target, width, height, onClose, onOpen, on
             key={message.message_id}
             message={message}
             width={inner}
-            expanded={EMPTY}
+            expanded={expanded}
             cursorKey={null}
+            onToggle={(key) => setExpanded((current) => toggleKey(current, key))}
             streaming={working && message.message_id === last?.message_id}
-            now={now}
           />
         ))}
       </scrollbox>
@@ -164,5 +163,3 @@ export function PeekView({ projectId, target, width, height, onClose, onOpen, on
     </box>
   );
 }
-
-const EMPTY: ReadonlySet<string> = new Set();

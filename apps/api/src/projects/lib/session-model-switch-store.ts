@@ -1,9 +1,9 @@
 import { auditEvents, projectSessions, sessionLifecycleCommands } from '@kortix/db';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../shared/db';
-import { pickedModelMetadata } from '../../llm-gateway/resolution/session-model-fallback';
+import { FALLBACK_KEYS, pickedModelMetadata, RESTORED_KEY } from '../../llm-gateway/resolution/session-model-fallback';
 import { buildContinueSessionCommandValues } from '../session-lifecycle/enqueue-commands';
-import { modelChangeNeedsLivePush } from './session-model-change';
+import { canChangeSessionModel, modelChangeNeedsLivePush } from './session-model-change';
 import { mintWireMessageId } from '../wire-message-id';
 
 /** Serialize switches per session, committing the pin and continuation in one transaction. */
@@ -28,6 +28,8 @@ export async function storeSessionModelSwitch(input: {
       }
       return { kind: 'stored', promptId: existing.commandId, model: typeof session.metadata?.model === 'string' ? session.metadata.model : input.model, needsPush: false, deduped: true } as const;
     }
+    const rejection = canChangeSessionModel(session);
+    if (rejection) return { kind: 'rejected', rejection } as const;
     // Bound unattended self-switch loops. Human model writes do not consume this budget.
     if (input.actorSessionId === input.sessionId) {
       const [count] = await tx.select({ count: sql<number>`count(*)::int` }).from(sessionLifecycleCommands)
@@ -67,5 +69,28 @@ export async function storeSessionModelSwitch(input: {
     // Keep the session lock until live reconfiguration finishes: another writer cannot push an older pin last.
     const push = needsPush && input.push ? await input.push(input.model).catch(() => ({ applied: false, reason: 'live reconfiguration failed' })) : undefined;
     return { kind: 'stored', promptId: row.commandId, model: input.model, needsPush, push, deduped: false } as const;
+  });
+}
+
+/**
+ * Save a model a prompt carried (`save_model: true`) as the session's pin.
+ * Unlike `storeSessionModelSwitch`, this writes no continuation and no audit
+ * event and leaves `model_picked_at` untouched: a timestamp taken at acceptance
+ * would outrank a newer pick made while the prompt was in flight.
+ */
+export async function saveSessionModelPin(input: {
+  projectId: string; sessionId: string; model: string;
+}): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [session] = await tx.select().from(projectSessions)
+      .where(and(eq(projectSessions.sessionId, input.sessionId), eq(projectSessions.projectId, input.projectId))).for('update');
+    if (!session || canChangeSessionModel(session)) return;
+    const next: Record<string, unknown> = { ...(session.metadata ?? {}) };
+    for (const key of [...Object.values(FALLBACK_KEYS), RESTORED_KEY]) delete next[key];
+    next.model = input.model;
+    next.model_source = 'explicit';
+    await tx.update(projectSessions)
+      .set({ metadata: next, updatedAt: new Date() })
+      .where(eq(projectSessions.sessionId, input.sessionId));
   });
 }

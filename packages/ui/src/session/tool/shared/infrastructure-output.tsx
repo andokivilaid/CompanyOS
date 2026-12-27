@@ -33,7 +33,7 @@ export function JsonFailureOutputCard({
     <div className="flex items-start gap-2.5 px-3 py-2.5 text-xs">
       <span
         className={cn(
-          'mt-px flex size-5 shrink-0 items-center justify-center rounded-sm',
+          'mt-px flex size-5 shrink-0 items-center justify-center rounded-md',
           STATUS_BG.destructive,
         )}
       >

@@ -43,7 +43,8 @@ interface SessionWorkingState {
    *  receipt for a send it knows nothing about. */
   acceptSendReceipt: (sessionId: string, messageId: string, atMs: number) => void;
   /**
-   * Nothing is coming: a refused send, Stop, or leaving the session.
+   * Nothing is coming (a refused send, Stop, or leaving the session), or a turn
+   * frame showed that the runtime took the send, so the server answers for it.
    *
    * `messageId` names the send being dropped, and is required of every caller
    * that HAS one, for the same reason `acceptSendReceipt` checks it: a

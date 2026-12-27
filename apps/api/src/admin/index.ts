@@ -18,6 +18,9 @@ import { requireAdmin } from '../middleware/require-admin';
 import { makeOpenApiApp, json, errors, auth } from '../openapi';
 import { analyticsApp } from './analytics';
 import { creditCodesApp } from './credit-codes';
+import { instanceAdminsApp, registerInstanceAdminsRoutes } from './instance-admins-routes';
+import { configImportApp, registerConfigImportRoutes } from './config-import-routes';
+import { projectFolderImportApp, registerProjectFolderImportRoutes } from './project-folder-import-routes';
 import { isUuid } from '../shared/validate';
 import { isoValue } from '../shared/cost-values';
 import { readJsonObject } from '../shared/http-body';
@@ -110,12 +113,24 @@ adminApp.use('*', supabaseAuth, requireAdmin);
 adminApp.route('/analytics', analyticsApp);
 // Credit codes: same rule — mounted after the gate, no middleware of its own.
 adminApp.route('/api/credit-codes', creditCodesApp);
+// Instance admins: same rule.
+registerInstanceAdminsRoutes();
+adminApp.route('/api/instance-admins', instanceAdminsApp);
+// The config import (Config Volume Plan P3.2): same rule.
+registerConfigImportRoutes();
+adminApp.route('/api/projects', configImportApp);
+// The project folder import (Config Volume Plan P6.1): same rule.
+registerProjectFolderImportRoutes();
+adminApp.route('/api/projects', projectFolderImportApp);
 
 // ── List accounts ────────────────────────────────────────────────────────────
 adminApp.openapi(
   createRoute({
     method: 'get',
     path: '/api/accounts',
+    operationId: 'admin.accounts.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'List accounts (admin console)',
     ...auth,
@@ -255,6 +270,9 @@ adminApp.openapi(
   createRoute({
     method: 'get',
     path: '/api/accounts/{id}/users',
+    operationId: 'admin.accounts.users.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'List members of an account',
     ...auth,
@@ -286,6 +304,9 @@ adminApp.openapi(
   createRoute({
     method: 'post',
     path: '/api/accounts/{id}/members/{userId}/role',
+    operationId: 'admin.accounts.members.role.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: "Set an account member's role (platform-admin override)",
     ...auth,
@@ -388,6 +409,9 @@ adminApp.openapi(
   createRoute({
     method: 'get',
     path: '/api/accounts/{id}/projects',
+    operationId: 'admin.accounts.projects.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'List projects owned by an account',
     ...auth,
@@ -427,6 +451,9 @@ adminApp.openapi(
   createRoute({
     method: 'get',
     path: '/api/projects',
+    operationId: 'admin.projects.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'List projects across all accounts (admin console)',
     ...auth,
@@ -483,8 +510,10 @@ adminApp.openapi(
 );
 
 // ── Set a project's feature flag (operator) ─────────────────────────────────
-// The operator lever for internal-only flags (none today; `workspace_volume`
-// graduated on 2026-11-23): Kortix turns them on per project on request.
+// The operator lever for internal-only flags (`config_volume`,
+// `change_request_automerge`, `change_request_lifecycle` and `path_access`;
+// `workspace_volume` graduated on 2026-11-23):
+// Kortix turns them on per project on request.
 // `PATCH /v1/projects/:id/features` refuses those flags for everyone but a
 // platform operator, and this route needs no project membership. Any flag key
 // works here. Audited on the project.
@@ -492,8 +521,24 @@ adminApp.openapi(
   createRoute({
     method: 'put',
     path: '/api/projects/{id}/features',
+    operationId: 'admin.projects.features.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: "Set or clear a project's feature flag (operator)",
+    description:
+      '`config_volume` to on copies the repository first: its config to the config volume and every other file to `/Project`, both at one commit, and again when git moved during the switch. ' +
+      'A manifest in an old format (`kortix.toml`, `kortix_version` 1 or 2) is converted first, in one config volume version of its own; the switch refuses when the conversion would change the config. ' +
+      'A refusal answers 409 or 413 with its `code` (`config_import_*`, `project_folder_*`, `config_switch_*`, `storage_limit_exceeded`; `paths` where it names files, `script` when the workspace needs the operator script), and the flag stays as it was. ' +
+      'To off sends git every change made while it was on first: 409 `config_off_not_in_git` when git cannot take one. ' +
+      '`path_access` to on first refuses 409 `files_reserved_name_taken` (`folders`) while Files holds a top-level `Agents`, `Skills` or `Config` folder in any case (those names show the config while it is on), ' +
+      'then moves every agent into its own file `agents/<name>.yaml` (prompt inline) in one config volume version authored by Kortix: ' +
+      'a refusal answers 409 (`agent_split_no_volume_head`, `agent_name_not_file_stem`, `agent_split_path_taken`, `agent_split_legacy_manifest`, ' +
+      '`agent_split_manifest_invalid`, `agent_split_head_moved`), 413 `agent_split_too_large`, 422 `agent_split_invalid` or 500 `agent_split_changes_agents`, and the flag stays as it was. ' +
+      "The same version moves each agent's connector access rows into its file (`accounts.<slug>`, the default first; `policy_sets.<slug>` for Kortix and Kortix Toolbox; an agent's own rule set inline): " +
+      '409 `agent_split_access_unexpressible` (`rows`: `{ agent, connector, account, reason }`, reason `rule_set_missing`, `account_inactive` or `account_not_givable`; `reasons`: counts) when a row cannot be written there, ' +
+      "500 `agent_split_changes_rules` (`pairs`) when what an agent may do on a connector would change, 409 `agent_split_access_moved` when a row changed during the switch; the flag stays off. " +
+      "From then on the connector sync writes the rows from the YAML, and `PUT /v1/connectors/projects/{id}/agents/{agent}/access/{slug}` writes the agent's file (200 saved, 202 a suggestion).",
     ...auth,
     request: {
       params: z.object({ id: z.string() }),
@@ -501,7 +546,9 @@ adminApp.openapi(
         content: {
           'application/json': {
             schema: z.object({
-              feature: z.string().openapi({ description: 'Flag key, for example `goals`.' }),
+              feature: z.string().openapi({
+                description: 'Flag key, for example `goals`. A withdrawn key writes the flag it is withdrawn into (`kortix_bot` writes `kortix_v2_ux`).',
+              }),
               enabled: z.boolean().nullable().openapi({ description: '`true`/`false` sets the override; `null` clears it.' }),
             }),
           },
@@ -512,25 +559,42 @@ adminApp.openapi(
       200: json(
         z.object({
           project_id: z.string(),
-          feature: z.string(),
+          feature: z.string().openapi({ description: 'The flag key written: for a withdrawn key, the flag it is withdrawn into.' }),
           override: z.boolean().nullable(),
           enabled: z.boolean().openapi({ description: 'Effective state after the write.' }),
         }),
         'Updated flag',
       ),
-      ...errors(400, 401, 403, 404),
+      ...errors(400, 401, 403, 404, 409, 413, 422, 500, 502, 503),
     },
   }),
   async (c) => {
     const { id: projectId } = c.req.valid('param');
-    const { feature, enabled } = c.req.valid('json');
-    const { isFeatureFlagKey, resolveFeatureFlag } = await import('../feature-flags/registry');
-    if (!isFeatureFlagKey(feature)) return c.json({ error: `Unknown feature flag '${feature}'` }, 400);
+    const { feature: requested, enabled } = c.req.valid('json');
+    const { featureFlagWriteKey, isFeatureFlagKey, resolveFeatureFlag } = await import('../feature-flags/registry');
+    if (!isFeatureFlagKey(requested)) return c.json({ error: `Unknown feature flag '${requested}'` }, 400);
+    // A withdrawn key writes the flag it is withdrawn into, as PATCH /v1/projects/:id/features does.
+    const feature = featureFlagWriteKey(requested);
     if (!isUuid(projectId)) return c.json({ error: 'Not found' }, 404);
     const before = await findProject(projectId);
     if (!before || before.status === 'archived') return c.json({ error: 'Not found' }, 404);
-    const { writeProjectFeatureFlag } = await import('../feature-flags/write');
-    const row = await writeProjectFeatureFlag(projectId, feature, enabled);
+    const { writeProjectFeatureFlag, FeatureFlagRequiresError } = await import('../feature-flags/write');
+    const { ONE_TREE_ROUTE_LIMITS } = await import('../projects/surface');
+    let row: Awaited<ReturnType<typeof writeProjectFeatureFlag>>;
+    try {
+      row = await writeProjectFeatureFlag(projectId, feature, enabled, { actorUserId: c.get('userId') ?? null, operatorChecked: true, oneTree: { limits: ONE_TREE_ROUTE_LIMITS } });
+    } catch (err) {
+      // A flag that builds on another (`path_access` on `config_volume`) is refused while that one is off.
+      if (err instanceof FeatureFlagRequiresError) {
+        return c.json({ error: err.message, code: err.code, feature: err.feature, requires: err.requires }, 409);
+      }
+      // `config_volume` to on copies the repository first and to off sends git every change; `path_access` to on splits
+      // the agents first: a refusal is the answer, and the flag stays as it was.
+      const { loadConfigSwitchErrors } = await import('../projects/surface');
+      const answer = (await loadConfigSwitchErrors()).configSwitchHttpAnswer(err, projectId);
+      if (!answer) throw err;
+      return c.json(answer.body, answer.status);
+    }
     if (!row) return c.json({ error: 'Not found' }, 404);
     const override = (row.metadata as { experimental?: Record<string, unknown> } | null)?.experimental?.[feature];
     const { recordAuditEvent } = await import('../shared/audit');
@@ -560,11 +624,82 @@ adminApp.openapi(
   },
 );
 
+// ── Restricted managed models for a project (operator) ──────────────────────
+// The only way a project reaches a restricted managed model
+// (llm-gateway/restricted-models.ts: the abliterated models). Replaces the
+// project's list; `[]` turns them all off. No workspace role writes it.
+// Audited on the project.
+adminApp.openapi(
+  createRoute({
+    method: 'put',
+    path: '/api/projects/{id}/restricted-models',
+    operationId: 'admin.projects.restricted_models.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
+    tags: ['admin'],
+    summary: "Set the restricted managed models a project may use (operator)",
+    ...auth,
+    request: {
+      params: z.object({ id: z.string() }),
+      body: {
+        content: {
+          'application/json': {
+            schema: z.object({
+              models: z.array(z.string()).openapi({ description: 'Restricted model ids to turn on; `[]` turns every one off.' }),
+            }),
+          },
+        },
+      },
+    },
+    responses: {
+      200: json(
+        z.object({ project_id: z.string(), models: z.array(z.string()) }),
+        'Restricted models now on for the project',
+      ),
+      ...errors(400, 401, 403, 404),
+    },
+  }),
+  async (c) => {
+    const { id: projectId } = c.req.valid('param');
+    const { models } = c.req.valid('json');
+    const { RESTRICTED_MANAGED_MODEL_IDS, isRestrictedManagedModelId } = await import('../llm-gateway/restricted-models');
+    const unknown = models.filter((id) => !isRestrictedManagedModelId(id));
+    if (unknown.length) {
+      return c.json({ error: `Not restricted models: ${unknown.join(', ')}. Restricted: ${RESTRICTED_MANAGED_MODEL_IDS.join(', ')}` }, 400);
+    }
+    if (!isUuid(projectId)) return c.json({ error: 'Not found' }, 404);
+    const project = await findProject(projectId);
+    if (!project || project.status === 'archived') return c.json({ error: 'Not found' }, 404);
+    const { setProjectRestrictedModels } = await import('../repositories/project-model-access');
+    const written = await setProjectRestrictedModels(projectId, [...new Set(models)]);
+    if (!written) return c.json({ error: 'Not found' }, 404);
+    const { recordAuditEvent } = await import('../shared/audit');
+    await recordAuditEvent({
+      accountId: written.accountId,
+      projectId,
+      actorUserId: c.get('userId') ?? null,
+      action: 'admin.project.restricted_models.set',
+      resourceType: 'project',
+      resourceId: projectId,
+      before: { restricted_models: written.before },
+      after: { restricted_models: written.after },
+      ip: requestClientIp(c),
+      userAgent: c.req.header('user-agent') || null,
+    }).catch(() => {
+      /* audit is best-effort, as on the other admin writes */
+    });
+    return c.json({ project_id: projectId, models: written.after }, 200);
+  },
+);
+
 // ── Credit ledger ────────────────────────────────────────────────────────────
 adminApp.openapi(
   createRoute({
     method: 'get',
     path: '/api/accounts/{id}/ledger',
+    operationId: 'admin.accounts.ledger.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'List credit ledger entries for an account',
     ...auth,
@@ -598,6 +733,9 @@ adminApp.openapi(
   createRoute({
     method: 'get',
     path: '/api/accounts/{id}/subscription',
+    operationId: 'admin.accounts.subscription.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: "The account's live Stripe subscription, as Stripe reports it",
     ...auth,
@@ -661,6 +799,9 @@ adminApp.openapi(
   createRoute({
     method: 'post',
     path: '/api/accounts/{id}/credits',
+    operationId: 'admin.accounts.credits.grant',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'Grant credits to an account',
     ...auth,
@@ -716,6 +857,9 @@ adminApp.openapi(
   createRoute({
     method: 'post',
     path: '/api/accounts/{id}/credits/debit',
+    operationId: 'admin.accounts.credits.debit',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'Debit credits from an account',
     ...auth,
@@ -774,6 +918,9 @@ adminApp.openapi(
   createRoute({
     method: 'post',
     path: '/api/accounts/{id}/tier',
+    operationId: 'admin.accounts.tier.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: "Set an account's plan tier (Free or Credits)",
     ...auth,
@@ -936,6 +1083,9 @@ adminApp.openapi(
   createRoute({
     method: 'get',
     path: '/api/accounts/{id}/enterprise-contracts',
+    operationId: 'admin.accounts.enterprise_contracts.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: "List an account's Enterprise contracts, newest first",
     ...auth,
@@ -956,6 +1106,9 @@ adminApp.openapi(
   createRoute({
     method: 'post',
     path: '/api/accounts/{id}/enterprise-contract',
+    operationId: 'admin.accounts.enterprise_contracts.create',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'Create an Enterprise contract (offer, invoice, or manual)',
     ...auth,
@@ -1008,6 +1161,9 @@ adminApp.openapi(
   createRoute({
     method: 'post',
     path: '/api/accounts/{id}/enterprise-contract/checkout-link',
+    operationId: 'admin.accounts.enterprise_contracts.checkout_link.create',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'A fresh Stripe Checkout link for the open offer (valid up to 24 h)',
     ...auth,
@@ -1039,6 +1195,9 @@ adminApp.openapi(
   createRoute({
     method: 'delete',
     path: '/api/accounts/{id}/enterprise-offer',
+    operationId: 'admin.accounts.enterprise_offer.withdraw',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'Withdraw the open Enterprise offer',
     ...auth,
@@ -1078,6 +1237,9 @@ adminApp.openapi(
   createRoute({
     method: 'post',
     path: '/api/accounts/{id}/enterprise-contract/end',
+    operationId: 'admin.accounts.enterprise_contracts.end',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: "End the account's active Enterprise contract now",
     ...auth,
@@ -1126,6 +1288,9 @@ adminApp.openapi(
   createRoute({
     method: 'put',
     path: '/api/accounts/{id}/sso-domain-verification',
+    operationId: 'admin.accounts.sso_domain_verification.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: "Mark the account's SSO primary domain verified or unverified",
     ...auth,
@@ -1227,6 +1392,9 @@ adminApp.openapi(
   createRoute({
     method: 'put',
     path: '/api/accounts/{id}/overrides',
+    operationId: 'admin.accounts.overrides.update',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: "Merge-patch an account's entitlement overrides",
     ...auth,
@@ -1335,6 +1503,9 @@ adminApp.openapi(
 adminApp.openapi(
   createRoute({
     method: 'get', path: '/api/provider-distribution', tags: ['admin'],
+    operationId: 'admin.provider_distribution.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     summary: 'Get provider split weights', ...auth,
     responses: { 200: json(z.record(z.string(), z.any()), 'weights'), ...errors(401, 403) },
   }),
@@ -1345,10 +1516,13 @@ adminApp.openapi(
   },
 );
 
-// PUT new weights ({ platinum: 70, daytona: 30 }). Filtered to allowed providers.
+// PUT new weights ({ platinum: 100 }). Filtered to allowed providers.
 adminApp.openapi(
   createRoute({
     method: 'put', path: '/api/provider-distribution', tags: ['admin'],
+    operationId: 'admin.provider_distribution.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     summary: 'Set provider split weights', ...auth,
     request: { body: { content: { 'application/json': { schema: z.record(z.string(), z.number()) } } } },
     responses: { 200: json(z.record(z.string(), z.any()), 'ok'), ...errors(401, 403) },
@@ -1376,6 +1550,9 @@ adminApp.openapi(
 adminApp.openapi(
   createRoute({
     method: 'get', path: '/api/provider-fallback', tags: ['admin'],
+    operationId: 'admin.provider_fallback.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     summary: 'Get provider failover config', ...auth,
     responses: { 200: json(z.record(z.string(), z.any()), 'config'), ...errors(401, 403) },
   }),
@@ -1389,6 +1566,9 @@ adminApp.openapi(
 adminApp.openapi(
   createRoute({
     method: 'put', path: '/api/provider-fallback', tags: ['admin'],
+    operationId: 'admin.provider_fallback.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     summary: 'Set provider failover config', ...auth,
     request: { body: { content: { 'application/json': { schema: z.object({ enabled: z.boolean() }) } } } },
     responses: { 200: json(z.record(z.string(), z.any()), 'ok'), ...errors(401, 403) },
@@ -1408,6 +1588,9 @@ adminApp.openapi(
 adminApp.openapi(
   createRoute({
     method: 'get', path: '/api/sandboxes', tags: ['admin'],
+    operationId: 'admin.sandboxes.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     summary: 'List sandboxes with provider type', ...auth,
     request: { query: z.object({ limit: z.string().optional(), provider: z.string().optional(), status: z.string().optional() }) },
     responses: { 200: json(z.record(z.string(), z.any()), 'sandboxes'), ...errors(401, 403) },
@@ -1429,9 +1612,12 @@ adminApp.openapi(
 adminApp.openapi(
   createRoute({
     method: 'post', path: '/api/sandboxes/{sessionId}/migrate', tags: ['admin'],
+    operationId: 'admin.sandboxes.migrate',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     summary: 'Migrate sandbox to another provider', ...auth,
     request: { params: z.object({ sessionId: z.string() }), body: { content: { 'application/json': { schema: z.object({ targetProvider: z.string() }) } } } },
-    responses: { 200: json(z.record(z.string(), z.any()), 'ok'), ...errors(400, 401, 403, 404) },
+    responses: { 200: json(z.record(z.string(), z.any()), 'ok'), ...errors(400, 401, 403, 404, 409, 503) },
   }),
   async (c: any) => {
     const sessionId = c.req.param('sessionId');
@@ -1456,13 +1642,24 @@ adminApp.openapi(
         externalId: sb.externalId,
       }, 409);
     }
+    const { sandboxCallbackUnreachableReason } = await import('../projects/surface');
+    const callbackUnreachable = sandboxCallbackUnreachableReason();
+    if (callbackUnreachable) {
+      return c.json({ error: callbackUnreachable, code: 'KORTIX_URL_UNREACHABLE' }, 503);
+    }
     // A placeholder that never acquired an external provider object contains no
     // user data and can safely be reassigned.
     await deleteSessionSandbox(sessionId);
     const { allocateRuntimeOnOpen } = await import('../projects/session-open');
     await allocateRuntimeOnOpen(
       { row: proj as any, userId: sess.createdBy ?? '' },
-      { sandboxProvider: target, baseRef: sess.baseRef, agentName: sess.agentName },
+      {
+        sandboxProvider: target,
+        baseRef: sess.baseRef,
+        agentName: sess.agentName,
+        metadata: (sess.metadata ?? null) as Record<string, unknown> | null,
+        createdBy: sess.createdBy,
+      },
       sess.projectId, sessionId,
     );
     const { recordProviderEvent } = await import('../platform/services/provider-events');
@@ -1482,6 +1679,9 @@ adminApp.openapi(
 adminApp.openapi(
   createRoute({
     method: 'get', path: '/api/provider-analytics', tags: ['admin'],
+    operationId: 'admin.provider_analytics.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     summary: 'Provider performance analytics', ...auth,
     request: { query: z.object({ days: z.string().optional() }) },
     responses: { 200: json(z.record(z.string(), z.any()), 'analytics'), ...errors(401, 403) },
@@ -1512,6 +1712,9 @@ adminApp.openapi(
   createRoute({
     method: 'post',
     path: '/api/impersonate',
+    operationId: 'admin.impersonations.start',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'Start acting as an account',
     ...auth,
@@ -1620,6 +1823,9 @@ adminApp.openapi(
   createRoute({
     method: 'delete',
     path: '/api/impersonate/{grantId}',
+    operationId: 'admin.impersonations.end',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'Stop acting as an account',
     ...auth,
@@ -1679,6 +1885,9 @@ adminApp.openapi(
   createRoute({
     method: 'get',
     path: '/api/impersonate/active',
+    operationId: 'admin.impersonations.active.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['admin'],
     summary: 'List the caller-held impersonation grants',
     ...auth,

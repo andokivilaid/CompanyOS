@@ -259,6 +259,13 @@ describe('convergeSessionConfig on the trigger schedule', () => {
     const d = deps([result({ config_path: 'release', release_outcome: 'unchanged' })]);
     await convergeSessionConfig('sess-1', d.deps, { schedule: 'trigger', refreshRepo: false });
     expect(d.reloads[0]).toMatchObject({ refreshRepo: false, onlyIfStale: true, force: false });
+    expect(d.reloads[0]).not.toHaveProperty('mirrorInvalidated');
+  });
+
+  test('mirrorInvalidated reaches the reload', async () => {
+    const d = deps([result({ config_path: 'release', release_outcome: 'unchanged' })]);
+    await convergeSessionConfig('sess-1', d.deps, { schedule: 'trigger', mirrorInvalidated: true });
+    expect(d.reloads[0]).toMatchObject({ mirrorInvalidated: true });
   });
 });
 

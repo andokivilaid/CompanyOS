@@ -110,14 +110,20 @@ export interface SetupTokenOptions {
   /** The `script` executable that gives the binary a pseudo-terminal. */
   scriptPath?: string;
   startTimeoutMs?: number;
+  /** Tests only: the platform whose terminal to use. */
+  platform?: NodeJS.Platform;
 }
 
 /** Start `claude setup-token` and wait until it prints the authorize URL. */
 export async function startSetupToken(options: SetupTokenOptions): Promise<SetupTokenRun> {
   const claude = options.claudePath.includes('/') ? (existsSync(options.claudePath) ? options.claudePath : null) : Bun.which(options.claudePath);
-  const script = options.scriptPath ?? Bun.which('script');
+  // macOS (a local stack on a Mac) runs the binary in Bun's own pseudo-terminal: its BSD `script`
+  // has no -f, -e or -c, and fails `tcgetattr` on every pipe Bun hands it (macOS pipes are sockets),
+  // so the sign-in printed no link there. Linux servers keep util-linux `script`.
+  const ownTerminal = (options.platform ?? process.platform) === 'darwin';
+  const script = ownTerminal ? null : (options.scriptPath ?? Bun.which('script'));
   if (!claude) throw new SetupTokenError('claude_unavailable', 'Claude Code is not installed on this server');
-  if (!script) throw new SetupTokenError('claude_unavailable', 'The terminal helper `script` is not installed on this server');
+  if (!ownTerminal && !script) throw new SetupTokenError('claude_unavailable', 'The terminal helper `script` is not installed on this server');
 
   const home = mkdtempSync(join(tmpdir(), 'kortix-claude-login-'));
   const bin = join(home, 'bin');
@@ -138,12 +144,7 @@ export async function startSetupToken(options: SetupTokenOptions): Promise<Setup
   };
 
   const command = `stty cols 1000 rows 50 2>/dev/null; exec ${shellQuote(claude)} setup-token`;
-  const child = Bun.spawn([script, '-qfec', command, '/dev/null'], {
-    cwd: home,
-    stdin: 'pipe',
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: {
+  const env = {
       HOME: home,
       CLAUDE_CONFIG_DIR: join(home, '.claude'),
       PATH: `${bin}:/usr/local/bin:/usr/bin:/bin`,
@@ -155,20 +156,31 @@ export async function startSetupToken(options: SetupTokenOptions): Promise<Setup
       DISABLE_AUTOUPDATER: '1',
       DISABLE_TELEMETRY: '1',
       DISABLE_ERROR_REPORTING: '1',
-    },
-  });
-
-  const pump = async (stream: ReadableStream<Uint8Array>) => {
-    const decoder = new TextDecoder();
-    for await (const chunk of stream) {
-      output += decoder.decode(chunk, { stream: true });
-      // Bound memory: the spinner redraws forever while the member is away.
-      if (output.length > 2_000_000) output = output.slice(-1_000_000);
-      notify();
-    }
   };
-  void pump(child.stdout).catch(() => {});
-  void pump(child.stderr).catch(() => {});
+  const decoder = new TextDecoder();
+  const append = (chunk: Uint8Array) => {
+    output += decoder.decode(chunk, { stream: true });
+    // Bound memory: the spinner redraws forever while the member is away.
+    if (output.length > 2_000_000) output = output.slice(-1_000_000);
+    notify();
+  };
+  const child = ownTerminal
+    ? Bun.spawn([claude, 'setup-token'], { cwd: home, env, terminal: { cols: 1000, rows: 50, data: (_terminal, chunk) => append(chunk) } })
+    : Bun.spawn([script!, '-qfec', command, '/dev/null'], { cwd: home, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env });
+  const pump = async (stream: ReadableStream<Uint8Array>) => {
+    for await (const chunk of stream) append(chunk);
+  };
+  if (!ownTerminal) {
+    void pump(child.stdout as ReadableStream<Uint8Array>).catch(() => {});
+    void pump(child.stderr as ReadableStream<Uint8Array>).catch(() => {});
+  }
+  /** Type into the binary's terminal. */
+  const type = async (data: string) => {
+    if (child.terminal) return void child.terminal.write(data);
+    const stdin = child.stdin as import('bun').FileSink;
+    stdin.write(data);
+    await stdin.flush();
+  };
   void child.exited.then(() => {
     exited = true;
     notify();
@@ -219,12 +231,10 @@ export async function startSetupToken(options: SetupTokenOptions): Promise<Setup
       // as the code is part of the paste: the prompt shows the masked code and
       // waits. So the code goes first, and Enter goes alone once the prompt
       // echoed it.
-      child.stdin.write(code.trim());
-      await child.stdin.flush();
+      await type(code.trim());
       await waitFor(() => (output.length > before ? true : null), ECHO_WAIT_MS);
       await Bun.sleep(ENTER_GAP_MS);
-      child.stdin.write('\r');
-      await child.stdin.flush();
+      await type('\r');
       const outcome = await waitFor<{ token: string } | { error: string }>(() => {
         const token = parseToken(output);
         if (token) return { token };

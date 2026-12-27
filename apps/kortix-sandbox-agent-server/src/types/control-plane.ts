@@ -13,4 +13,11 @@ export interface InitialTurnClaim {
   context?: string
   turnToken: string
   messageId: string
+  /**
+   * The Kortix turn route body apps/api built for this prompt
+   * (`POST /kortix/runtime/sessions/:id/prompt`): a composer's first prompt
+   * with its picks, its author and the turn's system text. pi admits it as
+   * the route would. Absent for a CLI, trigger or eval prompt.
+   */
+  body?: unknown
 }

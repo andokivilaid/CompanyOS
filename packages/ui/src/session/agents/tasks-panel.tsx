@@ -26,7 +26,7 @@ function TaskRow({ task }: { task: SessionTask }) {
   const t = useTranslations('multiAgent.tasks');
   const done = task.status === 'completed';
   return (
-    <li data-task-seq={task.seq} className="flex min-w-0 items-center gap-2 rounded-sm px-2 py-1 text-xs">
+    <li data-task-seq={task.seq} className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs">
       <SmallGlyph status={task.blocked && !done ? 'stopped' : taskGlyphStatus(task.status)} label={t(`group.${task.status}`)} />
       <span className="text-muted-foreground shrink-0 tabular-nums">#{task.seq}</span>
       <span

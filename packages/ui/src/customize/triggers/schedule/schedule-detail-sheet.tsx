@@ -4,9 +4,10 @@
  * The panel behind a row click.
  *
  * It is the trigger composer, in edit mode. The body is the same When → Then →
- * Name → Options stack built from the same pieces (`WhenSchedule`,
- * `WhenEvent`, `ThenFields`, `TriggerOptions`), over a `ComposerDraft` built
- * from the saved trigger. Nothing saves on its own: one footer, "Save changes"
+ * Name → Options stack built from the same pieces (`WhenField` and the
+ * emitter's settings under it, `ThenFields`, `TriggerOptions`), over a
+ * `ComposerDraft` built from the saved trigger. Above both tabs, the emitter's
+ * health (`EmitterHealth`): next run, last call, sign-in, last event. Nothing saves on its own: one footer, "Save changes"
  * and "Discard", appears while the draft differs from the saved trigger, and
  * Save sends one PATCH holding only the fields that changed (`triggerPatch`).
  *
@@ -79,15 +80,14 @@ import {
   parseConfigErrors,
   schemaFields,
 } from './event-trigger-copy';
-import { describeLastRun, describeWhen, triggerName, triggerSubtitle } from './schedule-copy';
+import { describeWhen, triggerName, triggerSubtitle } from './schedule-copy';
 import { PropertyList } from './schedule-fields';
 import { ThenFields } from './then-fields';
-import { EventCheckTimes } from './event-check-times';
+import { EmitterHealth } from './emitter-health';
 import { TriggerCallouts } from './trigger-callouts';
 import {
   type ComposerBlock,
   type ComposerDraft,
-  eventSendingApps,
   findDraftApp,
   resolveProfile,
   validate,
@@ -101,10 +101,12 @@ import { TriggerRunsPanel } from './trigger-runs-panel';
 import { TriggerTestDialog } from './trigger-test-dialog';
 import { TriggerTile } from './trigger-tile';
 import { useEventAppConnect } from './use-event-app-connect';
-import { WhenApp } from './when-app';
-import { WhenChangeRequest } from './when-change-request';
 import { WhenEvent } from './when-event';
 import { WhenEventSummary } from './when-event-summary';
+import { WhenField } from './when-field';
+import { useDeclaredDataFields } from './use-event-catalog';
+import type { WhenRowKind } from './when-field-logic';
+import { WhenLogFilters, useLogPreview } from './when-log';
 import { WhenSchedule } from './when-schedule';
 import { WhenWebhookAddress } from './when-webhook-address';
 
@@ -278,7 +280,7 @@ function SheetPanel({
   // Never the name twice: a trigger named after its schedule shows its prompt's first line.
   const subtitle = triggerSubtitle(
     triggerName(trigger),
-    describeWhen(trigger, eventNames),
+    describeWhen(trigger),
     trigger.prompt_template,
   );
   // The form needs the event's schema to build its settings; wait for it, never flash a half-built form.
@@ -325,7 +327,7 @@ function SheetPanel({
               <SplitSheetClose asChild>
                 <Button
                   variant="ghost"
-                  size="icon-base"
+                  size="icon"
                   aria-label={t.raw('text7d9eb7acb13e')}
                   className="text-muted-foreground -mr-1.5 shrink-0"
                 >
@@ -343,7 +345,7 @@ function SheetPanel({
             type="underline"
             underlineSize="md"
             size="sm"
-            className="h-8 justify-start gap-5 border-b-0"
+            className="justify-start gap-5 border-b-0"
           >
             <TabsTrigger value="runs" className="flex-none px-0 text-xs font-medium">
               {t.raw('text848f54e89660')}
@@ -355,11 +357,10 @@ function SheetPanel({
 
           {controls.canFire || controls.canUpdate || controls.canDelete ? (
             // One group, as the user asked: Pause or Resume, Test with payload
-            // (webhooks), ⋯, Run now; one variant (`secondary`) at one height (`h-7`).
+            // (webhooks), ⋯, Run now; one variant (`secondary`) at the tab line's height (`sm`, `h-8`).
             <ButtonGroup className="mb-1.5">
               {projectPaused && onResumeAll ? (
                 <Button
-                  size="xs"
                   variant="secondary"
                   className="gap-1.5 text-xs"
                   onClick={onResumeAll}
@@ -370,7 +371,6 @@ function SheetPanel({
                 </Button>
               ) : controls.canUpdate ? (
                 <Button
-                  size="xs"
                   variant="secondary"
                   className="gap-1.5 text-xs"
                   onClick={() => toggle.mutate(!active)}
@@ -382,7 +382,6 @@ function SheetPanel({
               ) : null}
               {controls.canFire && trigger.type === 'webhook' ? (
                 <Button
-                  size="xs"
                   variant="secondary"
                   className="text-xs"
                   onClick={() => setTestOpen(true)}
@@ -394,7 +393,7 @@ function SheetPanel({
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
-                      size="icon-sm"
+                      size="icon"
                       variant="secondary"
                       aria-label={t.raw('textf8d46c2570e7')}
                     >
@@ -424,7 +423,6 @@ function SheetPanel({
               ) : null}
               {controls.canFire ? (
                 <Button
-                  size="xs"
                   variant="secondary"
                   className="gap-1.5 text-xs"
                   onClick={onRun}
@@ -476,12 +474,13 @@ function SheetPanel({
             </AlertDescription>
           </Alert>
         ) : null}
+        <EmitterHealth projectId={projectId} trigger={trigger} apps={appIndex} projectPaused={projectPaused} />
         {/* `forceMount`: switching to Runs keeps an unsaved draft. */}
         <TabsContent value="settings" forceMount className="data-[state=inactive]:hidden">
           {loading ? (
             <div className="space-y-2">
-              <Skeleton className="h-16 rounded-md" />
-              <Skeleton className="h-28 rounded-md" />
+              <Skeleton className="h-16 rounded-lg" />
+              <Skeleton className="h-28 rounded-lg" />
             </div>
           ) : (
             <SheetForm
@@ -501,7 +500,6 @@ function SheetPanel({
           )}
         </TabsContent>
         <TabsContent value="runs" className="space-y-3 pb-8">
-          <EventCheckTimes trigger={trigger} />
           <TriggerRunsPanel
             projectId={projectId}
             trigger={trigger}
@@ -555,10 +553,6 @@ function SheetForm({
 }) {
   const t = useI18nTranslations('hardcodedUi.i18nComplete');
   const { add, canConnect } = useEventAppConnect(projectId);
-  // A null project id keeps the hook idle: only an App event trigger lists the project's Apps.
-  const kortixApps = eventSendingApps(
-    useProjectApps(trigger.type === 'app' ? projectId : null).data,
-  );
 
   // What the server holds, as a draft. A refetch that changes nothing changes nothing here.
   const server = useMemo(
@@ -579,6 +573,12 @@ function SheetForm({
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const app = findDraftApp(apps.data?.apps ?? [], draft);
+  // A connector event edits in its pickers while the catalog lists its app; else it shows as saved.
+  const editableEvent = app !== null || (!draft.appSlug && !draft.profile);
+  // An edit keeps its body kind (the field offers only its rows); a legacy App or merge trigger is an event.
+  const whenKinds = useMemo<WhenRowKind[]>(() => [base.kind], [base.kind]);
+  // The field offers `app.<slug>.*` for each App that sends events: only an event trigger asks for them.
+  const projectApps = useProjectApps(base.kind === 'log' ? projectId : null);
   const configFields = useMemo(
     () => schemaFields(draft.eventType?.config_schema),
     [draft.eventType],
@@ -614,6 +614,9 @@ function SheetForm({
   }, [serverKey, server, dirty]);
 
   const name = draft.nameOverride ?? '';
+  const logPreview = useLogPreview(projectId, draft);
+  // The fields the picked event's source declares: chips before any such event happened.
+  const declaredFields = useDeclaredDataFields(projectId, draft);
   const problems = validate(draft, { name, configFields, app, edit: true, programAgent: resolveProgramAgent(agents, draft.agent) }, t);
   const shown = showProblems ? problems : [];
   const blockError = (block: ComposerBlock) =>
@@ -685,40 +688,52 @@ function SheetForm({
         apps={appIndex}
         onEditEvent={editEvent}
       />
-      <EventCheckTimes trigger={trigger} />
 
       {canWrite ? (
         <>
           <section ref={whenRef} data-sheet-block data-block="when" className="space-y-3">
             <Label>{t.raw('textcf9c7aa24a26')}</Label>
-            {draft.kind === 'cron' ? (
-              <WhenSchedule draft={draft} patch={patch} error={blockError('when')} />
-            ) : draft.kind === 'webhook' ? (
-              <WhenWebhookAddress trigger={trigger} draft={draft} patch={patch} canWrite />
-            ) : draft.kind === 'app' ? (
-              <WhenApp apps={kortixApps} draft={draft} patch={patch} error={blockError('when')} />
-            ) : draft.kind === 'change_request' ? (
-              <WhenChangeRequest draft={draft} patch={patch} />
-            ) : app || (!draft.appSlug && !draft.profile) ? (
-              <WhenEvent
-                projectId={projectId}
-                apps={apps}
-                draft={draft}
-                patch={patch}
-                setDraft={setDraft}
-                configFields={configFields}
-                configErrors={configErrors}
-                canConnect={canConnect}
-                error={blockError('when')}
-              />
-            ) : (
-              <WhenEventSummary
-                trigger={trigger}
-                apps={appIndex}
-                eventNames={eventNames}
-                loading={apps.isLoading}
-              />
-            )}
+            <WhenField
+              projectId={projectId}
+              draft={draft}
+              setDraft={setDraft}
+              eventsOn={eventsEnabled}
+              connectorApps={apps}
+              kortixApps={projectApps.data}
+              kinds={whenKinds}
+              saved
+              // A schedule and a webhook edit in place; an event and a connector event pick again.
+              changeable={base.kind === 'log' || (base.kind === 'event' && editableEvent)}
+              error={blockError('when')}
+            >
+              {draft.kind === 'log' ? (
+                <WhenLogFilters draft={draft} patch={patch} preview={logPreview} />
+              ) : draft.kind === 'cron' ? (
+                <WhenSchedule draft={draft} patch={patch} error={blockError('when')} />
+              ) : draft.kind === 'webhook' ? (
+                <WhenWebhookAddress trigger={trigger} draft={draft} patch={patch} canWrite />
+              ) : editableEvent ? (
+                <WhenEvent
+                  bare
+                  projectId={projectId}
+                  apps={apps}
+                  draft={draft}
+                  patch={patch}
+                  setDraft={setDraft}
+                  configFields={configFields}
+                  configErrors={configErrors}
+                  canConnect={canConnect}
+                  error={blockError('when')}
+                />
+              ) : (
+                <WhenEventSummary
+                  trigger={trigger}
+                  apps={appIndex}
+                  eventNames={eventNames}
+                  loading={apps.isLoading}
+                />
+              )}
+            </WhenField>
           </section>
 
           <section data-sheet-block data-block="then" className="space-y-3">
@@ -729,6 +744,8 @@ function SheetForm({
               draft={draft}
               patch={patch}
               payloadSchema={draft.eventType?.payload_schema}
+              logSample={logPreview.events[0] ?? null}
+              declaredFields={declaredFields}
               error={blockError('then')}
             />
           </section>
@@ -750,6 +767,7 @@ function SheetForm({
           <section data-sheet-block data-block="options">
             <TriggerOptions
               edit
+              sessionReaders={trigger.session_readers}
               projectId={projectId}
               draft={draft}
               patch={patch}
@@ -764,7 +782,6 @@ function SheetForm({
         <TriggerReadOnly
           trigger={trigger}
           apps={appIndex}
-          eventNames={eventNames}
           agentLabel={agentDisplayLabel(agents, trigger.agent)}
         />
       )}
@@ -802,10 +819,10 @@ function SaveBar({
         'border-border sticky bottom-0 z-10 -mx-4 mt-auto flex items-center justify-end gap-2 border-t px-4 py-3',
       )}
     >
-      <Button variant="outline-ghost" size="sm" disabled={pending} onClick={onDiscard}>
+      <Button variant="outline" disabled={pending} onClick={onDiscard}>
         {t.raw('texteb1a70e39274')}
       </Button>
-      <Button size="sm" className="gap-1.5" disabled={pending} onClick={onSave}>
+      <Button className="gap-1.5" disabled={pending} onClick={onSave}>
         {pending ? <Loading className="size-3.5 shrink-0" /> : null}
         {t.raw('textdd0ae7a5cbcf')}
       </Button>
@@ -837,7 +854,7 @@ function Details({ trigger }: { trigger: ProjectTrigger }) {
                       ? lastRunFormatter.format(new Date(trigger.last_fired_at))
                       : trigger.last_status === 'failed' && trigger.last_attempt_at
                         ? `${t.raw('text031a8f0f659d')} · ${lastRunFormatter.format(new Date(trigger.last_attempt_at))}`
-                        : describeLastRun(null)}
+                        : t.raw('text6300ef800bb8')}
                   </span>
                 ),
               },

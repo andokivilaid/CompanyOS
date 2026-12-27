@@ -26,7 +26,8 @@ import {
   tierForMonthlyUsd,
 } from '@kortix/ui/internal/billing/compute-pricing';
 import { CreditExpiry } from '@/features/billing/credit-expiry';
-import { FreeGrantNotice, showsFreeGrantNotice } from '@/features/billing/free-grant-notice';
+import { SIGNUP_TRIAL_TERMS } from '@/features/billing/pricing-plans';
+import { FreeGrantNotice } from '@/features/billing/free-grant-notice';
 import { CreditTierSelect } from '@/features/billing/credit-tier-select';
 import { CreditLadder } from '@/features/marketing/pricing/credit-ladder';
 import { useChangeCreditPlan } from '@/features/billing/use-change-credit-plan';
@@ -43,25 +44,30 @@ import { useState } from 'react';
 import { describePlanStatus } from './account-overview';
 import { PlanStatusDot, formatShortDate, usePlanStatusCopy } from './plan-status';
 
-export type PlanChangeKind = 'subscribe' | 'raise' | 'cut' | 'keep' | 'unchanged' | 'invalid';
+export type PlanChangeKind = 'subscribe' | 'convert' | 'raise' | 'cut' | 'keep' | 'unchanged' | 'invalid';
 
 /**
  * What choosing `nextUsd` does, given the account's live subscription.
  * The API decides the outcome; this only says it before the click, in the
  * same terms (`POST /v1/billing/plan`): no paid subscription starts Stripe
- * Checkout, a raise is instant (charged now, prorated), a cut waits for the
- * next renewal, and the amount in effect again keeps the plan when a cut is
- * scheduled. `currentUsd` is the amount in effect this period.
+ * Checkout, any amount during a trial converts it now (the trial ends and the
+ * amount is charged in full), a raise is instant (charged now, prorated), a
+ * cut waits for the next renewal, and the amount in effect again keeps the
+ * plan when a cut is scheduled. `currentUsd` is the amount in effect this
+ * period.
  */
 export function describePlanChange(opts: {
   currentUsd: number | null;
   nextUsd: number | null;
   hasSubscription: boolean;
+  /** The subscription is in its trial. */
+  trialing?: boolean;
   /** A lower amount already scheduled for the next renewal. */
   scheduledUsd?: number | null;
 }): PlanChangeKind {
   if (!isValidMonthlyUsd(opts.nextUsd) || !tierForMonthlyUsd(opts.nextUsd)) return 'invalid';
   if (!opts.hasSubscription) return 'subscribe';
+  if (opts.trialing) return 'convert';
   if (opts.currentUsd === null || opts.nextUsd > opts.currentUsd) return 'raise';
   const scheduled = opts.scheduledUsd ?? null;
   if (opts.nextUsd === opts.currentUsd) return scheduled === null ? 'unchanged' : 'keep';
@@ -83,12 +89,18 @@ function formatChargeUsd(amount: number, locale: string): string {
   return new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' }).format(amount);
 }
 
+/** The subscription is in its trial: a plan pick converts it to paid now. */
+function isTrialing(state: AccountState): boolean {
+  return state.subscription?.status === 'trialing';
+}
+
 /** Monthly credits the account's current plan grants, or `null` when unknown. */
 function currentPlanCredits(state: AccountState): number | null {
   const plan = resolvedPlan(state);
   if (plan.monthlyUsd != null) return monthlyCreditsForUsd(plan.monthlyUsd);
-  // A further workspace gets no free credits: FreeGrantNotice says why.
-  if (plan.family === 'free') return showsFreeGrantNotice(state) ? null : FREE_MONTHLY_CREDITS;
+  // A further workspace, or a first one made while the signup trial was on,
+  // gets no free credits: FreeGrantNotice says why.
+  if (plan.family === 'free') return state.credits?.free_grant?.eligible === false ? null : FREE_MONTHLY_CREDITS;
   return null;
 }
 
@@ -99,9 +111,18 @@ export function PlanCard({ state }: { state: AccountState }) {
   const planCopy = usePlanStatusCopy();
   const { name, sublabel, detail, isActive, isWindingDown } = describePlanStatus(state, planCopy);
   const credits = currentPlanCredits(state);
+  const creditsLine =
+    credits === null
+      ? null
+      : isTrialing(state)
+        ? t('trialCredits', {
+            trial: formatCredits(SIGNUP_TRIAL_TERMS.credits, { locale }),
+            credits: formatCredits(credits, { locale }),
+          })
+        : tCredits('tiers.creditsPerMonth', { credits: formatCredits(credits, { locale }) });
 
   return (
-    <div className="bg-popover rounded-md border">
+    <div className="bg-popover rounded-lg border">
       {/* Same geometry as the balance card on the Credits pane — label, hero
           line, qualifier, with the status opposite it — so hopping between the
           two sibling panes does not move the eye. `items-center`: the left
@@ -113,18 +134,9 @@ export function PlanCard({ state }: { state: AccountState }) {
           <p className="text-foreground mt-1.5 truncate text-2xl leading-none font-semibold tracking-tight">
             {name}
           </p>
-          {sublabel || credits !== null ? (
+          {sublabel || creditsLine ? (
             <p className="text-muted-foreground mt-1.5 truncate text-xs tabular-nums">
-              {[
-                sublabel,
-                credits !== null
-                  ? tCredits('tiers.creditsPerMonth', {
-                      credits: formatCredits(credits, { locale }),
-                    })
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
+              {[sublabel, creditsLine].filter(Boolean).join(' · ')}
             </p>
           ) : null}
           {state.credits.monthly > 0 && <CreditExpiry expiresAt={state.credits.expires_at} />}
@@ -171,11 +183,13 @@ export function planPickerView(state: AccountState): PlanPickerView {
  * The tier the out-of-credits modal opens on. No subscription: the entry
  * tier. A subscriber: the smallest tier above the current one that covers this
  * period's usage with 20% to spare, so the suggestion is the account's own
- * number, not a pitch. The top tier when nothing larger fits.
+ * number, not a pitch. The top tier when nothing larger fits. A trial: its own
+ * plan, which converts now.
  */
 export function recommendedPlanUsd(state: AccountState): number {
   const { currentUsd } = planPickerView(state);
   if (!accountHasLiveSubscription(state) || currentUsd === null) return ENTRY_TIER_USD;
+  if (isTrialing(state)) return currentUsd;
   const target = (state.usage_this_period?.total_usd ?? 0) * 1.2;
   const next = CREDIT_TIERS.find((tier) => tier.monthlyUsd > currentUsd && tier.monthlyUsd >= target);
   return next?.monthlyUsd ?? CREDIT_TIERS[CREDIT_TIERS.length - 1].monthlyUsd;
@@ -193,10 +207,13 @@ export function PlanChanger({
   state,
   className,
   variant = 'card',
+  onAction,
 }: {
   state: AccountState;
   className?: string;
   variant?: 'card' | 'ladder';
+  /** Called with the change a press applies, before it runs (the billing modal reports it). */
+  onAction?: (kind: PlanChangeKind, monthlyUsd: number) => void;
 }) {
   const t = useTranslations('billing.credits.planCard');
   const locale = useLocale();
@@ -212,6 +229,7 @@ export function PlanChanger({
     currentUsd,
     nextUsd: monthlyUsd,
     hasSubscription,
+    trialing: isTrialing(state),
     scheduledUsd: scheduled?.monthlyUsd,
   });
   // Only a raise needs the server: the charge due now is Stripe's proration.
@@ -240,7 +258,13 @@ export function PlanChanger({
   const actionDisabled =
     isPending || kind === 'invalid' || kind === 'unchanged' || (kind === 'raise' && preview.isLoading);
   const creditsNow = preview.data ? formatCredits(preview.data.credits_now, { locale }) : null;
+  const apply = (nextUsd: number | null, nextKind: PlanChangeKind = kind) => {
+    if (nextUsd === null) return;
+    onAction?.(nextKind, nextUsd);
+    change(nextUsd);
+  };
 
+  const credits = formatCredits(monthlyCreditsForUsd(monthlyUsd ?? 0), { locale });
   const hint =
     kind === 'raise'
       ? due && creditsNow
@@ -253,11 +277,10 @@ export function PlanChanger({
         : kind === 'keep' && scheduled
           ? t('keepSummary', { amount: formatWholeUsd(scheduled.monthlyUsd, locale) })
           : kind === 'subscribe'
-            ? t('subscribeSummary', {
-                amount,
-                credits: formatCredits(monthlyCreditsForUsd(monthlyUsd ?? 0), { locale }),
-              })
-            : t('rate');
+            ? t('subscribeSummary', { amount, credits })
+            : kind === 'convert'
+              ? t('convertSummary', { amount, credits })
+              : t('rate');
   const label =
     kind === 'subscribe'
       ? t('subscribeAction', { amount })
@@ -271,7 +294,9 @@ export function PlanChanger({
             : t('updateAction', { amount })
           : kind === 'keep'
             ? t('keepAction')
-            : t('chooseAction');
+            : kind === 'convert'
+              ? t('convertAction', { amount })
+              : t('chooseAction');
 
   if (variant === 'ladder') {
     return (
@@ -287,7 +312,7 @@ export function PlanChanger({
             size="lg"
             className="w-full gap-1.5 motion-safe:active:scale-[0.96]"
             disabled={actionDisabled}
-            onClick={() => monthlyUsd !== null && change(monthlyUsd)}
+            onClick={() => apply(monthlyUsd)}
           >
             {isPending ? <Loading className="size-4 shrink-0" /> : null}
             {label}
@@ -307,7 +332,7 @@ export function PlanChanger({
         <p className="text-muted-foreground text-xs">{t('description')}</p>
       </div>
       {scheduled ? (
-        <div className="bg-muted flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md px-3 py-2">
+        <div className="bg-muted flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg px-3 py-2">
           <p className="text-foreground min-w-0 flex-1 text-xs">
             {t('scheduledNotice', {
               amount: formatWholeUsd(scheduled.monthlyUsd, locale),
@@ -315,10 +340,9 @@ export function PlanChanger({
             })}
           </p>
           <Button
-            size="sm"
             variant="outline"
             disabled={isPending || currentUsd === null}
-            onClick={() => currentUsd !== null && change(currentUsd)}
+            onClick={() => apply(currentUsd, 'keep')}
           >
             {t('keepAction')}
           </Button>
@@ -335,10 +359,9 @@ export function PlanChanger({
           {hint}
         </p>
         <Button
-          size="sm"
           className="gap-1.5"
           disabled={actionDisabled}
-          onClick={() => monthlyUsd !== null && change(monthlyUsd)}
+          onClick={() => apply(monthlyUsd)}
         >
           {isPending ? <Loading className="size-4 shrink-0" /> : null}
           {label}

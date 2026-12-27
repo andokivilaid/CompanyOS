@@ -1,5 +1,6 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import { parseCustomModel } from '../commands/providers.ts';
 
@@ -10,7 +11,6 @@ import { parseCustomModel } from '../commands/providers.ts';
  */
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const PROJECT_ID = 'proj-test-1234';
 const BASE = `/v1/workspaces/${PROJECT_ID}`;
 
@@ -106,7 +106,7 @@ afterAll(() => server.stop(true));
 async function runCli(args: string[], stdin?: string) {
   captured = [];
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, 'providers', 'custom', ...args, '--project', PROJECT_ID],
+    cmd: [...cliCommand, 'providers', 'custom', ...args, '--project', PROJECT_ID],
     cwd: CLI_ROOT,
     env: {
       ...(process.env as Record<string, string>),
@@ -140,22 +140,23 @@ describe('parseCustomModel', () => {
 });
 
 describe('kortix providers custom', () => {
-  test('set PUTs the definition, then writes the stdin key as a gateway broker secret', async () => {
+  test('set writes the stdin key as a gateway broker secret, then PUTs the definition', async () => {
     const { code, stdout, calls } = await runCli(
       ['set', 'my-vllm', '--name', 'My vLLM', '--base-url', SAVED.base_url, '--model', 'qwen-3=Qwen 3', '--model', 'llama-5', '--key-stdin'],
       'sk-synthetic\n',
     );
     expect(code).toBe(0);
+    // The key first: the save reads the endpoint's GET /models with it.
     expect(calls).toEqual([
-      {
-        method: 'PUT',
-        path: `${BASE}/custom-providers/my-vllm`,
-        body: { name: 'My vLLM', base_url: SAVED.base_url, models: SAVED.models },
-      },
       {
         method: 'POST',
         path: `${BASE}/secrets`,
         body: { name: 'CUSTOM_MY_VLLM_API_KEY', value: 'sk-synthetic', strategy: 'broker', consumer: 'llm_gateway' },
+      },
+      {
+        method: 'PUT',
+        path: `${BASE}/custom-providers/my-vllm`,
+        body: { name: 'My vLLM', base_url: SAVED.base_url, models: SAVED.models },
       },
     ]);
     expect(stdout).toContain('Saved my-vllm');
@@ -170,6 +171,12 @@ describe('kortix providers custom', () => {
     expect(calls.map((c) => c.method)).toEqual(['PUT']);
     expect(calls[0]?.body).toEqual({ name: 'my-vllm', base_url: SAVED.base_url, models: [{ id: 'qwen-3', name: 'qwen-3' }] });
     expect(JSON.parse(stdout)).toEqual(SAVED);
+  });
+
+  test('set --import-models sends import_models and needs no --model', async () => {
+    const { code, calls } = await runCli(['set', 'my-vllm', '--base-url', SAVED.base_url, '--import-models', '--json']);
+    expect(code).toBe(0);
+    expect(calls[0]?.body).toEqual({ name: 'my-vllm', base_url: SAVED.base_url, models: [], import_models: true });
   });
 
   test('set without --base-url or --model fails before any request', async () => {
@@ -248,7 +255,7 @@ describe('kortix providers retry', () => {
   async function runRetry(args: string[]) {
     resourceRequests = [];
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI_ENTRY, 'providers', 'retry', ...args, '--account', ACCOUNT_ID],
+      cmd: [...cliCommand, 'providers', 'retry', ...args, '--account', ACCOUNT_ID],
       cwd: CLI_ROOT,
       env: {
         ...(process.env as Record<string, string>),

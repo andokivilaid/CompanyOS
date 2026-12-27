@@ -58,7 +58,6 @@ import { EmptyState } from '@kortix/ui/empty-state';
 import { SandboxProviderLabel } from '@kortix/ui/customize/sections/view/sandbox-provider-coverage';
 import {
   formatSandboxProvider,
-  isLegacySandboxProvider,
   sortSandboxProviders,
 } from '@kortix/ui/internal/lib/sandbox-providers';
 import { cn } from '@kortix/ui';
@@ -149,7 +148,6 @@ const RANGES = [
 
 export default function AdminSandboxesPage() {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
-  const tSandbox = useI18nTranslations('settings.sandbox');
   const ranges = useLocalizedUiCatalog(RANGES);
   const [tab, setTab] = useState('overview');
   const [days, setDays] = useState(7);
@@ -292,11 +290,7 @@ export default function AdminSandboxesPage() {
                 return (
                   <StatTile
                     key={p}
-                    label={
-                      isLegacySandboxProvider(p)
-                        ? `${formatSandboxProvider(p)} · ${tSandbox('provider.legacy')}`
-                        : formatSandboxProvider(p)
-                    }
+                    label={formatSandboxProvider(p)}
                     value={(countByProvider[p] ?? 0).toLocaleString()}
                     hint={tI18nComplete('text347cf684f3e7', { value0: pct })}
                   />
@@ -307,13 +301,13 @@ export default function AdminSandboxesPage() {
 
           <AdminSection
             title={tI18nComplete.raw('text43a857886565')}
-            description={`${tI18nComplete('textf6668c33ea1a', {
+            description={tI18nComplete('textf6668c33ea1a', {
               value0: dist ? ` (${formatSandboxProvider(dist.default)})` : '',
-            })}${allowed.some(isLegacySandboxProvider) ? ` ${tSandbox('provider.legacyNote')}` : ''}`}
+            })}
           >
             <AdminPanel className="space-y-5">
               {distQ.isLoading ? (
-                <Skeleton className="h-24 w-full rounded-md" />
+                <Skeleton className="h-24 w-full rounded-lg" />
               ) : (
                 <>
                   <div className="flex flex-wrap gap-4">
@@ -328,7 +322,7 @@ export default function AdminSandboxesPage() {
                           >
                             <SandboxProviderLabel provider={p} />
                             {p === dist?.default && (
-                              <Badge variant="outline" size="sm">
+                              <Badge variant="outline">
                                 {tI18nComplete.raw('text37a8eec1ce19')}
                               </Badge>
                             )}
@@ -359,7 +353,6 @@ export default function AdminSandboxesPage() {
                     })}
                   </div>
                   <Button
-                    size="sm"
                     onClick={() => {
                       const body: Record<string, number> = {};
                       for (const k in weights) body[k] = Number(weights[k]) || 0;
@@ -396,7 +389,6 @@ export default function AdminSandboxesPage() {
                 )}
               </div>
               <Button
-                size="sm"
                 onClick={() => saveFb.mutate(fbEnabled)}
                 disabled={saveFb.isPending}
                 className="gap-1.5"
@@ -439,7 +431,7 @@ export default function AdminSandboxesPage() {
                   }
                   action={
                     search ? (
-                      <Button variant="outline" size="sm" onClick={() => setSearch('')}>
+                      <Button variant="outline" onClick={() => setSearch('')}>
                         {tI18nComplete.raw('text3b7ea51793e9')}
                       </Button>
                     ) : undefined
@@ -465,12 +457,12 @@ export default function AdminSandboxesPage() {
                       return (
                         <TableRow key={s.sandboxId}>
                           <TableCell>
-                            <Badge variant="outline" size="sm" className="capitalize">
+                            <Badge variant="outline" className="capitalize">
                               {s.provider}
                             </Badge>
                           </TableCell>
                           <TableCell>
-                            <Badge variant={statusBadge(s.status)} size="sm" className="capitalize">
+                            <Badge variant={statusBadge(s.status)} className="capitalize">
                               {s.status}
                             </Badge>
                           </TableCell>
@@ -552,9 +544,9 @@ export default function AdminSandboxesPage() {
           {anQ.isLoading ? (
             <>
               <StatGridSkeleton />
-              <Skeleton className="h-72 w-full rounded-md" />
+              <Skeleton className="h-72 w-full rounded-lg" />
             </>
-          ) : !an || an.totals.provisions === 0 ? (
+          ) : !an || an.totals.provisions + an.totals.wakes === 0 ? (
             <AdminEmptyFrame>
               <EmptyState
                 icon={IconInbox}
@@ -666,6 +658,59 @@ export default function AdminSandboxesPage() {
                   </TableBody>
                 </Table>
               </AdminSection>
+
+              {an.wakes.length > 0 && (
+                <AdminSection
+                  title={tI18nComplete.raw('textf14554abf742')}
+                  description={tI18nComplete.raw('text9b166fdc8348')}
+                >
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>{tI18nComplete.raw('text472590ae974d')}</TableHead>
+                        <TableHead className="text-right">
+                          {tI18nComplete.raw('text2c501fc3ba5b')}
+                        </TableHead>
+                        <TableHead className="text-right">
+                          {tI18nComplete.raw('textc88a0b907419')}
+                        </TableHead>
+                        <TableHead className="text-right">
+                          {tI18nComplete.raw('text875636a511da')}
+                        </TableHead>
+                        <TableHead className="text-right">
+                          {tI18nComplete.raw('textf771f4d32eee')}
+                        </TableHead>
+                        <TableHead>{tI18nComplete.raw('text421f441370b1')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {an.wakes.map((w) => (
+                        <TableRow key={w.provider}>
+                          <TableCell className="font-medium capitalize">{w.provider}</TableCell>
+                          <TableCell className="text-right tabular-nums">{w.wakes}</TableCell>
+                          <TableCell
+                            className={cn(
+                              'text-right tabular-nums',
+                              w.successRate != null && w.successRate < 90 && 'text-kortix-orange',
+                            )}
+                          >
+                            {w.successRate == null ? '—' : `${w.successRate}%`}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {fmtMs(w.resumeP50Ms)}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground text-right tabular-nums">
+                            {fmtMs(w.resumeP95Ms)}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground font-mono text-xs whitespace-normal">
+                            {w.phases.map((ph) => `${ph.label} ${fmtMs(ph.avgMs)}`).join(' · ')}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </AdminSection>
+              )}
 
               <div className="grid gap-5 lg:grid-cols-2">
                 <AdminSection
@@ -822,13 +867,13 @@ export default function AdminSandboxesPage() {
                       {an.recentErrors.map((e) => (
                         <TableRow key={`${e.provider}:${e.createdAt}:${e.error ?? ''}`}>
                           <TableCell>
-                            <Badge variant="outline" size="sm" className="capitalize">
+                            <Badge variant="outline" className="capitalize">
                               {e.provider}
                             </Badge>
                           </TableCell>
                           <TableCell>
                             {e.errorClass === 'capacity' ? (
-                              <Badge variant="secondary" size="sm">
+                              <Badge variant="secondary">
                                 {tI18nComplete.raw('textec21b3b973a3')}
                               </Badge>
                             ) : (
@@ -893,8 +938,8 @@ export default function AdminSandboxesPage() {
               </Select>
             </Field>
           </div>
-          <ModalFooter className="sm:justify-between">
-            <Button variant="outline-ghost" onClick={() => setMigrating(null)}>
+          <ModalFooter>
+            <Button variant="outline" onClick={() => setMigrating(null)}>
               {tI18nComplete.raw('text19766ed6ccb2')}
             </Button>
             <Button
@@ -915,7 +960,7 @@ export default function AdminSandboxesPage() {
 /** Shape-matched placeholder for the live-fleet table. */
 function FleetTableSkeleton() {
   return (
-    <div className="bg-popover overflow-hidden rounded-md border">
+    <div className="bg-popover overflow-hidden rounded-lg border">
       <div className="bg-accent border-b px-5 py-2">
         <Skeleton className="h-4 w-40" />
       </div>

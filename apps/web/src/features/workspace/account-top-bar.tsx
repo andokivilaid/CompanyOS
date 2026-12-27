@@ -41,6 +41,10 @@ const InboxButton = dynamic(
  * (`user_metadata.avatar_url`) where Settings → Profile stores it. Without it
  * this bar rendered text-only even after an upload (KRTX-4492).
  *
+ * From `md` up the right cluster (Inbox + account) is `fixed` to the top
+ * right corner, so it stays in reach while a long workspace list scrolls. Below `sm` the button
+ * shows the avatar alone: the email does not fit beside Inbox on a phone.
+ *
  * `kx-desktop-band-row` keeps the row under the desktop title-bar band, clear
  * of the macOS traffic lights and the Win/Linux window controls.
  */
@@ -71,13 +75,12 @@ export function AccountTopBar({
   const identity = name?.trim() || email;
 
   return (
-    <div className="kx-desktop-band-row absolute inset-x-0 top-3 z-10 flex items-center justify-between gap-3 px-4 sm:top-4 sm:px-6">
+    <div className="kx-desktop-band-row absolute inset-x-0 top-3 z-10 flex items-center justify-between gap-3 px-3 sm:top-4 sm:px-6">
       {back ? (
         // The web needs an in-page exit; Electron supplies Back in its band.
         <Button
           asChild
           variant="ghost"
-          size="xs"
           className={backPillClass('kx-web-only-back')}
         >
           <Link href={back.href}>
@@ -88,7 +91,7 @@ export function AccountTopBar({
         <span aria-hidden />
       )}
 
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="kx-desktop-band-row flex min-w-0 items-center gap-2 md:fixed md:top-4 md:right-6 md:z-20">
         {inbox ? <InboxButton /> : null}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -96,13 +99,13 @@ export function AccountTopBar({
               type="button"
               disabled={signingOut}
               aria-label={identity ? `${t('account.loggedInAs')} ${identity}` : t('account.label')}
-              className="hover:bg-hover data-[state=open]:bg-hover focus-visible:ring-ring flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors duration-(--duration-normal) ease-out focus-visible:ring-2 focus-visible:outline-none"
+              className="hover:bg-hover data-[state=open]:bg-hover focus-visible:ring-ring flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors duration-(--duration-normal) ease-out focus-visible:ring-2 focus-visible:outline-none"
             >
               {/* The picture Settings → Profile stored, initials while it is
                   empty — the same `UserAvatar` the session members and menus
                   use, so identity renders identically everywhere. */}
               <UserAvatar email={email ?? ''} name={name ?? null} avatarUrl={avatarUrl ?? null} size="sm" />
-              <span className="flex min-w-0 flex-col">
+              <span className="hidden min-w-0 flex-col sm:flex">
                 <span className="text-muted-foreground text-xs">{t('account.loggedInAs')}</span>
                 <span className="text-foreground max-w-56 truncate text-sm">
                   {identity ?? t('account.label')}

@@ -2,23 +2,29 @@
 
 import { useTranslations } from '../../i18n';
 /**
- * QuestionPrompt — compact self-contained inline chip inside the chat input card.
+ * QuestionPrompt — the agent's question, as one card above the chat input.
  *
- * - Compact header row (icon + summary + dismiss/chevron)
- * - Expandable body with question options
- * - Single-question immediate submit on pick
- * - Multi-select toggle + Next/Confirm flow
- * - Custom answers typed in the main chat textarea (no nested input)
+ * - Top row: an `n of N` pager and dismiss (×)
+ * - The question as the title
+ * - Numbered option rows (1, 2, …) split by hairlines; a picked row turns its
+ *   number blue and shows a check. One choice answers on click and moves on;
+ *   several choices toggle.
+ * - A typed answer row under the options
+ * - Footer: Skip (the agent decides) and Continue / Submit
+ * - Keyboard: 1–9 pick a row, ↑/↓ move between rows, Enter activates
  */
 
 import { cn } from '../../lib/utils';
 import type { QuestionAnswer, QuestionInfo, QuestionRequest } from '../../internal/session-types';
-import { CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckIcon } from '@phosphor-icons/react';
-import React, { useCallback, useEffect, useImperativeHandle, useState } from 'react';
+import { CaretLeftIcon, CaretRightIcon } from '@phosphor-icons/react';
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { Button } from '../../primitives/button';
+import { NEEDS_INPUT_PRIMARY_BUTTON } from './needs-input-status';
+import { Textarea } from '../../primitives/textarea';
+import Loading from '../../primitives/loading';
 import { Close } from '../../icons/close';
-import { confirmRowLabels, questionPlainLine } from './question-labels';
 
 // ---------------------------------------------------------------------------
 // Lightweight markdown renderer for question text (no Shiki/KaTeX/Mermaid)
@@ -32,7 +38,9 @@ function QuestionMarkdown({ content, className }: { content: string; className?:
         components={{
           // `pre-line`: a single newline is a line break. A question's lines (a workflow's
           // title, phases and agent count) would otherwise run together as one paragraph.
-          p: ({ children }) => <p className="my-1 leading-relaxed whitespace-pre-line">{children}</p>,
+          p: ({ children }) => (
+            <p className="my-1 leading-relaxed whitespace-pre-line">{children}</p>
+          ),
           strong: ({ children }) => (
             <strong className="text-foreground font-semibold">{children}</strong>
           ),
@@ -41,7 +49,7 @@ function QuestionMarkdown({ content, className }: { content: string; className?:
           ol: ({ children }) => <ol className="my-0.5 list-decimal pl-4">{children}</ol>,
           li: ({ children }) => <li className="my-0">{children}</li>,
           code: ({ children }) => (
-            <code className="bg-muted rounded px-1 py-0.5 font-mono text-xs">{children}</code>
+            <code className="bg-muted rounded-md px-1 py-0.5 font-mono text-xs">{children}</code>
           ),
           a: ({ href, children }) => (
             <a
@@ -84,10 +92,15 @@ export interface QuestionPromptHandle {
 
 interface QuestionPromptProps {
   request: QuestionRequest;
-  onReply: (requestId: string, answers: QuestionAnswer[]) => void;
+  renderPreview?: (file: NonNullable<QuestionInfo['options'][number]['preview']>) => React.ReactNode;
+  /** What the question is about, above its options. */
+  renderFiles?: (files: NonNullable<QuestionInfo['files']>) => React.ReactNode;
+  onReply: (requestId: string, answers: QuestionAnswer[]) => void | Promise<void>;
   onReject: (requestId: string) => void;
+  onDiscuss?: (text: string) => Promise<unknown>;
   /** Called whenever the question's action state changes (for syncing to the send button). */
-  onActionChange?: (action: QuestionAction, canAct: boolean) => void;
+  /** `acceptsCustom`: the current step takes a typed answer (a host may say so in its composer). */
+  onActionChange?: (action: QuestionAction, canAct: boolean, acceptsCustom: boolean) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -95,167 +108,207 @@ interface QuestionPromptProps {
 // ---------------------------------------------------------------------------
 
 export const QuestionPrompt = React.forwardRef<QuestionPromptHandle, QuestionPromptProps>(
-  function QuestionPrompt({ request, onReply, onReject, onActionChange }, ref) {
+  function QuestionPrompt({ request, renderPreview, renderFiles, onReply, onReject, onActionChange, onDiscuss }, ref) {
     const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
     const tCommon = useTranslations('common');
+    const tQuestion = useTranslations('questionPrompt');
     const questions = request.questions;
-    const isSingle = questions.length === 1 && !questions[0].multiple;
+    const total = questions.length;
+    const isSingle = total === 1 && !questions[0].multiple;
 
     const [tab, setTab] = useState(0);
+    // The furthest step reached: the pager's › walks back up to it.
+    const [furthest, setFurthest] = useState(0);
     const [answers, setAnswers] = useState<QuestionAnswer[]>(() => questions.map(() => []));
+    const [drafts, setDrafts] = useState<string[]>(() => questions.map(() => ''));
     const [replying, setReplying] = useState(false);
-    // Collapsed hides the body so the transcript gets the height back.
-    const [collapsed, setCollapsed] = useState(false);
+    const submitting = useRef(false);
+    const [error, setError] = useState<string | null>(null);
+    const [discussion, setDiscussion] = useState<string | null>(null);
+    const [discussing, setDiscussing] = useState(false);
+    const discussingRef = useRef(false);
+    const rowsRef = useRef<HTMLDivElement>(null);
+    const customRef = useRef<HTMLInputElement>(null);
+    /**
+     * A composer host (`onActionChange`) that also takes discussion
+     * (`onDiscuss`): its composer is always for asking about the question,
+     * and answers, typed ones included, are given in this card.
+     */
+    const clarifyInComposer = Boolean(onActionChange) && Boolean(onDiscuss);
+    const composerHost = Boolean(onActionChange);
+    const [answered, setAnswered] = useState(false);
 
-    const isConfirm = tab === questions.length;
     const currentQuestion = questions[tab] as QuestionInfo | undefined;
     const isMulti = currentQuestion?.multiple ?? false;
     const options = currentQuestion?.options ?? [];
     const currentAnswers = answers[tab] ?? [];
     const currentAnswerSet = new Set(currentAnswers);
     const showCustom = currentQuestion?.custom !== false;
+    const draft = drafts[tab] ?? '';
+    const isLast = tab === total - 1;
+    const locked = replying || answered;
 
-    // -----------------------------------------------------------------------
-    // Handlers
-    // -----------------------------------------------------------------------
+    /** What this step sends: the picked rows, and the typed answer (it replaces a single pick). */
+    const stepAnswer = (() => {
+      const typed = showCustom ? draft.trim() : '';
+      if (!isMulti) return typed ? [typed] : currentAnswers;
+      return typed && !currentAnswers.includes(typed) ? [...currentAnswers, typed] : currentAnswers;
+    })();
 
-    const pick = useCallback(
-      (answer: string) => {
-        const next = [...answers];
-        next[tab] = [answer];
+    const reply = useCallback(
+      async (values: QuestionAnswer[]) => {
+        if (submitting.current) return;
+        submitting.current = true;
+        setReplying(true);
+        setError(null);
+        try {
+          await onReply(request.id, values);
+          setAnswered(true);
+        } catch {
+          setError(tQuestion('submitFailed'));
+        } finally {
+          submitting.current = false;
+          setReplying(false);
+        }
+      },
+      [onReply, request.id, tQuestion],
+    );
+
+    /** Store this step's answer, then step on, or send every answer from the last step. */
+    const commit = useCallback(
+      (answer: QuestionAnswer) => {
+        if (submitting.current || answered) return;
+        const next = answers.map((a, i) => (i === tab ? answer : a));
         setAnswers(next);
-
-        if (isSingle) {
-          setReplying(true);
-          onReply(request.id, [[answer]]);
+        setDrafts((d) => d.map((v, i) => (i === tab ? '' : v)));
+        if (tab >= total - 1) {
+          void reply(next);
           return;
         }
-
-        // Advance to next tab
         setTab(tab + 1);
+        setFurthest((f) => Math.max(f, tab + 1));
       },
-      [answers, tab, isSingle, request.id, onReply],
+      [answers, tab, total, reply, answered],
     );
 
     const toggle = useCallback(
       (answer: string) => {
-        const existing = answers[tab] ?? [];
-        const next = [...existing];
-        const idx = next.indexOf(answer);
-        if (idx === -1) next.push(answer);
-        else next.splice(idx, 1);
-
-        const updated = [...answers];
-        updated[tab] = next;
-        setAnswers(updated);
+        if (submitting.current) return;
+        setAnswers((prev) =>
+          prev.map((a, i) =>
+            i !== tab ? a : a.includes(answer) ? a.filter((v) => v !== answer) : [...a, answer],
+          ),
+        );
       },
-      [answers, tab],
+      [tab],
     );
 
     const selectOption = useCallback(
       (optIndex: number) => {
-        const opts = currentQuestion?.options ?? [];
-        const opt = opts[optIndex];
-        if (!opt) return;
-
-        if (isMulti) {
-          toggle(opt.label);
-        } else {
-          pick(opt.label);
-        }
+        const opt = options[optIndex];
+        if (!opt || locked) return;
+        if (isMulti) toggle(opt.label);
+        else commit([opt.label]);
       },
-      [currentQuestion?.options, isMulti, toggle, pick],
+      [options, locked, isMulti, toggle, commit],
     );
 
-    /** Called by the parent (via ref) when the user types a custom answer in the main textarea and hits send. */
-    const handleCustomSubmit = useCallback(
+    /** Send a clarification request: discussion, never an answer. True when it was sent. */
+    const discuss = useCallback(
+      async (text: string): Promise<boolean> => {
+        if (!onDiscuss || !text.trim() || discussingRef.current) return false;
+        discussingRef.current = true;
+        setDiscussing(true);
+        setError(null);
+        try {
+          await onDiscuss(
+            `Please clarify this question (this is not my answer):\n${currentQuestion?.question ?? questions.map((q) => q.question).join('\n')}\n\n${text}`,
+          );
+          return true;
+        } catch {
+          setError(tQuestion('clarificationFailed'));
+          return false;
+        } finally {
+          discussingRef.current = false;
+          setDiscussing(false);
+        }
+      },
+      [onDiscuss, currentQuestion?.question, questions, tQuestion],
+    );
+
+    /** A typed answer to the current step: from the card's answer row, or a host's composer. */
+    const answerCustom = useCallback(
       (value: string) => {
         const trimmed = value.trim();
-        if (!trimmed) return;
-
-        // On the Confirm tab there is no "current question" to answer. Treat a
-        // typed message as the user's intent to submit: send all collected
-        // answers and carry the typed text along as an extra note on the last
-        // question (the per-question reply contract has no separate channel for
-        // a free-form message, and an answer list already accepts custom text).
-        if (isConfirm) {
-          const finalAnswers = questions.map((_, i) => answers[i] ?? []);
-          const lastIdx = questions.length - 1;
-          if (lastIdx >= 0) {
-            finalAnswers[lastIdx] = [...finalAnswers[lastIdx], trimmed];
-          }
-          setReplying(true);
-          onReply(request.id, finalAnswers);
-          return;
-        }
-
+        if (!trimmed || submitting.current || answered || !showCustom) return;
         if (isMulti) {
-          const existing = answers[tab] ?? [];
-          if (!existing.includes(trimmed)) {
-            const next = [...existing, trimmed];
-            const updated = [...answers];
-            updated[tab] = next;
-            setAnswers(updated);
-          }
+          setDrafts((d) => d.map((v, i) => (i === tab ? '' : v)));
+          if (!currentAnswers.includes(trimmed)) toggle(trimmed);
           return;
         }
-
-        pick(trimmed);
+        commit([trimmed]);
       },
-      [isConfirm, isMulti, answers, tab, pick, questions, request.id, onReply],
+      [answered, showCustom, isMulti, tab, currentAnswers, toggle, commit],
     );
 
-    const advanceToNext = useCallback(() => {
-      if (currentAnswers.length > 0) {
-        setTab(tab + 1);
-      }
-    }, [currentAnswers.length, tab]);
+    /** Called by the parent (via ref) with the composer's text: a clarification, or a typed answer. */
+    const handleCustomSubmit = useCallback(
+      (value: string) => {
+        if (clarifyInComposer) {
+          void discuss(value);
+          return;
+        }
+        answerCustom(value);
+      },
+      [clarifyInComposer, discuss, answerCustom],
+    );
 
-    // Derive what action the main send button should represent
-    const action: QuestionAction = (() => {
-      if (isSingle) return 'send';
-      if (isConfirm) return 'submit';
-      // Any non-confirm tab in a multi-question flow shows "Next"
-      return 'next';
-    })();
+    const proceed = useCallback(() => {
+      if (stepAnswer.length > 0) commit(stepAnswer);
+    }, [stepAnswer, commit]);
 
+    /** Skip this step: no answer, the agent decides. */
+    const skip = useCallback(() => commit([]), [commit]);
+
+    // What the host composer's send button does. With discussion, the
+    // composer only clarifies: the card's own footer steps and submits.
+    const action: QuestionAction = clarifyInComposer || isSingle ? 'send' : isLast ? 'submit' : 'next';
     const canAct = (() => {
-      if (action === 'submit') return true;
-      if (action === 'next') return currentAnswers.length > 0;
-      return true;
+      if (locked || clarifyInComposer) return false;
+      if (action === 'send') return true;
+      return stepAnswer.length > 0;
     })();
 
-    const submit = useCallback(() => {
-      setReplying(true);
-      const finalAnswers = questions.map((_, i) => answers[i] ?? []);
-      onReply(request.id, finalAnswers);
-    }, [answers, questions, request.id, onReply]);
-
-    const performAction = useCallback(() => {
-      if (action === 'submit') {
-        submit();
-      } else if (action === 'next') {
-        advanceToNext();
-      }
-      // 'send' is handled by SessionChatInput directly (custom answer)
-    }, [action, submit, advanceToNext]);
-
-    // Notify parent of action state changes
+    // Keyboard first: a step change keeps the focus in the card. The row that
+    // had it unmounts with its step, so the focus would fall to <body> and the
+    // next number key would go nowhere.
+    const cardRef = useRef<HTMLDivElement>(null);
+    const lastTab = useRef(tab);
     useEffect(() => {
-      onActionChange?.(action, canAct);
-    }, [action, canAct, onActionChange]);
+      if (lastTab.current === tab) return;
+      lastTab.current = tab;
+      const card = cardRef.current;
+      if (!card || typeof card.querySelector !== 'function') return;
+      const active = card.ownerDocument.activeElement;
+      if (active && active !== card.ownerDocument.body && !card.contains(active)) return;
+      card.querySelector<HTMLElement>('[data-question-row]')?.focus({ preventScroll: true });
+    }, [tab]);
 
-    // Expose imperative handle for parent-driven interaction
+    const acceptsCustom = clarifyInComposer || showCustom;
+    useEffect(() => {
+      onActionChange?.(action, canAct, acceptsCustom);
+    }, [action, canAct, acceptsCustom, onActionChange]);
+
     useImperativeHandle(
       ref,
       () => ({
         submitCustomAnswer: handleCustomSubmit,
-        acceptsCustom: showCustom && !isConfirm,
+        acceptsCustom,
         action,
         canAct,
-        performAction,
+        performAction: proceed,
       }),
-      [handleCustomSubmit, showCustom, isConfirm, action, canAct, performAction],
+      [handleCustomSubmit, acceptsCustom, action, canAct, proceed],
     );
 
     const reject = useCallback(() => {
@@ -263,222 +316,360 @@ export const QuestionPrompt = React.forwardRef<QuestionPromptHandle, QuestionPro
       onReject(request.id);
     }, [request.id, onReject]);
 
-    // -----------------------------------------------------------------------
-    // Once replied, hide completely
-    // -----------------------------------------------------------------------
+    /** 1–9 pick a row (the number after the last row focuses the typed answer); ↑/↓ move between rows. */
+    const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || locked) return;
+      const target = event.target as HTMLElement;
+      if (target.tagName === 'VIDEO') return;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
+      if (/^[1-9]$/.test(event.key)) {
+        const index = Number(event.key) - 1;
+        const extras = isMulti
+          ? currentAnswers.filter((answer) => !options.some((option) => option.label === answer))
+          : [];
+        if (index < options.length) selectOption(index);
+        else if (index < options.length + extras.length) toggle(extras[index - options.length]);
+        else if (index === options.length + extras.length) customRef.current?.focus();
+        else return;
+        event.preventDefault();
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const rows = Array.from(rowsRef.current?.querySelectorAll<HTMLElement>('[data-question-row]') ?? []);
+      if (rows.length === 0) return;
+      const at = rows.indexOf(document.activeElement as HTMLElement);
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      rows[(at + step + rows.length) % rows.length]?.focus();
+      event.preventDefault();
+    };
 
-    if (replying) return null;
+    if (answered)
+      return (
+        <p role="status" className="px-3 py-2 text-sm">
+          {tQuestion('submitted')}
+        </p>
+      );
 
-    // -----------------------------------------------------------------------
-    // Render — the question docks onto the composer card as one surface:
-    // a quiet `2 / 3 · Header` line, the question, then radio rows. Custom
-    // answers are typed in the composer right below.
-    // -----------------------------------------------------------------------
+    if (!currentQuestion) return null;
 
-    const total = questions.length;
-    const stepLabel = isConfirm
-      ? tI18nComplete.raw('texteebdd24a77d9')
-      : currentQuestion?.header?.trim() || '';
-    const collapsedLabel = isConfirm
-      ? stepLabel
-      : questionPlainLine(currentQuestion?.question ?? '') || stepLabel;
-    const confirmRows = isConfirm ? confirmRowLabels(questions) : null;
+    // Typed answers go in the card's answer row, unless a composer host takes
+    // them in its composer (one without discussion, the inbox deck).
+    const inlineCustom = showCustom && (!composerHost || clarifyInComposer);
+    // The footer steps the question unless the host's composer does it (the inbox deck).
+    const showFooter = !composerHost || clarifyInComposer;
+    const customExtras = isMulti
+      ? currentAnswers.filter((answer) => !options.some((option) => option.label === answer))
+      : [];
+    const compare = renderPreview && options.length === 2 && options.every((option) => option.preview);
+    const primaryLabel = replying
+      ? tQuestion('submitting')
+      : isSingle
+        ? tQuestion('submitAnswer')
+        : isLast
+          ? tQuestion('submitAnswers')
+          : tQuestion('continue');
 
     return (
-      <div className="relative isolate z-10 w-full">
-        <div className="flex w-full items-center gap-2 px-3 py-1 pr-1.5">
-          {/* The label is the disclosure: it toggles the body. Collapsed, it
-              shows the question itself so the pending ask stays readable. */}
-          <button
-            type="button"
-            onClick={() => setCollapsed((c) => !c)}
-            aria-expanded={!collapsed}
-            aria-controls={`${request.id}-panel`}
-            className="text-muted-foreground hover:text-foreground flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-xs transition-colors"
-          >
-            {!isSingle && (
-              <span className="shrink-0 tabular-nums">
-                {Math.min(tab + 1, total)} / {total}
-              </span>
-            )}
-            {(collapsed ? collapsedLabel : stepLabel) && (
-              <span className={cn('min-w-0 truncate', collapsed && 'text-foreground')}>
-                {!isSingle && (
-                  <span aria-hidden="true" className="text-muted-foreground">
-                    ·{' '}
-                  </span>
-                )}
-                {collapsed ? collapsedLabel : stepLabel}
-              </span>
-            )}
-            <CaretDownIcon
-              className={cn(
-                'duration-normal size-3 shrink-0 transition-transform ease-out motion-reduce:transition-none',
-                collapsed && '-rotate-90',
-              )}
-            />
-          </button>
-          {!isSingle && !collapsed && (
-            <div className="flex shrink-0 items-center">
+      <div
+        ref={cardRef}
+        className="@container/question bg-background relative isolate z-10 mb-1 w-full overflow-hidden rounded-xl border wrap-anywhere"
+        onKeyDown={onKeyDown}
+        aria-busy={replying || undefined}
+      >
+        {/* The header band: the pager and close, then the question itself. */}
+        <div className="bg-muted/50 border-border border-b">
+          {/* With one question there is nothing to page through: the close
+              control sits on the question's own line, not on an empty row. */}
+          {total > 1 ? (
+          <div className="flex items-center gap-2 pt-1.5 pr-1.5 pl-4">
+            <div className="text-muted-foreground -ml-1.5 flex items-center text-xs tabular-nums">
               <button
                 type="button"
                 onClick={() => setTab(tab - 1)}
-                disabled={tab === 0}
+                disabled={tab === 0 || locked}
                 aria-label={tCommon('back')}
-                className="text-muted-foreground hover:text-foreground hover:bg-muted hit-area-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-30"
+                className={ICON_BUTTON}
               >
                 <CaretLeftIcon className="size-3.5" />
               </button>
+              <span aria-live="polite" className="px-0.5">
+                {tQuestion('position', { current: tab + 1, total })}
+              </span>
               <button
                 type="button"
-                onClick={advanceToNext}
-                disabled={isConfirm || currentAnswers.length === 0}
+                onClick={() => setTab(tab + 1)}
+                disabled={tab >= furthest || locked}
                 aria-label={tCommon('next')}
-                className="text-muted-foreground hover:text-foreground hover:bg-muted hit-area-2 inline-flex size-6 cursor-pointer items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-30"
+                className={ICON_BUTTON}
               >
                 <CaretRightIcon className="size-3.5" />
               </button>
             </div>
-          )}
-          {/* A real <button>: Enter AND Space activate it natively, and Space no
-              longer scrolls the transcript out from under the question. */}
-          <button
-            type="button"
-            onClick={reject}
-            aria-label={tI18nComplete.raw('text31d11513a187')}
-            className="text-muted-foreground hover:text-foreground hover:bg-muted hit-area-2 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors"
-          >
-            <Close className="size-3" />
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={reject}
+              disabled={locked}
+              aria-label={tI18nComplete.raw('text31d11513a187')}
+              className={cn(ICON_BUTTON, 'ml-auto')}
+            >
+              <Close className="size-3.5" />
+            </button>
+          </div>
+          ) : null}
 
-        {/* Body — scrollable so long option lists don't blow up the card. The
-            0fr/1fr grid row animates the collapse without measuring height. */}
-        <div
-          className={cn(
-            'duration-normal grid transition-[grid-template-rows] ease-out motion-reduce:transition-none',
-            collapsed ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]',
-          )}
-        >
-          <div
-            id={`${request.id}-panel`}
-            aria-label={isSingle ? undefined : tI18nComplete.raw('text9a72221a2747')}
-            inert={collapsed}
-            className={cn(
-              'duration-normal min-h-0 overflow-y-auto px-px transition-opacity ease-out motion-reduce:transition-none',
-              collapsed ? 'pb-0 opacity-0' : 'max-h-[420px] pb-1.5',
+          <div className={cn('flex items-start gap-2 pr-1.5 pl-4', total > 1 ? 'pt-0.5' : 'pt-1.5')}>
+            <div className={cn('text-foreground max-h-40 min-w-0 flex-1 overflow-y-auto pb-3 text-sm leading-5 font-medium', total > 1 ? 'pr-2.5' : 'pt-1')}>
+              <QuestionMarkdown className="[&_p]:my-0 [&_p+p]:mt-1" content={currentQuestion.question} />
+              {isMulti && (
+                <p className="text-muted-foreground mt-0.5 text-xs font-normal">
+                  {tQuestion('selectAll')}
+                </p>
+              )}
+            </div>
+            {total > 1 ? null : (
+              <button
+                type="button"
+                onClick={reject}
+                disabled={locked}
+                aria-label={tI18nComplete.raw('text31d11513a187')}
+                className={cn(ICON_BUTTON, 'shrink-0')}
+              >
+                <Close className="size-3.5" />
+              </button>
             )}
-          >
-            {confirmRows ? (
-              <div className="flex flex-col">
-                {questions.map((_, i) => {
-                  const ans = answers[i] ?? [];
-                  const done = ans.length > 0;
-                  const label = confirmRows.labels[i];
-                  return (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => setTab(i)}
-                      className={cn(
-                        'hover:bg-muted/60 flex w-full cursor-pointer rounded-lg px-3 py-2 text-left transition-colors',
-                        confirmRows.stacked ? 'flex-col gap-0.5' : 'items-baseline gap-4',
-                      )}
-                    >
-                      <span
-                        title={label}
-                        className={cn(
-                          'text-muted-foreground truncate text-xs',
-                          confirmRows.stacked ? 'w-full' : 'w-28 shrink-0',
-                        )}
-                      >
-                        {label}
-                      </span>
-                      <span
-                        className={cn(
-                          'min-w-0 flex-1 truncate text-sm',
-                          done ? 'text-foreground' : 'text-muted-foreground',
-                        )}
-                      >
-                        {done ? ans.join(', ') : '—'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : currentQuestion ? (
-              <div className="flex flex-col gap-1.5">
-                <div className="text-foreground max-h-[300px] overflow-y-auto px-3 text-sm leading-relaxed font-medium">
-                  <QuestionMarkdown
-                    content={
-                      currentQuestion.question +
-                      (isMulti ? tI18nComplete.raw('text79139c621384') : '')
-                    }
-                  />
-                </div>
-
-                <div className="flex flex-col">
-                  {options.map((opt, i) => {
-                    const isPicked = currentAnswerSet.has(opt.label);
-                    // Adjacent picked rows join into one block: only the run's
-                    // outer corners stay rounded.
-                    const joinsAbove =
-                      isPicked && currentAnswerSet.has(options[i - 1]?.label ?? '');
-                    const joinsBelow =
-                      isPicked && currentAnswerSet.has(options[i + 1]?.label ?? '');
-                    const { title, recommended } = splitRecommended(opt.label);
-                    return (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        aria-pressed={isPicked}
-                        onClick={() => selectOption(i)}
-                        className={cn(
-                          'group duration-normal flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-3 py-2 text-left transition-colors ease-out',
-                          isPicked ? 'bg-muted' : 'hover:bg-muted/60',
-                          joinsAbove && 'rounded-t-none',
-                          joinsBelow && 'rounded-b-none',
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
-                            isPicked
-                              ? 'bg-foreground border-foreground'
-                              : 'border-muted-foreground/40 group-hover:border-foreground/60',
-                          )}
-                        >
-                          {isPicked && (
-                            <CheckIcon weight="bold" className="text-background size-2.5" />
-                          )}
-                        </span>
-                        <span className="flex min-w-0 flex-col gap-0.5">
-                          <span className="flex min-w-0 items-baseline gap-2">
-                            <span className="text-foreground text-sm font-medium">{title}</span>
-                            {recommended && (
-                              <span className="text-muted-foreground shrink-0 text-xs">
-                                {recommended}
-                              </span>
-                            )}
-                          </span>
-                          {opt.description && (
-                            <span className="text-muted-foreground text-xs leading-relaxed">
-                              {opt.description}
-                            </span>
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
           </div>
         </div>
+
+        {error && (
+          <p role="alert" className="text-destructive px-4 pt-2 text-xs">
+            {error}
+          </p>
+        )}
+
+        {currentQuestion.files?.length && renderFiles ? (
+          <div className="max-h-[min(50vh,24rem)] overflow-y-auto px-4 pt-3">{renderFiles(currentQuestion.files)}</div>
+        ) : null}
+
+        <div
+          ref={rowsRef}
+          role="group"
+          aria-label={tI18nComplete.raw('text9a72221a2747')}
+          className={cn(
+            'divide-border max-h-[min(50vh,22rem)] divide-y overflow-y-auto px-1.5 pt-1',
+            compare && '@lg/question:grid @lg/question:grid-cols-2 @lg/question:divide-y-0 [&>:nth-child(n+3)]:col-span-full',
+          )}
+        >
+          {options.map((opt, i) => {
+            const isPicked = currentAnswerSet.has(opt.label);
+            const { title: optTitle, recommended } = splitRecommended(opt.label);
+            const choice = (
+              <button
+                key={opt.label}
+                type="button"
+                data-question-row
+                aria-pressed={isPicked}
+                aria-keyshortcuts={i < 9 ? String(i + 1) : undefined}
+                disabled={locked}
+                onClick={() => selectOption(i)}
+                className={ROW}
+              >
+                <NumberBadge index={i} picked={isPicked} />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="text-foreground">{optTitle}</span>
+                    {recommended && (
+                      <span className="text-muted-foreground shrink-0 text-xs">{recommended}</span>
+                    )}
+                  </span>
+                  {opt.description && (
+                    <span className="text-muted-foreground text-xs leading-relaxed">
+                      {opt.description}
+                    </span>
+                  )}
+                </span>
+                <PickedCheck picked={isPicked} />
+              </button>
+            );
+            const preview = opt.preview && renderPreview?.(opt.preview);
+            if (!preview) return choice;
+            return (
+              <div key={opt.label} role="group" aria-label={optTitle} className="min-w-0">
+                {choice}
+                <div className="px-3 pb-3">{preview}</div>
+              </div>
+            );
+          })}
+          {/* Typed answers added to a several-choice question: picked rows, a click removes one. */}
+          {customExtras.map((answer, i) => (
+            <button
+              key={answer}
+              type="button"
+              data-question-row
+              onClick={() => toggle(answer)}
+              aria-pressed
+              aria-label={tQuestion('removeCustom', { answer })}
+              disabled={locked}
+              className={ROW}
+            >
+              <NumberBadge index={options.length + i} picked />
+              <span className="text-foreground min-w-0 flex-1 break-words">{answer}</span>
+              <PickedCheck picked />
+            </button>
+          ))}
+          {inlineCustom && (
+            <form
+              className="flex items-baseline gap-3 px-2.5 py-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                answerCustom(draft);
+              }}
+            >
+              <NumberBadge index={options.length + customExtras.length} picked={!isMulti && draft.trim().length > 0} />
+              <input
+                ref={customRef}
+                id={`${request.id}-custom`}
+                value={draft}
+                disabled={locked}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setDrafts((d) => d.map((v, i) => (i === tab ? value : v)));
+                }}
+                placeholder={tQuestion('customPlaceholder')}
+                aria-label={tQuestion('customAnswer')}
+                className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 bg-transparent py-0.5 text-sm outline-none"
+              />
+            </form>
+          )}
+        </div>
+
+        {onDiscuss && !composerHost && discussion !== null && (
+          <form
+            className="flex flex-col gap-1.5 px-4 pt-2"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (await discuss(discussion)) setDiscussion(null);
+            }}
+          >
+            <label htmlFor={`${request.id}-discussion`} className="text-muted-foreground text-xs">
+              {tQuestion('discussionLabel')}
+            </label>
+            <Textarea
+              id={`${request.id}-discussion`}
+              value={discussion}
+              onChange={(event) => setDiscussion(event.target.value)}
+              disabled={discussing}
+              className="bg-background min-h-16"
+            />
+            <div className="flex justify-end gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setDiscussion(null)}
+                disabled={discussing}
+              >
+                {tCommon('cancel')}
+              </Button>
+              <Button type="submit" variant="outline" disabled={discussing || !discussion.trim()}>
+                {tQuestion('sendClarification')}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {showFooter && (
+          <>
+            <p className="text-muted-foreground px-4 pt-2 pb-2.5 text-xs">{tQuestion('skipNote')}</p>
+            <div className="flex items-center gap-1 border-t px-2 py-2">
+              <Button variant="ghost" onClick={skip} disabled={locked}>
+                {tQuestion('skip')}
+              </Button>
+              {onDiscuss && !composerHost && discussion === null && (
+                <Button
+                  variant="ghost"
+                  className="text-muted-foreground"
+                  onClick={() => setDiscussion('')}
+                  disabled={locked}
+                >
+                  {tQuestion('askClarification')}
+                </Button>
+              )}
+              <Button
+                className={cn('ml-auto', NEEDS_INPUT_PRIMARY_BUTTON)}
+                onClick={proceed}
+                disabled={locked || stepAnswer.length === 0}
+              >
+                {replying && <Loading className="size-3.5" />}
+                {primaryLabel}
+              </Button>
+            </div>
+          </>
+        )}
+        {!showFooter && replying && (
+          <p role="status" className="text-muted-foreground flex items-center gap-2 px-4 pb-2 text-xs">
+            <Loading className="size-3.5 shrink-0" />
+            {tQuestion('submitting')}
+          </p>
+        )}
       </div>
     );
   },
 );
+
+const ICON_BUTTON =
+  'text-muted-foreground hover:text-foreground hover:bg-muted inline-flex size-7 max-sm:size-12 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors disabled:pointer-events-none disabled:opacity-40';
+
+// The row is square, so the hairline between rows runs straight to its ends.
+// The rounded hover fill is a layer inset from the hairlines.
+const ROW =
+  'relative isolate flex w-full cursor-pointer items-baseline gap-3 px-2.5 py-2 text-left text-sm outline-none before:absolute before:inset-x-0 before:inset-y-0.5 before:-z-10 before:rounded-lg before:transition-colors before:duration-fast hover:before:bg-muted/60 focus-visible:before:bg-muted/60 disabled:cursor-default';
+
+/** The row's number (1, 2, …): muted at rest, blue once picked. */
+function NumberBadge({ index, picked }: { index: number; picked: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'flex size-6 shrink-0 items-center justify-center rounded-lg text-xs tabular-nums transition-colors duration-fast',
+        picked ? 'bg-kortix-blue text-background' : 'bg-muted text-muted-foreground',
+      )}
+    >
+      {index + 1}
+    </span>
+  );
+}
+
+/** A check at the row's end once it is picked; the slot keeps its width so the row never shifts.
+ *  The row aligns on the title's baseline; an SVG's baseline is its bottom edge, so `-mb-1`
+ *  lowers the check until its middle meets the middle of the title's capitals. */
+function PickedCheck({ picked }: { picked: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className={cn('text-kortix-blue -mb-1 size-4 shrink-0', !picked && 'invisible')}
+    >
+      <path
+        d="M3.5 8.5l3 3 6-7"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** A, B, … Z, then AA, AB, … for the rare list longer than 26. */
+export function optionLetter(index: number): string {
+  let n = index;
+  let out = '';
+  do {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
+}
 
 /** Agents mark the suggested option by suffixing its label with
  *  "(Recommended)". Show that as a quiet tag; the reply keeps the raw label. */

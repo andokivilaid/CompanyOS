@@ -3,7 +3,7 @@
  *
  * Title, state, context use, model, agent, the session itself and its
  * forwarded ports — the column the web's session panel keeps beside the
- * chat. It is a module (`layout/ui-prefs.ts`, `/info`, `Alt+I`):
+ * chat. It is a module (`layout/ui-prefs.ts`, `/ui`, `/info`):
  * off until you turn it on.
  *
  * `session-view.tsx` renders it, because it reads the session's one

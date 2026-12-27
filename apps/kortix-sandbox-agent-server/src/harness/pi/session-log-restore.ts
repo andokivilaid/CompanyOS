@@ -228,6 +228,7 @@ function writeAssistant(m: SessionLogMessage, id: string, seq: number, chain: Ch
       provider: m.model?.provider ?? 'unknown', model: m.model?.model ?? 'unknown',
       usage: piUsage(m.usage), stopReason,
       ...(m.error ? { errorMessage: m.error.message } : {}),
+      ...(typeof piData(m).rawStopReason === 'string' ? { rawStopReason: piData(m).rawStopReason } : {}),
       timestamp: ms(m.created_at),
     },
   }, { id: m.message_id, seq })

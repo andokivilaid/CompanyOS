@@ -18,7 +18,7 @@ import { log } from '../core/log';
 import type { Principal, Principals } from '../core/types';
 import { subscribe } from './billing';
 import { retryBootstrapCreate } from './transient';
-import { adminCreateUser, adminDeleteUser, passwordGrantSession, refreshGrant, type AdminUser } from './supabase';
+import { adminCreateUser, adminDeleteUser, passwordGrantSession, refreshGrant, totpStepUpSession, type AdminUser } from './supabase';
 import { SupabaseSessionAuth } from './supabase-session';
 
 export interface Provisioned {
@@ -37,9 +37,17 @@ export interface SynthUser {
 }
 
 /** Create+confirm a Supabase user and exchange for a self-renewing JWT. */
-export async function synthUser(env: Env, label: string, runId: string): Promise<SynthUser> {
+export interface SynthUserOptions {
+  /**
+   * Enrol a TOTP factor and hold an `aal2` session, as a person who passed the
+   * second factor in the browser. Every platform-admin route needs it.
+   */
+  secondFactor?: boolean;
+}
+
+export async function synthUser(env: Env, label: string, runId: string, opts: SynthUserOptions = {}): Promise<SynthUser> {
   const email = `e2e-${runId}-${label.toLowerCase()}-${Math.random().toString(36).slice(2, 7)}@${env.testEmailDomain}`;
-  return synthUserWithEmail(env, email, label);
+  return synthUserWithEmail(env, email, label, opts);
 }
 
 /**
@@ -56,9 +64,11 @@ export async function synthUserWithEmail(
   env: Env,
   email: string,
   label: string,
+  opts: SynthUserOptions = {},
 ): Promise<SynthUser> {
   const user = await adminCreateUser(env, email, PASSWORD);
-  const grant = await passwordGrantSession(env, email, PASSWORD);
+  const firstFactor = await passwordGrantSession(env, email, PASSWORD);
+  const grant = opts.secondFactor ? await totpStepUpSession(env, firstFactor.accessToken) : firstFactor;
   // A run outlives the 1 h access token, so the principal carries its session,
   // not a token string: the Client renews it before any request that would
   // otherwise leave with an expired JWT.

@@ -22,7 +22,7 @@ const COPY = {
 } as const;
 
 /** Provider-hosted sign-in pages an agent may show instead of a Kortix link. */
-const PROVIDER_HOSTS = /(^|\.)(composio\.dev|pipedream\.com)$/i;
+const PROVIDER_HOSTS = /(^|\.)composio\.dev$/i;
 
 export type ShowConnectTarget =
   | { kind: 'kortix'; token: string }
@@ -130,7 +130,7 @@ export function ShowConnectHero({
         ) : null}
       </div>
       <div className="flex flex-col items-center gap-2">
-        <Button size="sm" variant={connected ? 'outline' : 'default'} onClick={onAction}>
+        <Button variant={connected ? 'outline' : 'default'} onClick={onAction}>
           {connected ? copy.view : fill(copy.connect, { app })}
         </Button>
         {connected ? null : (

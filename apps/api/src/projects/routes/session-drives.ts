@@ -1,5 +1,6 @@
 import { createRoute, z } from '@hono/zod-openapi';
-import { isCallersPersonalSession, readSessionDriveMounts, readSkippedSessionDrives } from '../../drives/service';
+import { isCallersPersonalSession, readSessionDrives } from '../../drives/service';
+import { resolveFeatureFlag } from '../../feature-flags/registry';
 import { auth, errors, json } from '../../openapi';
 import { isUuid } from '../../shared/validate';
 import { loadProjectForUser } from '../lib/access';
@@ -60,8 +61,11 @@ const SessionDrivesBody = z.object({
 
 const Params = z.object({ workspaceId: z.string(), sessionId: z.string() });
 
-async function sessionView(sessionId: string, callerId: string | undefined) {
-  const [mounts, skipped] = await Promise.all([readSessionDriveMounts(sessionId), readSkippedSessionDrives(sessionId)]);
+async function sessionView(sessionId: string, callerId: string | undefined, projectMetadata: unknown) {
+  const [{ mounts, skipped }, personal] = await Promise.all([
+    readSessionDrives(sessionId),
+    isCallersPersonalSession(sessionId, callerId ?? null, resolveFeatureFlag(projectMetadata, 'kortix_v2_ux')),
+  ]);
   return {
     drives: mounts.map((m) => ({
       driveId: m.driveId,
@@ -74,7 +78,7 @@ async function sessionView(sessionId: string, callerId: string | undefined) {
       openConflicts: m.openConflicts,
       latestConflictAt: m.latestConflictAt,
     })),
-    personal: await isCallersPersonalSession(sessionId, callerId ?? null),
+    personal,
     skipped: skipped.skipped.map((d) => ({
       driveId: d.driveId,
       name: d.name,
@@ -93,6 +97,9 @@ export function registerSessionDrivesRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/drives',
+      operationId: 'sessions.drives.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: 'List the folders a session mounts',
       description: 'The folders of the project’s Files the session’s sandbox mounts now, where, and with which access.',
@@ -108,7 +115,7 @@ export function registerSessionDrivesRoutes(): void {
       if (!loaded) return c.json({ error: 'Not found' }, 404);
       const guard = await guardSession(c, loaded, sessionId, 'read');
       if (!guard.ok) return sessionAccessDenied(c, guard) as never;
-      return c.json(await sessionView(sessionId, c.get('userId')));
+      return c.json(await sessionView(sessionId, c.get('userId'), loaded.row.metadata));
     },
   );
 }

@@ -6,15 +6,14 @@ import { requestPushPermissionOnce } from '@/lib/notifications/registration';
 import { listCreatedSession, useCreateProjectSession } from '@/lib/projects/hooks';
 import type { AttachedFile } from '@/lib/session/attachments';
 import { draftKey } from '@/lib/session/composer-draft';
-import { createSessionCommitted } from '@/lib/session/create-session';
 import { newSessionCreateInput } from '@/lib/session/new-session-input';
 import { clearComposerDraftIfSent } from '@/stores/composer-draft-store';
 import { getProjectSession } from '@kortix/sdk';
-import { newConfigPrompt, splitPastedContent } from '@kortix/shared';
+import { createSessionCommitted, newConfigPrompt, splitPastedContent } from '@kortix/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Crypto from 'expo-crypto';
 import type React from 'react';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 /**
  * The project-home send flow (the dashboard send), lifted out of ProjectScreen:
@@ -52,6 +51,7 @@ export function useProjectHomeSend(
   // once the session exists, `false` on any failure (ProjectHome then keeps
   // the draft and hands its uploads back to the composer).
   const [isDashboardSending, setIsDashboardSending] = useState(false);
+  const sendingRef = useRef(false);
   const createProjectSession = useCreateProjectSession(projectId);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -64,10 +64,12 @@ export function useProjectHomeSend(
       model,
       picks,
       agent,
+      artifact,
     }: ProjectHomeSubmit): Promise<boolean> => {
-      if (!projectId || isDashboardSending) return false;
+      if (!projectId || sendingRef.current) return false;
       if (!text.trim() && files.length === 0) return false;
 
+      sendingRef.current = true;
       setIsDashboardSending(true);
       try {
         // Files are already uploaded (ProjectHome's `useComposerAttachments`)
@@ -77,9 +79,9 @@ export function useProjectHomeSend(
         // so a send with a level uses `pending_prompt` too
         // (`lib/session/new-session-input.ts`).
         const hasFiles = files.length > 0;
-        // The client mints the id (web parity, COR-185), so a timed-out create
-        // that committed is read back and used instead of letting a re-send
-        // create a second session. Created FIRST, then the connecting state
+        // The client mints the id (web parity, COR-185), so a create that
+        // committed without an answer is read back and used, now or on the
+        // re-send, instead of a second session. Created FIRST, then the connecting state
         // below: a failed create never shows a live-looking session. The
         // composer's send slot shows the spinner meanwhile.
         const mintedId = Crypto.randomUUID();
@@ -91,13 +93,15 @@ export function useProjectHomeSend(
           model,
           picks,
           agent,
+          artifact,
         });
         const sessionId = await createSessionCommitted(
+          projectId,
           {
             create: (body) => createProjectSession.mutateAsync(body),
             read: async (id) => {
               const row = await getProjectSession(projectId, id, { showErrors: false });
-              // A create that timed out but committed: listed now, like
+              // A create that committed without an answer: listed now, like
               // one that answered (`useCreateProjectSession`).
               listCreatedSession(queryClient, projectId, row);
               return row;
@@ -106,7 +110,7 @@ export function useProjectHomeSend(
           { ...input, session_id: mintedId },
         );
         // The lists learn of the new session now, not at their next poll —
-        // also after a timed-out create that committed (`createSessionCommitted`).
+        // also after a create that committed without an answer (`createSessionCommitted`).
         refreshSessionLists();
         // The loading page's first message and file tiles, and "Back to
         // project"'s draft restore, all key off this. An image-only send
@@ -128,24 +132,30 @@ export function useProjectHomeSend(
         // The first send asks for notification permission, once per install.
         void requestPushPermissionOnce();
         return true;
-      } catch (err: any) {
+      } catch (err) {
         if (showUpgradeForError(err)) return false;
-        log.error('❌ [Project] Home send failed:', err?.message || err);
-        toast.error(err?.message || 'Failed to start session');
+        const message = err instanceof Error ? err.message : 'Failed to start session';
+        log.error('❌ [Project] Home send failed:', message);
+        toast.error(message);
         return false;
       } finally {
+        sendingRef.current = false;
         setIsDashboardSending(false);
       }
     },
     [
       projectId,
-      isDashboardSending,
       createProjectSession,
       queryClient,
       navigateToSession,
       showUpgradeForError,
       toast,
       refreshSessionLists,
+      firstPromptRef,
+      setConnectError,
+      erroredSessionRef,
+      freshSessionIdRef,
+      setConnectingProjectSessionId,
     ],
   );
 

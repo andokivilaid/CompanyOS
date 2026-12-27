@@ -135,7 +135,7 @@ export function EvalDatasetView({ projectId, dataset }: { projectId: string; dat
           size="sm"
           title={t('datasetNotFound')}
           action={
-            <Button asChild size="sm" variant="outline">
+            <Button asChild variant="outline">
               <Link href={evalDatasetsHref(projectId)}>{t('datasetsTitle')}</Link>
             </Button>
           }
@@ -160,7 +160,7 @@ export function EvalDatasetView({ projectId, dataset }: { projectId: string; dat
                     router.push(evalDatasetHref(projectId, { kind: 'dataset', name: dataset.name, version: next }))
                   }
                 >
-                  <SelectTrigger size="sm" className="w-36" aria-label={t('version')} data-testid="evals-version">
+                  <SelectTrigger className="w-36" aria-label={t('version')} data-testid="evals-version">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -174,7 +174,6 @@ export function EvalDatasetView({ projectId, dataset }: { projectId: string; dat
               ) : null}
               <ShareButton />
               <Button
-                size="sm"
                 className="gap-1.5"
                 onClick={() => setRunning(true)}
                 disabled={dataset.kind === 'suite' && !suite?.config}
@@ -189,7 +188,7 @@ export function EvalDatasetView({ projectId, dataset }: { projectId: string; dat
           {tasks.isLoading ? (
             <div className="flex flex-col gap-2" aria-busy>
               <Skeleton className="h-8 w-64" />
-              <Skeleton className="h-40 w-full rounded-md" />
+              <Skeleton className="h-40 w-full rounded-lg" />
             </div>
           ) : (
             <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)}>
@@ -227,7 +226,7 @@ export function EvalDatasetView({ projectId, dataset }: { projectId: string; dat
                     }
                     action={
                       isNoFileAccess(tasks.error) ? undefined : (
-                        <Button size="sm" variant="outline" onClick={() => tasks.refetch()}>
+                        <Button variant="outline" onClick={() => tasks.refetch()}>
                           {t('retry')}
                         </Button>
                       )

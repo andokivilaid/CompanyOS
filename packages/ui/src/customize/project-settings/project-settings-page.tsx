@@ -17,8 +17,10 @@ import { FadedScrollArea } from '../../primitives/faded-scroll-area';
 import { SettingsSectionHeader } from '../../primitives/settings-section-header';
 import { Tabs, TabsList, TabsTrigger } from '../../primitives/tabs';
 import { SETTINGS_SIDEBAR_WIDTH_PX } from '../../internal/components/nav-rail';
-import { useReviewSessionSummary } from '../../internal/hooks/use-review-session-summary';
+import { useReviewNeedsYouCount } from '../../internal/hooks/use-review-session-summary';
 
+import { ConfigVersionsView } from '../sections/view/config-versions-view';
+import { useGitSectionDescription } from '../sections/view/git-section-copy';
 import { GitView } from '../sections/view/git-view';
 import { ReviewView } from '../sections/view/review-view';
 import {
@@ -148,9 +150,8 @@ export function ProjectSettingsPage({ projectId }: { projectId: string }) {
       ? DEFAULT_PROJECT_SETTINGS_SECTION
       : (sections[0]?.key ?? DEFAULT_PROJECT_SETTINGS_SECTION));
 
-  // "Needs you" count for the Review row — the SAME shared inbox summary the
-  // sidebar Review pill and the per-session dots read, so they cannot drift.
-  const reviewNeedsYou = useReviewSessionSummary(projectId).totalNeedsYou;
+  // The Review row's count: the one number every Review surface shows.
+  const reviewNeedsYou = useReviewNeedsYouCount(projectId);
 
   // The one-shot Invite intent, set by the command palette before it routes
   // here. Reactive, so consuming it re-renders every `useSettingsNav()` reader.
@@ -196,7 +197,7 @@ export function ProjectSettingsPage({ projectId }: { projectId: string }) {
         {isMobile ? (
           <nav
             aria-label={tI18nComplete.raw('textfccd73a69e8b')}
-            className="border-border/60 bg-background flex h-auto shrink-0 items-center border-b"
+            className="border-border bg-background flex h-auto shrink-0 items-center border-b"
           >
             <FadedScrollArea
               orientation="horizontal"
@@ -327,6 +328,8 @@ function ProjectSettingsSectionPane({
   projectId: string;
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
+  const tVersions = useI18nTranslations('configVersions');
+  const gitDescription = useGitSectionDescription(projectId);
   switch (sectionKey) {
     case 'general':
       return <GeneralTab projectId={projectId} part="settings" />;
@@ -337,10 +340,17 @@ function ProjectSettingsSectionPane({
         <div className="mx-auto w-full max-w-2xl space-y-8">
           <SettingsSectionHeader
             title={tI18nComplete.raw('text95ddc9c4dfd3')}
-            description={tI18nComplete.raw('texte0d7209f4c07')}
+            description={gitDescription}
             className="pb-1"
           />
           <GitView projectId={projectId} />
+        </div>
+      );
+    case 'versions':
+      return (
+        <div className="mx-auto w-full max-w-2xl space-y-8">
+          <SettingsSectionHeader title={tVersions('title')} description={tVersions('description')} className="pb-1" />
+          <ConfigVersionsView projectId={projectId} />
         </div>
       );
     case 'sandbox':

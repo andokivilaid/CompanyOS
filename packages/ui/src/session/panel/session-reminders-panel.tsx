@@ -92,6 +92,16 @@ function ReminderTile({ reminder }: { reminder: SessionReminder }) {
   );
 }
 
+const narrowRtfFormatters = new Map<string, Intl.RelativeTimeFormat>();
+function getNarrowRtf(locale: string): Intl.RelativeTimeFormat {
+  let formatter = narrowRtfFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.RelativeTimeFormat(locale, { style: 'narrow', numeric: 'auto' });
+    narrowRtfFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
 function ReminderListRow({
   reminder,
   schedule,
@@ -118,7 +128,7 @@ function ReminderListRow({
   return (
     <li
       className={cn(
-        'rounded-md',
+        'rounded-lg',
         // One variable paints the row and the clock's dot disc, so the cutout
         // always matches: rest = card, hover = muted at 60% over card, open = muted.
         'bg-(--row-surface) [--row-surface:var(--card)] transition-[background-color] duration-(--duration-fast)',
@@ -132,7 +142,7 @@ function ReminderListRow({
         onClick={onToggle}
         aria-expanded={open}
         data-testid="session-reminder-panel-row"
-        className="flex h-14 w-full items-center gap-3 rounded-md px-3 text-left outline-none"
+        className="flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none"
       >
         <span className="flex size-5 shrink-0 items-center justify-center">
           <ReminderTile reminder={reminder} />
@@ -145,7 +155,7 @@ function ReminderListRow({
         <span className="flex shrink-0 flex-col items-end text-xs tabular-nums">
           <span className={cn('whitespace-nowrap', active ? 'text-foreground' : 'text-muted-foreground')}>
             {active
-              ? nextRunIn(reminder.next_fire_at, new Intl.RelativeTimeFormat(locale, { style: 'narrow', numeric: 'auto' }), now)
+              ? nextRunIn(reminder.next_fire_at, getNarrowRtf(locale), now)
               : t('pausedLabel')}
           </span>
           <span className="text-muted-foreground whitespace-nowrap">{lastRunLabel(asTrigger, tTriggers, locale, now)}</span>
@@ -155,7 +165,7 @@ function ReminderListRow({
         // Starts under the name: the row's px-3, the 20px clock slot, gap-3.
         <div className="space-y-3 pr-3 pb-3 pl-11">
           {reminder.name ? (
-            <p className="text-muted-foreground text-xs text-pretty whitespace-pre-line">{reminder.prompt}</p>
+            <p className="text-muted-foreground text-xs text-pretty wrap-break-word whitespace-pre-line">{reminder.prompt}</p>
           ) : null}
           <ReminderFacts reminder={reminder} now={now} />
           <ReminderActions reminder={reminder} controls={controls} manageHref={manageHref} className="-ml-1.5" />
@@ -188,7 +198,7 @@ export function SessionRemindersPanel({
     return (
       <div className="space-y-1">
         {Array.from({ length: 6 }, (_, index) => (
-          <Skeleton key={index} className="h-14 rounded-md" />
+          <Skeleton key={index} className="h-14 rounded-lg" />
         ))}
       </div>
     );
@@ -199,7 +209,7 @@ export function SessionRemindersPanel({
         size="sm"
         title={t('loadFailed')}
         action={
-          <Button variant="outline" size="sm" onClick={() => void reminders.refetch()}>
+          <Button variant="outline" onClick={() => void reminders.refetch()}>
             {t('retry')}
           </Button>
         }
@@ -226,7 +236,7 @@ export function SessionRemindersPanel({
           placeholder={t('searchPlaceholder')}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          size="sm"
+          size="md"
         />
         <InputGroupSearchClear onClick={() => setQuery('')} />
       </InputGroupSearch>
@@ -248,7 +258,7 @@ export function SessionRemindersPanel({
         <Select value={time} onValueChange={(next) => setTime(next as ReminderTimeFilter)}>
           <SelectTrigger
             variant="transparent"
-            size="sm"
+            size="md"
             aria-label={t('timeFilterLabel')}
             className="text-muted-foreground h-8 shrink-0 text-xs"
           >
@@ -264,8 +274,8 @@ export function SessionRemindersPanel({
         </Select>
       </div>
       {shown.length > 0 ? (
-        // The Triggers list's resting panel: `bg-card`, border, `rounded-lg`.
-        <ul className="bg-card border-border flex flex-col rounded-lg border p-1">
+        // The Triggers list's resting panel: `bg-card`, border, `rounded-xl`.
+        <ul className="bg-card border-border flex flex-col rounded-xl border p-1">
           {shown.map((reminder) => (
             <ReminderListRow
               key={reminder.id}

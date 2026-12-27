@@ -13,9 +13,9 @@
  * back button (`onRequestClose`), then closes the popup and frames every place again; with nothing selected they
  * close the map. Close always closes the map.
  */
-import { useEffect, useRef, useState, type ComponentRef, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AccessibilityInfo, Modal, ScrollView, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, FlatList, Modal, ScrollView, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import type { ShouldStartLoadRequest, WebViewMessageEvent, WebViewOpenWindowEvent } from 'react-native-webview/lib/WebViewTypes';
@@ -262,7 +262,7 @@ export function MapSheet({ title, data, onClose }: { title: string; data: MapShe
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const webRef = useRef<ComponentRef<typeof WebView>>(null);
-  const panelRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const panelRef = useRef<FlatList<MapSheetData['markers'][number]>>(null);
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [panelHeight, setPanelHeight] = useState(0);
@@ -275,14 +275,32 @@ export function MapSheet({ title, data, onClose }: { title: string; data: MapShe
   const panelBottom = Math.max(insets.bottom, EDGE);
   const chrome = { top: controlsTop + HEADER_BUTTON_PT + CONTROL_GAP, bottom: panelHeight };
 
-  const select = (index: number | null) => {
-    setSelected(index);
-    if (index !== null) panelRef.current?.scrollTo({ x: index * (cardWidth + CARD_GAP), animated: true });
-  };
-  const showPlace = (index: number) => {
-    webRef.current?.injectJavaScript(`window.kxSelect && window.kxSelect(${index}); true;`);
-    select(index);
-  };
+  const select = useCallback(
+    (index: number | null) => {
+      setSelected(index);
+      if (index !== null) panelRef.current?.scrollToOffset({ offset: index * (cardWidth + CARD_GAP), animated: true });
+    },
+    [cardWidth],
+  );
+  const showPlace = useCallback(
+    (index: number) => {
+      webRef.current?.injectJavaScript(`window.kxSelect && window.kxSelect(${index}); true;`);
+      select(index);
+    },
+    [select],
+  );
+  const renderPlaceCard = useCallback(
+    ({ item, index }: { item: MapSheetData['markers'][number]; index: number }) => (
+      <MapPlaceCard
+        place={item}
+        index={index}
+        cardWidth={cardWidth}
+        selected={selected === index}
+        onShowPlace={showPlace}
+      />
+    ),
+    [cardWidth, selected, showPlace],
+  );
   // Back: a selected place goes back to every place; with none, or with the rows instead of the map, it closes.
   const back = () => {
     if (selected === null || failed) return onClose();
@@ -322,26 +340,18 @@ export function MapSheet({ title, data, onClose }: { title: string; data: MapShe
               style={{ paddingBottom: panelBottom }}
               onLayout={(e) => setPanelHeight(Math.round(e.nativeEvent.layout.height))}
             >
-              <ScrollView
+              <FlatList
                 ref={panelRef}
                 horizontal
+                data={places}
+                keyExtractor={(place) => place.id}
+                renderItem={renderPlaceCard}
                 showsHorizontalScrollIndicator={false}
                 decelerationRate="fast"
                 snapToInterval={single ? undefined : cardWidth + CARD_GAP}
                 snapToAlignment="start"
                 contentContainerStyle={{ paddingLeft: Math.max(insets.left, EDGE), paddingRight: Math.max(insets.right, EDGE), gap: CARD_GAP }}
-              >
-                {places.map((place, index) => (
-                  <View
-                    key={place.id}
-                    style={{ width: cardWidth }}
-                    // A hairline border sets each card off the map tiles behind it; the selected place is a fill change.
-                    className={`overflow-hidden rounded-2xl border border-border ${selected === index ? 'bg-accent' : 'bg-card'}`}
-                  >
-                    <PlaceRow place={place} compact onSelect={() => showPlace(index)} />
-                  </View>
-                ))}
-              </ScrollView>
+              />
             </View>
           </>
         )}
@@ -357,3 +367,28 @@ export function MapSheet({ title, data, onClose }: { title: string; data: MapShe
     </Modal>
   );
 }
+
+const MapPlaceCard = memo(function MapPlaceCard({
+  place,
+  index,
+  cardWidth,
+  selected,
+  onShowPlace,
+}: {
+  place: MapSheetData['markers'][number];
+  index: number;
+  cardWidth: number;
+  selected: boolean;
+  onShowPlace: (index: number) => void;
+}) {
+  const handleSelect = useCallback(() => onShowPlace(index), [onShowPlace, index]);
+  return (
+    <View
+      style={{ width: cardWidth }}
+      // A hairline border sets each card off the map tiles behind it; the selected place is a fill change.
+      className={`overflow-hidden rounded-2xl border border-border ${selected ? 'bg-accent' : 'bg-card'}`}
+    >
+      <PlaceRow place={place} compact onSelect={handleSelect} />
+    </View>
+  );
+});

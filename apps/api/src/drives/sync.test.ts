@@ -22,6 +22,8 @@ describe('drive sync authorization', () => {
   });
 
   test('only a non-Platinum box marked at boot is a synced box', () => {
+    // Platinum is the only provider: a non-Platinum row is a historical one
+    // (Daytona, since removed).
     expect(isDriveSyncBox({ provider: 'daytona', metadata: { driveSync: true } })).toBe(true);
     expect(isDriveSyncBox({ provider: 'daytona', metadata: {} })).toBe(false);
     expect(isDriveSyncBox({ provider: 'platinum', metadata: { driveSync: true } })).toBe(false);

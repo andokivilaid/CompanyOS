@@ -127,6 +127,7 @@ function queryResult(fields: Record<string, unknown> | undefined) {
         strategyLocked: row.strategyLocked,
         egressPolicy: row.egressPolicy,
         handlePrefix: row.handlePrefix,
+        valueEnc: row.valueEnc,
       }
     : row;
   return {
@@ -157,6 +158,11 @@ const databaseMock = {
       // resolves to a LIST rather than a single row.
       if (fields && 'identifier' in fields && 'egressPolicy' in fields && !('secretId' in fields)) {
         return { where: async () => boundarySecrets.map((secret) => ({ ...secret })) };
+      }
+      // The env budget read (secret-env-budget.ts): the only projectSecrets
+      // select that asks for valueEnc and no secretId. No other secret is stored.
+      if (fields && 'valueEnc' in fields && !('secretId' in fields)) {
+        return { where: async () => [] };
       }
       return { where: () => queryResult(fields) };
     },
@@ -224,13 +230,12 @@ mock.module('../shared/db', () => ({ hasDatabase: true, db: databaseMock }));
 mock.module('../projects/lib/access', () => ({
   ...realAccess,
   loadProjectForUser: async () => ({
-    // Egress delivery is gated by the experimental `secrets_egress` flag; these
-    // tests exercise the egress POLICY handling, not the gate, so the project
-    // has the flag enabled. (The gate itself is covered by its own 403 tests.)
+    // A project that stored `secrets_egress: false` before the flag graduated
+    // (2026-11-23): the override is inert, egress delivery is accepted.
     row: {
       accountId: ACCOUNT_ID,
       projectId: PROJECT_ID,
-      metadata: { experimental: { secrets_egress: true } },
+      metadata: { experimental: { secrets_egress: false } },
     },
     userId: USER_ID,
     accountRole: 'owner',
@@ -702,7 +707,7 @@ describe('PUT /v1/projects/:projectId/secrets/:identifier/strategy', () => {
           managed: null,
           withheld: null,
           agent_env_written: false,
-          reason: 'Sandbox provider daytona does not support network-boundary secret delivery',
+          reason: 'active sandbox has no service key',
         }),
       ],
     });
@@ -732,7 +737,7 @@ describe('PUT /v1/projects/:projectId/secrets/:identifier/strategy', () => {
         {
           session_id: 'session-bad',
           sandbox_id: 'sandbox-bad',
-          reason: 'Sandbox provider daytona does not support network-boundary secret delivery',
+          reason: 'active sandbox has no service key',
         },
       ],
     });
@@ -963,6 +968,21 @@ describe('POST /v1/projects/:projectId/secrets audit', () => {
     resetPropagation();
   });
 
+  test('App-only overwrite advice requires disabling the old service account before deleting its secret', async () => {
+    row = secretRow({ strategyLocked: true, strategy: 'runtime', consumer: 'connector' });
+    const response = await buildApp().request(`/v1/projects/${PROJECT_ID}/secrets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'SERVICE_API_KEY', value: 'synthetic-replacement' }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: 'secret_strategy_locked',
+      error: 'App-only credential cannot be overwritten; disable the previous service account, delete this secret, then create a new credential.',
+    });
+    expect(updates).toHaveLength(0);
+    expect(audits).toHaveLength(0);
+  });
+
   test('records a metadata-only create event and marks the value rotated', async () => {
     const response = await buildApp().request(`/v1/projects/${PROJECT_ID}/secrets`, {
       method: 'POST',
@@ -1109,7 +1129,7 @@ describe('POST /v1/projects/:projectId/secrets audit', () => {
           managed: null,
           withheld: null,
           agent_env_written: false,
-          reason: 'Sandbox provider daytona does not support network-boundary secret delivery',
+          reason: 'active sandbox has no service key',
         }),
       ],
     });
@@ -1139,7 +1159,7 @@ describe('POST /v1/projects/:projectId/secrets audit', () => {
         {
           session_id: 'session-bad',
           sandbox_id: 'sandbox-bad',
-          reason: 'Sandbox provider daytona does not support network-boundary secret delivery',
+          reason: 'active sandbox has no service key',
         },
       ],
     });

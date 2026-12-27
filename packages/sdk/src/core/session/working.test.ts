@@ -341,7 +341,7 @@ describe('projectWorking', () => {
 
   test('a durable inbox prompt reads as working, with no turn and no receipt', () => {
     // Between "the row is durable" and "the turn is open" the box may still be
-    // resuming — 18.9s on Daytona, 24.5s on Platinum, measured. `GET .../turn`
+    // resuming — 24.5s on Platinum, measured. `GET .../turn`
     // truthfully answers "no turns" for all of it. The prompt is still the
     // user's work in flight, so the composer must stay on Stop.
     const projection = projectWorking({
@@ -736,6 +736,39 @@ describe('projectWorking — content is evidence', () => {
         nowMs: T0 + 200_000,
       }).state,
     ).toBe('idle');
+  });
+
+  // KRTX-6060: a chat left and reopened within 45 s of its answer. The tab heard no wire idle
+  // frame, only its own local one, so the answer's last words read as a running turn: Stop came
+  // back under the finished answer until the stream reconnected.
+  test.each([
+    ['no status frame', null],
+    ['a local idle frame', { type: 'idle', origin: 'local', atMs: T0 + 2_500 }],
+    ['the turn\'s own busy frame', { type: 'busy', atMs: T0 }],
+  ] as const)('a server read issued after the last content, with no turn open, ends it: %s', (_name, stream) => {
+    const input = {
+      optimistic: null,
+      server: { turns: [], atMs: T0 + 2_000 },
+      stream,
+      nowMs: T0 + 5_000,
+    };
+    expect(projectWorking({ ...input, activity: { atMs: T0 + 1_000 } }).state).toBe('idle');
+    // Words that arrive after that read are a turn the read could not know.
+    expect(projectWorking({ ...input, activity: { atMs: T0 + 3_000 } }).state).toBe('working');
+  });
+
+  test('a server read stamped ahead of this tab\'s clock ends nothing: it is another clock', () => {
+    // The open bundle is stamped by the server (`observed_at`). A skewed clock must not end words
+    // that arrived after that read.
+    expect(
+      projectWorking({
+        optimistic: null,
+        server: { turns: [], atMs: T0 + 30_000 },
+        stream: null,
+        activity: { atMs: T0 + 5_000 },
+        nowMs: T0 + 6_000,
+      }).state,
+    ).toBe('working');
   });
 
   test('no activity input at all behaves exactly as before', () => {

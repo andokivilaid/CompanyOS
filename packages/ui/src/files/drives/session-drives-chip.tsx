@@ -53,7 +53,6 @@ export function SessionDrivesList({ projectId, sessionId }: { projectId: string;
         <Button
           asChild
           variant="ghost"
-          size="xs"
           className="text-muted-foreground hover:text-foreground -ml-1.5 gap-1 self-start"
         >
           <Link href={driveHref}>
@@ -68,7 +67,7 @@ export function SessionDrivesList({ projectId, sessionId }: { projectId: string;
         </p>
       ) : (
         // Up to 8 mount (the sandbox's volume limit), so the list stays short.
-        <ul className="border-border divide-border divide-y rounded-lg border">
+        <ul className="border-border divide-border divide-y rounded-xl border">
           {rows.map((row) => (
             <li key={row.mountPath}>
               <SessionFolderRow driveHref={driveHref} row={row} />
@@ -83,7 +82,7 @@ export function SessionDrivesList({ projectId, sessionId }: { projectId: string;
           <p
             key={key}
             role="status"
-            className="bg-kortix-orange/15 text-foreground flex items-start gap-2 rounded-md px-2.5 py-2 text-xs text-pretty"
+            className="bg-kortix-orange/15 text-foreground flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs text-pretty"
           >
             <WarningIcon className="text-kortix-orange mt-px size-3.5 shrink-0" weight="fill" />
             {t(key, { count: these.length, names: these.map(named).join(', ') })}

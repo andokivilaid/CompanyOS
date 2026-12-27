@@ -57,12 +57,17 @@ mock.module('@kortix/ui/providers/ui-provider', () => ({
   useUiRouter: () => ({ push() {}, replace() {}, prefetch() {}, back() {} }),
 }));
 
+// The rows are in the page's list, closed at first.
+Object.assign(globalThis, { localStorage: window.localStorage });
+window.localStorage.setItem('kortix:review-list-open', '1');
+
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 const { NextIntlClientProvider } = await import('@/i18n/use-translations');
 const { PROJECT_ACTIONS, reviewVerdictAllowed } = await import('@kortix/sdk');
 const messages = (await import('../../../translations/en.json')).default;
 const { MOCK_ITEMS } = await import('@kortix/ui/workspace/review/mock-data');
 const { ReviewCenter } = await import('@kortix/ui/workspace/review/review-center');
+const { isSuggestionItem } = await import('@kortix/ui/workspace/review/map');
 type ReviewItem = (typeof MOCK_ITEMS)[number];
 
 const mockItem = (id: string) => MOCK_ITEMS.find((item) => item.id === id)!;
@@ -197,27 +202,6 @@ describe('selecting rows', () => {
     expect(text()).not.toContain('selected');
   });
 
-  test('the row menu Select enters select mode on that row (touch and Tab path)', async () => {
-    mount([call(1), call(2)]);
-    const trigger = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="More actions for Send report 2"]',
-    )!;
-    await act(async () => {
-      // A real tap: pointerdown, mousedown, then click. A touch press opens the menu on click.
-      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
-      trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
-      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
-    const item = [...document.querySelectorAll('[role="menuitem"]')].find((el) =>
-      el.textContent?.startsWith('Select'),
-    )!;
-    click(item);
-    expect(text()).toContain('1 selected');
-    expect(option('Send report 2').getAttribute('aria-selected')).toBe('true');
-    // Focus lands on the row, not on the unmounted menu trigger.
-    expect(document.activeElement).toBe(option('Send report 2'));
-  });
-
   test('in select mode j moves DOM focus to the next row', () => {
     mount([call(1), call(2)]);
     press('x');
@@ -239,7 +223,7 @@ describe('selecting rows', () => {
     expect(option('Send report 9').getAttribute('aria-selected')).toBe('false');
   });
 
-  test('a change request shows no checkbox', () => {
+  test('a change request shows no checkbox where the host cannot close or merge it', () => {
     const cr = { ...mockItem('rv-change-1'), id: 'cr:9' } as ReviewItem;
     mount([cr]);
     expect(document.querySelector('button[role="checkbox"]')).toBeNull();
@@ -260,7 +244,7 @@ describe('the bar enables a verb only for rows that support it', () => {
     click(rowCheckbox('Send report 1'));
     expect(barButton('Approve')?.disabled).toBe(false);
     expect(barButton('Deny')?.disabled).toBe(false);
-    expect(barButton('Dismiss')?.disabled).toBe(true);
+    expect(barButton('Dismiss')).toBeFalsy();
   });
 });
 
@@ -284,7 +268,8 @@ describe('bulk Approve', () => {
     expect(dialog.textContent).toContain('team · Weekly 2');
     expect(dialog.textContent).not.toContain('[redacted]');
     expect(dialog.textContent).toContain('High risk');
-    expect(dialog.textContent).toContain('Low risk');
+    // Low risk is not worth a word.
+    expect(dialog.textContent).not.toContain('Low risk');
     expect(bulkCalls).toEqual([]);
     const confirm = [...dialog.querySelectorAll('button')].find(
       (b) => b.textContent === 'Approve 3',
@@ -297,6 +282,54 @@ describe('bulk Approve', () => {
     expect(text()).not.toContain(OUTPUT.title);
     expect(text()).toContain('Send report 2');
     expect(text()).toContain('1 selected');
+  });
+});
+
+describe("a person's suggestion (Drive-style Access Plan A6.10)", () => {
+  // A suggestion is accepted at the revision on screen (A6.9): one at a time, from its own page.
+  const change = mockItem('rv-change-1');
+  const suggestion = {
+    ...change,
+    id: 'cr:5a1e0c0a-0000-4000-8000-0000000a6100',
+    title: "Edit scout's prompt",
+    detail: { ...change.detail, advanced: { ...(change.detail as { advanced: object }).advanced, headRef: 'held:person' } },
+  } as ReviewItem;
+
+  test('never joins a bulk accept: no checkbox, a range and Select all skip it, Approve sends only the other ids', async () => {
+    expect(isSuggestionItem(suggestion)).toBe(true);
+    mount([call(1), suggestion, call(2)]);
+    expect(document.querySelector(`button[role="checkbox"][aria-label="Select ${suggestion.title}"]`)).toBeNull();
+    click(rowCheckbox('Send report 1'));
+    click(option('Send report 2'), { shiftKey: true });
+    expect(text()).toContain('2 selected');
+    expect(option(suggestion.title).getAttribute('aria-selected')).toBe('false');
+    click(option('Send report 2'));
+    expect(text()).toContain('1 selected');
+    click(barButton('Select all')!);
+    expect(text()).toContain('2 selected');
+    expect(option(suggestion.title).getAttribute('aria-selected')).toBe('false');
+    click(barButton('Approve')!);
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).not.toContain(suggestion.title);
+    click([...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Approve 2')!);
+    await flush();
+    expect(bulkCalls).toEqual(['approve call:e1,call:e2']);
+    expect(text()).toContain(suggestion.title);
+  });
+
+  test('a, with it open, keeps it open: it is never accepted from the list', () => {
+    search = `id=${suggestion.id}`;
+    mount([call(1), suggestion]);
+    // Its row, the bar's breadcrumb and its open page's title name it.
+    const shown = () => text().split(suggestion.title).length - 1;
+    const openTitle = () => document.querySelector('article h1')?.textContent;
+    expect(shown()).toBe(3);
+    expect(openTitle()).toBe(suggestion.title);
+    press('a');
+    expect(bulkCalls).toEqual([]);
+    expect(opened).toEqual([]);
+    expect(shown()).toBe(3);
+    expect(openTitle()).toBe(suggestion.title);
   });
 });
 

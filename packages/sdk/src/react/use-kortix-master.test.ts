@@ -233,6 +233,56 @@ describe('computeNotifications (pure)', () => {
   });
 });
 
+// One mixed stream through both traversals: the cutoff is exclusive, the user's
+// own events and events that match nothing still move `latestAt`, a malformed
+// assignment payload is skipped, a handle with regex characters matches
+// literally, and notifications keep stream order with the triggering event
+// itself as `relatedComment`.
+describe('computeUnread and computeNotifications (one stream)', () => {
+  const cutoff = '2026-01-01T00:00:00.000Z';
+  const assigned = (assignee_id: unknown) =>
+    JSON.stringify({ assignee_type: 'user', assignee_id });
+  const atCutoff = ticketEvent({ id: 'ev-cut', message: '@a.b+c at the cutoff', created_at: cutoff });
+  const mention = ticketEvent({ id: 'ev-m', ticket_id: 'tk-1', message: 'hi @A.B+C', created_at: '2026-01-02T00:00:00.000Z' });
+  const malformed = ticketEvent({ id: 'ev-bad', type: 'assigned', payload_json: '{not json', created_at: '2026-01-03T00:00:00.000Z' });
+  const assign = ticketEvent({ id: 'ev-a', ticket_id: 'tk-2', type: 'assigned', payload_json: assigned('a.b+c'), created_at: '2026-01-04T00:00:00.000Z' });
+  const nonStringAssignee = ticketEvent({ id: 'ev-n', type: 'assigned', payload_json: assigned(7), created_at: '2026-01-05T00:00:00.000Z' });
+  const regexLookalike = ticketEvent({ id: 'ev-r', message: '@aXb+c no literal match', created_at: '2026-01-06T00:00:00.000Z' });
+  const otherUser = ticketEvent({ id: 'ev-o', type: 'assigned', payload_json: assigned('bob'), created_at: '2026-01-07T00:00:00.000Z' });
+  const second = ticketEvent({ id: 'ev-m2', ticket_id: 'tk-1', message: '@a.b+c again', created_at: '2026-01-08T00:00:00.000Z' });
+  const self = ticketEvent({ id: 'ev-self', actor_type: 'user', actor_id: 'A.B+C', message: '@a.b+c self', created_at: '2026-01-09T00:00:00.000Z' });
+  const events = [atCutoff, mention, malformed, assign, nonStringAssignee, regexLookalike, otherUser, second, self];
+
+  test('computeUnread counts the two mentions and the assignment, and latestAt is the newest post-cutoff event', () => {
+    const result = M.computeUnread(events, 'a.b+c', cutoff);
+    expect(result.total).toBe(3);
+    expect([...result.byTicket]).toEqual([['tk-1', 2], ['tk-2', 1]]);
+    // The newest event is the user's own: it still moves latestAt.
+    expect(result.latestAt).toBe('2026-01-09T00:00:00.000Z');
+  });
+
+  test('computeUnread latestAt moves on events that raise nothing', () => {
+    expect(M.computeUnread([otherUser], 'a.b+c', cutoff)).toEqual({
+      total: 0,
+      byTicket: new Map(),
+      latestAt: '2026-01-07T00:00:00.000Z',
+    });
+    expect(M.computeUnread([atCutoff], 'a.b+c', cutoff).latestAt).toBeNull();
+  });
+
+  test('computeNotifications lists the same three, in stream order, with the event as relatedComment', () => {
+    const notifications = M.computeNotifications(events, 'a.b+c', cutoff);
+    expect(notifications).toEqual([
+      { event: mention, ticket_id: 'tk-1', kind: 'mention', relatedComment: mention },
+      { event: assign, ticket_id: 'tk-2', kind: 'assigned' },
+      { event: second, ticket_id: 'tk-1', kind: 'mention', relatedComment: second },
+    ]);
+    expect(notifications[0]?.event).toBe(mention);
+    expect(notifications[0]?.relatedComment).toBe(mention);
+    expect(notifications[1]).not.toHaveProperty('relatedComment');
+  });
+});
+
 describe('readLastSeen / writeLastSeen (pure, SSR-safe guard)', () => {
   test('readLastSeen returns null outside a window (no DOM in this test env)', () => {
     expect(M.readLastSeen('p1', 'alice')).toBeNull();

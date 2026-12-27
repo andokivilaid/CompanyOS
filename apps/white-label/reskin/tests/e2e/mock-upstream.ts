@@ -11,7 +11,7 @@
  *     is ALWAYS `Bearer <the wrapper key>`, never an end-user session token,
  *     and that the wrapper's own `lumen_session` cookie never leaks upstream.
  *  2. Behave like a real (if minimal) Kortix API: a projects store, secrets,
- *     session cost rows, cli-token minting, and the `/p/...` sandbox-runtime
+ *     session cost rows, preview-ticket minting, and the `/p/...` sandbox-runtime
  *     proxy surface (generic passthrough + one SSE stream + one echoing
  *     "message" endpoint) — enough surface for every flow the whitelabel app
  *     exercises through the BFF proxy.
@@ -82,15 +82,13 @@ export interface MockUpstream {
   ): void;
   /** Make GET /v1/usage/session-costs fail for this project id. */
   failSessionCostsFor(projectId: string): void;
-  /** Make POST /v1/projects/:id/cli-token return HTTP 200 with a body MISSING
-   *  `secret_key` — a malformed success the wrapper must surface as an error,
-   *  never as a 200 carrying an undefined token. */
-  malformCliTokenFor(projectId: string): void;
+  /** Make the next preview-ticket response omit its ticket. */
+  malformNextPreviewTicket(): void;
   stop(): void;
 }
 
 let projectCounter = 0;
-let tokenCounter = 0;
+export const MOCK_PREVIEW_TICKET = 'synthetic-preview-ticket';
 
 export function createMockUpstream(expectedAuthToken: string): MockUpstream {
   const projects = new Map<string, MockProject>();
@@ -98,7 +96,7 @@ export function createMockUpstream(expectedAuthToken: string): MockUpstream {
   const sessionCosts = new Map<string, MockSessionCostRow[]>();
   const connections = new Map<string, MockConnection[]>();
   const failingSessionCostProjects = new Set<string>();
-  const malformedCliTokenProjects = new Set<string>();
+  let malformedPreviewTicket = false;
   const activeIntervals = new Set<ReturnType<typeof setInterval>>();
 
   let requests: RecordedRequest[] = [];
@@ -231,19 +229,12 @@ export function createMockUpstream(expectedAuthToken: string): MockUpstream {
         return Response.json({ connections: connections.get(id) ?? [] });
       }
 
-      const cliTokenMatch = p.match(/^projects\/([^/]+)\/cli-token$/);
-      if (cliTokenMatch && method === 'POST') {
-        const [, id] = cliTokenMatch;
-        tokenCounter += 1;
-        if (malformedCliTokenProjects.has(id)) {
-          // HTTP 200 but no `secret_key` — the route must NOT pass this
-          // through as a success.
-          return Response.json({ token_id: `tok_${tokenCounter}` });
+      if (p === 'p/ticket' && method === 'POST') {
+        if (malformedPreviewTicket) {
+          malformedPreviewTicket = false;
+          return Response.json({});
         }
-        return Response.json({
-          secret_key: `kortix_pat_test_${id}_${tokenCounter}`,
-          token_id: `tok_${tokenCounter}`,
-        });
+        return Response.json({ ticket: MOCK_PREVIEW_TICKET });
       }
 
       const sessionStartMatch = p.match(
@@ -415,8 +406,8 @@ export function createMockUpstream(expectedAuthToken: string): MockUpstream {
     failSessionCostsFor(projectId) {
       failingSessionCostProjects.add(projectId);
     },
-    malformCliTokenFor(projectId) {
-      malformedCliTokenProjects.add(projectId);
+    malformNextPreviewTicket() {
+      malformedPreviewTicket = true;
     },
     stop() {
       for (const interval of activeIntervals) clearInterval(interval);

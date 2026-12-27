@@ -1,8 +1,8 @@
 import { parseChannelMessage } from '../turn/channel-message';
 import { stripKortixSystemTags } from '../../internal/lib/utils/kortix-system-tags';
 import { stripHtmlTags } from '../../internal/lib/utils/strip-html-tags';
-import { splitPastedContent } from '@kortix/shared';
-import type { SessionLogBlock, SessionLogTurn } from '@kortix/sdk';
+import { parseApprovalNotice, splitPastedContent } from '@kortix/shared';
+import { humanizeReviewActionPath, type SessionLogBlock, type SessionLogTurn } from '@kortix/sdk';
 
 import {
   parseAgentMentionReferences,
@@ -231,9 +231,13 @@ export function extractMinimapItem(turn: SessionLogTurn): MinimapItem | null {
   // A Slack, Teams or Telegram turn is a scaffold around a person's words: the
   // preview is the sender and the words, as the message card shows them.
   const channel = parseChannelMessage(prompt);
+  // An approval outcome is a status row: the preview names its action, never the app's raw answer.
+  const approval = parseApprovalNotice(prompt);
   const afterPastes = channel
     ? [channel.userName, channel.messageText].filter(Boolean).join(': ')
-    : prompt;
+    : approval
+      ? humanizeReviewActionPath(approval.action)
+      : prompt;
   const afterReply = stripReplyContexts(afterPastes);
   const { cleanText: afterFiles, files: uploads } = parseFileReferences(afterReply);
   const { cleanText: afterProjects } = parseProjectReferences(afterFiles);

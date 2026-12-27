@@ -8,6 +8,9 @@ import type { Editor, JSONContent } from '@tiptap/core';
 import type { EditorView } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { useAgentFaces } from '../../../internal/components/agent-faces';
+import { agentFaceImage, repaintAgentFaces } from './agent-face-image';
+import { attachChipHoverCard } from './chip-hover-card';
 
 import { textToParagraphs } from '../composer-logic';
 import { COMPOSER_TEXT_METRICS } from '../composer-text-metrics';
@@ -17,7 +20,6 @@ import type { DriveMentionSource } from '../menus/mention-menu';
 import { createMentionSuggestion } from '../menus/mention-controller';
 import type { SlashAction } from '../menus/slash-actions';
 import { localizedSlashActions } from '../menus/slash-actions';
-import { createSlashSuggestion } from '../menus/slash-controller';
 import type { SlashFile } from '../menus/slash-files';
 import type { TrackedMention } from '../types';
 import { baseExtensions } from './extensions';
@@ -102,6 +104,11 @@ export interface ComposerEditorHandle {
    * string (ProseMirror text nodes must be non-empty).
    */
   insertAtCursor(text: string): void;
+  /**
+   * Focus the editor and type `trigger` (`@files:`) at the caret, with a space
+   * before it when the caret sits right after a word, so the `@` menu opens.
+   */
+  typeTrigger?(trigger: string): void;
   clear(): void;
   focus(): void;
   isEmpty(): boolean;
@@ -122,6 +129,8 @@ export interface ComposerEditorHandle {
 
 export interface ComposerEditorProps {
   placeholder: string;
+  /** The textbox's accessible name. Default "Message input". */
+  inputLabel?: string;
   disabled?: boolean;
   autoFocus?: boolean;
   onSubmit: (placement: 'transcript' | 'composer') => void;
@@ -151,6 +160,13 @@ export interface ComposerEditorProps {
    * effects clean up before parent effects.
    */
   onDocChange?: (doc: JSONContent, isEmpty: boolean) => void;
+  /**
+   * Lazy variant of `onDocChange`: delivers a memoized `getDoc()` closure over
+   * the immutable ProseMirror `Node` snapshot instead of calling `toJSON()` on
+   * every keystroke. `hasDriveChip` is checked directly on the ProseMirror doc
+   * without allocating JSON.
+   */
+  onDocChangeLazy?: (getDoc: () => JSONContent, isEmpty: boolean, hasDriveChip: boolean) => void;
 
   /** `@` mention menu data sources — see `menus/mention-controller.ts`. */
   agents?: Agent[];
@@ -161,6 +177,10 @@ export interface ComposerEditorProps {
   spaceMentions?: SpaceMentionSource | null;
   /** The project's Drive files in the `@` menu; null where Drive is off. */
   driveMentions?: DriveMentionSource | null;
+  /** The project whose artifacts and Apps the `@` menu lists; null lists neither. */
+  mentionProjectId?: string | null;
+  /** The agent the message goes to: its own work leads the `@` menu. */
+  mentionAgent?: string | null;
 
   /** `/` menu data + the two things a row selection can produce — see `menus/slash-controller.ts`. */
   commands?: Command[];
@@ -264,6 +284,52 @@ export function createUpdateHandler(
   return ({ editor }: { editor: Pick<Editor, 'isEmpty' | 'getJSON'> }) => {
     trackEmpty({ editor });
     onDocChange(editor.getJSON() as JSONContent, editor.isEmpty);
+  };
+}
+
+/** O(1) fast-path emptiness check for a ProseMirror document, falling back to TipTap's `editor.isEmpty`. */
+function isEditorDocEmpty(editor: Pick<Editor, 'isEmpty' | 'state'>): boolean {
+  const pmDoc = editor.state.doc;
+  if (pmDoc.childCount === 1) {
+    const first = pmDoc.firstChild;
+    if (first?.isTextblock) {
+      if (first.content.size === 0) return true;
+      if (first.firstChild?.isText) return false;
+    }
+  }
+  return editor.isEmpty;
+}
+
+/**
+ * Lazy `onUpdate` handler: avoids calling `editor.getJSON()` on every keystroke.
+ * Captures the immutable ProseMirror `Node` (`editor.state.doc`), so `getDoc()`
+ * produces the exact snapshot even when invoked later during debounce or unmount
+ * cleanup after TipTap destroys its view.
+ */
+export function createLazyUpdateHandler(
+  onEmptyChange: (isEmpty: boolean) => void,
+  onUpdateDoc: (getDoc: () => JSONContent, isEmpty: boolean, hasDriveChip: boolean) => void,
+) {
+  let wasEmpty = true;
+  return ({ editor }: { editor: Pick<Editor, 'isEmpty' | 'getJSON' | 'state'> }) => {
+    const isEmptyNow = isEditorDocEmpty(editor);
+    if (isEmptyNow !== wasEmpty) {
+      wasEmpty = isEmptyNow;
+      onEmptyChange(isEmptyNow);
+    }
+    const pmDoc = editor.state.doc;
+    let cached: JSONContent | null = null;
+    const getDoc = (): JSONContent => (cached ??= pmDoc.toJSON() as JSONContent);
+    let hasDriveChip = false;
+    pmDoc.descendants((node) => {
+      if (hasDriveChip) return false;
+      if (node.type.name === 'mention' && node.attrs?.kind === 'drive') {
+        hasDriveChip = true;
+        return false;
+      }
+      return true;
+    });
+    onUpdateDoc(getDoc, isEmptyNow, hasDriveChip);
   };
 }
 
@@ -398,6 +464,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
   function ComposerEditor(
     {
       placeholder,
+      inputLabel,
       disabled,
       autoFocus = false,
       onSubmit,
@@ -405,11 +472,14 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       onArrowDownAtEnd,
       onEmptyChange,
       onDocChange,
+      onDocChangeLazy,
       agents,
       sessions,
       currentSessionId,
       spaceMentions,
       driveMentions,
+      mentionProjectId,
+      mentionAgent,
       commands,
       onSelectCommand,
       onSelectAction,
@@ -434,6 +504,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
     // needs to read fresh: onEmptyChange, onSubmit, disabled, placeholder.
     const onEmptyChangeRef = useLatestRef(onEmptyChange);
     const onDocChangeRef = useLatestRef(onDocChange);
+    const onDocChangeLazyRef = useLatestRef(onDocChangeLazy);
     const onSubmitRef = useLatestRef(onSubmit);
     const onArrowUpAtStartRef = useLatestRef(onArrowUpAtStart);
     const onArrowDownAtEndRef = useLatestRef(onArrowDownAtEnd);
@@ -450,24 +521,11 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
     const sessionsRef = useLatestRef(sessions ?? []);
     const spaceMentionsRef = useLatestRef(spaceMentions ?? null);
     const driveMentionsRef = useLatestRef(driveMentions ?? null);
+    const mentionProjectIdRef = useLatestRef(mentionProjectId ?? null);
+    const mentionAgentRef = useLatestRef(mentionAgent ?? null);
     const currentSessionIdRef = useLatestRef(currentSessionId);
     const commandsRef = useLatestRef(commands ?? []);
 
-    // Same live-getter reasoning as commandsRef — defaults to SLASH_ACTIONS
-    // (buildSlashSections' own default, made explicit here rather than left
-    // implicit) so an unset `actions` prop is byte-identical to before this
-    // prop existed.
-    const actionsRef = useLatestRef(actions ?? defaultActions);
-
-    // Same live-getter reasoning again, and it matters MORE here than for any
-    // ref above: this list grows while the user watches. The agent finishes a
-    // file mid-turn, the panel re-derives, and the very next `/` must already
-    // offer it — a value closed over at editor construction would offer the
-    // session's files as they were when the tab was opened, forever.
-    const filesRef = useLatestRef(files ?? []);
-
-    const onSelectCommandRef = useLatestRef(onSelectCommand);
-    const onSelectActionRef = useLatestRef(onSelectAction);
     const onMenuOpenChangeRef = useLatestRef(onMenuOpenChange);
 
     /**
@@ -510,7 +568,6 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
      * to close and swallow Enter into a no-op paragraph split.
      */
     const mentionOwnsEnterRef = useRef(false);
-    const slashOwnsEnterRef = useRef(false);
 
     /**
      * Task 9's `onMenuOpenChange` — the OR of the two controllers' own
@@ -526,11 +583,10 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
      * a genuine closed->open transition.
      */
     const mentionMenuOpenRef = useRef(false);
-    const slashMenuOpenRef = useRef(false);
     const reportedMenuOpenRef = useRef(false);
     const reportMenuOpenChange = useMemo(
       () => () => {
-        const next = mentionMenuOpenRef.current || slashMenuOpenRef.current;
+        const next = mentionMenuOpenRef.current;
         if (next === reportedMenuOpenRef.current) return;
         reportedMenuOpenRef.current = next;
         onMenuOpenChangeRef.current?.(next);
@@ -540,18 +596,23 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
 
     const handleUpdate = useMemo(
       () =>
-        createUpdateHandler(
+        createLazyUpdateHandler(
           (isEmpty) => onEmptyChangeRef.current(isEmpty),
-          (doc, isEmpty) => onDocChangeRef.current?.(doc, isEmpty),
+          (getDoc, isEmpty, hasDriveChip) => {
+            onDocChangeLazyRef.current?.(getDoc, isEmpty, hasDriveChip);
+            if (onDocChangeRef.current) {
+              onDocChangeRef.current(getDoc(), isEmpty);
+            }
+          },
         ),
-      [onDocChangeRef, onEmptyChangeRef],
+      [onDocChangeLazyRef, onDocChangeRef, onEmptyChangeRef],
     );
 
     const handleKeyDown = useMemo(
       () =>
         createSubmitOnEnterHandler(
           (placement) => onSubmitRef.current(placement),
-          () => disabledRef.current || mentionOwnsEnterRef.current || slashOwnsEnterRef.current,
+          () => disabledRef.current || mentionOwnsEnterRef.current,
           // An open `@`/`/` menu claims arrow keys through `mentionOwnsEnterRef`
           // / `slashOwnsEnterRef` above, so Up never reaches this while one is open.
           () => onArrowUpAtStartRef.current?.() ?? false,
@@ -560,13 +621,16 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       [disabledRef, onArrowDownAtEndRef, onArrowUpAtStartRef, onSubmitRef],
     );
 
+    const faces = useAgentFaces();
+    const facesRef = useLatestRef(faces);
+
     const editor = useEditor({
       immediatelyRender: false, // required: Next SSR
       autofocus: autoFocus,
       editable: !disabled,
       extensions: [
         ...baseExtensions(() => placeholderRef.current),
-        MentionNode,
+        MentionNode.configure({ agentFaceImage: (slug) => agentFaceImage(facesRef.current, slug) }),
         // `setUltracodeActive` is a state setter: stable, so freezing it at construction is safe.
         UltracodeHighlight.configure({ onActiveChange: setUltracodeActive }),
         // The one `@tiptap/suggestion` code path both `@` and `/` register
@@ -584,6 +648,12 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
             getCurrentSessionId: () => currentSessionIdRef.current,
             getSpaceMentions: () => spaceMentionsRef.current,
             getDriveMentions: () => driveMentionsRef.current,
+            getProjectId: () => mentionProjectIdRef.current,
+            getAgentName: () => mentionAgentRef.current,
+            getSkills: () =>
+              commandsRef.current
+                .filter((command) => command.source === 'skill' && command.name)
+                .map((command) => ({ name: command.name, description: command.description })),
             onOwnsEnterChange: (ownsEnter) => {
               mentionOwnsEnterRef.current = ownsEnter;
             },
@@ -593,37 +663,12 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
             },
           }),
         ),
-        createSuggestionExtension(
-          'slashSuggestion',
-          createSlashSuggestion({
-            getCommands: () => commandsRef.current,
-            getActions: () => actionsRef.current,
-            getFiles: () => filesRef.current,
-            actionsHeading: tI18nComplete.raw('textff8059dc6752'),
-            // NOT read through a ref, unlike every getter around it. This is
-            // frozen at construction on purpose: it is a per-instance
-            // selector string that identifies this composer's dock element
-            // and never changes for the component's lifetime. The plugin
-            // resolves it with `document.querySelector` at MOUNT time, so the
-            // dock is free to render after the editor does — which it does.
-            dockSelector: slashDockSelector,
-            onSelectCommand: (command) => onSelectCommandRef.current?.(command),
-            onSelectAction: (action) => onSelectActionRef.current?.(action),
-            onOwnsEnterChange: (ownsEnter) => {
-              slashOwnsEnterRef.current = ownsEnter;
-            },
-            onOpenChange: (isOpen) => {
-              slashMenuOpenRef.current = isOpen;
-              reportMenuOpenChange();
-            },
-          }),
-        ),
       ],
       editorProps: {
         attributes: {
           role: 'textbox',
           'aria-multiline': 'true',
-          'aria-label': t('messageInput'),
+          'aria-label': inputLabel || t('messageInput'),
           // A locale-free hook for code outside the composer that must know
           // the editor exists (`use-home-typing-buffer.ts` in apps/web).
           'data-composer-editor': '',
@@ -655,6 +700,18 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
       },
       onUpdate: handleUpdate,
     });
+
+    // Chips' hover card: drawn on the body, since the editor clips (`chip-hover-card.ts`).
+    useEffect(() => {
+      if (!editor || editor.isDestroyed) return;
+      return attachChipHoverCard(editor.view.dom as HTMLElement);
+    }, [editor]);
+
+    // A chip inserted before the faces arrived, or before a new avatar was saved.
+    useEffect(() => {
+      if (!editor || editor.isDestroyed) return;
+      repaintAgentFaces(editor.view.dom as HTMLElement, faces);
+    }, [editor, faces]);
 
     useEffect(() => {
       /**
@@ -729,6 +786,13 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
         getEditingState: () => editor?.state ?? null,
         setDocument: (doc, focus) => setEditorDocument(editor, doc, focus),
         insertAtCursor: (text) => insertTextAtCursor(editor, text),
+        typeTrigger: (trigger) => {
+          if (!editor || editor.isDestroyed) return;
+          editor.commands.focus();
+          const { from } = editor.state.selection;
+          const before = from > 1 ? editor.state.doc.textBetween(from - 1, from, '\n', ' ') : '';
+          editor.commands.insertContent(before && !/\s/.test(before) ? ` ${trigger}` : trigger);
+        },
         clear: () => editor?.commands.setContent(EMPTY_DOC),
         focus: () => editor?.commands.focus('end'),
         isEmpty: () => editor?.isEmpty ?? true,
@@ -742,11 +806,10 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
         <EditorContent
           editor={editor}
           className={cn(
-            // `text-base` (16px) on mobile, NOT 15px: iOS Safari force-zooms the
-            // page on focus for any input under 16px, and the composer is the one
-            // field on the screen. `sm:text-sm` above 640px, which is the size
-            // `styles/components.css`'s slash-trigger rule already documents.
-            'kortix-composer-editor w-full text-base sm:text-sm',
+            // 14px at every width, the desktop size. iOS Safari's zoom on focus
+            // under 16px is off at the root (`maximumScale` in the app viewport),
+            // so a phone needs no bigger type.
+            'kortix-composer-editor w-full text-sm',
             disabled && 'opacity-50',
           )}
         />

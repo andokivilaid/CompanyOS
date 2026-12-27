@@ -6,7 +6,9 @@ import type { SyncMountInfo } from '@/services/drive-sync/remote'
  * over in-memory drives, on a real port: the box's HTTP client and sync
  * engine run against it unchanged. Like the real routes it answers only the
  * session's bearer, only for drives in `mounts`, inside each mount's folder,
- * and refuses a write through a read-only mount.
+ * and refuses a write through a read-only mount. A mount with `files` (a
+ * Platinum box's copies of picked files) reaches only those files, their
+ * conflict copies, and the folders on the way to them.
  */
 
 interface FakeFile {
@@ -88,8 +90,25 @@ export function startFakeDriveSyncApi(): FakeDriveSyncApi {
     stop: () => server.stop(true),
   }
 
-  const allowed = (driveId: string, path: string, need: 'read' | 'write') =>
-    api.mounts.some((m) => m.driveId === driveId && within(path, m.subdir) && (need === 'read' || !m.readOnly))
+  const conflictOriginal = (path: string) => {
+    const match = / \(conflict \d{4}-\d{2}-\d{2} \d{4}[^)/]*\)/.exec(path.slice(path.lastIndexOf('/') + 1))
+    return match ? path.slice(0, path.lastIndexOf('/') + 1) + path.slice(path.lastIndexOf('/') + 1).replace(match[0], '') : null
+  }
+  const copyReaches = (m: SyncMountInfo, path: string, type: 'file' | 'dir') => {
+    const files = (m.files ?? []).map((f) => `${m.subdir ?? ''}/${f}`)
+    if (type === 'dir') return files.some((f) => within(f, path))
+    return files.includes(path) || files.includes(conflictOriginal(path) ?? '')
+  }
+  const allowed = (driveId: string, path: string, need: 'read' | 'write' | 'list') =>
+    api.mounts.some(
+      (m) =>
+        m.driveId === driveId &&
+        within(path, m.subdir) &&
+        (need !== 'write' || !m.readOnly) &&
+        (!m.files || copyReaches(m, path, need === 'list' ? 'dir' : 'file') || (need === 'list' && copyReaches(m, path, 'file'))),
+    )
+  const shown = (driveId: string, entry: { path: string; type: string }) =>
+    api.mounts.some((m) => m.driveId === driveId && (!m.files || copyReaches(m, entry.path, entry.type === 'dir' ? 'dir' : 'file')))
 
   const server = Bun.serve({
     port: 0,
@@ -101,7 +120,7 @@ export function startFakeDriveSyncApi(): FakeDriveSyncApi {
       }
       const route = url.pathname.slice(prefix.length)
       const q = url.searchParams
-      if (route === '/mounts') api.calls.push('GET /mounts')
+      if (route === '/mounts') api.calls.push(`GET /mounts${url.search}`)
       if (route === '/mounts') return Response.json({ ready: api.ready, mounts: api.ready ? api.mounts : [], notes: api.ready ? api.notes : null })
       const [, driveId, ...rest] = route.split('/')
       const sub = `/${rest.join('/')}`
@@ -111,17 +130,19 @@ export function startFakeDriveSyncApi(): FakeDriveSyncApi {
       api.calls.push(`${req.method} ${sub.replace(/\/(u\d+)\/(blocks\/[0-9a-f]+|commit)$/, '/:id/$2').replace(/blocks\/[0-9a-f]+$/, 'blocks')} ${q.get('path') ?? ''}`.trim())
       if (sub === '/head') return Response.json({ head: d.head ? `c${d.head}` : null })
       if (sub === '/files' && req.method === 'GET') {
-        if (!allowed(driveId!, path, 'read')) return Response.json({ error: 'Drive not found' }, { status: 404 })
+        if (!allowed(driveId!, path, 'list')) return Response.json({ error: 'Drive not found' }, { status: 404 })
         const base = path === '/' ? '' : path
+        const recursive = q.get('recursive') !== 'false'
         const dirs = new Set<string>()
-        const entries: Array<{ path: string; type: string; size: number; mtime: number }> = []
+        let entries: Array<{ path: string; type: string; size: number; mtime: number }> = []
         for (const [p, f] of d.files) {
           if (!p.startsWith(`${base}/`)) continue
-          entries.push({ path: p, type: 'file', size: f.data.byteLength, mtime: f.mtime })
           const parts = p.slice(base.length + 1).split('/')
-          for (let i = 1; i < parts.length; i++) dirs.add(`${base}/${parts.slice(0, i).join('/')}`)
+          if (recursive || parts.length === 1) entries.push({ path: p, type: 'file', size: f.data.byteLength, mtime: f.mtime })
+          for (let i = 1; i < (recursive ? parts.length : Math.min(parts.length, 2)); i++) dirs.add(`${base}/${parts.slice(0, i).join('/')}`)
         }
         for (const dir of dirs) entries.push({ path: dir, type: 'dir', size: 0, mtime: 0 })
+        entries = entries.filter((e) => shown(driveId!, e))
         // Two pages, so the client's cursor walk is exercised.
         const half = Math.ceil(entries.length / 2)
         const second = q.get('cursor') === 'page2'

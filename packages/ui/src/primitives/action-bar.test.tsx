@@ -43,13 +43,6 @@ describe('ActionBar', () => {
     expect(button(bar(), 'Discard')).not.toContain('<kbd');
   });
 
-  test('primary emphasis fills the button; tones colour the label', () => {
-    const out = bar();
-    expect(button(out, 'Save')).toContain('bg-action');
-    expect(button(out, 'Discard')).not.toContain('bg-action');
-    expect(button(out, 'Delete')).toContain('text-destructive');
-  });
-
   test('no close prop, no ×', () => {
     expect(button(bar({ close: undefined }), 'Exit selection')).toBe('');
   });

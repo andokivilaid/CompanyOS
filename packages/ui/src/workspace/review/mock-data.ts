@@ -48,7 +48,7 @@ export const MOCK_ITEMS: ReviewItem[] = [
     agent: 'Suna · session “pricing-refresh”',
     actor: { name: 'Suna', initials: 'SU' },
     createdAt: ago(7),
-    primaryAction: 'Ship it',
+    primaryAction: 'Merge',
     secondaryAction: 'Ask for changes',
     detail: {
       whatChanged: [
@@ -252,7 +252,7 @@ export const MOCK_ITEMS: ReviewItem[] = [
     agent: 'Suna · session “testimonials”',
     actor: { name: 'Suna', initials: 'SU' },
     createdAt: ago(18),
-    primaryAction: 'Ship it',
+    primaryAction: 'Merge',
     secondaryAction: 'Ask for changes',
     detail: {
       whatChanged: [

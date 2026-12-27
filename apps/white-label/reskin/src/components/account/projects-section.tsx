@@ -46,7 +46,7 @@ export function ProjectsSection({ accountId }: { accountId: string }) {
             href={`/projects/${p.project_id}`}
             className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-accent"
           >
-            <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted">
+            <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-muted">
               <FolderIcon className="size-4 text-muted-foreground" />
             </div>
             <div className="min-w-0 flex-1">

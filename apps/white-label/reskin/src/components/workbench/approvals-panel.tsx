@@ -109,7 +109,7 @@ export function SessionApprovals({
           return (
             <div
               key={row.executionId}
-              className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2"
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2"
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-mono text-xs">{row.action}</span>
@@ -126,7 +126,6 @@ export function SessionApprovals({
                 </Badge>
               )}
               <Button
-                size="xs"
                 disabled={busy}
                 onClick={() =>
                   resolve.mutate({ executionId: row.executionId, decision: 'approve' })
@@ -136,7 +135,6 @@ export function SessionApprovals({
                 Approve
               </Button>
               <Button
-                size="xs"
                 variant="outline"
                 disabled={busy}
                 onClick={() =>
@@ -160,7 +158,7 @@ export function SessionApprovals({
         {failure && (
           <div
             className={cn(
-              'rounded-md border px-3 py-2',
+              'rounded-lg border px-3 py-2',
               failure.kind === 'requires_human'
                 ? 'border-brand/40 bg-brand/5'
                 : 'border-destructive/40 bg-destructive/5',

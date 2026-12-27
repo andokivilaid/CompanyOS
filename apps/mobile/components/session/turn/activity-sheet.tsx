@@ -1,16 +1,22 @@
 /**
- * The activity sheet — what a burst's summary row opens on mobile.
+ * The activity sheet — what a burst's summary row, and a settled turn's
+ * "Worked for" row, open on mobile. The transcript never expands reasoning or
+ * tool steps inline: this sheet is the one place they show.
  *
- * A `KortixBottomSheetModal` (40% of the screen, drag up to full) with a
- * timeline of everything the agent did in the burst (`activitySheetEntries`):
- * a tool call is a bordered icon tile and its step label. Thinking never
- * shows. A thin rail joins the markers. A running entry's title shimmers; with
- * parallel calls only the last running one sweeps, the others hold still.
- * Tapping an entry pushes its detail, the call's body, inside the same sheet.
+ * A content-sized `KortixBottomSheetModal`: as tall as its timeline, up to the
+ * full height, the timeline starting right under the title row. The timeline
+ * (`activitySheetEntries`) is one step per row: a small filled dot in a fixed
+ * left column, the step's text to its right, and a hairline joining one dot to
+ * the next in the gap between them. No icon tiles, no cards. A running step's
+ * dot is the foreground colour and its text shimmers; with parallel calls
+ * only the last running one sweeps, the others hold still. A failed step's dot
+ * is destructive and its error is a muted second line. Thinking never shows.
+ * Tapping a tool step with a body pushes its detail inside the same sheet;
  * Back returns to the list.
  *
- * The title row is the app's one (`SheetTitleRow`): close at the far left, the
- * title centred. In a detail, Back takes the close button's slot.
+ * The title row is the sheet's own (`title`): close at the far left, the
+ * title centred ("Activity", or the "Worked for" row's words). In a detail,
+ * Back takes the close button's slot.
  *
  * `ActivitySheetHost` is mounted once by the transcript screen and renders the
  * sheet from `useActivitySheetStore`. The owning burst row keeps the store's
@@ -24,9 +30,8 @@ import { BackHandler, Pressable, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/ui/text';
-import { KortixBottomSheetModal, SheetTitleRow } from '@/components/kortix/sheet';
+import { KortixBottomSheetModal, useContentSheetBottomInset } from '@/components/kortix/sheet';
 import { POP_IN, PUSH_IN, SheetBackButton } from '@/components/kortix/sheet-push';
 import { LoopMotionContext, TextShimmer } from '@/components/kortix/text-shimmer';
 import { CodeBlockFullHeightContext } from '@/components/markdown/code-block';
@@ -37,77 +42,70 @@ import { useActivitySheetStore } from '@/lib/session/activity-sheet-store';
 import { useTabStore } from '@/stores/tab-store';
 import { ToolPartRenderer } from '@/components/session/tool/tool-part-renderer';
 import '@/components/session/tool/tools/register';
-import { FONT_MEDIUM, TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
+import { TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
 import { ToolDetailContext } from '@/components/session/tool/shared/surface';
 import {
   ConnectorHandoffContext,
   type ConnectorHandoffApi,
   type ConnectorHandoffRequest,
 } from '@/components/session/tool/shared/connector-handoff-context';
-import { ACTIVITY_ICONS } from '@/components/session/tool/shared/tool-icons';
 import type { ActivityContextValue } from '@/lib/session/activity-sheet-store';
 
 /**
- * Lengths in pt, measured on the reference sheet (1080px @3x) unless noted.
+ * Lengths in pt, measured on the reference timeline (1206px @3x): dot centre
+ * 36pt from the sheet edge, text from 66pt, 26pt line pitch, ~30pt between
+ * steps, the hairline clear of each dot.
  */
 const SHEET = {
-  // Chrome: top corner radius; header row height; X / back glyph centred 38pt
-  // from the edge (18 + 40pt icon button / 2); glyph size.
-  radius: 36,
-  // Content: tile left edge 18pt; 12pt under the header; 24pt above the home indicator.
-  padX: 18,
+  // Content: the title row's 16pt edge; 12pt under the title row; 24pt above the home indicator.
+  padX: 16,
   padTop: 12,
   padBottom: 24,
-  // Marker column: tile size, equal to one 24pt text line so markers centre on line 1.
-  marker: 24,
-  tileRadius: 7,
-  tileIcon: 14,
-  // Marker to text 16pt (text starts at 58pt); 20pt between entries.
-  markerGap: 16,
-  entryGap: 20,
-  // Rail clearance from a marker's edge: 3pt.
-  railGap: 3,
+  // Dot column: 40pt wide, the 8pt dot centred in it (centre at 16 + 20 = 36pt).
+  column: 40,
+  dot: 8,
+  // Column to text 10pt (text starts at 66pt); 28pt between steps.
+  textGap: 10,
+  entryGap: 28,
+  // Hairline clearance from each dot's edge.
+  railGap: 12,
 } as const;
 
-/** Opens at 40% of the screen (Jay, 2026-09-17); drag up for the full height. */
-const SNAP_POINTS = ['40%', '100%'];
+/** The dot sits centred on the step's first line. */
+const DOT_TOP = (TURN_TYPE.sheetStep.lineHeight - SHEET.dot) / 2;
 
 // ─── Timeline ────────────────────────────────────────────────────────────────
 
-function EntryMarker({ entry }: { entry: ActivitySheetEntry }) {
+function EntryDot({ entry }: { entry: ActivitySheetEntry }) {
   const palette = useTurnPalette();
-  const Icon = ACTIVITY_ICONS[entry.icon];
+  const color = entry.failed ? palette.destructive : entry.running ? palette.foreground : palette.mutedForeground;
   return (
     <View
       style={{
-        width: SHEET.marker,
-        height: SHEET.marker,
-        borderRadius: SHEET.tileRadius,
-        borderWidth: 1,
-        borderColor: palette.border,
-        backgroundColor: palette.background,
+        width: SHEET.column,
+        height: TURN_TYPE.sheetStep.lineHeight,
         alignItems: 'center',
-        justifyContent: 'center',
+        paddingTop: DOT_TOP,
       }}
     >
-      <Icon size={SHEET.tileIcon} color={entry.failed ? palette.destructive : palette.foreground} />
+      <View style={{ width: SHEET.dot, height: SHEET.dot, borderRadius: SHEET.dot / 2, backgroundColor: color }} />
     </View>
   );
 }
 
-const TOOL_TITLE = [TURN_TYPE.sheetEntry, { fontFamily: FONT_MEDIUM }];
-
 function EntryTitle({ entry }: { entry: ActivitySheetEntry }) {
   const palette = useTurnPalette();
+  // A tool step is one label, two lines at most; interim text reads in full.
+  const lines = entry.kind === 'tool' ? 2 : undefined;
   if (entry.running) {
     return (
-      <TextShimmer tone="default" style={TOOL_TITLE} numberOfLines={2}>
+      <TextShimmer tone="default" style={TURN_TYPE.sheetStep} numberOfLines={lines}>
         {entry.title}
       </TextShimmer>
     );
   }
   return (
-    <Text numberOfLines={2} style={[TOOL_TITLE, { color: palette.foreground }]}>
+    <Text numberOfLines={lines} style={[TURN_TYPE.sheetStep, { color: palette.foreground }]}>
       {entry.title}
     </Text>
   );
@@ -115,11 +113,11 @@ function EntryTitle({ entry }: { entry: ActivitySheetEntry }) {
 
 function TimelineEntry({
   entry,
-  next,
+  last,
   onOpen,
 }: {
   entry: ActivitySheetEntry;
-  next?: ActivitySheetEntry;
+  last: boolean;
   onOpen: (key: string) => void;
 }) {
   const palette = useTurnPalette();
@@ -130,29 +128,34 @@ function TimelineEntry({
     <Pressable
       accessibilityRole={entry.openable ? 'button' : undefined}
       accessibilityHint={entry.openable ? 'Opens the details' : undefined}
+      accessibilityLabel={entry.failed ? `${entry.title}, failed${entry.error ? `: ${entry.error}` : ''}` : undefined}
       disabled={!entry.openable}
       onPress={() => onOpen(entry.key)}
       className="active:opacity-60"
     >
-      <View style={{ flexDirection: 'row', gap: SHEET.markerGap, paddingBottom: next ? SHEET.entryGap : 0 }}>
-        <View style={{ width: SHEET.marker, height: SHEET.marker, alignItems: 'center', justifyContent: 'center' }}>
-          <EntryMarker entry={entry} />
-        </View>
-        {next ? (
+      <View style={{ flexDirection: 'row', gap: SHEET.textGap, paddingBottom: last ? 0 : SHEET.entryGap }}>
+        <EntryDot entry={entry} />
+        {last ? null : (
+          // From under this dot to above the next one, in the gap between steps.
           <View
             pointerEvents="none"
             style={{
               position: 'absolute',
-              left: SHEET.marker / 2,
+              left: (SHEET.column - 1) / 2,
               width: 1,
-              top: SHEET.marker + SHEET.railGap,
-              bottom: SHEET.railGap,
+              top: DOT_TOP + SHEET.dot + SHEET.railGap,
+              bottom: SHEET.railGap - DOT_TOP,
               backgroundColor: palette.border,
             }}
           />
-        ) : null}
+        )}
         <View style={{ flex: 1, minWidth: 0 }}>
           <EntryTitle entry={entry} />
+          {entry.failed && entry.error ? (
+            <Text numberOfLines={2} style={[TURN_TYPE.sheetStepNote, { color: palette.mutedForeground }]}>
+              {entry.error}
+            </Text>
+          ) : null}
         </View>
       </View>
     </Pressable>
@@ -162,7 +165,7 @@ function TimelineEntry({
 // ─── Detail ──────────────────────────────────────────────────────────────────
 
 function EntryDetail({ entry, context }: { entry: ActivitySheetEntry; context: ActivityContextValue }) {
-  if (entry.block.type !== 'tool_call') return null;
+  if (entry.block?.type !== 'tool_call') return null;
   return (
     <ToolDetailContext.Provider value="body">
       <ToolPartRenderer
@@ -177,22 +180,10 @@ function EntryDetail({ entry, context }: { entry: ActivitySheetEntry; context: A
 
 // ─── Sheet ───────────────────────────────────────────────────────────────────
 
-/**
- * The app's one sheet title row (`SheetTitleRow`): close at the far left, the
- * title centred. In a detail, Back takes the close button's slot.
- */
-function ActivitySheetHeader({ title, onBack, onClose }: { title: string; onBack?: () => void; onClose: () => void }) {
-  return (
-    <SheetTitleRow
-      title={title}
-      onClose={onClose}
-      leading={onBack ? <SheetBackButton onPress={onBack} /> : undefined}
-    />
-  );
-}
-
 interface ActivitySheetProps {
   entries: ReadonlyArray<ActivitySheetEntry>;
+  /** "Activity" for a burst, the row's words ("Worked for 2m 14s") for a settled turn. */
+  title: string;
   /**
    * The burst's session, liveness, and permission replies, plus the screen's
    * markdown actions. Passed as props: gorhom renders the sheet in its portal
@@ -214,6 +205,7 @@ interface ActivitySheetProps {
 
 function ActivitySheetImpl({
   entries,
+  title,
   context,
   markdownActions,
   connectorHandoff,
@@ -242,7 +234,7 @@ function ActivitySheetImpl({
     pendingConnectRef.current = null;
     if (request) connectorHandoff?.requestConnect(request);
   }, [onDismiss, connectorHandoff]);
-  const insets = useSafeAreaInsets();
+  const bottomInset = useContentSheetBottomInset();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // The list animates only when it comes back from a detail, never on open.
   const [returning, setReturning] = useState(false);
@@ -277,42 +269,40 @@ function ActivitySheetImpl({
   const contentStyle = {
     paddingHorizontal: SHEET.padX,
     paddingTop: SHEET.padTop,
-    paddingBottom: insets.bottom + SHEET.padBottom,
+    paddingBottom: bottomInset + SHEET.padBottom,
   };
 
   return (
     <KortixBottomSheetModal
       ref={ref}
-      snapPoints={SNAP_POINTS}
-      enableDynamicSizing={false}
+      // Content-sized up to the full height: the sheet ends where the timeline ends.
+      enableDynamicSizing
       enablePanDownToClose
-      topInset={insets.top}
+      title={selected ? selected.title : title}
+      titleLeading={selected ? <SheetBackButton onPress={back} /> : undefined}
       onDismiss={handleDismiss}
     >
       <ConnectorHandoffContext.Provider value={handoffValue}>
       <MarkdownActionsProvider value={markdownActions ?? NO_MARKDOWN_ACTIONS}>
-        {selected ? (
-          <Animated.View key={selected.key} entering={PUSH_IN} style={{ flex: 1 }}>
-            <ActivitySheetHeader title={selected.title} onBack={back} onClose={close} />
-            <SheetScrollView contentContainerStyle={contentStyle}>
+        {/* One scrollable child: dynamic sizing needs it. */}
+        <SheetScrollView contentContainerStyle={contentStyle} showsVerticalScrollIndicator={false}>
+          {selected ? (
+            <Animated.View key={selected.key} entering={PUSH_IN}>
               <CodeBlockFullHeightContext.Provider value>
                 <EntryDetail entry={selected} context={context} />
               </CodeBlockFullHeightContext.Provider>
-            </SheetScrollView>
-          </Animated.View>
-        ) : (
-          <Animated.View key="list" entering={returning ? POP_IN : undefined} style={{ flex: 1 }}>
-            <ActivitySheetHeader title="Activity" onClose={close} />
-            <SheetScrollView contentContainerStyle={contentStyle}>
+            </Animated.View>
+          ) : (
+            <Animated.View key="list" entering={returning ? POP_IN : undefined}>
               {entries.map((entry, index) => (
                 // Parallel calls run together: only the last running entry sweeps.
                 <LoopMotionContext.Provider key={entry.key} value={index === lastRunning}>
-                  <TimelineEntry entry={entry} next={entries[index + 1]} onOpen={open} />
+                  <TimelineEntry entry={entry} last={index === entries.length - 1} onOpen={open} />
                 </LoopMotionContext.Provider>
               ))}
-            </SheetScrollView>
-          </Animated.View>
-        )}
+            </Animated.View>
+          )}
+        </SheetScrollView>
       </MarkdownActionsProvider>
       </ConnectorHandoffContext.Provider>
     </KortixBottomSheetModal>
@@ -372,6 +362,7 @@ export function ActivitySheetHost({
   return (
     <ActivitySheet
       entries={entries}
+      title={sheet.title ?? 'Activity'}
       context={sheet.context}
       markdownActions={markdownActions}
       connectorHandoff={connectorHandoff}

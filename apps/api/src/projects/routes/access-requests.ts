@@ -7,7 +7,7 @@ import { db } from '../../shared/db';
 import { isAccountManager } from '../access';
 import { createRoute, z } from '@hono/zod-openapi';
 import { projectAccessRequests } from '@kortix/db';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   ensureOrgMembership,
   grantProjectRole,
@@ -15,6 +15,7 @@ import {
   assertProjectCapability,
 } from '../lib/access';
 import {
+  listPendingJoinRequests,
   notifyProjectAccessRequestManagers,
   releaseProjectAccessApproval,
   reviewProjectAccessRequest,
@@ -60,6 +61,9 @@ export function registerAccessRequestsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/access-requests',
+      operationId: 'access_requests.create',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['access'],
       summary: 'Request access to a project',
       ...auth,
@@ -72,10 +76,10 @@ export function registerAccessRequestsRoutes(): void {
       responses: {
           200: json(z.any(), 'Existing access request or access state'),
           201: json(z.any(), 'Access request created'),
-          ...errors(404),
+          ...errors(404, 429),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const userId = c.get('userId') as string;
     const requesterEmail = ((c.get('userEmail') as string | undefined) ?? '').trim().toLowerCase();
@@ -149,6 +153,7 @@ export function registerAccessRequestsRoutes(): void {
       accountId: project.accountId,
       projectId,
       requesterUserId: userId,
+      requestId: created.requestId,
       requesterEmail: created.requesterEmail,
       message,
     });
@@ -158,12 +163,15 @@ export function registerAccessRequestsRoutes(): void {
   );
 
   // GET /v1/projects/:projectId/access-requests
-  // Managers review pending "request access" asks from the Members screen.
+  // Managers review pending "request access" asks in Review.
 
   projectsApp.openapi(
     createRoute({
       method: 'get',
       path: '/{workspaceId}/access-requests',
+      operationId: 'access_requests.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'List project access requests',
       ...auth,
@@ -172,10 +180,10 @@ export function registerAccessRequestsRoutes(): void {
         },
       responses: {
           200: json(z.any(), 'Pending access requests'),
-          ...errors(404),
+          ...errors(404, 429),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     // Floor is 'read' (project membership); the real gate is the members.manage
     // leaf below, so a custom role granting ONLY members.manage (no project.write)
@@ -185,14 +193,7 @@ export function registerAccessRequestsRoutes(): void {
     if (!loaded) return c.json({ error: 'Not found' }, 404);
     await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE);
 
-    const rows = await db
-      .select()
-      .from(projectAccessRequests)
-      .where(and(
-        eq(projectAccessRequests.projectId, projectId),
-        eq(projectAccessRequests.status, 'pending'),
-      ))
-      .orderBy(desc(projectAccessRequests.createdAt));
+    const rows = await listPendingJoinRequests(projectId);
 
     return c.json({ requests: rows.map(serializeProjectAccessRequest) });
   },
@@ -204,6 +205,9 @@ export function registerAccessRequestsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/access-requests/{requestId}/approve',
+      operationId: 'access_requests.approve',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Approve a project access request',
       ...auth,
@@ -218,7 +222,7 @@ export function registerAccessRequestsRoutes(): void {
           ...errors(400, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const requestId = c.req.param('requestId');
     const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -300,6 +304,9 @@ export function registerAccessRequestsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/access-requests/{requestId}/reject',
+      operationId: 'access_requests.reject',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Reject a project access request',
       ...auth,
@@ -311,7 +318,7 @@ export function registerAccessRequestsRoutes(): void {
           ...errors(404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const requestId = c.req.param('requestId');
     const loaded = await loadProjectForUser(c, projectId, 'read');

@@ -1,6 +1,7 @@
 import { z } from '@hono/zod-openapi';
 import type { UpstreamDescriptor } from '@kortix/llm-gateway';
 import { config } from '../config';
+import { readCapped } from '../channels/core/download';
 import { safeEgressFetch } from '../shared/ssrf-guard';
 import { runtimeModelCatalog } from './models/runtime-catalog';
 
@@ -20,19 +21,40 @@ export interface CustomLlmProviderDefinition {
   models: ({ id: string; name: string } & ModelTraits)[];
 }
 
-/** Token limits, image input and reasoning of one model. Absent: unknown. */
-export type ModelTraits = { context?: number; output?: number; attachment?: boolean; reasoning?: boolean };
+/** Token limits, image input, reasoning and its effort levels of one model. Absent: unknown. */
+export type ModelTraits = {
+  context?: number; output?: number; attachment?: boolean; reasoning?: boolean; reasoning_efforts?: string[];
+};
+
+const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/;
+/** The effort labels in `value`, in order, deduplicated; undefined when none. Takes strings or `{ effort }`. */
+function effortList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const labels = value.map((v) => (typeof v === 'string' ? v : (v as { effort?: unknown } | null)?.effort))
+    .filter((v): v is string => typeof v === 'string' && EFFORT.test(v));
+  const unique = [...new Set(labels)].slice(0, 10);
+  return unique.length ? unique : undefined;
+}
 
 export const CUSTOM_PROVIDERS_METADATA_KEY = 'custom_llm_providers';
+/** The largest `GET /models` body the save reads. */
+const MODELS_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
+/** The most models one custom provider holds: a full OpenRouter-size catalog fits. */
+export const CUSTOM_PROVIDER_MAX_MODELS = 500;
 const PROVIDER_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 // Synthetic providers the gateway owns. Catalog provider ids are checked live.
 const RESERVED_IDS = new Set(['kortix', 'codex', 'auto']);
 
 export const CustomLlmProviderInputSchema = z.object({
   name: z.string().trim().min(1).max(100),
+  // The refine runs after a failed .url() check too, so it must not throw.
   base_url: z.string().trim().url().max(2048).refine((value) => {
-    const url = new URL(value);
-    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+    try {
+      const url = new URL(value);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+    } catch {
+      return false;
+    }
   }, 'Base URL must be http(s) and carry no credentials'),
   models: z.array(z.object({
     id: z.string().trim().min(1).max(200).regex(/^\S+$/, 'Model ids have no whitespace'),
@@ -45,7 +67,18 @@ export const CustomLlmProviderInputSchema = z.object({
     attachment: z.boolean().optional(),
     /** Reasons before it answers (takes `reasoning_effort`). Absent: read from the endpoint, else false. */
     reasoning: z.boolean().optional(),
-  })).min(1).max(50),
+    /** The `reasoning_effort` values it takes, e.g. `["low","medium","high","xhigh","max"]`. Absent: read from the endpoint, else low/medium/high. */
+    reasoning_efforts: z.array(z.string().regex(EFFORT)).min(1).max(10).optional(),
+  })).max(CUSTOM_PROVIDER_MAX_MODELS).default([]),
+  /**
+   * Add every model the endpoint's `GET /models` lists (read server-side with
+   * the provider's saved key) to `models`. An entry in `models` keeps its name
+   * and traits. Without it, `models` is the whole list and needs one entry.
+   */
+  import_models: z.boolean().optional(),
+}).refine((input) => input.import_models === true || input.models.length > 0, {
+  message: 'Pass at least one model, or import_models: true',
+  path: ['models'],
 });
 export type CustomLlmProviderInput = z.infer<typeof CustomLlmProviderInputSchema>;
 
@@ -85,14 +118,17 @@ interface CustomModelWire {
   modalities?: { input?: unknown } | null;
   top_provider?: { context_length?: unknown; max_completion_tokens?: unknown } | null;
   supported_parameters?: unknown;
+  reasoning_efforts?: unknown; reasoning_levels?: unknown; supported_reasoning_levels?: unknown;
 }
 
 /**
- * What an OpenAI-compatible `GET /models` reports per model id. Window:
+ * What an OpenAI-compatible `GET /models` reports per model id, for every id it lists. Window:
  * `context_window` (Morph), `max_model_len` (vLLM), `context_length`
  * (OpenRouter). Output: `max_output_tokens`, `max_completion_tokens`. Images:
  * `architecture.input_modalities` (OpenRouter) or `modalities.input`. Reasoning:
- * `supported_parameters` naming `reasoning`. Empty when the endpoint does not answer.
+ * `supported_parameters` naming `reasoning`. Effort levels: `reasoning_efforts`,
+ * `reasoning_levels` or `supported_reasoning_levels` (strings or `{ effort }`).
+ * Empty when the endpoint does not answer.
  */
 export async function probeCustomModels(baseUrl: string, apiKey: string | null): Promise<Map<string, ModelTraits>> {
   const out = new Map<string, ModelTraits>();
@@ -105,8 +141,13 @@ export async function probeCustomModels(baseUrl: string, apiKey: string | null):
       allowPrivateHosts: config.KORTIX_LLM_CUSTOM_PROVIDER_ALLOW_HOSTS,
     });
     if (!res.ok) return out;
-    const body = await res.json() as { data?: CustomModelWire[] };
+    // The endpoint chooses the body size: read at most 8 MB (a 470-model
+    // public catalog is 0.9 MB) and keep at most one id past the cap.
+    const bytes = await readCapped(res, MODELS_RESPONSE_MAX_BYTES);
+    if (!bytes) return out;
+    const body = JSON.parse(new TextDecoder().decode(bytes)) as { data?: CustomModelWire[] };
     for (const model of Array.isArray(body?.data) ? body.data : []) {
+      if (out.size > CUSTOM_PROVIDER_MAX_MODELS) break;
       if (typeof model?.id !== 'string') continue;
       const inputs = model.architecture?.input_modalities ?? model.modalities?.input;
       const params = model.supported_parameters;
@@ -117,8 +158,11 @@ export async function probeCustomModels(baseUrl: string, apiKey: string | null):
           ?? positive(model.top_provider?.max_completion_tokens),
         attachment: Array.isArray(inputs) ? inputs.includes('image') : undefined,
         reasoning: Array.isArray(params) ? params.some((p: unknown) => p === 'reasoning' || p === 'reasoning_effort') : undefined,
+        reasoning_efforts: effortList(model.reasoning_efforts) ?? effortList(model.reasoning_levels)
+          ?? effortList(model.supported_reasoning_levels),
       };
-      if (Object.values(traits).some((v) => v !== undefined)) out.set(model.id, traits);
+      // Every listed id, traits or not: `import_models` adds the whole list.
+      out.set(model.id, Object.fromEntries(Object.entries(traits).filter(([, v]) => v !== undefined)));
     }
   } catch {
     // A dead or slow endpoint saves anyway; its models get the defaults.
@@ -141,6 +185,7 @@ export function upsertCustomProvider(
       output: m.output ?? found.output,
       attachment: m.attachment ?? found.attachment,
       reasoning: m.reasoning ?? found.reasoning,
+      reasoning_efforts: m.reasoning_efforts ?? found.reasoning_efforts,
     };
     return { id: modelId, name: m.name, ...Object.fromEntries(Object.entries(traits).filter(([, v]) => v !== undefined)) };
   });
@@ -165,8 +210,11 @@ export function customProviderCatalog(providers: CustomLlmProviderDefinition[]) 
         temperature: true,
         attachment: model.attachment === true,
         reasoning: model.reasoning === true,
-        // The OpenAI `reasoning_effort` levels: the composer's effort control.
-        ...(model.reasoning ? { reasoning_options: [{ type: 'effort', values: ['low', 'medium', 'high'] }] } : {}),
+        // The OpenAI `reasoning_effort` levels: the composer's effort control. The endpoint's own
+        // levels when it listed them (e.g. xhigh/max), else the standard three.
+        ...(model.reasoning
+          ? { reasoning_options: [{ type: 'effort', values: effortList(model.reasoning_efforts) ?? ['low', 'medium', 'high'] }] }
+          : {}),
         // The endpoint's own limits; 128k/16k only when it reports none. pi clamps `max_tokens` to the
         // room left in the window and OpenCode caps one reply at 65,536, so output = context is safe.
         limit: { context: model.context ?? 128_000, output: model.output ?? model.context ?? 16_000 },

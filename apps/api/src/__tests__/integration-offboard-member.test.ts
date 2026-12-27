@@ -15,18 +15,25 @@
  * Each case seeds a fresh team account, offboards the member through the real
  * route, and reads the rows back. Rows of other people and of another account
  * the member stays in must not change.
+ *
+ * The member's own Files folder (`/Users/<name>`) passes to the account's
+ * earliest-joined other owner, with `path_access` off and on, and the member's
+ * own `system` grant stays as the record of whose folder it is.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   accountMembers,
   auditEvents,
   connectorConnections,
   connectors,
   creditAccounts,
+  projects,
   projectTriggerRuntime,
   tunnelConnections,
 } from '@kortix/db';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import { config } from '../config';
+import { resolveFeatureFlag } from '../feature-flags/registry';
 import { insertSessionReminder, newReminderId, reminderSpec } from '../projects/lib/session-reminders';
 import { db } from '../shared/db';
 import { insertIntoView } from './helpers/compat-views';
@@ -38,6 +45,7 @@ const { attachComputerConnection } = await import('../connectors/computers');
 const { createAccountToken } = await import('../repositories/account-tokens');
 const { createScimToken } = await import('../repositories/scim');
 const { saveDirectoryUser } = await import('../scim/directory-users');
+const { ensurePersonalFolder, ensureProjectDrive, listFolderGrants, setFolderGrant } = await import('../drives/service');
 
 async function seedUsers(ids: string[]): Promise<void> {
   await db.execute(sql`
@@ -362,5 +370,138 @@ describe('a revoked computer account that comes back', () => {
     const computers = await connectionRows(world);
     expect(computers.get(world.computers.teamMachine)).toMatchObject({ status: 'active' });
     expect(computers.get(world.computers.teamMachine)?.metadata).not.toHaveProperty('revokedReason');
+  });
+});
+
+// A member's own Files folder (`/Users/<name>`) outlives the membership: the
+// account's earliest-joined other owner takes it over (`manage`, `manual`, no
+// granter: drives/service.ts `releaseMemberDrives`). The member's own `system`
+// grant stays as the record of whose folder it is, so the next person with
+// the same email handle gets another folder name. Their other folder grants
+// go, one audited revoke each. The grant delete used to run first and took the
+// record with it: no owner got the folder, and its name was free again.
+describe("the member's own Files folder passes to the earliest-joined other owner", () => {
+  const flags = (pathAccess: boolean) => ({ experimental: { volumes: true, shared_drives: true, config_volume: true, path_access: pathAccess } });
+  const settings = config as { PLATINUM_API_KEY?: string; KORTIX_CONFIG_VOLUMES?: string; KORTIX_PATH_ACCESS?: string };
+  const saved = { platinum: settings.PLATINUM_API_KEY, configVolumes: settings.KORTIX_CONFIG_VOLUMES, pathAccess: settings.KORTIX_PATH_ACCESS };
+  beforeAll(() => {
+    // `config_volume`, which `path_access` needs, is available only with a storage key. The project's
+    // own choice decides both flags, not the operator switches.
+    settings.PLATINUM_API_KEY ||= 'test-key';
+    settings.KORTIX_CONFIG_VOLUMES = '';
+    settings.KORTIX_PATH_ACCESS = '';
+  });
+  afterAll(() => {
+    settings.PLATINUM_API_KEY = saved.platinum;
+    settings.KORTIX_CONFIG_VOLUMES = saved.configVolumes;
+    settings.KORTIX_PATH_ACCESS = saved.pathAccess;
+  });
+
+  type FolderRow = { assignment_id: string; principal_id: string; object_id: string; source: string; granted_by: string | null; role_key: string };
+  const folderRows = async (accountId: string) =>
+    (await db.execute(sql`
+      SELECT ra.assignment_id::text, ra.principal_id::text, ra.object_id, ra.source, ra.granted_by::text, r.key AS role_key
+        FROM kortix.role_assignments ra JOIN kortix.roles r ON r.role_id = ra.role_id
+       WHERE ra.account_id = ${accountId}::uuid AND ra.object_type = 'folder'`)) as unknown as FolderRow[];
+  const revokeEvents = async (accountId: string, assignmentId: string) =>
+    (await db.select({ id: auditEvents.resourceId }).from(auditEvents).where(and(eq(auditEvents.accountId, accountId), eq(auditEvents.action, 'iam.assignment.revoked'), eq(auditEvents.resourceId, assignmentId)))).length;
+
+  /** The member's own folder, a share with them and one with the peer, and an owner who joined before `owner`. */
+  async function seedFolders(world: World, pathAccess: boolean) {
+    await db.update(projects).set({ metadata: flags(pathAccess) }).where(eq(projects.projectId, world.project.project_id));
+    const [project] = await db.select({ metadata: projects.metadata }).from(projects).where(eq(projects.projectId, world.project.project_id));
+    expect(resolveFeatureFlag(project!.metadata, 'path_access')).toBe(pathAccess);
+    const firstOwner = crypto.randomUUID();
+    await seedUsers([firstOwner]);
+    await insertIntoView(db, accountMembers, { accountId: world.team, userId: firstOwner, accountRole: 'owner', joinedAt: new Date('2026-01-01T00:00:00.000Z') });
+    const drive = await ensureProjectDrive(world.team, world.project.project_id);
+    const folder = await ensurePersonalFolder(drive, world.member);
+    const ownerFolder = await ensurePersonalFolder(drive, world.owner);
+    const own = (path: string) => listFolderGrants(drive).then((grants) => grants.find((g) => g.path === path)!.grantId!);
+    const share = (userId: string, level: 'read' | 'write') =>
+      setFolderGrant({ drive, path: '/Research', principal: { type: 'user', id: userId }, level, grantedBy: world.owner, source: 'manual' });
+    const ids = { own: await own(folder), ownerOwn: await own(ownerFolder), share: await share(world.member, 'write'), peerShare: await share(world.peer, 'read') };
+    return { firstOwner, drive, folder, ids };
+  }
+
+  const exits = {
+    removed: async (world: World) =>
+      app.request(`/v1/accounts/${world.team}/members/${world.member}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${await bearer(world.team, world.owner)}` },
+      }),
+    left: async (world: World) =>
+      app.request(`/v1/accounts/${world.team}/leave`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${await bearer(world.team, world.member)}` },
+      }),
+    deprovisioned: scimDeactivate,
+  } as const;
+
+  for (const pathAccess of [false, true]) {
+    for (const [reason, exit] of Object.entries(exits)) {
+      test(`${reason}, path_access ${pathAccess ? 'on' : 'off'}: the first owner manages the folder, the record stays, every other grant of theirs goes`, async () => {
+        const world = await seedWorld(`offboard-folder-${reason}`);
+        const { firstOwner, drive, folder, ids } = await seedFolders(world, pathAccess);
+        expect((await exit(world)).status).toBe(200);
+
+        const rows = await folderRows(world.team);
+        // The member keeps one row, the record: their own folder's `system` grant, the same row.
+        expect(rows.filter((r) => r.principal_id === world.member)).toEqual([
+          { assignment_id: ids.own, principal_id: world.member, object_id: folder, source: 'system', granted_by: null, role_key: 'folder-manager' },
+        ]);
+        // The earliest-joined other owner manages it, `manual`, no granter. Nobody else gets it.
+        const takeover = rows.filter((r) => r.object_id === folder && r.principal_id !== world.member);
+        expect(takeover.map(({ assignment_id: _, ...r }) => r)).toEqual([
+          { principal_id: firstOwner, object_id: folder, source: 'manual', granted_by: null, role_key: 'folder-manager' },
+        ]);
+        // The share with them went with one audited revoke; the record has none.
+        expect([await revokeEvents(world.team, ids.share), await revokeEvents(world.team, ids.own)]).toEqual([1, 0]);
+        // Other people's rows stay: the peer's share, the owner's own folder.
+        const live = new Set(rows.map((r) => r.assignment_id));
+        expect([live.has(ids.peerShare), live.has(ids.ownerOwn), live.has(ids.share)]).toEqual([true, true, false]);
+
+        // A newcomer whose email handle is the member's gets another folder, never theirs.
+        const newcomer = crypto.randomUUID();
+        const handle = folder.slice('/Users/'.length);
+        await db.execute(sql`
+          INSERT INTO auth.users (id, email, instance_id, aud, role)
+          VALUES (${newcomer}::uuid, ${`${handle}@other.example.test`}, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated')`);
+        await insertIntoView(db, accountMembers, { accountId: world.team, userId: newcomer, accountRole: 'member' });
+        expect(await ensurePersonalFolder(drive, newcomer)).toBe(`${folder}-2`);
+      });
+    }
+  }
+
+  const leave = async (world: World, userId: string) =>
+    app.request(`/v1/accounts/${world.team}/leave`, { method: 'POST', headers: { Authorization: `Bearer ${await bearer(world.team, userId)}` } });
+  const managers = async (accountId: string, folder: string) =>
+    (await folderRows(accountId)).filter((r) => r.object_id === folder).map((r) => `${r.principal_id}:${r.source}`).sort();
+
+  for (const pathAccess of [false, true]) {
+    test(`path_access ${pathAccess ? 'on' : 'off'}: the owner who took over a folder leaves too, and the next owner takes it over`, async () => {
+      const world = await seedWorld(`offboard-takeover-leaves-${pathAccess}`);
+      const { firstOwner, folder } = await seedFolders(world, pathAccess);
+      expect((await leave(world, world.member)).status).toBe(200);
+      expect(await managers(world.team, folder)).toEqual([`${firstOwner}:manual`, `${world.member}:system`].sort());
+
+      expect((await leave(world, firstOwner)).status).toBe(200);
+      // The leaver's takeover went with the rest of their grants; the next owner manages the folder, and the record stays.
+      expect(await managers(world.team, folder)).toEqual([`${world.owner}:manual`, `${world.member}:system`].sort());
+    });
+  }
+
+  test('a member who comes back gets their folder again; the owner keeps manage, and it passes on no more', async () => {
+    const world = await seedWorld('offboard-returning-member');
+    const { firstOwner, drive, folder } = await seedFolders(world, true);
+    expect((await leave(world, world.member)).status).toBe(200);
+    await insertIntoView(db, accountMembers, { accountId: world.team, userId: world.member, accountRole: 'member' });
+
+    expect(await ensurePersonalFolder(drive, world.member)).toBe(folder);
+    expect(await managers(world.team, folder)).toEqual([`${firstOwner}:manual`, `${world.member}:system`].sort());
+
+    // The folder is its person's again: the owner who took it over leaves, and nobody takes it over.
+    expect((await leave(world, firstOwner)).status).toBe(200);
+    expect(await managers(world.team, folder)).toEqual([`${world.member}:system`]);
   });
 });

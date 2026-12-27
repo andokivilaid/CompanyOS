@@ -6,13 +6,16 @@
  * (project `member` role, no agent grant at all). Agents are deny-by-default
  * for a member, so before the decision MEMBER could not prompt anything.
  *
- * - A channel's agents (else the project default) run for whoever may post in
- *   the channel: `#general`, a public channel, a private one they are in.
+ * - The project default runs for whoever may post in the channel: `#general`,
+ *   a public channel, a private one they are in. A legacy channel agent list
+ *   (stored before 2026-11-28) authorizes nothing: the API neither shows nor
+ *   edits it.
  * - Nothing widens outside a channel: a thread in no space, another agent in
  *   the channel, a private channel they are not in, the flag off.
  * - A manager who converts a channel to private is a member after.
- * - Managers list the private channels they are not in, and add people to one
- *   its last member left (never themselves).
+ * - Without session oversight a manager sees no private channel they are not
+ *   in. With it, the owner lists them, and adds people to one its last member
+ *   left (never themselves).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { accountMembers, accounts, projectMembers, projectSessions, projectSpaceMembers, projectSpaces, projects } from '@kortix/db';
@@ -22,6 +25,7 @@ import { actorForUser } from '../iam/actor';
 import { resolveAndAuthorizeAgentAs } from '../projects/lib/agent-access';
 import { updateChannel } from '../projects/lib/project-spaces';
 import { spaceAccessFor } from '../shared/space-access';
+import { invalidateSessionOversight } from '../iam/session-oversight';
 import { createAccountToken } from '../repositories/account-tokens';
 import { db } from '../shared/db';
 import { insertIntoView } from './helpers/compat-views';
@@ -82,7 +86,7 @@ const prompt = (sessionId: string, secret: string, agent?: string, project = PRO
 
 beforeAll(async () => {
   await db.insert(accounts).values({ accountId: ACCOUNT, name: 'channel-posting' });
-  const metadata = { experimental: { chat: true }, default_agent: 'kortix' };
+  const metadata = { experimental: { channels: true }, default_agent: 'kortix' };
   await db.insert(projects).values([
     { splitPending: true, projectId: PROJECT, accountId: ACCOUNT, name: 'Posting', repoUrl: 'https://example.test/p.git', metadata },
     { splitPending: true, projectId: FLAG_OFF_PROJECT, accountId: ACCOUNT, name: 'Off', repoUrl: 'https://example.test/o.git', metadata: { default_agent: 'kortix' } },
@@ -148,8 +152,10 @@ describe('a member with no agent grant posts in a channel', () => {
     expect(res.body).toMatchObject({ state: 'queued' });
   });
 
-  test('a reply in a public channel queues on the channel’s agent (202)', async () => {
-    expect((await prompt(S.legal, keys[MEMBER]!)).status).toBe(202);
+  test('a legacy channel agent list authorizes nothing: its agent is 403 without a grant', async () => {
+    const res = await prompt(S.legal, keys[MEMBER]!);
+    expect(res.status).toBe(403);
+    expect(res.body.code).toMatch(/agent_not_accessible|no_agent_access/);
   });
 
   test('a reply in a private channel they are in queues (202)', async () => {
@@ -157,7 +163,7 @@ describe('a member with no agent grant posts in a channel', () => {
   });
 
   test('another agent in the channel is still refused: 403 no access', async () => {
-    const res = await prompt(S.legal, keys[MEMBER]!, 'kortix');
+    const res = await prompt(S.legal, keys[MEMBER]!, 'writer');
     expect(res.status).toBe(403);
     expect(res.body.code).toMatch(/agent_not_accessible|no_agent_access/);
   });
@@ -177,16 +183,18 @@ describe('a member with no agent grant posts in a channel', () => {
     expect(res.status).toBe(403);
   });
 
-  test('the create gate: a channel’s agent is approved for a member and binds; no space refuses', async () => {
+  test('the create gate: the project default is approved in a channel; a legacy listed agent and no space refuse', async () => {
     const actor = actorForUser(MEMBER, ACCOUNT);
     const [row] = await db.select().from(projects).where(eq(projects.projectId, PROJECT));
     const loaded = { row, userId: MEMBER };
-    expect(await resolveAndAuthorizeAgentAs(actor, undefined, loaded, PROJECT, 'legal', undefined, undefined, LEGAL)).toMatchObject({
-      agentName: 'legal',
-      memberTier: true,
+    await expect(
+      resolveAndAuthorizeAgentAs(actor, undefined, loaded, PROJECT, 'legal', undefined, undefined, LEGAL),
+    ).rejects.toMatchObject({ status: 403 });
+    // The project default runs, unnamed, in #general and in a channel with a legacy list.
+    expect(await resolveAndAuthorizeAgentAs(actor, undefined, loaded, PROJECT, 'kortix', undefined, undefined, LEGAL)).toMatchObject({
+      agentName: 'kortix',
       viaChannel: true,
     });
-    // #general lists no agents: the project default runs, unnamed.
     expect(await resolveAndAuthorizeAgentAs(actor, undefined, loaded, PROJECT, undefined, undefined, undefined, general)).toMatchObject({
       agentName: 'kortix',
       viaChannel: true,
@@ -202,7 +210,7 @@ describe('managers and private channels', () => {
   test('a manager who never posted converts a channel and is a member after', async () => {
     const result = await updateChannel(
       PROJECT,
-      { userId: MANAGER, manager: true, access: await spaceAccessFor(PROJECT, MANAGER, null) },
+      { userId: MANAGER, manager: true, overseesPrivate: false, access: await spaceAccessFor(PROJECT, MANAGER, null) },
       CONVERT,
       { visibility: 'private' },
     );
@@ -214,16 +222,38 @@ describe('managers and private channels', () => {
     expect(rows).toHaveLength(1);
   });
 
-  test('GET /spaces/private lists the private channels a manager is not in: name, count, creator, no content', async () => {
-    const res = await req('GET', '/spaces/private', keys[MANAGER]!);
+  test('without session oversight a manager and the owner see no private channel they are not in', async () => {
+    for (const id of [MANAGER, OWNER]) {
+      const listed = await req('GET', '/spaces/private', keys[id]!);
+      expect(listed.status).toBe(200);
+      expect(listed.body.channels).toEqual([]);
+      for (const [method, path, body] of [
+        ['GET', `/spaces/${ORPHAN}/members`],
+        ['POST', `/spaces/${ORPHAN}/members`, { user_ids: [BOB] }],
+        ['DELETE', `/spaces/${P_OUT}/members/${BOB}`],
+        ['PATCH', `/spaces/${P_OUT}`, { archived: true }],
+      ] as Array<[string, string, unknown?]>) {
+        const res = await req(method, path, keys[id]!, body);
+        expect({ id, method, path, status: res.status, code: res.body.code }).toEqual({ id, method, path, status: 404, code: 'space_not_found' });
+      }
+    }
+    const [board] = await db.select().from(projectSpaces).where(eq(projectSpaces.spaceId, P_OUT));
+    expect(board!.archivedAt).toBeNull();
+  });
+
+  test('with session oversight the owner lists the private channels they are not in: name, count, creator, no content', async () => {
+    await db.update(accounts).set({ adminsSeeAllSessions: true }).where(eq(accounts.accountId, ACCOUNT));
+    invalidateSessionOversight();
+    const res = await req('GET', '/spaces/private', keys[OWNER]!);
     expect(res.status).toBe(200);
     const byId = new Map(res.body.channels.map((c: any) => [c.space_id, c]));
-    expect([...byId.keys()].sort()).toEqual([ORPHAN, P_IN, P_OUT].sort());
-    expect(byId.get(P_IN)).toMatchObject({ name: 'deals', member_count: 2, created_by: OWNER, archived_at: null });
+    expect([...byId.keys()].sort()).toEqual([ORPHAN, P_OUT].sort());
     expect(byId.get(ORPHAN)).toMatchObject({ member_count: 0, created_by: null, created_by_name: null });
     expect(Object.keys(byId.get(P_OUT) as object).sort()).toEqual(
       ['archived_at', 'created_at', 'created_by', 'created_by_name', 'member_count', 'name', 'slug', 'space_id'].sort(),
     );
+    // Oversight reaches account owners and admins only: a project manager still sees none.
+    expect((await req('GET', '/spaces/private', keys[MANAGER]!)).body.channels).toEqual([]);
   });
 
   test('GET /spaces/private is managers only: a member gets 403', async () => {
@@ -232,29 +262,29 @@ describe('managers and private channels', () => {
     expect(res.body.code).toBe('forbidden');
   });
 
-  test('a manager adds people to a channel its last member left, never themself', async () => {
-    const members = await req('GET', `/spaces/${ORPHAN}/members`, keys[MANAGER]!);
+  test('with session oversight the owner adds people to a channel its last member left, never themself', async () => {
+    const members = await req('GET', `/spaces/${ORPHAN}/members`, keys[OWNER]!);
     expect(members.status).toBe(200);
     expect(members.body.can_add).toBe(true);
-    const self = await req('POST', `/spaces/${ORPHAN}/members`, keys[MANAGER]!, { user_ids: [MANAGER] });
+    const self = await req('POST', `/spaces/${ORPHAN}/members`, keys[OWNER]!, { user_ids: [OWNER] });
     expect(self.status).toBe(403);
     expect(self.body.code).toBe('manager_self_add');
-    const added = await req('POST', `/spaces/${ORPHAN}/members`, keys[MANAGER]!, { user_ids: [BOB] });
+    const added = await req('POST', `/spaces/${ORPHAN}/members`, keys[OWNER]!, { user_ids: [BOB] });
     expect(added.status).toBe(200);
     expect(added.body.members.map((m: any) => m.user_id)).toEqual([BOB]);
-    // BOB now sees it; the manager still does not.
+    // BOB now sees it; the owner still does not.
     const bobSpaces = await req('GET', '/spaces', keys[BOB]!);
     expect(bobSpaces.body.spaces.some((s: any) => s.space_id === ORPHAN)).toBe(true);
-    const managerSpaces = await req('GET', '/spaces', keys[MANAGER]!);
-    expect(managerSpaces.body.spaces.some((s: any) => s.space_id === ORPHAN)).toBe(false);
+    const ownerSpaces = await req('GET', '/spaces', keys[OWNER]!);
+    expect(ownerSpaces.body.spaces.some((s: any) => s.space_id === ORPHAN)).toBe(false);
   });
 
-  test('a manager renames and archives a private channel from the list; a member outside cannot add', async () => {
-    const renamed = await req('PATCH', `/spaces/${P_OUT}`, keys[MANAGER]!, { name: `board renamed ${P_OUT.slice(0, 4)}` });
+  test('with session oversight the owner renames and archives a private channel from the list; a member outside cannot add', async () => {
+    const renamed = await req('PATCH', `/spaces/${P_OUT}`, keys[OWNER]!, { name: `board renamed ${P_OUT.slice(0, 4)}` });
     expect(renamed.status).toBe(200);
-    const archived = await req('PATCH', `/spaces/${P_OUT}`, keys[MANAGER]!, { archived: true });
+    const archived = await req('PATCH', `/spaces/${P_OUT}`, keys[OWNER]!, { archived: true });
     expect(archived.status).toBe(200);
-    const listed = await req('GET', '/spaces/private', keys[MANAGER]!);
+    const listed = await req('GET', '/spaces/private', keys[OWNER]!);
     expect(listed.body.channels.find((c: any) => c.space_id === P_OUT)?.archived_at).not.toBeNull();
     expect((await req('POST', `/spaces/${P_IN}/members`, keys[BOB]!, { user_ids: [BOB] })).status).toBe(404);
   });

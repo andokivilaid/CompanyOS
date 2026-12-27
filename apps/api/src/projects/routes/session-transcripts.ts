@@ -60,6 +60,9 @@ export function registerSessionTranscriptsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/message-authors',
+      operationId: 'sessions.message_authors.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: 'Read who wrote each message of a session',
       description:
@@ -76,7 +79,7 @@ export function registerSessionTranscriptsRoutes(): void {
       if (binding.kind === 'error') return binding.response as never;
       const { loaded } = binding;
       await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_SESSION_READ);
-      const visible = await loadVisibleSession(loaded, sessionId, c.get('sessionId') ?? null, callerKortixSessionId(c));
+      const visible = await loadVisibleSession(loaded, sessionId, c.get('sessionId') ?? null, callerKortixSessionId(c), { oversight: true });
       if (!visible || sessionIsTombstoned(visible.row)) return c.json({ error: 'Not found' }, 404);
       return c.json(await sessionMessageAuthors(visible.row));
     },
@@ -89,6 +92,9 @@ export function registerSessionTranscriptsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/model-usage',
+      operationId: 'sessions.model_usage.get',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: 'Read which model a session\'s requests were served by and what they cost',
       description:
@@ -105,7 +111,7 @@ export function registerSessionTranscriptsRoutes(): void {
       if (binding.kind === 'error') return binding.response as never;
       const { loaded } = binding;
       await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_SESSION_READ);
-      const visible = await loadVisibleSession(loaded, sessionId, c.get('sessionId') ?? null, callerKortixSessionId(c));
+      const visible = await loadVisibleSession(loaded, sessionId, c.get('sessionId') ?? null, callerKortixSessionId(c), { oversight: true });
       if (!visible || sessionIsTombstoned(visible.row)) return c.json({ error: 'Not found' }, 404);
       return c.json(await sessionModelUsage(visible.row));
     },
@@ -119,6 +125,9 @@ export function registerSessionTranscriptsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/usage',
+      operationId: 'sessions.usage.get',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: 'Read what a session and the sessions it started cost',
       description:
@@ -137,10 +146,10 @@ export function registerSessionTranscriptsRoutes(): void {
       await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_SESSION_READ);
       const callerSessionId = c.get('sessionId') ?? null;
       const boundSessionId = callerKortixSessionId(c);
-      const visible = await loadVisibleSession(loaded, sessionId, callerSessionId, boundSessionId);
+      const visible = await loadVisibleSession(loaded, sessionId, callerSessionId, boundSessionId, { oversight: true });
       if (!visible || sessionIsTombstoned(visible.row)) return c.json({ error: 'Not found' }, 404);
       const usage = await sessionUsageTree(visible.row, async (ids) => {
-        const access = await loadVisibleSessionsForList(loaded, ids, callerSessionId, boundSessionId);
+        const access = await loadVisibleSessionsForList(loaded, ids, callerSessionId, boundSessionId, { oversight: true });
         return new Map([...access].filter(([, a]) => !sessionIsTombstoned(a.row)).map(([id, a]) => [id, a.row]));
       });
       return c.json(usage, 200);

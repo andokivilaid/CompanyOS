@@ -9,10 +9,10 @@
   "objects": {
     "actions": {
       "key": "0f1e2d3c4b5a69788796a5b4c3d2e1f0/2026/10/01/1790845201000-x1.actions.jsonl.zst",
-      "plain_sha256": "a2be57d39aeee6b2427ea1b69baec3608e2ad42b229d14a5e11424f1f8b960f4",
-      "plain_size": 532,
-      "sha256": "a2be57d39aeee6b2427ea1b69baec3608e2ad42b229d14a5e11424f1f8b960f4",
-      "size": 532
+      "plain_sha256": "2e193f0e703c9d3834decc3673e333a97497578b85d2732b9962bb901c8cc710",
+      "plain_size": 548,
+      "sha256": "2e193f0e703c9d3834decc3673e333a97497578b85d2732b9962bb901c8cc710",
+      "size": 548
     }
   },
   "privacy": {
@@ -21,8 +21,8 @@
   },
   "schema": 2,
   "screenshots": [
-    "sha256-5b2491c0fff6eabd04ec81ad26b19f3620d00bcaa3fa4b24b6ae3ca75638de6a.jpg",
-    "sha256-9b5b4d091c83719d86f2eafc74e4fbcf35189e188152638d278dc018432b2198.jpg"
+    "sha256-d8d1eca22eadecbcc85b5fa2c0b88f8ab96831505d5425aba7839a373bfb87f1.jpg",
+    "sha256-0e11a93e9c39b52c449c998b318a80bf58aebb568fe0e4ea60d7a53a465cf9bb.jpg"
   ],
   "segment_id": 1,
   "start_ms": 1790845201000

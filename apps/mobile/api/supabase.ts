@@ -1,4 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import { AppState } from 'react-native';
 import 'react-native-url-polyfill/auto';
@@ -8,6 +7,7 @@ import { createDeadlineFetch } from '@/lib/utils/with-deadline';
 import { createRefreshGuardFetch } from '@/lib/auth/refresh-fetch';
 import { resolveEndpoints } from '@/lib/deployment/deployment';
 import { activeDeployment } from '@/lib/deployment/store';
+import { sessionStorage } from '@/lib/auth/session-storage';
 
 /**
  * Supabase Configuration
@@ -36,9 +36,9 @@ if (!supabaseAnonKey || supabaseAnonKey === 'YOUR_SUPABASE_ANON_KEY' || supabase
 }
 
 /**
- * AsyncStorage key of the persisted auth session. Same value supabase-js
- * derives by default (`sb-<first host label>-auth-token`); passed explicitly so
- * useAuth can read the stored session when the restore stalls.
+ * Storage key of the persisted auth session. Same value supabase-js derives by
+ * default (`sb-<first host label>-auth-token`); passed explicitly so useAuth
+ * can read the stored session when the restore stalls.
  */
 export const SUPABASE_AUTH_STORAGE_KEY = (() => {
   try {
@@ -67,7 +67,7 @@ const authFetch = createRefreshGuardFetch(
 );
 
 /**
- * Supabase client instance with AsyncStorage for session persistence
+ * Supabase client instance with platform-secure session storage
  */
 export const supabase = (() => {
   try {
@@ -77,11 +77,15 @@ export const supabase = (() => {
 
     return createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
-        storage: AsyncStorage,
+        storage: sessionStorage,
         ...(SUPABASE_AUTH_STORAGE_KEY ? { storageKey: SUPABASE_AUTH_STORAGE_KEY } : {}),
         autoRefreshToken: true,
         persistSession: true,
         detectSessionInUrl: false,
+        // Authorization-code flow: the callback URL carries a one-time code
+        // and the verifier stays in this app's storage, never a session token
+        // in a `kortix://` URL (KRTX-6025).
+        flowType: 'pkce',
       },
       global: {
         // The wrapper has fetch's call signature; `typeof fetch` also carries

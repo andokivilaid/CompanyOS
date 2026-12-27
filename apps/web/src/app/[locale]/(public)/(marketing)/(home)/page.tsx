@@ -6,6 +6,7 @@ import { FrameworkBand } from '@/features/marketing/landing-sections/framework-b
 import { HowItWorksTabs } from '@/features/marketing/landing-sections/how-it-works-tabs';
 import { PillarsBand } from '@/features/marketing/landing-sections/pillars-band';
 import { TrustBand } from '@/features/marketing/landing-sections/trust-band';
+import { UnifiedPlatform } from '@/features/marketing/landing-sections/unified-platform';
 import { UseCasesBand } from '@/features/marketing/landing-sections/use-cases-band';
 import { WorksWithStrip } from '@/features/marketing/landing-sections/works-with-strip';
 import { marketingMetadataLayout } from '@/lib/seo/metadata';
@@ -37,13 +38,12 @@ export default function Home() {
       <PageFrame>
         <SandBandHero />
         <WorksWithStrip />
+        <UnifiedPlatform />
         <CaseStudies />
+        <UseCasesBand />
         <PillarsBand />
-        {/* ProblemSolution ("Your know-how is everywhere.") is stashed: hidden
-            from the home page by founder call, 2026-10-27; the component stays. */}
         <HowItWorksTabs />
         <FrameworkBand />
-        <UseCasesBand />
         <TrustBand />
         <LandingFaqSection />
       </PageFrame>

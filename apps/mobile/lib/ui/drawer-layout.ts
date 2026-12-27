@@ -107,7 +107,7 @@ export function sidebarDim(progress: number, max: number): number {
  * How far from the left edge a rightward swipe may start to open the drawer,
  * for the project route on top (`topRoute`).
  * - Every route without horizontal scrollers: the whole page.
- * - `view` (a thread or a tool page): code blocks, tables, carousels and diffs
+ * - `view` (a thread or a tool page): code blocks, carousels and diffs
  *   scroll sideways, so only the left third opens the drawer. A swipe right
  *   further in scrolls that content back.
  * - `page` (a sub-page) never gets here: its left edge is the iOS swipe-back

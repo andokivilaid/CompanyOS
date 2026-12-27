@@ -3,7 +3,8 @@
 import { Card } from '@kortix/ui/card';
 import { Skeleton } from '@kortix/ui/skeleton';
 import { useProjectConfig } from '@kortix/sdk/react';
-import { RobotIcon, SparkleIcon, TerminalIcon, type Icon } from '@phosphor-icons/react';
+import { SparkleIcon, TerminalIcon, type Icon } from '@phosphor-icons/react';
+import { AgentIcon } from '@kortix/ui/icons';
 
 /**
  * Read-only view of the project's server-side capabilities — agents, slash
@@ -13,11 +14,11 @@ import { RobotIcon, SparkleIcon, TerminalIcon, type Icon } from '@phosphor-icons
  */
 export function CapabilitiesTab({ projectId }: { projectId: string }) {
   const config = useProjectConfig(projectId);
-  if (!config) return <Skeleton className="h-40 rounded-xl" />;
+  if (!config) return <Skeleton className="h-40 rounded-2xl" />;
 
   return (
     <div className="space-y-4">
-      <Section icon={RobotIcon} title="Agents" items={config.agents} defaultName={config.default_agent} />
+      <Section icon={AgentIcon} title="Agents" items={config.agents} defaultName={config.default_agent} />
       <Section icon={TerminalIcon} title="Commands" items={config.commands} prefix="/" />
       <Section icon={SparkleIcon} title="Skills" items={config.skills} />
     </div>

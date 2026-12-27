@@ -6,7 +6,7 @@ import { expect, type Page } from '@playwright/test';
  * box with a max width around the page title; `left` and `right` are the
  * free space beside it, in px.
  */
-function settingsLayout(page: Page) {
+export function settingsLayout(page: Page) {
   return page.evaluate(() => {
     const shown = (el: Element) => {
       const box = el.getBoundingClientRect();

@@ -97,7 +97,7 @@ function LandingThumb({ projectId, row }: { projectId?: string; row: LandingRow 
     <span
       aria-hidden
       className={cn(
-        'relative h-6.5 w-10 shrink-0 overflow-hidden rounded-sm',
+        'relative h-6.5 w-10 shrink-0 overflow-hidden rounded-md',
         row.thumb === 'url' && 'bg-muted',
         (row.thumb === 'app' || row.thumb === 'app-idle') && 'bg-card border-muted-foreground border',
         row.thumb === 'app-idle' && 'opacity-60',
@@ -166,7 +166,7 @@ export function BrowserLanding({
                 key={row.key}
                 type="button"
                 onClick={() => onOpen(row.url)}
-                className="hover:bg-foreground/5 focus-visible:bg-foreground/5 flex w-full items-center gap-3 rounded-lg p-2 text-left transition-colors focus-visible:outline-none"
+                className="hover:bg-foreground/5 focus-visible:bg-foreground/5 flex w-full items-center gap-3 rounded-xl p-2 text-left transition-colors focus-visible:outline-none"
               >
                 <LandingThumb projectId={projectId} row={row} />
                 <span

@@ -98,6 +98,36 @@ describe('rescopeSessionSecrets — SET semantics', () => {
   });
 });
 
+describe("rescopeSessionSecrets — the person's own secrets on top of the grant (AD97)", () => {
+  const grant = ['REPORT_KEY'];
+
+  test('an own secret widens the ceiling only for the names passed as own', () => {
+    expect(rescopeSessionSecrets({ current: null, requested: ['REPORT_KEY', 'MINE'], agentGrantEnv: grant, ownSecrets: ['MINE'] }).ok).toBe(true);
+    const refused = rescopeSessionSecrets({ current: null, requested: ['REPORT_KEY', 'TEAM'], agentGrantEnv: grant, ownSecrets: ['MINE'] });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.offending).toEqual(['TEAM']);
+  });
+
+  test('null → grant plus an own secret reports it added, so a running box receives it now', () => {
+    const result = rescopeSessionSecrets({ current: null, requested: ['REPORT_KEY', 'MINE'], agentGrantEnv: grant, ownSecrets: ['MINE'] });
+    expect(result.ok && result.added).toEqual(['MINE']);
+    expect(result.ok && result.dropped).toEqual([]);
+  });
+
+  test('back to the agent default drops the own secret, so a running box loses it now', () => {
+    const result = rescopeSessionSecrets({ current: ['REPORT_KEY', 'MINE'], requested: null, agentGrantEnv: grant });
+    expect(result.ok && result.dropped).toEqual(['MINE']);
+    expect(result.ok && result.narrowed).toBe(true);
+  });
+
+  test('back to the default from a narrowed list inside the grant stays a silent widening', () => {
+    const result = rescopeSessionSecrets({ current: [], requested: null, agentGrantEnv: grant });
+    expect(result.ok && result.added).toEqual([]);
+    expect(result.ok && result.dropped).toEqual([]);
+    expect(result.ok && result.narrowed).toBe(false);
+  });
+});
+
 describe('rescopeSessionBindings — SET semantics', () => {
   test('the requested map REPLACES the previous one', () => {
     const result = rescopeSessionBindings({

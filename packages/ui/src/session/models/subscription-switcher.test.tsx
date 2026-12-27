@@ -62,12 +62,14 @@ function harness(options: {
   sessionId?: string | null;
   /** Holds every PUT until this settles: a save in flight. */
   holdPut?: Promise<unknown>;
+  /** Answers every PUT with this 403 body: the server refuses the pick. */
+  refusePut?: { error: string; code: string };
 } = {}): Harness {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const calls: Harness['calls'] = [];
   const sessionId = options.sessionId === undefined ? 's' : options.sessionId;
   const state = { pools: options.pools ?? [], canEdit: options.canEdit ?? true };
-  client.setQueryData(['provider-pool-project', 'p'], { project: { account_id: 'account' } });
+  client.setQueryData(qk.project.summary('p'), { account_id: 'account' });
   client.setQueryData(['account-secret-resources', 'account', 'p'], { secrets: options.logins ?? [] });
   if (sessionId) {
     client.setQueryData(['session-provider-secret-pools', 'p', sessionId], {
@@ -81,6 +83,7 @@ function harness(options: {
     calls.push({ method, path, body: typeof init.body === 'string' ? JSON.parse(init.body) : null });
     if (method === 'PUT') {
       await options.holdPut;
+      if (options.refusePut) return Response.json(options.refusePut, { status: 403 });
       const saved = (init.body ? JSON.parse(String(init.body)).secret_ids : []) as string[];
       state.pools = [{ provider_id: 'claude-agent', configured: true, secret_ids: saved }];
       return Response.json(state.pools[0]);
@@ -89,7 +92,7 @@ function harness(options: {
       return Response.json({ pools: state.pools, can_edit: state.canEdit, personal_user_id: 'u1', personal_keys_reason: null });
     }
     if (path.startsWith('/accounts/')) return Response.json({ secrets: options.logins ?? [] });
-    if (path.startsWith('/projects/')) return Response.json({ project: { account_id: 'account' } });
+    if (path.startsWith('/projects/')) return Response.json({ account_id: 'account' });
     return Response.json({});
   }) as unknown as typeof fetch;
   return { client, calls };
@@ -105,8 +108,8 @@ function tree(client: QueryClient, sessionId: string | null, children: React.Rea
   );
 }
 
-function mountStatic(client: QueryClient, sessionId: string | null): string {
-  const html = renderToStaticMarkup(tree(client, sessionId, <SubscriptionSwitcher providerId="claude-agent" />));
+function mountStatic(client: QueryClient, sessionId: string | null, providerId: 'claude-agent' | 'codex' = 'claude-agent'): string {
+  const html = renderToStaticMarkup(tree(client, sessionId, <SubscriptionSwitcher providerId={providerId} />));
   client.clear();
   return html;
 }
@@ -165,6 +168,17 @@ describe('SubscriptionSwitcher', () => {
     expect(html).not.toContain('Weekly · 96%');
   });
 
+  test('a paused login reads as paused, and one at the usage limit set on it reads as at limit', () => {
+    const { client } = harness({ logins: [
+      login('login-a', { paused_at: '2026-11-11T00:00:00Z' }),
+      { ...withWeekly('login-b', 84), usage_limit_percent: 80 },
+    ] });
+    const html = mountStatic(client, 's');
+    expect(html).toContain('Paused');
+    expect(html).toContain('At limit');
+    expect(html).not.toContain('Weekly · 84%');
+  });
+
   test('REGRESSION: a login the provider refused with no window in force still reads as a limit', () => {
     const { client } = harness({
       logins: [login('login-a', { usage: { windows: [], limited: true, observed_at: '2026-11-11T00:00:00Z', source: 'usage_endpoint' } })],
@@ -221,6 +235,43 @@ describe('SubscriptionSwitcher', () => {
     client.clear();
   });
 
+  test('REGRESSION: a refused pick reaches the app error sink once, leaks no unhandled rejection, and keeps the pin', async () => {
+    const refusal = { error: 'Agent "helper" is not granted the secret CODEX_AUTH_JSON.', code: 'agent_secret_not_granted' };
+    const { client, calls } = harness({
+      logins: ['login-a', 'login-b'].map((id) => login(id, { provider_id: 'codex' })),
+      pools: [{ provider_id: 'codex', configured: true, secret_ids: ['login-a'] }],
+      refusePut: refusal,
+    });
+    const sink = mock((_error: unknown) => {});
+    configureKortix({ backendUrl: 'http://switcher.test', getToken: async () => 'test-token', onError: sink }, { global: true });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    let renderer!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        renderer = create(tree(client, 's', <SubscriptionSwitcher providerId="codex" />));
+      });
+      await act(async () => {
+        radios(renderer)[2]?.props.onClick();
+        // The runtime reports an unhandled rejection after the microtasks drain.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(calls.filter((call) => call.method === 'PUT').map((call) => call.body)).toEqual([{ secret_ids: ['login-b'] }]);
+      expect(unhandled).toEqual([]);
+      expect(sink).toHaveBeenCalledTimes(1);
+      expect(sink.mock.calls[0]?.[0]).toMatchObject({ status: 403, code: refusal.code, message: refusal.error });
+      // The old pin stays checked, and the rows take the next pick.
+      expect(radios(renderer).map((row) => row.props['aria-checked'])).toEqual([false, true, false]);
+      expect(radios(renderer).some((row) => row.props['aria-busy'] || row.props['aria-disabled'])).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      configureKortix({ backendUrl: 'http://switcher.test', getToken: async () => 'test-token' }, { global: true });
+      renderer?.unmount();
+      client.clear();
+    }
+  });
+
   test('a login that needs reconnection says so instead of its last usage; a silent login reads Not reported', () => {
     const { client } = harness({
       logins: [
@@ -234,6 +285,34 @@ describe('SubscriptionSwitcher', () => {
     expect(html).toContain('Not reported');
     // The default row carries no status: only the two logins do.
     expect(html.match(/Not reported|Needs reconnection/g)).toHaveLength(2);
+  });
+
+  test('a Claude login Anthropic forbade (403) reads Refused by Anthropic instead of its stale usage', () => {
+    const forbidden = { status: 'invalid', message: 'Your organization has disabled Claude subscription access for Claude Code.', checked_at: '2026-11-25T13:53:12Z' };
+    const { client } = harness({
+      logins: [
+        { ...withWeekly('login-a', 18), verification: forbidden },
+        withWeekly('login-b', 25),
+      ],
+    });
+    const html = mountStatic(client, 's');
+    expect(html).toContain('Refused by Anthropic');
+    expect(html).not.toContain('Weekly · 18%');
+    expect(html).toContain('Weekly · 25%');
+  });
+
+  test('a ChatGPT login OpenAI refused a model on reads Refused by OpenAI instead of its stale usage', () => {
+    const refused = { status: 'invalid', message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.", checked_at: '2026-12-19T14:00:00Z' };
+    const { client } = harness({
+      logins: [
+        { ...withWeekly('login-a', 18), provider_id: 'codex', verification: refused },
+        { ...withWeekly('login-b', 25), provider_id: 'codex' },
+      ],
+    });
+    const html = mountStatic(client, 's', 'codex');
+    expect(html).toContain('Refused by OpenAI');
+    expect(html).not.toContain('Weekly · 18%');
+    expect(html).toContain('Weekly · 25%');
   });
 
   test('a save in flight marks the row it applies, and only that row', async () => {

@@ -1,5 +1,7 @@
 'use client';
 
+import { ComputeBillingExplainer } from '@/features/billing/compute-billing-explainer';
+
 import { useAccountDetail } from '@kortix/ui/internal/account-hub/use-account-detail';
 import { Button } from '@kortix/ui/button';
 import { ConfirmDialog } from '@kortix/ui/confirm-dialog';
@@ -11,6 +13,7 @@ import { AccountOverviewTab } from '@/features/billing/account-overview';
 import { PlanCard, PlanChanger } from '@/features/billing/plan-card';
 import { EnterpriseAccessRow } from '@/features/billing/enterprise-access-row';
 import { PlanAccessNotice } from '@/features/billing/plan-access-notice';
+import { portalReturnUrl } from '@/features/billing/billing-return';
 import { TopupControls } from '@/features/billing/topup-controls';
 import { useAuth } from '@/features/providers/auth-provider';
 import {
@@ -102,7 +105,7 @@ export function BillingTab({
   }, [isActive, session, authLoading]);
 
   const handleManageSubscription = () => {
-    createPortalSessionMutation.mutate({ return_url: returnUrl });
+    createPortalSessionMutation.mutate({ return_url: portalReturnUrl(returnUrl, billingAccountId) });
   };
 
   const isLoading = isLoadingSubscription || authLoading;
@@ -115,8 +118,8 @@ export function BillingTab({
   if (isLoading) {
     return (
       <div className="space-y-4">
-        <Skeleton className="h-32 w-full rounded-md" />
-        <Skeleton className="h-32 w-full rounded-md" />
+        <Skeleton className="h-32 w-full rounded-lg" />
+        <Skeleton className="h-32 w-full rounded-lg" />
       </div>
     );
   }
@@ -188,7 +191,7 @@ export function BillingTab({
         <>
           <AccountOverviewTab accountId={billingAccountId} />
           {accountState ? (
-            <PlanChanger state={accountState} className="bg-popover rounded-md border" />
+            <PlanChanger state={accountState} className="bg-popover rounded-lg border" />
           ) : null}
         </>
       ) : accountState ? (
@@ -196,6 +199,7 @@ export function BillingTab({
       ) : null}
 
       <SettingsRowGroup>
+        <ComputeBillingExplainer />
         <SettingsRow label={t('members')} description={t('unlimitedMembers')}>
           <span className="text-sm tabular-nums" aria-live="polite">
             {members.isLoading
@@ -260,7 +264,6 @@ export function BillingTab({
             >
               {subscriptionCancelling ? (
                 <Button
-                  size="sm"
                   variant="ghost"
                   className="gap-1.5"
                   onClick={() => reactivateSubscriptionMutation.mutate()}
@@ -273,7 +276,6 @@ export function BillingTab({
                 </Button>
               ) : hasActiveSubscription ? (
                 <Button
-                  size="sm"
                   variant="ghost"
                   className="text-muted-foreground hover:text-foreground"
                   onClick={() => setConfirmingCancel(true)}
@@ -283,7 +285,6 @@ export function BillingTab({
                 </Button>
               ) : null}
               <Button
-                size="sm"
                 variant="outline"
                 className="gap-1.5"
                 onClick={handleManageSubscription}

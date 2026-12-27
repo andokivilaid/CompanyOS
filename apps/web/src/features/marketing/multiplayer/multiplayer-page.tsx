@@ -15,7 +15,6 @@ import {
   FolderSimpleIcon,
   HashIcon,
   PlugIcon,
-  RobotIcon,
   TerminalWindowIcon,
 } from '@phosphor-icons/react/dist/ssr';
 import type { ComponentType } from 'react';
@@ -23,6 +22,7 @@ import type { ComponentType } from 'react';
 import { localizeMarketingContent as localizeModel } from './model';
 import { MultiplayerHero } from './multiplayer-hero';
 import { TeamTabs } from './team-tabs';
+import { AgentIcon } from '@kortix/ui/icons';
 
 /**
  * `/multiplayer`: the "Multiplayer AI" pillar in the home page's rhythm. Hero
@@ -36,7 +36,7 @@ import { TeamTabs } from './team-tabs';
 type Glyph = ComponentType<{ className?: string }>;
 
 const PILLAR_ICONS: Record<string, Glyph> = {
-  agents: RobotIcon,
+  agents: AgentIcon,
   skills: BookOpenTextIcon,
   memory: FolderSimpleIcon,
   connectors: PlugIcon,

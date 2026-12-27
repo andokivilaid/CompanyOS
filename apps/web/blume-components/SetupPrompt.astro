@@ -1,0 +1,144 @@
+---
+// The general-purpose setup prompt in the docs (KRTX-5433). The words come
+// from `setupPromptFor` in @kortix/shared/setup-guide, never from the page:
+// the homepage dialog, the docs and the guide at /setup.md say the same thing.
+// The static HTML holds the production prompt; in the browser the script points
+// it at the deployment that serves the page (dev.kortix.com, a local stack), as
+// the homepage does, so a copied prompt is testable where it was copied.
+//
+// A copy that reached the clipboard sends `agent_setup_prompt_copied` with
+// `source: docs`. The docs site has no posthog-js: the script sends that one
+// event to the same-origin `/ingest` proxy, with the project the web app uses
+// on this host (`posthogProjectForHost`), and stores nothing.
+import { SETUP_PROMPT } from '@kortix/shared/setup-guide';
+
+interface Props {
+  /** One line beside the copy button. */
+  description?: string;
+}
+
+const { description = "Paste it into Claude Code or Codex, in your project's folder." } = Astro.props;
+// A local docs build reports only when the web app does: with its opt-in key.
+// Read at build time through globalThis: Vite replaces a literal
+// `process.env.NAME` in a component before the build runs.
+const localKey = globalThis.process?.env?.NEXT_PUBLIC_POSTHOG_KEY ?? '';
+---
+
+<kortix-setup-prompt
+  class="not-prose my-6 block rounded-blume border border-border bg-muted/30"
+  data-local-key={localKey}
+>
+  <div class="flex items-center justify-between gap-3 px-4 py-3">
+    <p class="m-0! text-foreground text-sm">{description}</p>
+    <button
+      aria-label="Copy prompt"
+      class="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg bg-accent px-3.5 font-medium text-accent-foreground text-xs transition hover:bg-accent/90"
+      data-setup-prompt-copy
+      type="button"
+    >
+      <span class="grid *:col-start-1 *:row-start-1 *:text-center">
+        <span data-setup-prompt-idle>Copy prompt</span>
+        <span aria-hidden="true" class="invisible" data-setup-prompt-done>Copied</span>
+      </span>
+    </button>
+  </div>
+  <div
+    class="border-t border-border px-4 py-3 font-mono text-foreground text-xs leading-relaxed whitespace-pre-wrap break-words"
+    data-setup-prompt-text
+  >{SETUP_PROMPT}</div>
+  <span aria-live="polite" class="sr-only" data-setup-prompt-status></span>
+</kortix-setup-prompt>
+
+<script>
+  import { posthogProjectForHost } from '@kortix/shared/posthog-projects';
+  import {
+    AGENT_SETUP_EVENTS,
+    agentSetupEventProperties,
+    setupPromptFor,
+    setupTarget,
+  } from '@kortix/shared/setup-guide';
+
+  const HOLD_MS = 2000;
+  // One id per page view, in memory only: the docs set no cookie and write no storage.
+  const pageId = crypto.randomUUID();
+
+  /** The visitor's id when posthog-js stored one on this origin (they consented on the site). */
+  function storedDistinctId(key: string): string | null {
+    try {
+      const stored = JSON.parse(localStorage.getItem(`ph_${key}_posthog`) ?? 'null') as { distinct_id?: unknown } | null;
+      return typeof stored?.distinct_id === 'string' && stored.distinct_id ? stored.distinct_id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const looksLikeBot = () => navigator.webdriver || /bot|crawl|spider|headless/i.test(navigator.userAgent);
+
+  /** One event, as the web app's posthog-js would send it: the same project, no prompt text, no query. */
+  function capture(event: string, properties: Record<string, string>, localKey: string) {
+    const project = posthogProjectForHost(location.hostname, localKey || undefined);
+    if (!project) return;
+    const bot = looksLikeBot();
+    // Production drops bot traffic, as posthog-js does there; dev, staging and local keep it, tagged.
+    if (bot && project.environment === 'production') return;
+    const body = {
+      api_key: project.key,
+      event,
+      timestamp: new Date().toISOString(),
+      properties: {
+        ...properties,
+        distinct_id: storedDistinctId(project.key) ?? pageId,
+        $process_person_profile: false,
+        environment: project.environment,
+        platform: 'web',
+        $lib: 'kortix-docs',
+        $current_url: `${location.origin}${location.pathname}`,
+        $host: location.host,
+        $pathname: location.pathname,
+        ...(bot ? { $browser_type: 'bot' } : {}),
+      },
+    };
+    void fetch('/ingest/i/v0/e/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      keepalive: true,
+    }).catch(() => {
+      // Telemetry never takes the copy down with it.
+    });
+  }
+
+  class KortixSetupPrompt extends HTMLElement {
+    connectedCallback() {
+      const prompt = setupPromptFor(setupTarget(location.origin));
+      const text = this.querySelector<HTMLElement>('[data-setup-prompt-text]');
+      if (text) text.textContent = prompt;
+      const button = this.querySelector<HTMLButtonElement>('[data-setup-prompt-copy]');
+      const idle = this.querySelector<HTMLElement>('[data-setup-prompt-idle]');
+      const done = this.querySelector<HTMLElement>('[data-setup-prompt-done]');
+      const status = this.querySelector<HTMLElement>('[data-setup-prompt-status]');
+      const localKey = this.dataset.localKey ?? '';
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const show = (copied: boolean) => {
+        idle?.classList.toggle('invisible', copied);
+        done?.classList.toggle('invisible', !copied);
+        if (status) status.textContent = copied ? 'Prompt copied' : '';
+      };
+      button?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(prompt);
+        } catch {
+          return; // Nothing reached the clipboard: claim nothing and report nothing.
+        }
+        clearTimeout(timer);
+        show(true);
+        timer = setTimeout(() => show(false), HOLD_MS);
+        capture(AGENT_SETUP_EVENTS.promptCopied, agentSetupEventProperties('docs', location.pathname), localKey);
+      });
+    }
+  }
+
+  if (!customElements.get('kortix-setup-prompt')) {
+    customElements.define('kortix-setup-prompt', KortixSetupPrompt);
+  }
+</script>

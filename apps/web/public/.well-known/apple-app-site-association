@@ -10,6 +10,9 @@
                         "/": "/share/*"
                     },
                     {
+                        "/": "/workspaces/*/sessions/*"
+                    },
+                    {
                         "/": "/auth/callback",
                         "?": {
                             "mobile_callback": "1"

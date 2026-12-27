@@ -1,6 +1,6 @@
 /**
  * The email screen's SSO-required mode (app/auth/email.tsx, KRTX-1716). Every
- * email door (password, email code, sign-up, password reset) asks
+ * email door (password, email link, sign-up, password reset) asks
  * `POST /v1/access/check-email` first, and calls GoTrue only when the answer
  * is not `sso`. The SSO form holds the SSO entry point alone, and it applies
  * only to the address it was opened for.
@@ -60,6 +60,7 @@ mock.module('@/api/config', () => ({ API_URL: 'http://backend.test/v1' }));
 mock.module('@/api/supabase', () => ({ supabase: { auth: {} } }));
 mock.module('@/lib/auth/auth-config', () => ({ magicLinkEnabled: true, passwordEnabled: true }));
 mock.module('@/lib/logger', () => ({ log: { error: none, warn: none, info: none, log: none } }));
+mock.module('@/lib/analytics', () => ({ analytics: { authStarted: none } }));
 mock.module('@/contexts', () => ({
   useLanguage: () => ({ t: (_key: string, fallback: string) => fallback }),
   useAuthContext: () => ({
@@ -142,7 +143,7 @@ function expectSsoForm(email: string) {
     password: hasField('Password'),
     forgot: hasButton('Forgot password?'),
     createAccount: hasButton('Create account'),
-    emailCode: hasButton('Use email code'),
+    emailLink: hasButton('Use email link'),
   }).toEqual({
     notice: true,
     email,
@@ -150,7 +151,7 @@ function expectSsoForm(email: string) {
     password: false,
     forgot: false,
     createAccount: false,
-    emailCode: false,
+    emailLink: false,
   });
 }
 
@@ -185,9 +186,9 @@ describe('the pre-check before every email door', () => {
     expect(goTrue).toEqual([`signIn ${OPEN}`]);
   });
 
-  test('an email code for an enforced email is never sent', async () => {
+  test('an email link for an enforced email is never sent', async () => {
     render();
-    await press('Use email code');
+    await press('Use email link');
     type('Email address', ENFORCED);
     await press('Continue');
     expect(goTrue).toEqual([]);
@@ -301,13 +302,15 @@ describe('every email door: validate, one loading pass, fresh messages', () => {
     expect(message()).toBe('Enter a valid email address.');
 
     type('Email address', OPEN);
-    type('Password', 'short');
-    await press('Create account');
-    expect({ message: message(), checked, goTrue }).toEqual({
-      message: 'Use at least 6 characters for your password.',
-      checked: [],
-      goTrue: [],
-    });
+    for (const password of ['short', 'sixchr', 'sevench']) {
+      type('Password', password);
+      await press('Create account');
+      expect({ message: message(), checked, goTrue }).toEqual({
+        message: 'Use at least 8 characters for your password.',
+        checked: [],
+        goTrue: [],
+      });
+    }
   });
 
   test('a password reset and SSO name their own invalid-email reason', async () => {
@@ -385,7 +388,7 @@ describe('every email door: validate, one loading pass, fresh messages', () => {
     });
   });
 
-  test('an email code that cannot be sent explains why; a sent one opens the code step', async () => {
+  test('an email link that cannot be sent explains why; a sent one opens the link step, with no code field', async () => {
     answers = {
       signInWithMagicLink: async () => ({
         success: false,
@@ -393,22 +396,23 @@ describe('every email door: validate, one loading pass, fresh messages', () => {
       }),
     };
     render();
-    await press('Use email code');
+    await press('Use email link');
     type('Email address', OPEN);
     await press('Continue');
     expect(message()).toBe('No account uses this email. Create an account first.');
 
     answers = {};
     await press('Continue');
-    expect({ step: hasField('Verification code'), message: message() }).toEqual({
-      step: true,
-      message: null,
-    });
+    expect({
+      step: hasButton('Resend link'),
+      codeField: hasField('Verification code'),
+      message: message(),
+    }).toEqual({ step: true, codeField: false, message: null });
 
-    // Resend from the code step: a new code, with its notice.
-    await press('Resend code');
+    // Resend from the link step: a new link, with its notice.
+    await press('Resend link');
     expect({ message: message(), goTrue }).toEqual({
-      message: 'New code sent.',
+      message: 'New link sent.',
       goTrue: [
         `signInWithMagicLink ${OPEN}`,
         `signInWithMagicLink ${OPEN}`,

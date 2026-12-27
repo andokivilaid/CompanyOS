@@ -217,8 +217,11 @@ export function retryHeldSend(
     store.setHeldSendFailure(sessionId, messageId, { message: describe(error), send: failure.send });
     return;
   }
-  // A failed POST is surfaced by the send path itself.
-  void resend(failure.send).catch(() => {});
+  // A failed POST is surfaced by the send path itself. A send that never started keeps its Retry.
+  void resend(failure.send).catch((error) => {
+    if (useHeldSendFailureStore.getState().failuresBySession[sessionId]?.[messageId]) return;
+    store.setHeldSendFailure(sessionId, messageId, { message: describe(error), send: failure.send });
+  });
 }
 
 // `usePendingQueueStore` used to live here: a single global list of messages

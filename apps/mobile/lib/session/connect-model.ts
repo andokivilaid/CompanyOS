@@ -3,7 +3,7 @@
  *
  * Web has its project provider modal. Mobile has no gateway model screen
  * (mobile ships core features only), so a gateway project opens web's routed
- * twin of that modal, `/projects/:id/admin/models`, in an in-app auth
+ * twin of that modal, `/workspaces/:id/settings/models`, in an in-app auth
  * session (COR-125/COR-158 Task 9). With `return_to`, the web page redirects
  * to that `kortix://` URL once the project has a usable model, and the auth
  * session closes itself on the redirect. Pure URL builder only — `bun test`
@@ -11,6 +11,8 @@
  * itself lives at the call site (`ConnectProviderSheet.tsx`), same as
  * `web-account-links.ts` / `web-project-links.ts`.
  */
+
+import { workspaceSettingsPath } from '@kortix/shared/workspace-settings';
 
 /** The auth session's redirect prefix; the page redirects to the full URI. */
 export const PROVIDER_RETURN_URL = 'kortix://providers';
@@ -21,8 +23,7 @@ export function projectModelsWebUrl(
   projectId: string,
   returnTo?: string,
 ): string {
-  const url = `${frontendUrl.replace(/\/$/, '')}/workspaces/${encodeURIComponent(projectId)}/admin/models`;
-  return returnTo ? `${url}?return_to=${encodeURIComponent(returnTo)}` : url;
+  return `${frontendUrl.replace(/\/$/, '')}${workspaceSettingsPath(projectId, 'models', returnTo ? { return_to: returnTo } : undefined)}`;
 }
 
 /**

@@ -21,13 +21,33 @@ function resolution(steps: ImageStep[], ms: number, answer = image('wanted')) {
 }
 
 describe('ensureSessionImage', () => {
+  for (const state of ['missing', 'building', 'unknown'] as const) test(`a previous boot record ${state} on the provider waits for the current build`, async () => {
+    const result = await ensureSessionImage(project, {
+      resolve: resolution([{ state: 'building', image: 'current' }], 30),
+      lastBooted: async () => image('kortix-tpl-058571ed9423'),
+      fallbackState: async (name) => {
+        expect(name).toBe('kortix-tpl-058571ed9423');
+        return state;
+      },
+    });
+    expect(result.snapshotName).toBe('wanted');
+  });
+  test('a failed provider check waits for resolution rather than trusting a historical boot', async () => {
+    const result = await ensureSessionImage(project, {
+      resolve: resolution([{ state: 'building', image: 'current' }], 30),
+      lastBooted: async () => image('previous'),
+      fallbackState: async () => { throw new Error('provider unavailable'); },
+    });
+    expect(result.snapshotName).toBe('wanted');
+  });
+
   test('a resolution inside the budget is the answer, and every step reaches the caller', async () => {
     const seen: ImageStep[] = [];
     const result = await ensureSessionImage(project, {
       budgetMs: 200,
       onStep: (step) => seen.push(step),
       resolve: resolution([{ state: 'resolving', image: null }], 5),
-      lastBooted: async () => image('previous'),
+      fallbackState: async () => 'active', lastBooted: async () => image('previous'),
     });
     expect(result.snapshotName).toBe('wanted');
     expect(seen).toEqual([{ state: 'resolving', image: null }]);
@@ -40,7 +60,7 @@ describe('ensureSessionImage', () => {
       budgetMs: 30,
       onStep: (step) => seen.push(step),
       resolve: resolution([{ state: 'resolving', image: null }], 400),
-      lastBooted: async () => image('previous'),
+      fallbackState: async () => 'active', lastBooted: async () => image('previous'),
     });
     expect(Date.now() - started).toBeLessThan(300);
     expect(result.snapshotName).toBe('previous');
@@ -56,7 +76,7 @@ describe('ensureSessionImage', () => {
         budgetMs: 5_000,
         onStep: (step) => seen.push(step),
         resolve: resolution([{ state: 'resolving', image: null }, { state, image: 'wanted' }], 400),
-        lastBooted: async () => image('previous'),
+        fallbackState: async () => 'active', lastBooted: async () => image('previous'),
       });
       expect(Date.now() - started).toBeLessThan(300);
       expect(result.snapshotName).toBe('previous');
@@ -81,7 +101,7 @@ describe('ensureSessionImage', () => {
       opts.onStep?.({ state: 'building', image: 'wanted' });
       return image('wanted');
     }) as never;
-    await ensureSessionImage(project, { budgetMs: 20, onStep: (step) => seen.push(step), resolve: slow, lastBooted: async () => image('previous') });
+    await ensureSessionImage(project, { budgetMs: 20, onStep: (step) => seen.push(step), resolve: slow, fallbackState: async () => 'active', lastBooted: async () => image('previous') });
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(seen.map((step) => step.state)).toEqual(['resolving', 'serving_last_ready']);
   });
@@ -127,8 +147,29 @@ describe('bootedImageOf', () => {
 
   test('another template, another provider, or no machine size is not', () => {
     expect(bootedImageOf(artifact, 'gpu', 'platinum')).toBeNull();
-    expect(bootedImageOf(artifact, 'default', 'daytona')).toBeNull();
+    // A stored record from a removed provider (Daytona, since removed) never boots on Platinum.
+    expect(bootedImageOf({ ...artifact, provider: 'daytona' }, 'default', 'platinum')).toBeNull();
     expect(bootedImageOf({ ...artifact, spec: undefined }, 'default', 'platinum')).toBeNull();
     expect(bootedImageOf(null, 'default', 'platinum')).toBeNull();
   });
+});
+
+test('missing-image recovery waits for resolution instead of reusing the failed earlier boot', async () => {
+  let finish: (value: EnsureSandboxImageResult) => void = () => {};
+  const pending = new Promise<EnsureSandboxImageResult>((resolve) => { finish = resolve; });
+  let fallbackCalls = 0;
+  const resultPromise = ensureSessionImage(project, {
+    verifyProvider: true,
+    resolve: async (_project, opts) => {
+      opts?.onStep?.({ state: 'building', image: 'repaired' });
+      return pending;
+    },
+    lastBooted: async () => { fallbackCalls += 1; return image('missing'); },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  finish(image('repaired'));
+  expect((await resultPromise).snapshotName).toBe('repaired');
+  expect(fallbackCalls).toBe(0);
 });

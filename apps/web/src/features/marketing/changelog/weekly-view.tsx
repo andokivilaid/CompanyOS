@@ -1,3 +1,4 @@
+import { AnnouncementsView } from './announcements-view';
 import { getLocale, getTranslations } from '@/i18n/get-translations';
 
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
@@ -9,20 +10,45 @@ import Link from 'next/link';
 import { ChangelogAnchorRedirect } from './anchor-redirect';
 import { ReleaseNotes } from './changelog-view';
 import { CopyLinkButton } from './copy-link-button';
+import { WeeklyCover } from './weekly-cover';
 import { changelogPageHref } from './paging';
 import type { ChangelogWeek, ChangelogWeekly } from './types';
 
 /** The hero line under "Changelog / What shipped". English until it has a key. */
 const CHANGELOG_SUB = 'What shipped in Kortix each week, straight from our production releases.';
 
+const WEEK_RANGE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+function getWeekRangeFormat(locale: string): Intl.DateTimeFormat {
+  let formatter = WEEK_RANGE_FORMATS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      timeZone: 'UTC',
+    });
+    WEEK_RANGE_FORMATS.set(locale, formatter);
+  }
+  return formatter;
+}
+
+const RELEASE_DATE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+function getReleaseDateFormat(locale: string): Intl.DateTimeFormat {
+  let formatter = RELEASE_DATE_FORMATS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    });
+    RELEASE_DATE_FORMATS.set(locale, formatter);
+  }
+  return formatter;
+}
+
 /** "October 12 – 18, 2026". Weeks are UTC, so the dates are too. */
 export function weekRange(week: ChangelogWeek, locale: string): string {
-  const format = new Intl.DateTimeFormat(locale, {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    timeZone: 'UTC',
-  });
+  const format = getWeekRangeFormat(locale);
   // `end` is exclusive: the last day is the Sunday before it.
   return format.formatRange(new Date(week.start), new Date(Date.parse(week.end) - 1));
 }
@@ -44,14 +70,12 @@ export function WeekSummary({ lines, className }: { lines: string[]; className?:
 }
 
 export async function WeeklyView({ data }: { data: ChangelogWeekly }) {
-  const tI18nComplete = await getTranslations('hardcodedUi.i18nComplete');
-  const tI18nHardcoded = await getTranslations('hardcodedUi');
-  const locale = await getLocale();
-  const releaseDate = new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  });
+  const [tI18nComplete, tI18nHardcoded, locale] = await Promise.all([
+    getTranslations('hardcodedUi.i18nComplete'),
+    getTranslations('hardcodedUi'),
+    getLocale(),
+  ]);
+  const releaseDate = getReleaseDateFormat(locale);
   const { weeks, tagPages } = data;
 
   return (
@@ -89,7 +113,7 @@ export async function WeeklyView({ data }: { data: ChangelogWeekly }) {
           // releases that shipped it). Right: the week's headline features
           // and a link to the week page, which lists every change.
           <>
-            {weeks.map((week) => {
+            {weeks.map((week, index) => {
               const weekHref = `/changelog/${week.slug}`;
               return (
                 <Band key={week.id} className="-mt-px first:mt-0">
@@ -122,7 +146,7 @@ export async function WeeklyView({ data }: { data: ChangelogWeekly }) {
                             <Link
                               href={release.href}
                               title={release.headline}
-                              className="hover:bg-hover focus-visible:bg-hover duration-fast -mx-2 flex w-fit items-baseline gap-3 rounded-md px-2 py-1 text-sm transition-colors outline-none"
+                              className="hover:bg-hover focus-visible:bg-hover duration-fast -mx-2 flex w-fit items-baseline gap-3 rounded-lg px-2 py-1 text-sm transition-colors outline-none"
                             >
                               <span className="text-foreground font-mono tabular-nums">
                                 {release.tag}
@@ -140,6 +164,8 @@ export async function WeeklyView({ data }: { data: ChangelogWeekly }) {
                     </div>
 
                     <div className="min-w-0 px-6 pb-12 lg:px-11 lg:py-20">
+                      {index === 0 && <AnnouncementsView announcements={week.announcements} />}
+                      {week.media && <WeeklyCover media={week.media} />}
                       {week.summary ? (
                         <WeekSummary lines={week.summary} />
                       ) : week.highlights.length > 0 ? (

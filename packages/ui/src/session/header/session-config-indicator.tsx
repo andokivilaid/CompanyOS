@@ -26,7 +26,7 @@ import Hint from '../../primitives/hint';
 import Loading from '../../primitives/loading';
 import { Popover, PopoverContent, PopoverTrigger } from '../../primitives/popover';
 import { errorToast, successToast } from '../../primitives/toast';
-import { genuiBadgeClass } from '../../markdown/genui/components/inline';
+import { genuiBadgeClass } from '../../markdown/genui/badge-class';
 import { SolidCheckIcon } from '../../internal/icons/solid-check-icon';
 import { buildAgentGitReconciliationPrompt } from '../status/agent-git-reconciliation';
 import { reloadProgressText } from '../../internal/hooks/projects/session-reload-progress';
@@ -116,13 +116,13 @@ export function SessionConfigIndicator({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <Hint side="bottom" sideOffset={4} delayDuration={300} label={label}>
+      <Hint side="bottom" sideOffset={4} label={label}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
-            size={isPending ? 'sm' : 'icon'}
+            size={isPending ? 'default' : 'icon'}
             aria-label={label}
-            className={isPending ? 'h-8 max-w-56 gap-1.5 px-2' : 'relative'}
+            className={isPending ? 'max-w-56 gap-1.5 px-2' : 'relative'}
           >
             {isPending ? (
               <>
@@ -147,7 +147,7 @@ export function SessionConfigIndicator({
       <PopoverContent align="end" sideOffset={8} className="w-[320px] overflow-hidden p-0">
         <div className="border-border border-b px-4 pt-4 pb-3">
           <div className="flex items-center gap-2.5">
-            <span className="bg-kortix-orange/10 text-kortix-orange flex size-8 shrink-0 items-center justify-center rounded-md">
+            <span className="bg-kortix-orange/10 text-kortix-orange flex size-8 shrink-0 items-center justify-center rounded-lg">
               <ArrowsClockwiseIcon className="size-4" />
             </span>
             <div className="min-w-0">
@@ -188,7 +188,7 @@ export function SessionConfigIndicator({
           </div>
         ) : canReload ? (
           <div className="border-border flex flex-wrap items-center gap-2 border-t px-3 py-2.5">
-            <Button size="sm" disabled={isPending} onClick={() => reload()}>
+            <Button disabled={isPending} onClick={() => reload()}>
               {isPending ? (
                 <Loading className="size-3.5 shrink-0" />
               ) : (
@@ -197,7 +197,6 @@ export function SessionConfigIndicator({
               {tI18nComplete.raw('textb4b21a20cc58')}
             </Button>
             <Button
-              size="sm"
               variant="outline"
               disabled={isPending || isAskingAgent}
               onClick={askAgentToSync}
@@ -258,7 +257,7 @@ function SessionConfigFallbackChip({
           data-testid="session-config-fallback-chip"
           className={cn(
             genuiBadgeClass('warning'),
-            'h-7 max-w-56 gap-1.5 rounded-sm px-2 py-0 transition-transform active:scale-[0.96]',
+            'h-7 max-w-56 gap-1.5 rounded-md px-2 py-0 transition-transform active:scale-[0.96]',
           )}
         >
           <WarningCircleIcon weight="fill" className="text-kortix-orange size-3.5 shrink-0" />
@@ -339,7 +338,7 @@ function SessionConfigFallbackChip({
               label={tI18nComplete.raw('texte21f935f11d7')}
             />
           </div>
-          <pre className="border-border text-foreground max-h-40 overflow-auto rounded-md border px-3 py-2 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+          <pre className="border-border text-foreground max-h-40 overflow-auto rounded-lg border px-3 py-2 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
             {notice.reason}
           </pre>
           {host ? (

@@ -15,8 +15,8 @@
  */
 import { Button } from '@kortix/ui/button';
 import Loading from '@kortix/ui/loading';
-import { useTranslations } from '@/i18n/use-translations';
-import { relativeTime } from '@kortix/ui/internal/lib/relative-time';
+import { useLocale, useTranslations } from '@/i18n/use-translations';
+import { timeAgo } from '@kortix/ui/internal/lib/relative-time';
 import { cn } from '@kortix/ui';
 import type { App, AppDeployment, AppDeployStrategy } from '@kortix/sdk';
 import { useAppDeployment, useAppMachines } from '@kortix/sdk/react';
@@ -99,6 +99,7 @@ export function AppReleasesPanel({
   initialExpandedId: string | null;
 }) {
   const t = useTranslations('hardcodedUi.i18nComplete');
+  const locale = useLocale();
   const live = deployments.find((row) => row.deployment_id === app.active_deployment_id) ?? null;
   const history = useMemo(
     () => historyItems(deployments.filter((row) => row !== live)),
@@ -153,7 +154,7 @@ export function AppReleasesPanel({
                     type="button"
                     aria-expanded={open}
                     onClick={() => toggleRun(item.key)}
-                    className="hover:bg-muted/50 focus-visible:ring-ring flex h-13 items-center gap-3 rounded-md px-2 text-left focus-visible:ring-2 focus-visible:outline-none"
+                    className="hover:bg-muted/50 focus-visible:ring-ring flex h-13 items-center gap-3 rounded-lg px-2 text-left focus-visible:ring-2 focus-visible:outline-none"
                   >
                     <span className="text-muted-foreground flex w-8 shrink-0 items-center">
                       {open ? <CaretDownIcon className="size-4" /> : <CaretRightIcon className="size-4" />}
@@ -166,8 +167,8 @@ export function AppReleasesPanel({
                         {t('text13b411b641ec', { value0: oldest.version, value1: newest.version })}
                       </span>
                     </span>
-                    <span className="text-muted-foreground w-15 shrink-0 text-right text-xs tabular-nums">
-                      {relativeTime(newest.created_at)}
+                    <span className="text-muted-foreground min-w-15 shrink-0 text-right text-xs whitespace-nowrap tabular-nums">
+                      {timeAgo(newest.created_at, locale)}
                     </span>
                     <span className="w-20 shrink-0" aria-hidden />
                   </button>
@@ -197,6 +198,7 @@ function LiveRelease({
   serving: boolean;
 }) {
   const t = useTranslations('hardcodedUi.i18nComplete');
+  const locale = useLocale();
   const appCopy = localizedAppCopy(t);
   // Only an App with machines has a count to show; `null` keeps the query off.
   const machines = useAppMachines(projectId, appCan(app, 'machines') ? app.app_id : null);
@@ -212,7 +214,7 @@ function LiveRelease({
   return (
     <section className="flex flex-col gap-2">
       <h3 className="text-muted-foreground text-xs font-medium">{t.raw('textb1a7e40c2d01')}</h3>
-      <div className="bg-muted/40 flex flex-col gap-3 rounded-lg border p-4">
+      <div className="bg-muted/40 flex flex-col gap-3 rounded-xl border p-4">
         <div className="flex items-center gap-2">
           <span className="text-foreground font-mono text-sm font-medium">v{deployment.version}</span>
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -225,7 +227,7 @@ function LiveRelease({
             </span>
           </span>
           <span className="text-muted-foreground shrink-0 text-xs">
-            {t('textb1a7e40c2d03', { value0: relativeTime(releasedAt(deployment)) })}
+            {t('textb1a7e40c2d03', { value0: timeAgo(releasedAt(deployment), locale) })}
           </span>
         </div>
         {facts.length ? (
@@ -263,6 +265,7 @@ const ReleaseRow = memo(function ReleaseRow({
   onRollback: (deployment: AppDeployment) => void;
 }) {
   const t = useTranslations('hardcodedUi.i18nComplete');
+  const locale = useLocale();
   const appCopy = localizedAppCopy(t);
   const failed = deployment.status === 'failed';
   const ready = deployment.status === 'ready';
@@ -271,23 +274,24 @@ const ReleaseRow = memo(function ReleaseRow({
   const reason = failed ? deployment.error?.split('\n')[0] : ready ? t.raw('textb1a7e40c2d07') : null;
   const toggleLabel = expanded ? t.raw('textb1a7e40c2d0a') : t.raw('textb1a7e40c2d09');
 
-  // The action slot is fixed-width on every row so the age column lines up.
+  // The action slot has a minimum width on every row so the age column lines up; a longer
+  // language grows it instead of covering the age.
   const action =
     ready && canRollback ? (
-      <Button size="xs" variant="secondary" disabled={rollbackPending} onClick={() => onRollback(deployment)}>
+      <Button variant="secondary" disabled={rollbackPending} onClick={() => onRollback(deployment)}>
         {rollbackPending ? <Loading className="size-3.5 shrink-0" /> : null}
         {t.raw('texta76e13b98392')}
       </Button>
     ) : failed && !expanded ? (
-      <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => onToggle(deployment.deployment_id)}>
+      <Button variant="ghost" className="text-muted-foreground" onClick={() => onToggle(deployment.deployment_id)}>
         {t.raw('textb1a7e40c2d09')}
       </Button>
     ) : null;
 
   if (expanded) {
     return (
-      <li className="bg-muted/50 flex flex-col rounded-lg pb-2">
-        {/* Same lanes as a closed row (age w-15, action w-20, gap-3), so
+      <li className="bg-muted/50 flex flex-col rounded-xl pb-2">
+        {/* Same lanes as a closed row (age min-w-15, action min-w-20, gap-3), so
             opening a row moves nothing on its right edge. */}
         <div className="flex h-11 items-center gap-3 px-2">
           <button
@@ -295,7 +299,7 @@ const ReleaseRow = memo(function ReleaseRow({
             aria-expanded
             aria-label={`${toggleLabel} v${deployment.version}`}
             onClick={() => onToggle(deployment.deployment_id)}
-            className="focus-visible:ring-ring flex h-full min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:ring-2 focus-visible:outline-none"
+            className="focus-visible:ring-ring flex h-full min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:ring-2 focus-visible:outline-none"
           >
             <CaretDownIcon className="text-foreground size-4 shrink-0" aria-hidden />
             <span className="text-foreground w-8 shrink-0 font-mono text-sm">v{deployment.version}</span>
@@ -306,11 +310,11 @@ const ReleaseRow = memo(function ReleaseRow({
               />
               <span className={cn('truncate text-sm', failed ? 'text-destructive' : 'text-foreground')}>{label}</span>
             </span>
-            <span className="text-muted-foreground w-15 shrink-0 text-right text-xs tabular-nums">
-              {relativeTime(deployment.created_at)}
+            <span className="text-muted-foreground min-w-15 shrink-0 text-right text-xs whitespace-nowrap tabular-nums">
+              {timeAgo(deployment.created_at, locale)}
             </span>
           </button>
-          <span className="flex w-20 shrink-0 justify-end">{action}</span>
+          <span className="flex min-w-20 shrink-0 justify-end">{action}</span>
         </div>
         <ReleaseLog projectId={projectId} deployment={deployment} live={live} />
       </li>
@@ -318,24 +322,24 @@ const ReleaseRow = memo(function ReleaseRow({
   }
 
   return (
-    <li className="hover:bg-muted/50 flex h-13 items-center gap-3 rounded-md px-2">
+    <li className="hover:bg-muted/50 flex h-13 items-center gap-3 rounded-lg px-2">
       <button
         type="button"
         aria-expanded={false}
         aria-label={`${toggleLabel} v${deployment.version}`}
         onClick={() => onToggle(deployment.deployment_id)}
-        className="focus-visible:ring-ring flex h-full min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:ring-2 focus-visible:outline-none"
+        className="focus-visible:ring-ring flex h-full min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:ring-2 focus-visible:outline-none"
       >
         <span className="text-foreground w-8 shrink-0 font-mono text-sm font-medium">v{deployment.version}</span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className={cn('text-sm', failed ? 'text-destructive' : 'text-foreground')}>{label}</span>
           {reason ? <span className="text-muted-foreground truncate text-xs">{reason}</span> : null}
         </span>
-        <span className="text-muted-foreground w-15 shrink-0 text-right text-xs tabular-nums">
-          {relativeTime(deployment.created_at)}
+        <span className="text-muted-foreground min-w-15 shrink-0 text-right text-xs whitespace-nowrap tabular-nums">
+          {timeAgo(deployment.created_at, locale)}
         </span>
       </button>
-      <span className="flex w-20 shrink-0 justify-end">{action}</span>
+      <span className="flex min-w-20 shrink-0 justify-end">{action}</span>
     </li>
   );
 });
@@ -354,6 +358,7 @@ function ReleaseLog({
   live: AppDeployment | null;
 }) {
   const t = useTranslations('hardcodedUi.i18nComplete');
+  const locale = useLocale();
   const detail = useAppDeployment(projectId, deployment.app_id, deployment.deployment_id);
   const [showOutput, setShowOutput] = useState(deployment.status === 'failed');
   const events = detail.data?.events;
@@ -370,7 +375,7 @@ function ReleaseLog({
     deployment.status === 'ready' && live && live.version > deployment.version ? live : null;
 
   return (
-    <div className="bg-background mx-2 flex flex-col gap-0.5 rounded-md border px-3 py-2.5">
+    <div className="bg-background mx-2 flex flex-col gap-0.5 rounded-lg border px-3 py-2.5">
       {detail.isLoading ? (
         <Loading className="text-muted-foreground" />
       ) : detail.isError ? (
@@ -393,7 +398,7 @@ function ReleaseLog({
       {replaced ? (
         <LogLine
           tone="muted"
-          text={t('textb1a7e40c2d0c', { value0: replaced.version, value1: relativeTime(releasedAt(replaced)) })}
+          text={t('textb1a7e40c2d0c', { value0: replaced.version, value1: timeAgo(releasedAt(replaced), locale) })}
           time={null}
         />
       ) : null}

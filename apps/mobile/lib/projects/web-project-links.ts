@@ -6,6 +6,8 @@
  * in-app browser (`expo-web-browser`).
  */
 
+import { workspaceSettingsPath } from '@kortix/shared/workspace-settings';
+
 /** `${frontendUrl}/workspaces/<projectId>/customize`, id encoded. */
 export function projectCustomizeWebUrl(frontendUrl: string, projectId: string): string {
   return `${frontendUrl.replace(/\/$/, '')}/workspaces/${encodeURIComponent(projectId)}/customize`;
@@ -21,14 +23,46 @@ export function projectCustomizeWebUrl(frontendUrl: string, projectId: string): 
 export const CONNECTORS_RETURN_URL = 'kortix://connectors';
 export const CONNECTORS_DONE_URI = 'kortix://connectors/done';
 
-/** `${frontendUrl}/workspaces/<projectId>/admin/connectors[?return_to=…]`, id encoded. */
+/** `${frontendUrl}/workspaces/<projectId>/settings/connectors[?return_to=…]`, id encoded. */
 export function projectConnectorsWebUrl(
   frontendUrl: string,
   projectId: string,
   returnTo?: string
 ): string {
-  const url = `${frontendUrl.replace(/\/$/, '')}/workspaces/${encodeURIComponent(projectId)}/admin/connectors`;
-  return returnTo ? `${url}?return_to=${encodeURIComponent(returnTo)}` : url;
+  return `${frontendUrl.replace(/\/$/, '')}${workspaceSettingsPath(projectId, 'connectors', returnTo ? { return_to: returnTo } : undefined)}`;
+}
+
+/**
+ * One connector's page (`/settings/connectors/connected/<slug>`), for the setup
+ * a hosted sign-in cannot do: a key, a channel, a broken connector. `add` opens
+ * its Add account form.
+ */
+export function projectConnectorWebUrl(
+  frontendUrl: string,
+  projectId: string,
+  slug: string,
+  { add = false, returnTo }: { add?: boolean; returnTo?: string } = {}
+): string {
+  return withQuery(`${projectConnectorsWebUrl(frontendUrl, projectId)}/connected/${encodeURIComponent(slug)}`, {
+    add: add ? '1' : undefined,
+    return_to: returnTo,
+  });
+}
+
+/** The connector catalogue, searching for an app the workspace does not have yet. */
+export function projectConnectorSearchWebUrl(
+  frontendUrl: string,
+  projectId: string,
+  query: string,
+  returnTo?: string
+): string {
+  return withQuery(projectConnectorsWebUrl(frontendUrl, projectId), { scope: 'all', q: query, return_to: returnTo });
+}
+
+function withQuery(url: string, params: Record<string, string | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) if (value) search.set(key, value);
+  return search.size ? `${url}?${search}` : url;
 }
 
 /**

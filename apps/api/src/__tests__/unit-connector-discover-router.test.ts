@@ -6,8 +6,8 @@ const ADMIN = { 'x-test-admin': 'user-1' };
 
 function deps(overrides: Partial<ConnectorRouterDeps>): ConnectorRouterDeps {
   return {
-    // Email on: no Kortix app hidden. Discover itself has no flag.
-    featureFlagEnabled: async (_projectId, key) => key === 'email_channel',
+    // Email and Kortix Vault on: no Kortix app hidden. Discover itself has no flag.
+    featureFlagEnabled: async (_projectId, key) => key === 'email_channel' || key === 'agent_vault',
     resolvePrincipal: async () => null,
     resolveProjectPrincipal: async () => null,
     makeGatewayDeps: (() => ({}) as unknown) as ConnectorRouterDeps['makeGatewayDeps'],
@@ -41,7 +41,7 @@ describe('Discover catalogue routes', () => {
       { headers: ADMIN },
     );
     expect(res.status).toBe(200);
-    expect(seen).toEqual([{ q: 'pay', category: 'finance', cursor: '48', limit: 24, exclude: new Set() }]);
+    expect(seen).toEqual([{ q: 'pay', category: 'finance', cursor: '48', limit: 24, exclude: new Set(['native:phone', 'kortix:kortix_payments', 'kortix:kortix_browser']) }]);
   });
 
   test('every project browses the one catalogue; there is no flag gate', async () => {
@@ -64,8 +64,8 @@ describe('Discover catalogue routes', () => {
     expect((await request(app, `/projects/${PROJECT}/discover/connectors?oneClick=nope`, { headers: ADMIN })).status).toBe(400);
     expect((await request(app, `/projects/${PROJECT}/discover/connectors/detail?id=kortix:gmail`, { headers: ADMIN })).status).toBe(200);
     expect(seen).toEqual([
-      { q: 'mail', exclude: new Set(['native:email']) },
-      { oneClick: true, exclude: new Set(['native:email']) },
+      { q: 'mail', exclude: new Set(['native:email', 'kortix:kortix_vault', 'native:phone', 'kortix:kortix_payments', 'kortix:kortix_browser']) },
+      { oneClick: true, exclude: new Set(['native:email', 'kortix:kortix_vault', 'native:phone', 'kortix:kortix_payments', 'kortix:kortix_browser']) },
       { id: 'kortix:gmail' },
     ]);
     // Admin still required.
@@ -110,6 +110,42 @@ describe('Discover catalogue routes', () => {
     expect((await request(app, `/projects/${PROJECT}/discover/connectors/detail?id=native:email`, { headers: ADMIN })).status).toBe(200);
   });
 
+  test('Kortix Vault is hidden from the catalogue and cannot be installed until agent_vault is on', async () => {
+    let flags = new Set<string>(['email_channel']);
+    const items = [
+      { id: 'kortix:linear', name: 'Linear' },
+      { id: 'kortix:kortix_vault', name: 'Kortix Kortix Vault' },
+    ];
+    const app = createConnectorRouter(
+      deps({
+        featureFlagEnabled: async (_projectId, key) => flags.has(key),
+        listDiscoverConnectors: async ({ exclude }) => {
+          const kept = items.filter((item) => !exclude?.has(item.id));
+          return { items: kept, total: kept.length, hasMore: false };
+        },
+        getDiscoverConnector: async (id) => ({ item: { id }, variants: [] }),
+        createConnector: async () => {
+          throw new Error('no install is expected while the flag is off');
+        },
+      }),
+    );
+    const listed = (item: (typeof items)[number]) => ({ ...item, installed: [] });
+    const off = await request(app, `/projects/${PROJECT}/discover/connectors?q=authenticator`, { headers: ADMIN });
+    expect(await off.json()).toEqual({ items: [listed(items[0]!)], total: 1, hasMore: false });
+    const detail = await request(app, `/projects/${PROJECT}/discover/connectors/detail?id=kortix:kortix_vault`, { headers: ADMIN });
+    expect(detail.status).toBe(404);
+    const install = await request(app, `/projects/${PROJECT}/discover/install`, {
+      method: 'POST',
+      headers: { ...ADMIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'kortix:kortix_vault' }),
+    });
+    expect(install.status).toBe(404);
+
+    flags = new Set(['email_channel', 'agent_vault']);
+    const on = await request(app, `/projects/${PROJECT}/discover/connectors?q=authenticator`, { headers: ADMIN });
+    expect(await on.json()).toEqual({ items: items.map(listed), total: 2, hasMore: false });
+  });
+
   test('Discord is hidden from the catalogue on a deployment without the Kortix Discord app', async () => {
     let available = false;
     const seen: unknown[] = [];
@@ -128,7 +164,7 @@ describe('Discover catalogue routes', () => {
     available = true;
     await request(app, `/projects/${PROJECT}/discover/connectors`, { headers: ADMIN });
     expect((await request(app, `/projects/${PROJECT}/discover/connectors/detail?id=native:discord`, { headers: ADMIN })).status).toBe(200);
-    expect(seen).toEqual([new Set(['native:discord']), new Set()]);
+    expect(seen).toEqual([new Set(['native:phone', 'kortix:kortix_payments', 'kortix:kortix_browser', 'native:discord']), new Set(['native:phone', 'kortix:kortix_payments', 'kortix:kortix_browser'])]);
   });
 
   test('sections forward their limits behind admin', async () => {
@@ -146,7 +182,7 @@ describe('Discover catalogue routes', () => {
     const res = await request(app, path, { headers: ADMIN });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ popular: [], sections: [], categories: [] });
-    expect(seen).toEqual([{ perCategory: 6, maxCategories: 12, exclude: new Set() }]);
+    expect(seen).toEqual([{ perCategory: 6, maxCategories: 12, exclude: new Set(['native:phone', 'kortix:kortix_payments', 'kortix:kortix_browser']) }]);
 
     expect((await request(app, path)).status).toBe(403);
     expect(seen).toHaveLength(1);
@@ -183,7 +219,7 @@ describe('the catalogue: type filter, tools and install', () => {
   ) {
     return createConnectorRouter(
       deps({
-        featureFlagEnabled: async (_projectId, key) => key === 'email_channel',
+        featureFlagEnabled: async (_projectId, key) => key === 'email_channel' || key === 'agent_vault',
         listDiscoverConnectors: async (input) => {
           seen.push(input);
           return { items: [], total: 0, hasMore: false };
@@ -208,7 +244,7 @@ describe('the catalogue: type filter, tools and install', () => {
     const app = v2App(seen);
     expect((await request(app, `/projects/${PROJECT}/discover/connectors?kind=mcp,composio`, { headers: ADMIN })).status).toBe(200);
     expect((await request(app, `/projects/${PROJECT}/discover/connectors?kind=soap`, { headers: ADMIN })).status).toBe(400);
-    expect(seen).toEqual([{ kinds: ['mcp', 'composio'], exclude: new Set() }]);
+    expect(seen).toEqual([{ kinds: ['mcp', 'composio'], exclude: new Set(['native:phone', 'kortix:kortix_payments', 'kortix:kortix_browser']) }]);
   });
 
   test('tools read the recommended way, or the way asked for', async () => {

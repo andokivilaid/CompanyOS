@@ -74,6 +74,29 @@ describe('terminal theme catalog', () => {
     }
   });
 
+  // KRTX-5394: a docked ask's tray is `bg-card` because `--sidebar` equals
+  // `--background` in most palettes, which hid the tray. A palette whose card
+  // equals its page would hide it again.
+  test('every palette paints --card apart from --background (the docked ask tray)', () => {
+    const globals = readFileSync(join(import.meta.dir, '../app/globals.css'), 'utf8');
+    const kortix = [...KORTIX_LIGHT_THEME_IDS, ...KORTIX_DARK_THEME_IDS].map((id) => {
+      const start = globals.indexOf(`[data-theme-preview='${id}'] {`);
+      expect(start).toBeGreaterThan(-1);
+      return globals.slice(start, globals.indexOf('}', start));
+    });
+    const blocks = [...kortix, ...TERMINAL_THEMES.map(blockFor)];
+    expect(blocks).toHaveLength(4 + TERMINAL_TOTAL);
+    // `Bun.color` parses each value as CSS does, so `rgb(11 14 20)` and
+    // `#0b0e14` compare as the same color.
+    const color = (block: string, token: string) =>
+      Bun.color(block.match(new RegExp(`${token}:\\s*([^;]+);`))?.[1] ?? '', 'hex');
+    for (const block of blocks) {
+      expect(color(block, '--card')).toBeTruthy();
+      expect(color(block, '--background')).toBeTruthy();
+      expect(color(block, '--card')).not.toBe(color(block, '--background'));
+    }
+  });
+
   test("every block's --background matches the JSON background", () => {
     for (const theme of TERMINAL_THEMES) {
       const block = blockFor(theme);
@@ -103,8 +126,8 @@ describe('interface theme model', () => {
     expect(new Set(INTERFACE_THEME_IDS).size).toBe(INTERFACE_THEME_IDS.length);
   });
 
-  test('with nothing chosen, System resolves to Kortix light and Kortix dark', () => {
-    expect(DEFAULT_THEME_CHOICE).toEqual({ light: 'light', dark: 'dark' });
+  test('with nothing chosen, System resolves to Pure light and Kortix dark', () => {
+    expect(DEFAULT_THEME_CHOICE).toEqual({ light: 'pure-light', dark: 'dark' });
   });
 
   test('every picker row round-trips through mode + palette', () => {
@@ -149,9 +172,10 @@ describe('interface theme model', () => {
   });
 
   test('legacy or unknown stored palettes read as the defaults', () => {
-    expect(normalizeLightTheme(undefined)).toBe('light');
-    expect(normalizeLightTheme('soft')).toBe('light');
-    expect(normalizeLightTheme('dark')).toBe('light');
+    expect(normalizeLightTheme(undefined)).toBe('pure-light');
+    expect(normalizeLightTheme('soft')).toBe('pure-light');
+    expect(normalizeLightTheme('dark')).toBe('pure-light');
+    // An explicit Kortix light choice is kept.
     expect(normalizeLightTheme('light')).toBe('light');
     expect(normalizeDarkTheme('pure')).toBe('dark');
     expect(normalizeDarkTheme('light')).toBe('dark');
@@ -164,7 +188,7 @@ describe('interface theme model', () => {
     expect(normalizeDarkTheme('iceberg-light')).toBe('dark');
     expect(normalizeDarkTheme('dark-blue')).toBe('dark');
     // Palettes that were removed, or never existed, read as the default.
-    expect(normalizeLightTheme('light-blue')).toBe('light');
+    expect(normalizeLightTheme('light-blue')).toBe('pure-light');
     expect(normalizeDarkTheme('midnight')).toBe('dark');
     expect(normalizeDarkTheme('graphite-blue')).toBe('dark');
   });
@@ -219,7 +243,7 @@ describe('INTERFACE_THEME_INIT_SCRIPT', () => {
   });
 
   test('a first visit, a legacy blob or an unknown id gets the defaults', () => {
-    const defaults = { 'data-light-theme': 'light', 'data-dark-theme': 'dark' };
+    const defaults = { 'data-light-theme': 'pure-light', 'data-dark-theme': 'dark' };
     expect(runInitScript(null)).toEqual(defaults);
     expect(runInitScript(blob({ lightTone: 'soft', darkTone: 'soft' }))).toEqual(defaults);
     expect(runInitScript(blob({ lightTheme: 'dark', darkTheme: 'neon' }))).toEqual(defaults);
@@ -251,7 +275,7 @@ describe('INTERFACE_THEME_INIT_SCRIPT', () => {
     const stored = blob({ reduceMotion: true });
     for (const path of ['/workspaces/p1/sessions/s1', '/projects/p1', '/new', '/settings/preferences']) {
       expect(runInitScript(stored, false, path)).toEqual({
-        'data-light-theme': 'light',
+        'data-light-theme': 'pure-light',
         'data-dark-theme': 'dark',
         'data-reduce-motion': '',
       });

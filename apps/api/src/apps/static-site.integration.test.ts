@@ -143,7 +143,7 @@ withDb('static App hosting', () => {
     });
     roots.push(v1);
     const first = await publishStaticSite({ deploymentId: dep(1), accountId: ACCOUNT_ID, sourceDir: v1, storage });
-    expect(first).toEqual({ files: 4, bytes: first.bytes, uploadedBlobs: 3, reusedBlobs: 0, skippedFiles: 0 });
+    expect(first).toEqual({ files: 4, bytes: first.bytes, uploadedBlobs: 3, reusedBlobs: 0, skippedFiles: 0, iconPath: null });
     expect(storage.objects.size).toBe(3);
 
     const v2 = await site({

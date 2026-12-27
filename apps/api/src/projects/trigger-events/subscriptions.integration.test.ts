@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import {
   accountGroups,
   accounts,
+  agentConnectorAccess,
   connectorConnections,
   connectors,
   createDb,
@@ -44,7 +45,7 @@ mock.module('../lib/triggers', () => ({
     if (kind === 'account_state')
       return { status: 'failed', error: 'No usable model for this account. Connect a provider key or upgrade the plan, then fire again.', errorCode: 'no_usable_model', retryable: false };
     if (kind === 'throws') throw new Error('sandbox unavailable');
-    return { status: 'fired', sessionId: 'sess_synthetic', deduped: kind === 'deduped' };
+    return { status: 'fired', deduped: kind === 'deduped' };
   },
 }));
 
@@ -461,6 +462,26 @@ describeWithDb('event subscriptions — real PostgreSQL, fake provider', () => {
       expect(calls).toEqual(['subscribe:EXAMPLE_NEW_MESSAGE']);
     });
 
+    test("an agent given accounts on the connector runs its trigger only on one of them", async () => {
+      // The agent was given only acme-bot: a trigger on the default (ops-bot) never reads it.
+      await testDb().insert(agentConnectorAccess).values({
+        projectId: PROJECT_ID,
+        agentName: 'inbox-agent',
+        connectorId: CONNECTOR_ID,
+        connectionId: SECOND_CONNECTION_ID,
+        isDefault: true,
+      });
+      const agentSpec = (slug: string, account?: string) =>
+        spec(slug, { agent: 'inbox-agent', event: { connector: 'inbox', ...(account ? { account } : {}), type: 'EXAMPLE_NEW_MESSAGE', config: {} } });
+      await reconcileEventSubscriptions(PROJECT_ID, ACCOUNT_ID, [agentSpec('a'), agentSpec('b', 'acme-bot')]);
+      expect(await status('a')).toBe('error');
+      expect((await store.get(PROJECT_ID, 'a'))?.lastError).toBe(
+        'The agent "inbox-agent" was not given this Inbox account. Give it this account on its Connectors page, or name one of its accounts with `account`.',
+      );
+      expect(await status('b')).toBe('active');
+      expect((await store.get(PROJECT_ID, 'b'))?.connectionId).toBe(SECOND_CONNECTION_ID);
+    });
+
     test('an unknown label is needs_connection with the label and connector in the text', async () => {
       await reconcileEventSubscriptions(PROJECT_ID, ACCOUNT_ID, [onAccount('a', 'nobody')]);
       expect(await status('a')).toBe('needs_connection');
@@ -748,9 +769,9 @@ describeWithDb('event subscriptions — real PostgreSQL, fake provider', () => {
       await connect();
       await reconcileEventSubscriptions(PROJECT_ID, ACCOUNT_ID, [withSource('nope')]);
       expect(await status('a')).toBe('error');
-      expect((await store.get(PROJECT_ID, 'a'))?.lastError).toBe('Unknown event source "nope". Sources: composio, mcp.');
+      expect((await store.get(PROJECT_ID, 'a'))?.lastError).toBe('Unknown event source "nope". Sources: composio, mcp, channel.');
       expect(await validateEventTrigger(PROJECT_ID, { connector: 'inbox', source: 'nope', type: 'X', config: {} })).toBe(
-        'Unknown event source "nope". Sources: composio, mcp.',
+        'Unknown event source "nope". Sources: composio, mcp, channel.',
       );
     });
   });

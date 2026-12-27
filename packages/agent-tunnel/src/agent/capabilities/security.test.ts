@@ -10,6 +10,22 @@ import { createFilesystemCapability } from './filesystem';
 import { createShellCapability } from './shell';
 
 let root = '';
+
+/** A stand-in driver: `serve` opens its socket and stays up; every other command runs `body`. */
+async function fakeDriver(name: string, body: string[]): Promise<CuaDriver> {
+  const binary = join(root, name);
+  await writeFile(binary, [
+    '#!/usr/bin/env node',
+    `if (process.argv[2] === 'serve') {`,
+    `  require('node:fs').writeFileSync(process.argv[process.argv.indexOf('--socket') + 1], '');`,
+    '  setInterval(() => {}, 1000);',
+    '} else {',
+    ...body,
+    '}',
+  ].join('\n'));
+  await chmod(binary, 0o700);
+  return new CuaDriver({ binary, socketPath: join(root, `${name}.sock`) });
+}
 let outside = '';
 
 function config(): TunnelConfig {
@@ -64,7 +80,7 @@ describe('local capability permission enforcement', () => {
     );
     expect(registry.getCapabilityNames()).toEqual([]);
     expect(registry.getHandler('desktop.cua.get_screen_size')).toBeNull();
-    expect(registry.unavailable.get('desktop')).toContain('cua-driver was not found');
+    expect(registry.unavailable.get('desktop')).toContain('needs the Kortix desktop app');
   });
 
   test('a rejected driver is reported as the reason, not thrown', () => {
@@ -197,18 +213,13 @@ describe('local capability permission enforcement', () => {
   });
 
   test('a desktop grant allows every driver tool, and a legacy feature scope no longer narrows it', async () => {
-    const binary = join(root, 'fake-call-driver');
     const log = join(root, 'call-args.jsonl');
-    await writeFile(binary, [
-      '#!/usr/bin/env node',
+    const driver = await fakeDriver('fake-call-driver', [
       `require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2, 4)) + '\\n');`,
       `process.stdout.write('{"ok":true}');`,
-    ].join('\n'));
-    await chmod(binary, 0o700);
-    const previousBinary = process.env.CUA_DRIVER_BIN;
-    process.env.CUA_DRIVER_BIN = binary;
+    ]);
     try {
-      const call = createDesktopCapability().methods.get('desktop.cua.call')!;
+      const call = createDesktopCapability({ driver }).methods.get('desktop.cua.call')!;
       const __permission = { permissionId: 'p', capability: 'desktop', scope: { features: ['screenshot'] } };
       // health_report was never in Kortix's tool list; the driver owns that list.
       expect(await call({ tool: 'health_report', args: {}, __permission })).toEqual({ ok: true });
@@ -218,44 +229,35 @@ describe('local capability permission enforcement', () => {
       const calls = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
       expect(calls.at(-1)).toEqual(['call', 'health_report']);
     } finally {
-      if (previousBinary === undefined) delete process.env.CUA_DRIVER_BIN;
-      else process.env.CUA_DRIVER_BIN = previousBinary;
+      driver.stop();
     }
   });
 
   test('a failed call reports missing macOS grants as computer_desktop_permission_missing (-32013)', async () => {
-    const binary = join(root, 'fake-untrusted-driver');
-    await writeFile(binary, [
-      '#!/usr/bin/env node',
+    const driver = await fakeDriver('fake-untrusted-driver', [
       'const [command, tool] = process.argv.slice(2);',
       `if (command === 'call' && tool === 'check_permissions') process.stdout.write('{"accessibility":false,"screen_recording":false}');`,
       `else if (command === 'call') { process.stderr.write('AX is not trusted'); process.exitCode = 1; }`,
       `else process.stdout.write('running');`,
-    ].join('\n'));
-    await chmod(binary, 0o700);
-    const previousBinary = process.env.CUA_DRIVER_BIN;
-    process.env.CUA_DRIVER_BIN = binary;
+    ]);
     let restarts = 0;
     try {
-      const call = createDesktopCapability({ onPermissionMissing: () => restarts++ }).methods.get('desktop.cua.call')!;
+      const call = createDesktopCapability({ onPermissionMissing: () => restarts++, driver }).methods.get('desktop.cua.call')!;
       const error = await call({ tool: 'click', args: { pid: 1 }, __permission: { permissionId: 'p', capability: 'desktop', scope: {} } })
         .catch((err: unknown) => err as Error & { code?: number });
       expect((error as Error).message).toBe(
-        'computer_desktop_permission_missing: macOS has not given CuaDriver Accessibility and Screen Recording on this computer.',
+        'computer_desktop_permission_missing: macOS has not given Kortix Accessibility and Screen Recording on this computer.',
       );
       expect((error as { code?: number }).code).toBe(-32013);
       expect(restarts).toBe(1);
     } finally {
-      if (previousBinary === undefined) delete process.env.CUA_DRIVER_BIN;
-      else process.env.CUA_DRIVER_BIN = previousBinary;
+      driver.stop();
     }
   });
 
   test('desktop discovery dispatches to driver metadata commands and preserves unsupported output', async () => {
-    const binary = join(root, 'fake-discovery-driver');
     const log = join(root, 'discovery-args.jsonl');
-    await writeFile(binary, [
-      '#!/usr/bin/env node',
+    const driver = await fakeDriver('fake-discovery-driver', [
       `const fs = require('node:fs');`,
       `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
       'const [command, tool] = process.argv.slice(2);',
@@ -263,12 +265,9 @@ describe('local capability permission enforcement', () => {
       `else if (command === 'describe' && tool === 'double_click') process.stdout.write('Double click coordinates\\n');`,
       `else if (command === 'describe') { process.stderr.write('Unsupported tool: ' + tool); process.exitCode = 2; }`,
       `else { process.stderr.write('Unexpected command'); process.exitCode = 3; }`,
-    ].join('\n'));
-    await chmod(binary, 0o700);
-    const previousBinary = process.env.CUA_DRIVER_BIN;
-    process.env.CUA_DRIVER_BIN = binary;
+    ]);
     try {
-      const capability = createDesktopCapability();
+      const capability = createDesktopCapability({ driver });
       const list = capability.methods.get('desktop.cua.list_tools');
       const describeTool = capability.methods.get('desktop.cua.describe');
       if (!list || !describeTool) throw new Error('Discovery handlers missing');
@@ -285,8 +284,7 @@ describe('local capability permission enforcement', () => {
       expect((await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)))
         .toEqual([['list-tools'], ['describe', 'double_click'], ['describe', 'unsupported_tool']]);
     } finally {
-      if (previousBinary === undefined) delete process.env.CUA_DRIVER_BIN;
-      else process.env.CUA_DRIVER_BIN = previousBinary;
+      driver.stop();
     }
   });
 
@@ -310,33 +308,24 @@ describe('local capability permission enforcement', () => {
 
   test('cua-driver receives neither tunnel environment secrets nor internal permission data', async () => {
     if (process.platform === 'win32') return;
-    const binary = join(root, 'fake-cua-driver');
-    await writeFile(
-      binary,
-      [
-        '#!/usr/bin/env node',
-        'process.stdout.write(JSON.stringify({',
-        '  token: process.env.TUNNEL_TOKEN ?? null,',
-        '  args: process.argv.slice(2),',
-        '}));',
-      ].join('\n'),
-    );
-    await chmod(binary, 0o700);
-    const previousBinary = process.env.CUA_DRIVER_BIN;
+    const driver = await fakeDriver('fake-cua-driver', [
+      'process.stdout.write(JSON.stringify({',
+      '  token: process.env.TUNNEL_TOKEN ?? null,',
+      '  args: process.argv.slice(2),',
+      '}));',
+    ]);
     const previousToken = process.env.TUNNEL_TOKEN;
-    process.env.CUA_DRIVER_BIN = binary;
     process.env.TUNNEL_TOKEN = 'must-not-leak';
 
     try {
-      const result = (await new CuaDriver().call('click', {
+      const result = (await driver.call('click', {
         x: 1,
         __permission: { permissionId: 'private-permission-id' },
       })) as { token: string | null; args: string[] };
       expect(result.token).toBeNull();
       expect(result.args.join(' ')).not.toContain('private-permission-id');
     } finally {
-      if (previousBinary === undefined) delete process.env.CUA_DRIVER_BIN;
-      else process.env.CUA_DRIVER_BIN = previousBinary;
+      driver.stop();
       if (previousToken === undefined) delete process.env.TUNNEL_TOKEN;
       else process.env.TUNNEL_TOKEN = previousToken;
     }

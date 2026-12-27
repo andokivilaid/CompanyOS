@@ -97,7 +97,7 @@ function SearchPicker({
         <button
           type="button"
           disabled={disabled}
-          className={cn(triggerVariants({ size: 'md' }), 'w-full')}
+          className={cn(triggerVariants({ size: 'lg' }), 'w-full')}
         >
           <span className="flex min-w-0 items-center gap-2">
             {/* The icon never gives way to the spinner: swapping them left a
@@ -113,7 +113,7 @@ function SearchPicker({
           {loading ? (
             <Loading variant="spokes" className="text-muted-foreground! size-4 shrink-0" />
           ) : (
-            <CaretDown className={cn(TRIGGER_CARET_CLASS, TRIGGER_ICON_SIZE.md)} />
+            <CaretDown className={cn(TRIGGER_CARET_CLASS, TRIGGER_ICON_SIZE.lg)} />
           )}
         </button>
       </PopoverTrigger>
@@ -137,7 +137,7 @@ function SearchPicker({
             {/* Bare: the rule under this strip already separates it from
                 the list, so a border and a focus ring would box it twice. */}
             <InputGroupSearchInput
-              size="xs"
+              size="sm"
               className="border-transparent focus:border-transparent focus:ring-0"
               value={search}
               onChange={(event) => {
@@ -158,7 +158,7 @@ function SearchPicker({
           <div aria-busy="true" className="p-1">
             {SKELETON_WIDTHS.map((width) => (
               <div key={width} className={cn(menuRow('md', 'default'), 'pointer-events-none')}>
-                <span className={cn('bg-muted h-3 rounded-sm motion-safe:animate-pulse', width)} />
+                <span className={cn('bg-muted h-3 rounded-md motion-safe:animate-pulse', width)} />
               </div>
             ))}
           </div>
@@ -223,13 +223,19 @@ export function RepositoryPicker({
   disabled,
   onValueChange,
   onSearchChange,
+  icon = <Github className="size-4" />,
 }: {
   value: string;
-  repos: GitHubRepository[];
+  /** GitHub's shape; a GitLab or Bitbucket listing has no description. */
+  repos: Array<Pick<GitHubRepository, 'full_name' | 'name' | 'private'> & {
+    default_branch: string | null;
+    description?: string | null;
+  }>;
   loading: boolean;
   disabled: boolean;
   onValueChange: (value: string) => void;
   onSearchChange?: (value: string) => void;
+  icon?: ReactNode;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const options = useMemo(
@@ -238,7 +244,7 @@ export function RepositoryPicker({
         value: repo.full_name,
         label: repo.full_name,
         description: [repo.default_branch, repo.description].filter(Boolean).join(' · '),
-        keywords: [repo.full_name, repo.name, repo.default_branch, repo.description ?? '']
+        keywords: [repo.full_name, repo.name, repo.default_branch ?? '', repo.description ?? '']
           .join(' ')
           .toLowerCase(),
         badge: repo.private ? (
@@ -258,7 +264,7 @@ export function RepositoryPicker({
       placeholder={tI18nComplete.raw('texta134ed6423fa')}
       searchPlaceholder={tI18nComplete.raw('texta134ed6423fa')}
       emptyLabel={tI18nComplete.raw('text94a1181cd13e')}
-      icon={<Github className="size-4" />}
+      icon={icon}
       onValueChange={onValueChange}
       onSearchChange={onSearchChange}
     />

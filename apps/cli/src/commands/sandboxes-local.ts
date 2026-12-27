@@ -78,7 +78,7 @@ export function resolveLocalTemplate(
 ): { template: SandboxTemplate } | { error: string } {
   const listSlugs = () =>
     templates.length === 0
-      ? 'This workspace declares no `sandbox.templates` in kortix.yaml.'
+      ? 'This workspace declares no environment with an image, a Dockerfile or a machine size in kortix.yaml.'
       : `Declared templates: ${templates.map((t) => t.slug).join(', ')}.`;
 
   if (slugArg) {

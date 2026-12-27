@@ -1,3 +1,9 @@
+import { hasDatabase, db } from '../../shared/db';
+import { eq } from 'drizzle-orm';
+import { resolveProjectUpstream } from '../lib/git';
+import { projectsView } from '../../workspaces/rows';
+import { GitMigrationBusyError, withProjectGitWrite } from '../lib/git-migration-lock';
+import { RepositoryChangedError } from '../lib/repository-replacement';
 // Commit writer: the single path that turns a set of file writes (+ optional
 // deletions) into one pushed commit. Extracted from branches.ts so the branch
 // listing/creation module no longer carries the commit plumbing.
@@ -12,6 +18,7 @@ import {
   invalidateProjectMirror,
   isGitOperationError,
   isRemotePushPolicyRejection,
+  lsTreeBlobs,
   normalizeTreePath,
   refreshMirror,
   retryTransientGitMirror,
@@ -19,6 +26,7 @@ import {
   runGitCapture,
 } from './mirror';
 import type { GitBackedProject } from './types';
+import { validateWorkspaceCommit } from './workspace-validator';
 
 // Bounded concurrency for blob hashing below — enough to cut many-file
 // install wall-clock time without spawning an unbounded pile of `git
@@ -67,24 +75,42 @@ export function isExpectedFileRevisionRace(error: unknown): boolean {
  * host derived from the repo URL, and the project's auth headers. Shared with
  * merge.ts so the 8-argument `runGit` incantation lives once.
  */
-export function authGitPush(project: GitBackedProject, repoPath: string, args: string[]) {
-  return runGit(
+export function authGitPush(project: GitBackedProject, repoPath: string, args: string[], timeoutMs?: number) {
+  const push = () => runGit(
     args,
     repoPath,
     true,
     project.gitAuthToken,
     undefined,
     hostFromRepoUrl(project.repoUrl),
-    undefined,
+    timeoutMs,
     project.gitAuthHeaders,
   );
+  // Bare-Git self-host/test callers have no project database.
+  if (!hasDatabase || !/^https?:\/\//.test(project.repoUrl)) return push();
+  // Refuse while a Git migration copies, or after it moved the repository. The
+  // lock covers only the check, so a push never pins a DB connection. Checked
+  // again after the push: a cutover that committed meanwhile left the push on
+  // the retained source only, so the write fails and the caller retries.
+  const check = () => withProjectGitWrite(project.projectId, async () => {
+    const [current] = await db.select().from(projectsView).where(eq(projectsView.projectId, project.projectId));
+    if (!current || (current.repoUrl !== project.repoUrl && (await resolveProjectUpstream(current, 'write'))?.url !== project.repoUrl)) {
+      throw new RepositoryChangedError('Project repository changed; reload before writing');
+    }
+  });
+  return check().then(push).then(async output => { await check(); return output; });
 }
 
-async function readRemoteBranchTip(
+/**
+ * The remote's tip of `branch`: null when it has none, undefined when the
+ * remote did not answer within `timeoutMs` (git's default when absent).
+ */
+export async function readRemoteBranchTip(
   project: GitBackedProject,
   repoPath: string,
   branch: string,
   authHost: string,
+  timeoutMs?: number,
 ): Promise<string | null | undefined> {
   const remote = await runGitCapture(
     ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`],
@@ -93,6 +119,7 @@ async function readRemoteBranchTip(
     undefined,
     authHost,
     project.gitAuthHeaders,
+    timeoutMs,
   );
   if (remote.exitCode !== 0) return undefined;
   const sha = remote.stdout.trim().split(/\s+/, 1)[0] ?? '';
@@ -108,7 +135,7 @@ async function readRemoteBranchTip(
  * order (downstream index construction must stay deterministic).
  */
 export async function hashBlobs(
-  files: Array<{ path: string; content: string }>,
+  files: Array<{ path: string; content: string | Uint8Array }>,
   tempDir: string,
   repoPath: string,
 ): Promise<Array<{ path: string; sha: string }>> {
@@ -139,18 +166,21 @@ export async function commitFileToBranch(
     authorName?: string;
     authorEmail?: string;
     expectedFileRevision?: ExpectedFileRevision;
+    /** The branch tip the caller checked: a branch that moved since is a revision conflict. */
+    expectedCommit?: string;
   },
-): Promise<{ commitSha: string }> {
+): Promise<{ commitSha: string; parentSha: string | null }> {
   if (!normalizeTreePath(opts.path)) throw new Error('File path is required');
-  const { commitSha } = await commitMultipleFilesToBranch(project, {
+  const { commitSha, parentSha } = await commitMultipleFilesToBranch(project, {
     files: [{ path: opts.path, content: opts.content }],
     message: opts.message,
     branch: opts.branch,
     authorName: opts.authorName,
     authorEmail: opts.authorEmail,
     expectedFileRevision: opts.expectedFileRevision,
+    ...(opts.expectedCommit === undefined ? {} : { expectedCommit: opts.expectedCommit }),
   });
-  return { commitSha };
+  return { commitSha, parentSha };
 }
 
 /**
@@ -183,6 +213,20 @@ function normalizeExpectedFileRevision(opts: {
 }
 
 /**
+ * The blob of each of `paths` at `parentSha`, by path, listed as the import
+ * reader lists them (`git/files.ts`): `-z`, so a name git would quote (a
+ * non-ASCII byte, a `"`, a control byte) is read as it is, and
+ * `--literal-pathspecs`, so a name such as `:(top)agents.yaml` is that file,
+ * never a pathspec. Listed any other way, such a name never matches its pin.
+ */
+async function blobsAt(repoPath: string, parentSha: string | null, paths: readonly string[], forPath: string): Promise<Map<string, string>> {
+  if (!parentSha) return new Map();
+  const listed = await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', parentSha, '--', ...paths], repoPath);
+  if (listed.exitCode !== 0) throw new Error(`Failed to read current revision for "${forPath}"`);
+  return new Map(lsTreeBlobs(listed.stdout).map((entry) => [entry.path, entry.revision]));
+}
+
+/**
  * Verify the branch tip still carries the exact revisions the caller read,
  * before any blob is written. `expectedFileRevision` picks the winner among
  * its logical candidates; `alsoExpect` pins extra blobs (a manifest's imported
@@ -199,20 +243,7 @@ async function assertExpectedRevisions(
     if (!expectedFileRevision.candidatePaths.includes(expectedFileRevision.path)) {
       expectedFileRevision.candidatePaths.push(expectedFileRevision.path);
     }
-    const current = parentSha
-      ? await runGitCapture(
-          ['ls-tree', parentSha, '--', ...expectedFileRevision.candidatePaths],
-          repoPath,
-        )
-      : { stdout: '', stderr: '', exitCode: 0 };
-    if (current.exitCode !== 0) {
-      throw new Error(`Failed to read current revision for "${expectedFileRevision.path}"`);
-    }
-    const revisions = new Map<string, string>();
-    for (const line of current.stdout.split('\n')) {
-      const match = line.match(/^\d+\s+blob\s+([0-9a-f]{40})\t(.+)$/);
-      if (match?.[1] && match[2]) revisions.set(match[2], match[1]);
-    }
+    const revisions = await blobsAt(repoPath, parentSha, expectedFileRevision.candidatePaths, expectedFileRevision.path);
     const currentWinner =
       expectedFileRevision.candidatePaths.find((path) => revisions.has(path)) ?? null;
     const expectedWinner = expectedFileRevision.sha === null ? null : expectedFileRevision.path;
@@ -224,20 +255,12 @@ async function assertExpectedRevisions(
       .map((entry) => ({ path: normalizeTreePath(entry.path), sha: entry.sha }))
       .filter((entry): entry is { path: string; sha: string } => Boolean(entry.path));
     if (alsoExpect.length > 0) {
-      const listed = parentSha
-        ? await runGitCapture(
-            ['ls-tree', parentSha, '--', ...alsoExpect.map((entry) => entry.path)],
-            repoPath,
-          )
-        : { stdout: '', stderr: '', exitCode: 0 };
-      if (listed.exitCode !== 0) {
-        throw new Error(`Failed to read current revision for "${alsoExpect[0]?.path}"`);
-      }
-      const tipRevisions = new Map<string, string>();
-      for (const line of listed.stdout.split('\n')) {
-        const match = line.match(/^\d+\s+blob\s+([0-9a-f]{40})\t(.+)$/);
-        if (match?.[1] && match[2]) tipRevisions.set(match[2], match[1]);
-      }
+      const tipRevisions = await blobsAt(
+        repoPath,
+        parentSha,
+        alsoExpect.map((entry) => entry.path),
+        alsoExpect[0]!.path,
+      );
       for (const entry of alsoExpect) {
         if (tipRevisions.get(entry.path) !== entry.sha) {
           throw new GitFileRevisionConflictError(entry.path);
@@ -250,11 +273,10 @@ async function assertExpectedRevisions(
 }
 
 /**
- * Push the new commit. Returns `true` when the remote already carries the
- * commit (a rejected push that lost the race to the same sha) so the caller
- * skips the post-push invalidation, `false` when this push landed it.
- * Reclassifies a lost `--force-with-lease` race as
- * {@link GitFileRevisionConflictError}.
+ * Push the new commit. Resolves when the branch moved to the commit: the push
+ * succeeded, or it reported a failure but the remote carries the commit (it
+ * landed before a transient error). Reclassifies a lost `--force-with-lease`
+ * race as {@link GitFileRevisionConflictError}.
  */
 async function pushCommitWithRaceRecovery(
   project: GitBackedProject,
@@ -264,7 +286,7 @@ async function pushCommitWithRaceRecovery(
   commitSha: string,
   expectedFileRevision: NormalizedExpectedFileRevision | undefined,
   authHost: string,
-): Promise<boolean> {
+): Promise<void> {
   // `--no-thin`: a thin pack stores an edited file as a delta against its
   // previous version, so git reads that version first. On a partial store
   // (object-store.ts) it is not present, and the push would fetch it only
@@ -293,10 +315,13 @@ async function pushCommitWithRaceRecovery(
     // it before the revision-race path below, which would otherwise mistake
     // it for a concurrent edit and hide the real cause behind a conflict.
     if (isRemotePushPolicyRejection(error)) throw error;
+    // A Git migration refused or overtook the push. The pushed commit may sit on
+    // the retained source, so the remote tip below would read it as a success.
+    if (error instanceof RepositoryChangedError || error instanceof GitMigrationBusyError) throw error;
     if (expectedFileRevision) {
       const remoteTip = await readRemoteBranchTip(project, repoPath, branch, authHost);
       if (remoteTip === commitSha) {
-        return true;
+        return;
       }
       if (remoteTip !== undefined && remoteTip !== parentSha) {
         throw new GitFileRevisionConflictError(expectedFileRevision.path);
@@ -307,7 +332,6 @@ async function pushCommitWithRaceRecovery(
     }
     throw error;
   }
-  return false;
 }
 
 /**
@@ -373,7 +397,11 @@ async function buildCommit(
 /** Options for {@link commitMultipleFilesToBranch}: what to write, where, and
  *  the revisions the caller read it from. */
 interface CommitFilesOptions {
-  /** Pin a destructive operation to the exact tree it inspected. */
+  /**
+   * Pin the write to the exact commit the caller inspected: a branch tip that
+   * differs, before the write or by a push that wins the race to the remote,
+   * throws {@link GitFileRevisionConflictError}.
+   */
   expectedCommit?: string;
   files?: Array<{ path: string; content: string }>;
   /** Repo-relative paths to remove from the tree in the same commit. */
@@ -405,7 +433,7 @@ interface CommitFilesOptions {
 export async function commitMultipleFilesToBranch(
   project: GitBackedProject,
   opts: CommitFilesOptions,
-): Promise<{ commitSha: string; branch: string; fileCount: number }> {
+): Promise<{ commitSha: string; branch: string; fileCount: number; parentSha: string | null }> {
   const files = (opts.files ?? [])
     .map((f) => ({ path: normalizeTreePath(f.path), content: f.content }))
     .filter((f): f is { path: string; content: string } => Boolean(f.path));
@@ -414,6 +442,11 @@ export async function commitMultipleFilesToBranch(
     .filter((p): p is string => Boolean(p));
   if (files.length === 0 && deletes.length === 0) throw new Error('Nothing to commit');
   const branch = validateRef(opts.branch || project.defaultBranch);
+  // A workspace served from its config volume refuses a config write to its
+  // default branch (409 `served_from_config_volume`): before any git call.
+  // Dynamic import: `projects/lib` imports this module.
+  const { assertConfigWriteAllowed } = await import('../lib/config-volume-head');
+  await assertConfigWriteAllowed(project, branch, [...files.map((f) => f.path), ...deletes]);
   const authHost = hostFromRepoUrl(project.repoUrl);
   const repoPath = await refreshMirror(project, true);
 
@@ -450,19 +483,22 @@ export async function commitMultipleFilesToBranch(
       opts.message,
       identEnv,
     );
-    const landedOnRemote = await pushCommitWithRaceRecovery(
+    const validated = branch === project.defaultBranch && await validateWorkspaceCommit(project, repoPath, parentSha, commitSha);
+    // A pinned commit or a validated tree holds only on the parent it was
+    // checked against: push with a lease on that parent, so a concurrent push
+    // is a revision conflict instead of a raw rejected push.
+    const leased = validated || opts.expectedCommit !== undefined;
+    // A push that landed despite a reported failure moved the branch too, so
+    // the invalidate and the notify below run for it as well.
+    await pushCommitWithRaceRecovery(
       project,
       repoPath,
       branch,
       parentSha,
       commitSha,
-      expectedFileRevision,
+      expectedFileRevision ?? (leased ? { path: branch, sha: null, candidatePaths: [] } : undefined),
       authHost,
     );
-    if (landedOnRemote) {
-      return { commitSha, branch, fileCount: files.length };
-    }
-
     invalidateProjectMirror(project.projectId);
     // The branch moved. Sessions whose base ref is this branch converge on the
     // new config (spec, "Convergence triggers"). Every API write to a branch
@@ -470,7 +506,9 @@ export async function commitMultipleFilesToBranch(
     void import('../lib/config-convergence-triggers')
       .then((triggers) => triggers.notifyBaseBranchMoved(project.projectId, branch, 'api-write'))
       .catch(() => {});
-    return { commitSha, branch, fileCount: files.length };
+    // `parentSha` is the tip the branch moved from: a write with an expected
+    // revision or a lease pushes with `--force-with-lease` on it.
+    return { commitSha, branch, fileCount: files.length, parentSha };
   } finally {
     await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }

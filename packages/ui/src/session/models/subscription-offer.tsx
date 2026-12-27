@@ -105,7 +105,7 @@ export function ConnectPlanRows({
                 type="button"
                 onClick={() => openConnectProvider('providers', plan.providerId)}
                 className={cn(
-                  'hover:bg-muted/60 focus-visible:ring-kortix-base flex w-full min-w-0 items-center gap-3 rounded-lg pr-3.5 text-left transition-colors outline-none focus-visible:ring-[0.6px]',
+                  'hover:bg-muted/60 focus-visible:ring-kortix-base flex w-full min-w-0 items-center gap-3 rounded-xl pr-3.5 text-left transition-colors outline-none focus-visible:ring-[0.6px]',
                   // Above the composer: a bordered tile, the plan on a second line.
                   above ? 'border-border bg-popover border py-2.5 pl-3' : 'py-2 pl-2.5',
                 )}
@@ -142,7 +142,7 @@ export function ConnectPlanRows({
                   type="button"
                   aria-label={t('hidePlan', { name: plan.name })}
                   onClick={() => dismiss(plan.providerId)}
-                  className="text-muted-foreground hover:text-foreground focus-visible:ring-kortix-base absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-lg opacity-0 transition-opacity outline-none group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:ring-[0.6px]"
+                  className="text-muted-foreground hover:text-foreground focus-visible:ring-kortix-base absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-xl opacity-0 transition-opacity outline-none group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:ring-[0.6px]"
                 >
                   <Close />
                 </button>

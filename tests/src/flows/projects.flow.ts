@@ -8,6 +8,7 @@ import { flow } from "../core/flow";
 import { waitFor } from "../core/poll";
 import { AgentPrincipalsWorld } from "../fixtures/agent-principals";
 import { createDatabaseSession, fundDatabaseAccount } from "../fixtures/database-project";
+import { dbSsl } from "../fixtures/db-ssl";
 
 flow("PROJ-1", { domain: "projects", tags: ["deployed", "smoke"], routes: ["GET /v1/workspaces", "GET /v1/projects"] }, async (ctx) => {
   await ctx.step("OWNER lists projects; every row matches the contract Project", async () => {
@@ -317,12 +318,16 @@ flow("PROJ-8", {
       );
     r.status(400).body().has("$.error", '"kortix_telegram" is reserved for a built-in channel connection. Pick a different slug.');
   });
-  await ctx.step("the project lists exactly its one connector", async () => {
+  await ctx.step("the project lists its one connector and the built-in kortix connector, nothing else", async () => {
     const r = await ctx.client
       .as(ctx.P.OWNER)
       .get("/v1/connectors/workspaces/:projectId/connectors", { params: { projectId: id } });
-    const rows = r.status(200).json<{ connectors: unknown[] }>().connectors;
-    if (rows.length !== 1) throw new Error(`expected the project to list 1 connector, listed ${rows.length}`);
+    const slugs = r.status(200).json<{ connectors: Array<{ slug: string }> }>().connectors.map((c) => c.slug);
+    // The list makes the built-in `kortix` connector when it is missing.
+    const own = slugs.filter((slug) => slug !== "kortix" && slug !== "kortix_toolbox");
+    if (!slugs.includes("kortix") || own.length !== 1 || !own[0]!.startsWith("ke2e-proj8-")) {
+      throw new Error(`expected the HTTP connector and kortix, listed ${JSON.stringify(slugs)}`);
+    }
   });
   await ctx.step("OWNER deletes the workspace → 200 deleted: true, archived: true (kept for older clients), repo_deleted: false, a deletion date 14 days out", async () => {
     const r = await ctx.client.as(ctx.P.OWNER).del("/v1/workspaces/:projectId", { params: { projectId: id } });
@@ -402,7 +407,7 @@ flow(
     const owner = ctx.client.as(ctx.P.OWNER);
     const databaseUrl = ctx.env.databaseUrl;
     if (!databaseUrl) throw new Error("the local profile must expose a database URL");
-    const db = new PgClient({ connectionString: databaseUrl });
+    const db = new PgClient({ connectionString: databaseUrl, ssl: dbSsl(databaseUrl) });
     await db.connect();
     const work = mkdtempSync(join(tmpdir(), "ke2e-proj39-"));
     try {
@@ -518,6 +523,44 @@ flow(
         }
         if (unknown?.severity !== "error" || unknown.line !== 9) fail("the unknown key in the converted body is not an error at line 9", health);
       });
+
+      await ctx.step("251 agents → one error at `agents` (line 2) naming the limit of 250; nothing else is checked", async () => {
+        const agents = Array.from({ length: 251 }, (_, i) => `  a${i}:\n    prompt: Agent ${i}.\n    tools: all\n`).join("");
+        const health = await healthOf(`default_agent: a0\nagents:\n${agents}`, "ke2e: over the agent limit");
+        const [issue] = health.issues;
+        if (health.state !== "issues" || health.errors !== 1 || health.warnings !== 0) fail("expected exactly 1 error", health);
+        if (issue?.path !== "agents" || issue.line !== 2 || !issue.message.includes("declares 251 entries, more than the 250")) {
+          fail("the limit error is not at `agents`, line 2, naming 251 and 250", health);
+        }
+      });
+
+      await ctx.step("a map of 40,000 agents ending in a duplicate key → one syntax error at the duplicate's line; GET /v1/health never waits 2.5 s meanwhile", async () => {
+        // The yaml library's own key check took 5.7 s per parse of this text: the API answered nothing meanwhile.
+        const agents = Array.from({ length: 40_000 }, (_, i) => `  a${i}: {}\n`).join("");
+        const text = `default_agent: a0\nagents:\n${agents}  a7: {}\n`;
+        let slowest = 0;
+        let probing = true;
+        const probe = (async () => {
+          while (probing) {
+            const started = performance.now();
+            await ctx.client.get("/v1/health");
+            slowest = Math.max(slowest, performance.now() - started);
+            await new Promise((done) => setTimeout(done, 100));
+          }
+        })();
+        let health: ManifestHealth;
+        try {
+          health = await healthOf(text, "ke2e: a duplicate key at the end of a long map");
+        } finally {
+          probing = false;
+          await probe;
+        }
+        const [issue] = health.issues;
+        if (health.state !== "issues" || health.errors !== 1 || !issue?.message.includes("Map keys must be unique") || issue.line !== 40_003) {
+          fail("expected one duplicate-key error at line 40003", health);
+        }
+        if (slowest >= 2_500) throw new Error(`GET /v1/health waited ${Math.round(slowest)} ms while the API read the file`);
+      });
     } finally {
       await world.close();
     }
@@ -539,9 +582,10 @@ flow(
     status.status(200);
     const { configured, provider } = status.json<{ configured: boolean; provider: string }>();
     if (!configured) {
-      await ctx.step("managed git unconfigured → POST /provision 503 naming the provider; no project registered", async () => {
+      await ctx.step("managed git unconfigured → POST /provision naming the provider 503 naming it; no project registered", async () => {
         const name = ctx.fixtures.name("unconfigured");
-        const r = await owner.post("/v1/projects/provision", { name });
+        // Named: with config volumes the default, a create that names no provider makes a workspace with no repository (PROJ-3).
+        const r = await owner.post("/v1/projects/provision", { name, provider });
         r.status(503).body().has("$.error", `Managed git provider "${provider}" is not configured on this server`);
         const list = await owner.get("/v1/workspaces");
         list.status(200);

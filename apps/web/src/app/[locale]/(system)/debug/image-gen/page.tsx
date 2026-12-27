@@ -53,14 +53,16 @@ const RUN = [
 
 const pathOf = (call: number, i: number) => `/workspace/output/images/debug-run-${call}-${i}.png`;
 
-function runMessages(shape: Shape) {
+type Scenario = 'images' | 'failures' | 'retry';
+
+function runMessages(shape: Shape, scenario: Scenario): Parameters<typeof sessionLogOfV1Rows>[2] {
   const { size } = SHAPES[shape];
   const time = { created: Date.now() - 120_000, completed: Date.now() - 60_000 };
   let used = 0;
   const imageGen = RUN.map(({ n, failed }, call) => {
     const prompts = Array.from({ length: n }, (_, i) => `Frame ${call * 3 + i + 1} of a space explainer`);
     const input = { action: 'generate', model: 'codex/gpt-image-2', aspect_ratio: shape, quality: 'high', prompts };
-    const state = failed
+    const state: Extract<Parameters<typeof sessionLogOfV1Rows>[2][number]['parts'][number], { type: 'tool' }>['state'] = failed
       ? { status: 'error', input, error: `Image limit for this turn reached (10 images; ${used} used, ${n} asked).`, time: { start: time.created, end: time.created + 1 } }
       : {
           status: 'completed',
@@ -76,11 +78,27 @@ function runMessages(shape: Shape) {
           time: { start: time.created, end: time.created + 40_000 },
         };
     if (!failed) used += n;
-    return { id: `prt_DebugImageGen${call}`, sessionID: SESSION_ID, messageID: ASSISTANT_ID, type: 'tool', callID: `call_DebugImageGen${call}`, tool: 'image_gen', state };
+    return { id: `prt_DebugImageGen${call}`, sessionID: SESSION_ID, messageID: ASSISTANT_ID, type: 'tool' as const, callID: `call_DebugImageGen${call}`, tool: 'image_gen', state };
   });
+  const refusals = [
+    { model: 'codex/gpt-image-2', error: 'Image generation failed (403): Forbidden. Retry, or check the ChatGPT connection in project settings. [provider:openai-codex] [image_upstream_error]' },
+    { model: 'google/gemini-2.5-flash-image', error: 'Image generation failed (400): No google API key is connected for this project. Add a google API key in project settings, then retry. [provider:google] [provider_not_connected]' },
+  ].map(({ model, error }, i) => ({
+    ...imageGen[i],
+    state: { status: 'error' as const, input: { action: 'generate', prompts: ['A red cube'], model, aspect_ratio: shape }, error, time: { start: time.created, end: time.created + 1 } },
+  }));
+  const retry = {
+    id: 'prt_DebugImageGenRetry', sessionID: SESSION_ID, messageID: ASSISTANT_ID, type: 'tool' as const, callID: 'call_DebugImageGenRetry', tool: 'image_gen',
+    state: {
+      status: 'completed' as const,
+      input: { action: 'generate', prompts: ['A red cube'], model: 'codex/gpt-image-2', aspect_ratio: shape },
+      output: JSON.stringify({ action: 'generate', images: [{ path: pathOf(0, 0), size, prompt: 'A red cube' }] }),
+      title: '', metadata: {}, time: { start: time.created + 2, end: time.created + 40_000 },
+    },
+  };
   return [
     {
-      info: { id: USER_ID, sessionID: SESSION_ID, role: 'user', time: { created: time.created } },
+      info: { id: USER_ID, sessionID: SESSION_ID, role: 'user', time: { created: time.created }, agent: 'kortix', model: { providerID: 'kortix', modelID: 'claude-opus-5-5' } },
       parts: [{ id: 'prt_DebugImageGenAsk', sessionID: SESSION_ID, messageID: USER_ID, type: 'text', text: 'Make the frames for three short videos.' }],
     },
     {
@@ -109,8 +127,9 @@ function runMessages(shape: Shape) {
           tool: 'codemode',
           state: { status: 'completed', input: { code: 'plan()' }, output: 'ok', title: '', metadata: {}, time: { start: time.created, end: time.created + 1 } },
         },
-        ...imageGen,
-        { id: 'prt_DebugImageGenDone', sessionID: SESSION_ID, messageID: ASSISTANT_ID, type: 'text', text: 'Here are the frames.' },
+        ...(scenario === 'images' ? imageGen : refusals),
+        ...(scenario === 'retry' ? [retry] : []),
+        { id: 'prt_DebugImageGenDone', sessionID: SESSION_ID, messageID: ASSISTANT_ID, type: 'text', text: scenario === 'failures' ? 'No image was generated.' : 'Here are the frames.' },
       ],
     },
   ];
@@ -139,6 +158,7 @@ async function drawImage(shape: Shape, index: number): Promise<Blob> {
 
 export default function ImageGenRunPage() {
   const [shape, setShape] = useState<Shape>('9:16');
+  const [scenario, setScenario] = useState<Scenario>('images');
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } }));
   const [ready, setReady] = useState(false);
   const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
@@ -148,7 +168,7 @@ export default function ImageGenRunPage() {
     setReady(false);
     const store = useSessionStateStore.getState();
     store.clearSession(SESSION_ID);
-    store.hydrate(SESSION_ID, runMessages(shape) as never);
+    store.hydrate(SESSION_ID, [...runMessages(shape, scenario)]);
     store.setStatus(SESSION_ID, IDLE);
     void Promise.all(
       RUN.flatMap(({ n, failed }, call) => (failed ? [] : Array.from({ length: n }, (_, i) => ({ call, i })))).map(async ({ call, i }, index) => {
@@ -159,11 +179,11 @@ export default function ImageGenRunPage() {
       live = false;
       useSessionStateStore.getState().clearSession(SESSION_ID);
     };
-  }, [shape, queryClient, serverUrl]);
+  }, [shape, scenario, queryClient, serverUrl]);
 
   const turns = useMemo(
-    () => (ready ? sessionLogTurns(sessionLogOfV1Rows(SESSION_ID, SESSION_ID, runMessages(shape) as never).threads[0]!) : []),
-    [ready, shape],
+    () => (ready ? sessionLogOfV1Rows(SESSION_ID, SESSION_ID, runMessages(shape, scenario)).threads.flatMap((thread) => sessionLogTurns(thread)) : []),
+    [ready, shape, scenario],
   );
 
   return (
@@ -172,10 +192,16 @@ export default function ImageGenRunPage() {
         <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col">
           <header className="border-border bg-background sticky top-0 z-10 flex items-center gap-2 border-b px-4 py-3">
             <p className="mr-auto text-sm font-medium">Image run</p>
+            {scenario === 'failures' ? (
+              <Button variant="outline" onClick={() => setScenario('retry')}>Show successful retry</Button>
+            ) : (
+              <Button variant="outline" onClick={() => setScenario(scenario === 'images' ? 'failures' : 'images')}>
+                {scenario === 'images' ? 'Show two provider failures' : 'Show generated images'}
+              </Button>
+            )}
             {(Object.keys(SHAPES) as Shape[]).map((one) => (
               <Button
                 key={one}
-                size="xs"
                 variant={one === shape ? 'secondary' : 'ghost'}
                 aria-pressed={one === shape}
                 onClick={() => setShape(one)}

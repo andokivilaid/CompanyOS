@@ -33,6 +33,7 @@ interface UseSkillMentionsOptions {
 }
 
 const SUGGESTION_LIMIT = 20;
+const EMPTY_ITEMS: MentionItem[] = [];
 
 export function useSkillMentions({ commands }: UseSkillMentionsOptions) {
   const [trigger, setTrigger] = useState<SkillTriggerMatch | null>(null);
@@ -51,7 +52,7 @@ export function useSkillMentions({ commands }: UseSkillMentionsOptions) {
   );
 
   const items = useMemo<MentionItem[]>(() => {
-    if (!trigger) return [];
+    if (!trigger) return EMPTY_ITEMS;
     return filterSkills(skills, trigger.query)
       .slice(0, SUGGESTION_LIMIT)
       .map((s) => ({ kind: 'skill' as const, label: s.name, description: s.description }));
@@ -125,19 +126,36 @@ export function useSkillMentions({ commands }: UseSkillMentionsOptions) {
     [mentions, commands],
   );
 
-  return {
-    isOpen,
-    query,
-    items,
-    selectedIndex,
-    mentions,
-    prune,
-    detect,
-    selectSkill,
-    moveUp,
-    moveDown,
-    dismiss,
-    reset,
-    resolveSubmission,
-  };
+  return useMemo(
+    () => ({
+      isOpen,
+      query,
+      items,
+      selectedIndex,
+      mentions,
+      prune,
+      detect,
+      selectSkill,
+      moveUp,
+      moveDown,
+      dismiss,
+      reset,
+      resolveSubmission,
+    }),
+    [
+      isOpen,
+      query,
+      items,
+      selectedIndex,
+      mentions,
+      prune,
+      detect,
+      selectSkill,
+      moveUp,
+      moveDown,
+      dismiss,
+      reset,
+      resolveSubmission,
+    ],
+  );
 }

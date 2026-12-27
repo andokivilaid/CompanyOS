@@ -37,8 +37,12 @@ Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, con
 
 const USER_ID = '11111111-1111-1111-1111-111111111111';
 const PROJECT_ID = '319395c1-9c3f-41b4-ac6c-9539a12dbb7c';
-/** test-setup.ts pins NEXT_PUBLIC_APP_URL to localhost:3000; the auth cookie name carries the port. */
-const AUTH_COOKIE = 'sb-kortix-auth-token-3000';
+/**
+ * test-setup.ts pins NEXT_PUBLIC_APP_URL to localhost:3000; the cookie name
+ * carries the port. The session cookie itself is HttpOnly, so the gate reads
+ * the server's script-readable presence hint.
+ */
+const AUTH_COOKIE = 'kortix-session-present-3000';
 
 let authState: { user: { id: string } | null; isLoading: boolean } = {
   user: null,
@@ -136,7 +140,7 @@ afterEach(async () => {
 
 describe('the home route and a signed-in visitor', () => {
   test('leaves the landing for the remembered workspace, never staying on the marketing page', async () => {
-    setCookie(AUTH_COOKIE, 'session-json');
+    setCookie(AUTH_COOKIE, '1');
     setCookie(LAST_PROJECT_COOKIE, encodeURIComponent(`${USER_ID}:${PROJECT_ID}`));
     authState = { user: { id: USER_ID }, isLoading: false };
 
@@ -148,7 +152,7 @@ describe('the home route and a signed-in visitor', () => {
   });
 
   test('with no remembered workspace, replaces into the landing door', async () => {
-    setCookie(AUTH_COOKIE, 'session-json');
+    setCookie(AUTH_COOKIE, '1');
     authState = { user: { id: USER_ID }, isLoading: false };
 
     await mountHome();
@@ -158,7 +162,7 @@ describe('the home route and a signed-in visitor', () => {
   });
 
   test('a tampered remembered-workspace cookie never leaves the app paths', async () => {
-    setCookie(AUTH_COOKIE, 'session-json');
+    setCookie(AUTH_COOKIE, '1');
     // Not a UUID, so the destination helper must ignore it and open the door.
     setCookie(LAST_PROJECT_COOKIE, encodeURIComponent(`${USER_ID}:../../evil`));
     authState = { user: { id: USER_ID }, isLoading: false };
@@ -169,7 +173,7 @@ describe('the home route and a signed-in visitor', () => {
   });
 
   test('holds the landing while the auth provider is still resolving', async () => {
-    setCookie(AUTH_COOKIE, 'session-json');
+    setCookie(AUTH_COOKIE, '1');
     authState = { user: null, isLoading: true };
 
     await mountHome();
@@ -190,7 +194,7 @@ describe('the home route and a signed-out visitor', () => {
   });
 
   test('renders the landing once a held session resolves signed-out', async () => {
-    setCookie(AUTH_COOKIE, 'session-json');
+    setCookie(AUTH_COOKIE, '1');
     authState = { user: null, isLoading: true };
 
     await mountHome();

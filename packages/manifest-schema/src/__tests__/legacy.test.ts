@@ -9,7 +9,9 @@ import {
   convertLegacyManifestAsync,
   fixManifestText,
   KORTIX_TOOL_NAMES,
+  legacyAgentPromptFiles,
   legacyFormatOf,
+  legacyOpencodeConfigDir,
   parseLegacyToml,
   parseManifestText,
   selectedKortixTools,
@@ -106,14 +108,13 @@ describe('a kortix_version 2 project', () => {
     const agents = raw.agents as Record<string, Record<string, unknown>>;
     expect(agents.lead).toEqual({
       description: 'Leads the work.',
-      mode: 'primary',
+      primary: true,
       model: 'kortix/glm-5.3-flash',
       temperature: 0.2,
       prompt_file: 'agents/lead.md',
-      permission: { bash: 'ask' },
+      tool_permissions: { bash: 'ask' },
       tools: { exclude: OFF },
       skills: '*',
-      subagents: '*',
       commands: ['standup'],
       extensions: ['pi-web-access'],
       codemode: 'only',
@@ -123,9 +124,8 @@ describe('a kortix_version 2 project', () => {
     });
     expect(agents.reviewer).toEqual({
       description: 'Reviews.',
-      mode: 'subagent',
       prompt_file: 'agents/reviewer.md',
-      permission: { edit: 'deny' },
+      tool_permissions: { edit: 'deny' },
       tools: { exclude: OFF },
       skills: ['triage', 'kortix-system'],
       commands: ['weekly-report'],
@@ -163,9 +163,39 @@ describe('a kortix_version 2 project', () => {
     const files = { ...FILES, 'harnesses/opencode/agents/helper.md': '---\ndescription: Helps the lead.\nmode: subagent\nmodel: kortix/glm-5.3-flash\npermission: allow\n---\nYou help.\n' };
     const { raw, overlay, changes } = convertLegacyManifest(parseManifestText(V2), 2, 'kortix.yaml', repo(files));
     const agents = raw.agents as Record<string, Record<string, unknown>>;
-    expect(agents.helper).toMatchObject({ description: 'Helps the lead.', mode: 'subagent', prompt_file: 'agents/helper.md', skills: '*' });
+    expect(agents.helper).toMatchObject({ description: 'Helps the lead.', prompt_file: 'agents/helper.md', skills: '*' });
     expect(overlay['agents/helper.md']).toBe('You help.\n');
     expect(changes.some((c) => c.action === 'delete' && c.path === 'harnesses/opencode/agents/helper.md')).toBe(true);
+  });
+
+  test('legacyAgentPromptFiles: agents/ and agent/ in both default OpenCode folders, and in the folder the manifest names', () => {
+    const defaults = ['harnesses/opencode/agents/helper.md', 'harnesses/opencode/agent/helper.md', '.kortix/opencode/agents/helper.md', '.kortix/opencode/agent/helper.md'];
+    expect(legacyAgentPromptFiles('helper')).toEqual(defaults);
+    expect(legacyAgentPromptFiles('helper', 'custom/oc')).toEqual([...defaults, 'custom/oc/agents/helper.md', 'custom/oc/agent/helper.md']);
+    expect(legacyAgentPromptFiles('helper', 'harnesses/opencode')).toEqual(defaults);
+  });
+
+  test('legacyAgentPromptFiles names every OpenCode-folder file a conversion reads an agent prompt from', () => {
+    const prompt = '---\ndescription: Helps.\n---\nYou help.\n';
+    const projects: Array<{ text: string; from: 1 | 2; path: string; files: Record<string, string> }> = [
+      // Folder agents in both sub folders of the default folder, and a declared agent whose prompt is in the legacy folder.
+      { text: 'kortix_version: 2\nagents:\n  lead: {}\n', from: 2, path: 'kortix.yaml', files: { 'harnesses/opencode/agents/helper.md': prompt, 'harnesses/opencode/agent/scout.md': prompt, '.kortix/opencode/agents/lead.md': prompt } },
+      // The folder the manifest names.
+      { text: 'kortix_version: 2\nopencode:\n  config_dir: custom/oc\nagents:\n  lead: {}\n', from: 2, path: 'kortix.yaml', files: { 'custom/oc/agents/helper.md': prompt, 'custom/oc/agents/lead.md': prompt } },
+      // A kortix.toml: the agents of its OpenCode folder.
+      { text: 'kortix_version = 1\n\n[[agents]]\nname = "lead"\n', from: 1, path: 'kortix.toml', files: { '.kortix/opencode/agents/helper.md': prompt, '.kortix/opencode/agents/lead.md': prompt } },
+    ];
+    for (const { text, from, path, files } of projects) {
+      const input = from === 1 ? parseLegacyToml(text) : parseManifestText(text);
+      const { raw, changes } = convertLegacyManifest(input, from, path, repo(files));
+      // The file each agent's prompt was read from: the file a move deletes, else its prompt file.
+      const read = Object.entries(raw.agents as Record<string, { prompt_file?: string }>).map(([name, block]) => {
+        const source = changes.find((c) => c.action === 'delete' && c.note === `moved to agents/${name}.md`)?.path ?? block.prompt_file;
+        expect([path, name, source, legacyAgentPromptFiles(name, legacyOpencodeConfigDir(input)).includes(source!)]).toEqual([path, name, source, true]);
+        return source;
+      });
+      expect(read.sort()).toEqual(Object.keys(files).sort());
+    }
   });
 
   test('a block key the conversion does not read is kept as written: an inline prompt runs, a typo is reported at its line', () => {
@@ -246,8 +276,8 @@ describe('a kortix.toml (kortix_version = 1) project', () => {
     expect(validateManifest(raw).issues.filter((i) => i.severity === 'error')).toEqual([]);
     expect(raw.default_agent).toBe('ops');
     const agents = raw.agents as Record<string, Record<string, unknown>>;
-    expect(agents.ops).toMatchObject({ mode: 'primary', description: 'Runs ops.', permission: { bash: 'ask' }, connectors: 'none', secrets: ['HELPDESK_TOKEN'], kortix_permissions: '*', skills: '*' });
-    expect(agents.helper).toMatchObject({ mode: 'subagent', connectors: '*', secrets: '*', kortix_permissions: '*', skills: '*', tools: '*' });
+    expect(agents.ops).toMatchObject({ primary: true, description: 'Runs ops.', tool_permissions: { bash: 'ask' }, connectors: 'none', secrets: ['HELPDESK_TOKEN'], kortix_permissions: '*', skills: '*' });
+    expect(agents.helper).toMatchObject({ connectors: '*', secrets: '*', kortix_permissions: '*', skills: '*', tools: '*' });
     // The written kortix.yaml spells "every" as a double-quoted "*".
     const written = changes.find((c) => c.path === 'kortix.yaml')!.content!;
     expect(written).toContain('tools: "*"');

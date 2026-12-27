@@ -94,6 +94,7 @@ import { projectSessions, sessionLogMessages, sessionLogs, sessionLogThreads, se
 import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '../shared/db';
 import { uniqueViolationConstraint } from '../shared/postgres-errors';
+import { beginStage } from '../lib/server-timing';
 import { logger } from '../lib/logger';
 import { jsonbSafeValue } from '../shared/jsonb-safe';
 import { offloadLargeTexts } from './session-log-blobs';
@@ -204,8 +205,9 @@ async function applyBatch(
   // One put at a time: at most one large text is in memory twice.
   const records: SessionLogPut['message'][] = [];
   for (const put of batch.puts) records.push(await offloadLargeTexts(scope, put.message));
+  let endCommit: (() => void) | undefined;
   try {
-    return await db.transaction(async (tx) => {
+    const write = async (tx: Tx) => {
       const [lock] = await tx.execute<{ locked: boolean }>(
         sql`SELECT pg_try_advisory_xact_lock(hashtext(${`session-log:${scope.sessionId}`})) AS locked`,
       );
@@ -247,10 +249,19 @@ async function applyBatch(
         ...batch.tombstones.map((t) => ({ message_id: t.message_id, rev: t.rev })),
       ];
       return { status: 200 as const, body: { acked } };
+    };
+    return await db.transaction(async (tx) => {
+      const outcome = await write(tx);
+      // The driver commits after a normal callback return. A thrown write rolls
+      // back instead; a rejected COMMIT still closes the stage in finally.
+      if (!capture) endCommit = beginStage('journal_commit');
+      return outcome;
     });
   } catch (err) {
     if (err instanceof SeqConflict) return { status: 422, body: { ...err.body, seq_max: await threadSeqMax(scope.sessionId, err.body.thread_id) } };
     throw err;
+  } finally {
+    endCommit?.();
   }
 }
 

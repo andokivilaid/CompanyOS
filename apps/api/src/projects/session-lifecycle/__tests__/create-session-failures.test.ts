@@ -1,5 +1,5 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
-import { projects } from '@kortix/db';
+import { projects, sessionLifecycleCommands } from '@kortix/db';
 import type { CreateSessionCommand, SessionLifecycleResult } from '../types';
 import type { ProjectRow, ProjectSessionRow } from '../../lib/serializers';
 import type { SessionLifecycleCommandRow } from '../store';
@@ -17,20 +17,43 @@ let createError: SessionLifecycleResult['error'];
 let thrown: Error | undefined;
 let postFails = false;
 let outcome: 'queued' | 'dead_lettered' = 'queued';
+let succeedApplied = true;
+let cancelOnLostLease = false;
+let cancelled = false;
+let deletions: Array<Record<string, unknown>> = [];
 let claimedRow: SessionLifecycleCommandRow;
 const realConfig = await import('../../../config');
 mock.module('../../../config', () => ({ ...realConfig, config: { KORTIX_URL: 'https://api.test' } }));
 mock.module('../../../shared/db', () => ({
+  afterDbCommit: () => false,
   hasDatabase: () => true,
   withDbTransaction: <T,>(action: () => Promise<T>): Promise<T> => action(),
-  db: { select: () => ({ from: (table: unknown) => ({ where: () => ({ limit: async () => table === projects && projectPresent ? [projectRowFor()] : [] }) }) }) },
+  db: {
+    select: () => ({
+      from: (table: unknown) => ({
+        where: () => ({
+          limit: async () => {
+            if (table === projects) return projectPresent ? [projectRowFor()] : [];
+            if (table === sessionLifecycleCommands) {
+              return cancelled ? [{ status: 'dead_lettered', lastError: 'cancelled by caller' }] : [];
+            }
+            return [];
+          },
+        }),
+      }),
+    }),
+  },
 }));
 const realStore = await import('../store');
 mock.module('../store', () => ({
   ...realStore,
   claimCreateSessionCommand: async () => ({ row: claimedRow, existing }),
   markCommandFailed: async () => outcome,
-  markCommandSucceeded: async () => true,
+  markCommandSucceeded: async () => {
+    if (succeedApplied) return true;
+    if (cancelOnLostLease) cancelled = true;
+    return false;
+  },
 }));
 const realLease = await import('../command-lease');
 mock.module('../command-lease', () => ({ ...realLease, withCommandLeaseHeartbeat: async <T,>(_row: SessionLifecycleCommandRow, run: () => Promise<T>) => run() }));
@@ -45,6 +68,12 @@ const realActor = await import('../actor');
 mock.module('../actor', () => ({ ...realActor, resolveProjectAutomationActor: async () => actor }));
 const realDelivery = await import('../follow-up-delivery');
 mock.module('../follow-up-delivery', () => ({ ...realDelivery, deliverThroughQueue: async () => postFails ? 'refused' : 'delivered' }));
+mock.module('../actions', () => ({
+  deleteSession: async (input: Record<string, unknown>) => {
+    deletions.push(input);
+    return { ok: true, restore_until: new Date(0).toISOString() };
+  },
+}));
 const { createSession, executeQueuedCreate } = await import('../create-session');
 function existingRowFor(overrides: Partial<SessionLifecycleCommandRow> = {}): SessionLifecycleCommandRow {
   const now = new Date();
@@ -113,7 +142,7 @@ function createdSessionRow(): ProjectSessionRow {
     projectId: PROJECT_ID,
     branchName: 'main',
     baseRef: 'main',
-    sandboxProvider: 'daytona',
+    sandboxProvider: 'platinum',
     sandboxId: null,
     sandboxUrl: null,
     runtimeSessionId: null,
@@ -130,6 +159,7 @@ function createdSessionRow(): ProjectSessionRow {
     initiatorId: null,
     spaceId: null,
     groupId: null,
+    reachedByOthersAt: null,
     secretsAllowlist: null,
     requiredConnectors: null,
     connectorBindingsConfigured: false,
@@ -149,6 +179,10 @@ beforeEach(() => {
   thrown = undefined;
   postFails = false;
   outcome = 'queued';
+  succeedApplied = true;
+  cancelOnLostLease = false;
+  cancelled = false;
+  deletions = [];
   claimedRow = existingRowFor({ sessionId: null, actorUserId: null, payload: { body: {}, requestingPrincipalType: 'human' } });
 });
 
@@ -199,4 +233,17 @@ test('archived workspace is a terminal 404 without command id', async () => {
 test.each([400, 429, 500, 503])('create error %s passes through the exact error and retryability', async (status) => {
   createError = { status, body: { error: 'synthetic provider error', code: 'synthetic' } };
   expect(await createSession({ ...commandFor({}), idempotencyKey: undefined })).toEqual({ status: 'failed', error: createError, retryable: status !== 400 });
+});
+
+test('a cancel that lands during post-create actions deletes the created session', async () => {
+  succeedApplied = false;
+  cancelOnLostLease = true;
+  const result = await createSession({ ...commandFor({}), postCreate });
+  expect(result).toEqual({
+    status: 'failed',
+    commandId: COMMAND_ID,
+    retryable: false,
+    error: { status: 409, body: { error: 'Session create was cancelled', code: 'CREATE_CANCELLED' } },
+  });
+  expect(deletions).toEqual([{ projectId: PROJECT_ID, sessionId: SESSION_ID, accountId: ACCOUNT_ID, userId: 'user-1' }]);
 });

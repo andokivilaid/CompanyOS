@@ -6,6 +6,7 @@ import { HTTPException } from 'hono/http-exception';
 import { ACCOUNT_ACTIONS, PROJECT_ACTIONS } from '../../iam/actions';
 import { assertAuthorized, listAccessible } from '../../iam/authorize';
 import { visibleDirectory } from '../../iam/directory-visibility';
+import type { Actor } from '../../iam/actor';
 import { actorOf } from '../../middleware/actor';
 import { combinedAuth } from '../../middleware/auth';
 import { createUsageRollupRateLimitMiddleware } from '../../middleware/rate-limit';
@@ -13,7 +14,8 @@ import { rejectSandboxTokens } from '../../middleware/reject-sandbox-tokens';
 import { auth, errors, json, makeOpenApiApp } from '../../openapi';
 import { assertProjectCapability, loadProjectForUser } from '../../projects/lib/access';
 import { CSV_ROW_CAP, toCsv } from '../../shared/cost-csv';
-import { getCostSummary, listCostByProject } from '../../shared/cost-rollups';
+import { type CostSummary, getCostSummary, listCostByProject } from '../../shared/cost-rollups';
+import { resolveSessionOwnerIdentities } from '../../projects/surface';
 import { withCostReadGuard } from '../../shared/cost-read-guard';
 import {
   type CostSort,
@@ -167,6 +169,35 @@ async function sessionCostOwner(
     throw new HTTPException(403, { message: 'You can read only your own session costs' });
   }
   return actor.userId;
+}
+
+/**
+ * The projects a caller can read (`project.read`); undefined = every project.
+ * billing.read shows the account's spend, not every project's name or every
+ * member's spend on it.
+ */
+async function readableProjectIds(actor: Actor): Promise<ReadonlySet<string> | undefined> {
+  const accessible = await listAccessible(actor, PROJECT_ACTIONS.PROJECT_READ, 'project');
+  if (accessible.mode === 'all') return undefined;
+  return accessible.mode === 'allow_only' ? accessible.allowed : new Set<string>();
+}
+
+/**
+ * Per-member spend follows the member roster (iam/directory-visibility.ts).
+ * A caller without `member.read` sees only their own spend: another
+ * `member_id` → 403, the same answer whether that person exists or not.
+ * Returns the members the caller may see; undefined = every member.
+ */
+async function visibleSpendMembers(
+  c: Context<AppEnv>,
+  accountId: string,
+  memberId: string | undefined,
+): Promise<ReadonlySet<string> | undefined> {
+  const { userIds } = await visibleDirectory(await actorOf(c, accountId));
+  if (memberId && userIds && !userIds.has(memberId)) {
+    throw new HTTPException(403, { message: 'You can read only your own spend' });
+  }
+  return userIds ?? undefined;
 }
 
 const UsageTotalsSchema = z
@@ -409,12 +440,46 @@ const CostModelRowSchema = z
   })
   .openapi('CostModelRow');
 
+const CostModelDayPointSchema = z
+  .object({
+    day: z.string(),
+    provider: z.string(),
+    model: z.string(),
+    cost: z.number(),
+  })
+  .openapi('CostModelDayPoint');
+
+const CostMemberRowSchema = z
+  .object({
+    user_id: z.string().nullable().openapi({ description: 'Null for spend no person started (a trigger, an API key, a system task).' }),
+    name: z.string().nullable(),
+    cost: z.number(),
+  })
+  .openapi('CostMemberRow');
+
+const CostMemberDayPointSchema = z
+  .object({
+    day: z.string(),
+    user_id: z.string().nullable(),
+    cost: z.number(),
+  })
+  .openapi('CostMemberDayPoint');
+
 const CostSummarySchema = z
   .object({
     totals: CostSummaryTotalsSchema,
     previous: z.object({ total_cost: z.number() }).openapi('CostSummaryPrevious'),
     series: z.array(CostSeriesPointSchema),
     models: z.array(CostModelRowSchema),
+    model_series: z
+      .array(CostModelDayPointSchema)
+      .openapi({ description: 'Daily LLM spend of each model in `models`. Days without spend are omitted.' }),
+    members: z
+      .array(CostMemberRowSchema)
+      .openapi({ description: 'The ten members with the most LLM and compute spend in the window, most first.' }),
+    member_series: z
+      .array(CostMemberDayPointSchema)
+      .openapi({ description: 'Daily LLM and compute spend of each member in `members`. Days without spend are omitted.' }),
   })
   .openapi('CostSummary');
 
@@ -422,6 +487,9 @@ usageApp.openapi(
   createRoute({
     method: 'get',
     path: '/',
+    operationId: 'usage.get',
+    'x-kortix-action': ACCOUNT_ACTIONS.BILLING_READ,
+    'x-kortix-exposure': 'human',
     tags: ['router'],
     summary: 'Get account usage rollup',
     description:
@@ -532,6 +600,9 @@ usageApp.openapi(
   createRoute({
     method: 'get',
     path: '/session-costs',
+    operationId: 'usage.session_costs.list',
+    'x-kortix-action': ACCOUNT_ACTIONS.BILLING_READ,
+    'x-kortix-exposure': 'human',
     tags: ['usage'],
     summary: 'List session costs for one account',
     description:
@@ -644,6 +715,9 @@ usageApp.openapi(
   createRoute({
     method: 'get',
     path: '/session-costs/{sessionId}',
+    operationId: 'usage.session_costs.get',
+    'x-kortix-action': ACCOUNT_ACTIONS.BILLING_READ,
+    'x-kortix-exposure': 'human',
     tags: ['usage'],
     summary: 'Get one session cost ledger',
     description:
@@ -677,6 +751,9 @@ usageApp.openapi(
   createRoute({
     method: 'get',
     path: '/cost-by-project',
+    operationId: 'usage.cost_by_project.list',
+    'x-kortix-action': ACCOUNT_ACTIONS.BILLING_READ,
+    'x-kortix-exposure': 'human',
     tags: ['usage'],
     summary: 'Roll up spend by project over a date window',
     description:
@@ -693,6 +770,10 @@ usageApp.openapi(
         .object({
           account_id: z.string().optional(),
           project_id: z.string().optional(),
+          member_id: z
+            .string()
+            .optional()
+            .openapi({ description: 'One member (user id): only LLM and compute spend they started. Storage is left out. A member the caller may not see → 403.' }),
           from: z.string().optional(),
           to: z.string().optional(),
           sort: z.enum(PROJECT_COST_SORTS).optional(),
@@ -719,6 +800,7 @@ usageApp.openapi(
     let accountId: string;
     let projectId: string | undefined;
     let window: CostWindow;
+    let memberId: string | undefined;
     let sort: CostSort;
     let limit: number;
     let offset: number;
@@ -735,7 +817,9 @@ usageApp.openapi(
       // with `project_id`, checked exactly as /session-costs checks it.
       ({ accountId, projectId } = await resolveSessionCostScope(c, c.req.query('project_id') || undefined));
       window = parseCostWindow({ from: c.req.query('from'), to: c.req.query('to') });
+      memberId = parseMemberId(c.req.query('member_id'));
       sort = parseCostSort(c.req.query('sort'), PROJECT_COST_SORTS, 'total_desc');
+      if (memberId) await visibleSpendMembers(c, accountId, memberId);
       ({ limit, offset } = parseCostPagination({
         limit: c.req.query('limit'),
         offset: c.req.query('offset'),
@@ -747,23 +831,16 @@ usageApp.openapi(
       throw error;
     }
 
-    // billing.read shows the account's spend, not every project's name: a
-    // caller sees the rows of the projects they can read (owners and admins:
-    // all of them). A named project was already checked above.
-    const accessible = projectId
-      ? null
-      : await listAccessible(await actorOf(c, accountId), PROJECT_ACTIONS.PROJECT_READ, 'project');
-    const visibleProjectIds =
-      !accessible || accessible.mode === 'all'
-        ? undefined
-        : accessible.mode === 'allow_only' ? accessible.allowed : new Set<string>();
+    // A caller sees the rows of the projects they can read (owners and
+    // admins: all of them). A named project was already checked above.
+    const visibleProjectIds = projectId ? undefined : await readableProjectIds(await actorOf(c, accountId));
 
     const csv = c.req.query('format') === 'csv';
     // Same filtered query as the JSON branch (accountId, window, sort) —
     // only limit/offset differ, because a CSV export wants up to
     // CSV_ROW_CAP rows in one shot, not one paginated page of it.
     const page = await withCostReadGuard(() =>
-      listCostByProject({ accountId, projectId, visibleProjectIds, window, sort, limit: csv ? CSV_ROW_CAP : limit, offset: csv ? 0 : offset }),
+      listCostByProject({ accountId, projectId, visibleProjectIds, memberId, window, sort, limit: csv ? CSV_ROW_CAP : limit, offset: csv ? 0 : offset }),
     );
 
     if (csv) {
@@ -802,6 +879,9 @@ usageApp.openapi(
   createRoute({
     method: 'get',
     path: '/cost-summary',
+    operationId: 'usage.cost_summary.get',
+    'x-kortix-action': ACCOUNT_ACTIONS.BILLING_READ,
+    'x-kortix-exposure': 'human',
     tags: ['usage'],
     summary: 'Spend totals, daily series and model breakdown over a date window',
     description:
@@ -812,7 +892,10 @@ usageApp.openapi(
       'buckets in `series` are UTC and gap days are zero-filled, never omitted. `previous` ' +
       'covers the equally long window immediately before [from, to). The account-scoped ' +
       '(no project_id / session_id) `totals.total_cost` covers ALL account spend in the ' +
-      'window, including compute cost not attributable to any project.',
+      'window, including compute cost not attributable to any project. `members` and ' +
+      '`member_series` list only the members the caller may see (member.read; otherwise ' +
+      'only themselves) and count only spend on projects the caller can read or with no ' +
+      'project; a member_id outside that set is refused with 403.',
     ...auth,
     request: {
       query: z
@@ -820,6 +903,10 @@ usageApp.openapi(
           account_id: z.string().optional(),
           project_id: z.string().optional(),
           session_id: z.string().optional(),
+          member_id: z
+            .string()
+            .optional()
+            .openapi({ description: 'One member (user id): only LLM and compute spend they started. Storage is left out. A member the caller may not see → 403.' }),
           from: z.string().optional(),
           to: z.string().optional(),
         })
@@ -846,9 +933,16 @@ usageApp.openapi(
         }
       }
       const window = parseCostWindow({ from: c.req.query('from'), to: c.req.query('to') });
-      return c.json(
-        await withCostReadGuard(() => getCostSummary({ accountId, projectId, sessionId, window })),
+      const memberId = parseMemberId(c.req.query('member_id'));
+      const memberUserIds = await visibleSpendMembers(c, accountId, memberId);
+      // Member spend counts only the projects the caller can read, and the
+      // spend with no project. A named
+      // project was already checked by resolveSessionCostScope.
+      const memberProjectIds = projectId ? undefined : await readableProjectIds(await actorOf(c, accountId));
+      const summary = await withCostReadGuard(() =>
+        getCostSummary({ accountId, projectId, sessionId, memberId, memberUserIds, memberProjectIds, window }),
       );
+      return c.json(await withMemberNames(summary, accountId));
     } catch (error) {
       if (error instanceof InvalidCostQueryError) {
         throw new HTTPException(400, { message: error.message });
@@ -857,5 +951,26 @@ usageApp.openapi(
     }
   },
 );
+
+/** `member_id`, when given, must be a user id (a uuid). */
+function parseMemberId(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (!isUuid(value)) throw new InvalidCostQueryError('member_id must be a user id');
+  return value;
+}
+
+/** Names the summary's members: display name, else email, else null. */
+async function withMemberNames(summary: CostSummary, accountId: string): Promise<CostSummary> {
+  const ids = summary.members.flatMap((row) => (row.user_id ? [row.user_id] : []));
+  if (ids.length === 0) return summary;
+  const identities = await resolveSessionOwnerIdentities(ids, accountId);
+  return {
+    ...summary,
+    members: summary.members.map((row) => {
+      const identity = row.user_id ? identities.get(row.user_id) : undefined;
+      return { ...row, name: identity?.name ?? identity?.email ?? null };
+    }),
+  };
+}
 
 export { usageApp };

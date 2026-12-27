@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { queryRetryDelay, retryAfterMs, shouldRetryQuery } from './query-retry';
+import { queryRetryDelay, retryAfterMs, shouldRetryMutation, shouldRetryQuery } from './query-retry';
 
 const limited = (headers: Record<string, string> = {}) => ({
   status: 429,
@@ -18,6 +18,12 @@ describe('shouldRetryQuery', () => {
     for (const status of [400, 401, 403, 404, 409]) {
       expect(shouldRetryQuery(0, { status })).toBe(false);
     }
+  });
+
+  test("a timed-out read is final: the SDK already sent it three times, so the screen settles in its error state", () => {
+    // `makeRequest` gives a GET three attempts of 30 s and then answers `code: 'TIMEOUT'` with no status.
+    const timedOut = Object.assign(new Error('Request timed out after 30s: /workspaces/w/keys'), { code: 'TIMEOUT' });
+    expect(shouldRetryQuery(0, timedOut)).toBe(false);
   });
 
   test('a 5xx or a network failure keeps three tries', () => {
@@ -53,5 +59,18 @@ describe('queryRetryDelay', () => {
     expect(queryRetryDelay(0, { status: 503 })).toBe(1_000);
     expect(queryRetryDelay(2, { status: 503 })).toBe(4_000);
     expect(queryRetryDelay(9, { status: 503 })).toBe(30_000);
+  });
+});
+
+describe('shouldRetryMutation', () => {
+  test('a write held as a suggestion (202) is final: sending it again would join the suggestion again', () => {
+    expect(shouldRetryMutation(0, { status: 202, code: 'agent_config_held' })).toBe(false);
+  });
+
+  test('a 4xx is final; a 5xx or a network error is sent once more, as before', () => {
+    expect(shouldRetryMutation(0, { status: 409 })).toBe(false);
+    expect(shouldRetryMutation(0, { status: 503 })).toBe(true);
+    expect(shouldRetryMutation(1, { status: 503 })).toBe(false);
+    expect(shouldRetryMutation(0, new TypeError('Failed to fetch'))).toBe(true);
   });
 });

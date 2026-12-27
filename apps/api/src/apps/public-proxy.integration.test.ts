@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
   accounts,
   appArtifacts,
@@ -11,7 +11,8 @@ import {
 } from '@kortix/db';
 import { and, eq } from 'drizzle-orm';
 import { config } from '../config';
-import type { AppHostingProvider, AppdStatus } from './hosting';
+import { AppHostingProvider, type AppdStatus } from './hosting';
+import { proxyRunningApp } from './public-proxy-handler';
 import { ensureAppRuntimeRunning, handleAppPublicRequest, loadPublicApp, loadPublicAppState } from './public-proxy';
 import { APP_RUNTIME_VERSION, enqueueCurrentAppRuntime } from './deployment-worker';
 
@@ -159,6 +160,82 @@ describeWithDb('App wake lifecycle races — real PostgreSQL', () => {
     expect((await loadPublicAppState(ROUTE_KEY))?.deployment?.deploymentId).toBe(DEPLOYMENT_ID);
   });
 
+  test('the proxy adapter retries GET/HEAD with the same path, query and service port, never POST', async () => {
+    await seedStoppedRuntime();
+    await testDb().update(appRuntimes).set({ status: 'running', idleDeadlineAt: new Date(Date.now() + 300_000) })
+      .where(eq(appRuntimes.runtimeId, RUNTIME_ID));
+    const loaded = await loadPublicApp(ROUTE_KEY);
+    if (!loaded) throw new Error('warm App did not resolve');
+    const hosting = new AppHostingProvider();
+    const ingress = spyOn(hosting, 'ingress').mockResolvedValue({ url: 'https://upstream.example.test', headers: {}, effectivePort: 4321 });
+    const provider = spyOn(hosting, 'providerStatus').mockResolvedValue('running');
+    const wake = spyOn(hosting, 'ensureRunning').mockRejectedValue(new Error('must not wake'));
+    const sleep = spyOn(Bun, 'sleep').mockResolvedValue(undefined);
+    const upstream = spyOn(globalThis, 'fetch');
+    try {
+      for (const method of ['GET', 'HEAD', 'POST']) {
+        upstream.mockClear();
+        upstream.mockRejectedValueOnce(new Error('connection reset'));
+        if (method !== 'POST') {
+          upstream.mockRejectedValueOnce(new Error('connection reset'))
+            .mockResolvedValueOnce(new Response(method === 'HEAD' ? null : 'asset'));
+        }
+        const url = new URL('https://app.example.test/assets/chunk.js?v=distinct');
+        const response = await proxyRunningApp(new Request(url, { method, ...(method === 'POST' ? { body: 'write once' } : {}) }),
+          url, 'app.example.test', null, loaded, hosting, false, 4321);
+        expect(response.status).toBe(method === 'POST' ? 502 : 200);
+        expect(await response.text()).toBe(method === 'GET' ? 'asset' : method === 'HEAD' ? '' : JSON.stringify({ error: 'App upstream unavailable', code: 'app_upstream_unavailable' }));
+        expect(upstream).toHaveBeenCalledTimes(method === 'POST' ? 1 : 3);
+      }
+      expect(ingress).toHaveBeenCalledWith('platinum', loaded.runtime.externalId, 'http', 4321);
+      expect(upstream.mock.calls[0]?.[0]).toBe('https://upstream.example.test/assets/chunk.js?v=distinct');
+      expect(wake).not.toHaveBeenCalled();
+      const [stored] = await testDb().select().from(appRuntimes).where(eq(appRuntimes.runtimeId, RUNTIME_ID));
+      expect(stored?.status).toBe('running');
+      expect(stored?.activityLeaseUntil).not.toBeNull();
+    } finally {
+      upstream.mockRestore(); sleep.mockRestore(); wake.mockRestore(); provider.mockRestore(); ingress.mockRestore();
+    }
+  });
+
+  test('a token the provider edge refuses is dropped; GET/HEAD go once more with a fresh one, a write does not', async () => {
+    await seedStoppedRuntime();
+    await testDb().update(appRuntimes).set({ status: 'running', idleDeadlineAt: new Date(Date.now() + 300_000) })
+      .where(eq(appRuntimes.runtimeId, RUNTIME_ID));
+    const loaded = await loadPublicApp(ROUTE_KEY);
+    if (!loaded) throw new Error('warm App did not resolve');
+    const hosting = new AppHostingProvider();
+    const ingress = spyOn(hosting, 'ingress').mockResolvedValue({ url: 'https://upstream.example.test', headers: {}, effectivePort: 4321 });
+    const forget = spyOn(hosting, 'forgetIngress').mockImplementation(async () => {});
+    const refused = () => new Response('Preview access denied', { status: 404, headers: { 'x-pt-edge-verdict': 'bad-token' } });
+    const upstream = spyOn(globalThis, 'fetch');
+    try {
+      for (const method of ['GET', 'HEAD', 'POST']) {
+        upstream.mockClear(); forget.mockClear();
+        upstream.mockResolvedValueOnce(refused());
+        if (method !== 'POST') upstream.mockResolvedValueOnce(new Response(method === 'HEAD' ? null : 'asset'));
+        const url = new URL('https://app.example.test/assets/chunk.js');
+        const response = await proxyRunningApp(new Request(url, { method, ...(method === 'POST' ? { body: 'write once' } : {}) }),
+          url, 'app.example.test', null, loaded, hosting, false, 4321);
+        expect(forget).toHaveBeenCalledWith(loaded.runtime.externalId, 4321);
+        expect(response.status).toBe(method === 'POST' ? 404 : 200);
+        expect(upstream).toHaveBeenCalledTimes(method === 'POST' ? 1 : 2);
+      }
+
+      // The App's own 404 carries no verdict: it passes through and the token stays.
+      upstream.mockClear(); forget.mockClear();
+      upstream.mockResolvedValueOnce(new Response('no such page', { status: 404 }));
+      const url = new URL('https://app.example.test/missing');
+      const response = await proxyRunningApp(new Request(url), url, 'app.example.test', null, loaded, hosting, false, 4321);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe('no such page');
+      expect(forget).not.toHaveBeenCalled();
+      expect(upstream).toHaveBeenCalledTimes(1);
+    } finally {
+      upstream.mockRestore(); forget.mockRestore(); ingress.mockRestore();
+    }
+  });
+
   test('public handler rejects an unsigned edge request before loading the App', async () => {
     const previous = process.env.KORTIX_APPS_ALLOW_DIRECT_EDGE;
     const previousLocal = process.env.KORTIX_APPS_ALLOW_LOCAL_EDGE;
@@ -181,6 +258,28 @@ describeWithDb('App wake lifecycle races — real PostgreSQL', () => {
       else process.env.KORTIX_APPS_ALLOW_DIRECT_EDGE = previous;
       if (previousLocal === undefined) delete process.env.KORTIX_APPS_ALLOW_LOCAL_EDGE;
       else process.env.KORTIX_APPS_ALLOW_LOCAL_EDGE = previousLocal;
+      if (previousDomain === undefined) delete process.env.KORTIX_APPS_BASE_DOMAIN;
+      else process.env.KORTIX_APPS_BASE_DOMAIN = previousDomain;
+    }
+  });
+
+  test('public handler refuses a path that starts with // or /\\ on an App host with no Worker in front', async () => {
+    const previous = process.env.KORTIX_APPS_ALLOW_DIRECT_EDGE;
+    const previousDomain = process.env.KORTIX_APPS_BASE_DOMAIN;
+    // Direct edge: a self-host with no Worker in front of the API.
+    process.env.KORTIX_APPS_ALLOW_DIRECT_EDGE = 'true';
+    process.env.KORTIX_APPS_BASE_DOMAIN = 'apps.kortix.com';
+    try {
+      for (const path of ['//evil.example/x', '/\\evil.example/x']) {
+        // Direct edge: the real Host names the App.
+        const request = new Request(`https://${config.INTERNAL_KORTIX_ENV}-wake-${ROUTE_KEY}.apps.kortix.com${path}`);
+        const response = await handleAppPublicRequest(request);
+        expect(response?.status).toBe(400);
+        expect(await response?.json()).toEqual({ error: 'Invalid App path' });
+      }
+    } finally {
+      if (previous === undefined) delete process.env.KORTIX_APPS_ALLOW_DIRECT_EDGE;
+      else process.env.KORTIX_APPS_ALLOW_DIRECT_EDGE = previous;
       if (previousDomain === undefined) delete process.env.KORTIX_APPS_BASE_DOMAIN;
       else process.env.KORTIX_APPS_BASE_DOMAIN = previousDomain;
     }
@@ -347,6 +446,42 @@ describeWithDb('App wake lifecycle races — real PostgreSQL', () => {
     expect(runtime?.status).toBe('stopped');
     expect(runtime?.wakeLeaseOwner).toBeNull();
     expect(runtime?.wakeLeaseUntil).toBeNull();
+  });
+
+  test('a wake that never gets ready queues one replacement machine of the same release', async () => {
+    await seedStoppedRuntime();
+    await testDb().update(appDeployments)
+      .set({ runtimeVersion: APP_RUNTIME_VERSION })
+      .where(eq(appDeployments.deploymentId, DEPLOYMENT_ID));
+    const loaded = await loadPublicApp(ROUTE_KEY);
+    if (!loaded) throw new Error('seeded App did not resolve');
+    const hosting = {
+      ensureRunning: async () => {},
+      waitUntilReady: async () => {
+        throw new Error('App readiness timed out after 120000ms (runtime did not answer)');
+      },
+    } as unknown as AppHostingProvider;
+    const previousWorkerEnabled = process.env.KORTIX_APPS_WORKER_ENABLED;
+    process.env.KORTIX_APPS_WORKER_ENABLED = 'false';
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(ensureAppRuntimeRunning(loaded, hosting)).rejects.toThrow('App readiness timed out');
+      }
+    } finally {
+      if (previousWorkerEnabled === undefined) delete process.env.KORTIX_APPS_WORKER_ENABLED;
+      else process.env.KORTIX_APPS_WORKER_ENABLED = previousWorkerEnabled;
+    }
+
+    const replacements = await testDb().select().from(appDeployments).where(and(
+      eq(appDeployments.appId, APP_ID),
+      eq(appDeployments.actorType, 'system'),
+    ));
+    expect(replacements).toHaveLength(1);
+    expect(replacements[0]).toMatchObject({ version: 2, status: 'queued', artifactId: ARTIFACT_ID });
+    const [runtime] = await testDb().select().from(appRuntimes)
+      .where(eq(appRuntimes.runtimeId, RUNTIME_ID));
+    expect(runtime?.status).toBe('stopped');
+    expect(runtime?.wakeLeaseOwner).toBeNull();
   });
 
   test('concurrent cold starts queue one current-daemon deployment and preserve immutable provenance', async () => {

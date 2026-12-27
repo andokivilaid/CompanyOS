@@ -23,13 +23,23 @@
  *   home (`NotificationsButton`), not a row here (Jay, 2026-10-16).
  *   Connectors moved to project Settings → Customize
  *   (KRTX-249): a "Customize in the web app" hand-off sheet, not a drawer row.
+ * - "Bots" (flag `kortix_bot` only; `DrawerBotsSection`): one row per Bot
+ *   (My Kortix first), its mark, name and one status (a waiting count or a
+ *   running dot). A tap opens the viewer's chat with it in the thread screen;
+ *   a nested row opens a session of it that waits on the viewer (the
+ *   drawer's Needs you group never holds one: the session lists leave out
+ *   Bot chats, and a Bot's task sessions are their children).
  * - "Pinned" first (KRTX-2418): the sessions the viewer pinned, any starter
  *   and any depth, open by default.
  *   A pinned session is not repeated below, also while Pinned is collapsed.
  * - Three sections of top-level sessions, by who started the run (KRTX-639):
  *   "Sessions" (yours, open), "Shared" (other members', collapsed) and
- *   "Automated" (triggers, channels, API keys; collapsed). A section with no
- *   row to show has no header and no "Show more", whatever its cursor; a
+ *   "Automated" (triggers, other channels, API keys; collapsed).
+ *   Slack-started sessions are in none of them, with no control to show them
+ *   (KRTX-5918): the Sessions page lists them, and one the viewer pins shows
+ *   under Pinned. A section with no row to show has no header and no "Show
+ *   more", whatever its cursor, unless its loaded pages held Slack sessions: then
+ *   both stay while a next page remains, so its older rows are reachable. A
  *   section's "Show more" reads pages until one adds a row it shows
  *   (`fetchUntilShownRowsGrow`). No section renders while the viewer's own
  *   list or the pinned list still loads. A page can be empty and still carry
@@ -53,15 +63,19 @@
  *   chats. Pages load as the list nears its end; a pull refreshes it.
  *   Long press opens `SessionActionsSheet` (Rename, Share, Pin, Archive,
  *   Restart sandbox, Stop, Delete) over the drawer — the drawer stays open, the same
- *   exception the switcher row makes.
+ *   exception the switcher row makes. On iOS with the native module the row
+ *   lifts into the system context menu instead (`DrawerSessionRows`,
+ *   `useSessionContextMenu`), the same items.
  * - Pinned bottom bar (`PinnedBar`, a fade of the drawer surface): the user's
- *   profile photo in its plan's gradient ring (`PlanRingAvatar`; → the Account
- *   page at /projects/[id]/account) · New session (large pill). On iOS 26 both
+ *   profile photo in its plan's gradient ring (`PlanRingAvatar`; → the
+ *   Settings sheet at /projects/[id]/account) · New session (large pill). On iOS 26 both
  *   sit on native Liquid Glass (`GlassButtons`: the button inside the glass);
  *   elsewhere the avatar is bare and New session the primary pill.
  *
  * Every action closes the drawer first, except the switcher row: it opens a
- * sheet over the drawer, and only a pick inside that sheet closes the drawer.
+ * sheet over the drawer, and only a pick inside that sheet closes the drawer;
+ * and, on iOS, the avatar: the Settings sheet presents over the open drawer,
+ * which is still open when the sheet closes.
  * The navigation runs one frame after the close (`closeThen`): the close
  * then animates on the UI thread while the new page renders, instead of
  * waiting for that render. Search, Files, Artifacts and Account go through
@@ -76,22 +90,22 @@
  * Layout rules: apps/mobile/design.md → Project sidebar.
  */
 
+import { isSlackSession } from '@kortix/shared/session/session-starter';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, RefreshControl, StyleSheet, View, type FlatList, type LayoutChangeEvent, type ListViewToken } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColorScheme } from 'nativewind';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
-  CardsThreeIcon,
+  BooksRegularIcon,
   FoldersIcon,
   CaretDownIcon,
   CaretRightIcon,
   MagnifyingGlassIcon,
-  SquaresFourIcon,
   PlusIcon,
-  SealCheckIcon,
+  GitPullRequestIcon,
 } from '@/lib/icons';
 import { useDrawerProgress } from 'react-native-drawer-layout';
 import Animated, {
@@ -122,7 +136,10 @@ import { useProfileEditor } from '@/hooks/useProfileEditor';
 import { haptics } from '@/lib/haptics';
 import { useRefetchOnOpen } from '@/components/session/use-refetch-on-open';
 import { useCans, useFeatureFlag, useProjectApps } from '@kortix/sdk/react';
+import type { Bot } from '@kortix/sdk';
+import { DrawerBotsSection } from '@/components/bots/DrawerBotsSection';
 import { useProject, useProjectSessionsPaged } from '@/lib/projects/hooks';
+import { drawerRunningPollInterval } from '@/lib/projects/poll-policy';
 import { NAV_ACTIONS, REVIEW_ACCESS, appsRowVisible, artifactsRowVisible, navAccessAllowed } from '@/lib/session/nav-access';
 import { fetchUntilShownRowsGrow, sessionListState, shouldLoadMoreSessions } from '@/lib/session/session-pages';
 import type { ProjectSession } from '@/lib/projects/projects-client';
@@ -136,8 +153,9 @@ import {
 } from '@/lib/session/project-stack';
 import {
   buildDrawerItems,
+  childCountOf,
+  drawerRootRows,
   isParentExpanded,
-  rootRowsOnly,
   sessionsInView,
   uniqueSessions,
   type DrawerItem,
@@ -176,8 +194,14 @@ const SHOW_MORE_INSET = 'pl-10';
  * never dimmed, fully shown once a row has scrolled under the switcher row.
  */
 const LIST_TOP_FADE_HEIGHT = 24;
+/** A session row's height (44pt touch target), to estimate the rows the bottom bar covers. */
+const DRAWER_ROW_HEIGHT = 44;
 /** The open refetch waits out the drawer's 420ms slide (`DRAWER_OPEN`). */
 const DRAWER_REFETCH_DELAY_MS = 450;
+/** A section header's slop: its 36pt row (12 + 20 + 4) grows to the 44pt target. */
+const SECTION_HEADER_HIT_SLOP = { top: 4, bottom: 4 } as const;
+/** The open thread's row, scrolled into view on open, sits this far down the list. */
+const ACTIVE_ROW_VIEW_POSITION = 0.3;
 /** Drawer progress at or below this counts as closed (fully off screen). */
 const DRAWER_CLOSED_PROGRESS = 0.01;
 
@@ -204,6 +228,33 @@ function DrawerEmptyFlower({ color }: { color: string }) {
  * blocks only, not every list cell.
  */
 const DrawerOpenContext = React.createContext(false);
+
+/**
+ * `open`, turned on one frame later. The open's render only starts the slide
+ * (`toggleDrawer` runs on the UI thread from the Drawer's layout effect); the
+ * poll and the first Shared and Automated reads switch on in the next frame,
+ * a commit of their own, so the commit that starts the slide stays small.
+ * Turned off at once: a close stops the poll in the closing commit.
+ */
+export function useOpenAfterFrame(open: boolean): boolean {
+  const [deferred, setDeferred] = useState(open);
+  if (!open && deferred) setDeferred(false);
+  useEffect(() => {
+    if (!open) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      setDeferred(true);
+      return;
+    }
+    let live = true;
+    requestAnimationFrame(() => {
+      if (live) setDeferred(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [open]);
+  return open && deferred;
+}
 
 function DrawerSessionChildren(props: Omit<SessionChildrenProps, 'showLoader'>) {
   const open = React.useContext(DrawerOpenContext);
@@ -253,6 +304,12 @@ export interface ProjectLeftDrawerProps {
    * same scroll (no count; Jay, 2026-09-27).
    */
   needsYouBySession?: ReadonlyMap<string, SessionNeedsYou>;
+  /** The Bot whose chat is on screen (`kortix_bot`): its row is highlighted. */
+  activeBotId?: string | null;
+  /** A Bot row (`kortix_bot`): open the viewer's chat with that Bot. */
+  onOpenBot?: (bot: Bot) => void;
+  /** A Bot's ask in another session (`kortix_bot`): open the session that answers it, by its id. */
+  onOpenSessionById?: (sessionId: string) => void;
   /** New session: open project home, whose composer starts the session. */
   onNewSession: () => void;
   onOpenProjectSession: (session: ProjectSession) => void;
@@ -269,7 +326,8 @@ export interface ProjectLeftDrawerProps {
   /**
    * Long press on a session row: opens `SessionActionsSheet` over the drawer
    * (COR-140 Task 5) — the drawer does not close for it, the same exception
-   * the switcher row makes.
+   * the switcher row makes. Unused where the row's native context menu
+   * owns the long press (iOS).
    */
   onSessionActions: (session: ProjectSession) => void;
   /**
@@ -311,6 +369,9 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
   activeParentSessionId = null,
   reviewNeedsYouCount = 0,
   needsYouBySession = EMPTY_NEEDS_YOU,
+  activeBotId = null,
+  onOpenBot,
+  onOpenSessionById,
   onNewSession,
   onOpenProjectSession,
   onOpenSubsession,
@@ -340,6 +401,8 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
   // Artifacts: the platform stores a Drive, and the caller may read artifacts.
   const artifactsFlag = useFeatureFlag(projectId, 'artifacts');
   const showArtifacts = artifactsRowVisible(navCans, artifactsFlag.enabled);
+  // One Library row (web's /apps): the project's artifacts and its Apps.
+  const showLibrary = showArtifacts || showApps;
 
   // The switcher row's workspace tile and name.
   const { data: project } = useProject(projectId);
@@ -356,24 +419,41 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
   const sectionOpen = (id: DrawerSectionId) =>
     choices[sectionKey(projectId, id)] ?? (id === 'sessions' || id === 'pinned');
   const sharedOpen = sectionOpen('shared');
+  // Needs you is the list header, not a list section: its own key, collapsed by default.
+  const needsYouKey = `${projectId}:section:needs-you`;
+  const needsYouOpen = choices[needsYouKey] ?? false;
+  const toggleNeedsYou = useCallback(() => {
+    haptics.selection();
+    setChoice(needsYouKey, !needsYouOpen);
+  }, [setChoice, needsYouKey, needsYouOpen]);
   const automatedOpen = sectionOpen('automated');
+  // The queries' view of `open`: on one frame after the open starts the
+  // slide, off at once on close (`useOpenAfterFrame`).
+  const queriesOpen = useOpenAfterFrame(open);
   // Polls only while the drawer is open: its content stays mounted while
   // closed, every poll result re-rendered it (~2 renders per 3 s), and the
   // open refetch below already shows a fresh list.
-  const mine = useProjectSessionsPaged(projectId, { poll: isFocused && open, parent: 'root', startedBy: 'me' });
+  const mine = useProjectSessionsPaged(projectId, { poll: isFocused && queriesOpen, parent: 'root', startedBy: 'me' });
   // KRTX-2418: the viewer's pinned sessions, any starter and any depth (a pin
   // is the viewer's choice), above the three sections.
   const pinned = useProjectSessionsPaged(projectId, { poll: false, view: 'pinned', limit: SIDE_SECTION_PAGE_SIZE });
-  // Shared and Automated load always, one small page each: a section shows
-  // only when it has a row, so the drawer must know whether it has one.
+  // Shared and Automated load one small page each from the drawer's first
+  // open on, and stay loaded: a section shows only when it has a row, so the
+  // open drawer must know whether it has one. Closed, nothing shows them, so
+  // opening a project does not wait on them. Pinned and the viewer's own list
+  // load at once. The open drawer renders no section until all four answer.
+  const [sidesWanted, setSidesWanted] = useState(open);
+  if (queriesOpen && !sidesWanted) setSidesWanted(true);
   const shared = useProjectSessionsPaged(projectId, {
     poll: false,
+    enabled: sidesWanted,
     parent: 'root',
     startedBy: 'others',
     limit: SIDE_SECTION_PAGE_SIZE,
   });
   const automated = useProjectSessionsPaged(projectId, {
     poll: false,
+    enabled: sidesWanted,
     parent: 'root',
     startedBy: 'automated',
     limit: SIDE_SECTION_PAGE_SIZE,
@@ -397,9 +477,9 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
   const fetchNextAutomated = automated.fetchNextPage;
   const fetchNextPinned = pinned.fetchNextPage;
   const pinnedRows = useMemo(() => sessionsInView(pinned.sessions, 'pinned'), [pinned.sessions]);
-  const mineRoots = useMemo(() => rootRowsOnly(mine.sessions), [mine.sessions]);
-  const sharedRoots = useMemo(() => rootRowsOnly(shared.sessions), [shared.sessions]);
-  const automatedRoots = useMemo(() => rootRowsOnly(automated.sessions), [automated.sessions]);
+  const mineRoots = useMemo(() => drawerRootRows(mine.sessions), [mine.sessions]);
+  const sharedRoots = useMemo(() => drawerRootRows(shared.sessions), [shared.sessions]);
+  const automatedRoots = useMemo(() => drawerRootRows(automated.sessions), [automated.sessions]);
   // Depends on the `refetch` functions (stable), not the query objects (new on
   // every render): the callback must not change on each fetch's re-render.
   const refetchMine = mine.refetch;
@@ -410,8 +490,9 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
     await Promise.all([
       refetchMine(),
       refetchPinned(),
-      refetchShared(),
-      refetchAutomated(),
+      // Joins the first open's fetch, still running, instead of restarting it.
+      refetchShared({ cancelRefetch: false }),
+      refetchAutomated({ cancelRefetch: false }),
     ]);
   }, [refetchMine, refetchPinned, refetchShared, refetchAutomated]);
   // Sessions that wait on the user, newest wait first: their own group above
@@ -440,7 +521,7 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
       const earlier = section === 'pinned' ? [] : [...pinnedRows, ...mineRoots, ...(section === 'automated' ? sharedRoots : [])];
       const claimed = new Set(earlier.map((session) => session.session_id));
       return (rows: ProjectSession[]) =>
-        withoutNeedsYou(section === 'pinned' ? sessionsInView(rows, 'pinned') : rootRowsOnly(rows)).filter(
+        withoutNeedsYou(section === 'pinned' ? sessionsInView(rows, 'pinned') : drawerRootRows(rows)).filter(
           (session) => !claimed.has(session.session_id)
         ).length;
     },
@@ -485,7 +566,18 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
   // page, often first back) and Automated (always shown) read as an empty
   // drawer under the loader. Pinned waits too: it lands above every row, and
   // arriving later it would push the list down under the finger.
-  const sessionsLoading = projectSessionsPending || pinned.isPending;
+  // Shared and Automated wait too once the drawer wants them: their rows feed
+  // Needs you at the top, so a late answer would push the list down. A read
+  // paused offline does not hold the drawer: it may wait for a network for good.
+  // Once the list has shown, a side read that resumes (back online) does not
+  // hide it again behind the loader.
+  const sideFirstRead = (query: typeof shared) => query.isPending && query.fetchStatus !== 'paused';
+  const [listShown, setListShown] = useState(false);
+  const sessionsLoading =
+    projectSessionsPending ||
+    pinned.isPending ||
+    (!listShown && sidesWanted && (sideFirstRead(shared) || sideFirstRead(automated)));
+  if (!sessionsLoading && !listShown) setListShown(true);
   // A side section with no row to show has no header, so no Show more: when
   // its loaded rows all sit in an earlier section or in Needs you and it has
   // a next page, read on once on its own (the same bounded read).
@@ -499,12 +591,33 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
     ] as const;
     for (const [section, query] of sides) {
       const key = `${projectId}:${section}`;
+      if (autoReadRef.current.has(key)) continue;
       if (!query.hasNextPage || query.isPending || query.isFetchingNextPage || query.isScanning) continue;
-      if (autoReadRef.current.has(key) || shownCountFor(section)(query.sessions) > 0) continue;
+      if (shownCountFor(section)(query.sessions) > 0) continue;
       autoReadRef.current.add(key);
       showMoreIn(section);
     }
-  });
+  }, [
+    sessionsLoading,
+    projectId,
+    pinned.hasNextPage,
+    pinned.isPending,
+    pinned.isFetchingNextPage,
+    pinned.isScanning,
+    pinned.sessions,
+    shared.hasNextPage,
+    shared.isPending,
+    shared.isFetchingNextPage,
+    shared.isScanning,
+    shared.sessions,
+    automated.hasNextPage,
+    automated.isPending,
+    automated.isFetchingNextPage,
+    automated.isScanning,
+    automated.sessions,
+    shownCountFor,
+    showMoreIn,
+  ]);
   const items = useMemo(
     () =>
       sessionsLoading
@@ -527,6 +640,7 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
                 // own list, and Needs you for rows that wait on the user.
                 open: sectionOpen('sessions'),
                 hasMore: hasNextPage,
+                hidSlack: mine.sessions.some(isSlackSession),
               },
               {
                 id: 'shared',
@@ -534,6 +648,7 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
                 rows: withoutNeedsYou(sharedRoots),
                 open: sharedOpen,
                 hasMore: shared.hasNextPage,
+                hidSlack: shared.sessions.some(isSlackSession),
               },
               {
                 id: 'automated',
@@ -541,6 +656,7 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
                 rows: withoutNeedsYou(automatedRoots),
                 open: automatedOpen,
                 hasMore: automated.hasNextPage,
+                hidSlack: automated.sessions.some(isSlackSession),
               },
             ],
             isExpanded
@@ -579,6 +695,18 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
   // slide (open is 420ms): a response landing mid-slide re-rendered the list
   // while it moved (Jay, 2026-09-27: "not smooth").
   useRefetchOnOpen(open, refetchAll, DRAWER_REFETCH_DELAY_MS);
+  // Pinned, Shared and Automated do not poll, and the own list polls only
+  // for rows still starting: a running mark would stay after its run ends.
+  // While the open drawer shows a running row, the lists refresh every 10 s.
+  const runningPollMs = useMemo(
+    () => drawerRunningPollInterval(open && isFocused, [...pinnedRows, ...mineRoots, ...sharedRoots, ...automatedRoots]),
+    [open, isFocused, pinnedRows, mineRoots, sharedRoots, automatedRoots]
+  );
+  useEffect(() => {
+    if (!runningPollMs) return;
+    const timer = setInterval(() => void refetchAll(), runningPollMs);
+    return () => clearInterval(timer);
+  }, [runningPollMs, refetchAll]);
   const handleRetrySessions = useCallback(() => {
     haptics.tap();
     void refetchAll();
@@ -693,16 +821,21 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
     [navigateOnce, onOpenPage]
   );
 
-  // Apps is a tab-store page like Review: one entry point, the drawer pill.
-  const goToApps = useCallback(
-    () => navigateOnce(() => onOpenPage('page:apps')),
-    [navigateOnce, onOpenPage]
-  );
-
   const handleOpenProjectSession = useCallback(
     (session: ProjectSession) => navigateOnce(() => onOpenProjectSession(session), false),
     [navigateOnce, onOpenProjectSession]
   );
+
+  const handleOpenBot = useCallback(
+    (bot: Bot) => navigateOnce(() => onOpenBot?.(bot), false),
+    [navigateOnce, onOpenBot]
+  );
+  const handleOpenSessionById = useCallback(
+    (sessionId: string) => navigateOnce(() => onOpenSessionById?.(sessionId), false),
+    [navigateOnce, onOpenSessionById]
+  );
+  // Sessions already listed under Needs you: a Bot's ask row does not repeat them.
+  const needsYouIds = useMemo(() => new Set(needsYouSessions.map((session) => session.session_id)), [needsYouSessions]);
 
   const handleOpenSubsession = useCallback(
     (parent: ProjectSession, childId: string) => navigateOnce(() => onOpenSubsession(parent, childId), false),
@@ -744,6 +877,8 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
             accessibilityRole="button"
             accessibilityLabel={`${item.title}, ${item.open ? 'collapse' : 'expand'}`}
             accessibilityState={{ expanded: item.open }}
+            // The 36pt row reaches the 44pt target without a layout change.
+            hitSlop={SECTION_HEADER_HIT_SLOP}
             className={`flex-row items-center gap-1 ${ROW_COLUMN} pb-1 pt-3`}>
             <Text variant="muted" className="pl-4">
               {item.title}
@@ -833,7 +968,7 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
             </Button>
           </View>
         </View>
-      ) : sessionsListState === 'empty' && sidesSettled ? (
+      ) : sessionsListState === 'empty' && sidesSettled && items.length === 0 ? (
         <View className="items-center py-8" accessible accessibilityRole="image" accessibilityLabel="No sessions yet">
           <DrawerEmptyFlower color={mutedColor} />
         </View>
@@ -845,6 +980,21 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
       ) : null}
     </View>
   );
+  // Where each Needs you row sits in the list header (they are not list
+  // items), so opening the drawer can scroll the open thread's row into view.
+  const needsYouGroupYRef = useRef<number | null>(null);
+  const needsYouRowsRef = useRef(new Map<string, { y: number; height: number }>());
+  const revealOnLayoutRef = useRef<() => void>(() => {});
+  const onNeedsYouGroupLayout = useCallback((event: LayoutChangeEvent) => {
+    needsYouGroupYRef.current = event.nativeEvent.layout.y;
+    revealOnLayoutRef.current();
+  }, []);
+  const onNeedsYouRowLayout = useCallback((sessionId: string, event: LayoutChangeEvent) => {
+    const { y, height } = event.nativeEvent.layout;
+    needsYouRowsRef.current.set(sessionId, { y, height });
+    revealOnLayoutRef.current();
+  }, []);
+
   // The nav pills scroll with the list, as its first rows: pinned above it,
   // every new pill took list height away for good.
   const listHeader = useMemo(
@@ -853,35 +1003,71 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
         <View className={ROW_COLUMN}>
           <NavPill icon={MagnifyingGlassIcon} label="Search" onPress={goToSearch} />
           <NavPill icon={FoldersIcon} label="Files" onPress={goToFiles} />
-          {showArtifacts ? <NavPill icon={CardsThreeIcon} label={t('artifacts.title')} onPress={goToArtifacts} /> : null}
+          {showLibrary ? <NavPill icon={BooksRegularIcon} label={t('library.title')} onPress={goToArtifacts} /> : null}
           {showReview ? (
             <NavPill
-              icon={SealCheckIcon}
+              icon={GitPullRequestIcon}
               label="Review"
               accessibilityLabel={reviewNeedsYouCount > 0 ? `Review, ${reviewNeedsYouCount} pending` : 'Review'}
               onPress={goToReview}
               trailing={<CountBadge count={reviewNeedsYouCount} tone="waiting" />}
             />
           ) : null}
-          {showApps ? <NavPill icon={SquaresFourIcon} label="Apps" onPress={goToApps} /> : null}
         </View>
+        {onOpenBot && onOpenSessionById ? (
+          <DrawerBotsSection
+            projectId={projectId}
+            activeBotId={activeBotId}
+            activeSessionId={activeProjectSessionId}
+            hideSessionIds={needsYouIds}
+            onOpenBot={handleOpenBot}
+            onOpenSession={handleOpenSessionById}
+          />
+        ) : null}
         {needsYouSessions.length > 0 ? (
-          <View className={ROW_COLUMN}>
-            <Text variant="muted" className="px-4 pb-1 pt-3">
-              Needs you
-            </Text>
-            {needsYouSessions.map((session) => (
-              <DrawerSessionNode
-                key={session.session_id}
-                session={session}
-                shown={session.session_id === activeProjectSessionId}
-                activeRuntimeId={session.session_id === activeProjectSessionId ? activeRuntimeSessionId : null}
-                needsYou={needsYouBySession.get(session.session_id)}
-                onPress={handleOpenProjectSession}
-                onLongPress={onSessionActions}
-                onPressSubsession={handleOpenSubsession}
-              />
-            ))}
+          <View className={ROW_COLUMN} onLayout={onNeedsYouGroupLayout}>
+            <Pressable
+              onPress={toggleNeedsYou}
+              accessibilityRole="button"
+              accessibilityLabel={`Needs you, ${needsYouOpen ? 'collapse' : 'expand'}`}
+              accessibilityState={{ expanded: needsYouOpen }}
+              hitSlop={SECTION_HEADER_HIT_SLOP}
+              className="flex-row items-center gap-1 pb-1 pt-3">
+              <Text variant="muted" className="pl-4">
+                Needs you
+              </Text>
+              <Icon as={needsYouOpen ? CaretDownIcon : CaretRightIcon} size={12} className="text-muted-foreground" />
+            </Pressable>
+            {needsYouOpen ? needsYouSessions.map((session) => {
+              // A parent here leaves its section, so its sub-agents list
+              // under it here, the same as in a section.
+              const expanded = isExpanded(session);
+              return (
+                <React.Fragment key={session.session_id}>
+                  <View onLayout={(event) => onNeedsYouRowLayout(session.session_id, event)}>
+                    <DrawerSessionNode
+                      session={session}
+                      shown={session.session_id === activeProjectSessionId}
+                      activeRuntimeId={session.session_id === activeProjectSessionId ? activeRuntimeSessionId : null}
+                      needsYou={needsYouBySession.get(session.session_id)}
+                      expanded={expanded}
+                      onToggleChildren={toggleParent}
+                      onPress={handleOpenProjectSession}
+                      onLongPress={onSessionActions}
+                      onPressSubsession={handleOpenSubsession}
+                    />
+                  </View>
+                  {expanded && childCountOf(session) > 0 ? (
+                    <DrawerSessionChildren
+                      projectId={projectId}
+                      parent={session}
+                      renderChild={renderChild}
+                      moreInset={NESTED_SESSION_INDENT}
+                    />
+                  ) : null}
+                </React.Fragment>
+              );
+            }) : null}
           </View>
         ) : null}
         {sessionsListState === 'rows' ? null : stateBlock}
@@ -889,20 +1075,29 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- stateBlock is derived from the deps below
     [
+      onNeedsYouGroupLayout,
+      onNeedsYouRowLayout,
       goToSearch,
       goToFiles,
       goToArtifacts,
       t,
       goToReview,
-      goToApps,
       showReview,
-      showApps,
-      showArtifacts,
+      showLibrary,
       reviewNeedsYouCount,
       needsYouSessions,
       needsYouBySession,
+      needsYouOpen,
+      needsYouIds,
+      activeBotId,
+      handleOpenBot,
+      handleOpenSessionById,
+      onOpenBot,
+      onOpenSessionById,
+      toggleNeedsYou,
       sessionsListState,
       sidesSettled,
+      items.length,
       mineLoadingMore,
       handleShowMoreSessions,
       open,
@@ -913,19 +1108,165 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
       handleOpenProjectSession,
       onSessionActions,
       handleOpenSubsession,
+      isExpanded,
+      toggleParent,
+      renderChild,
+      projectId,
     ]
+  );
+
+  // ── Open thread into view (on open) ──
+  // The drawer keeps its scroll while closed. On open, the open thread's row
+  // (or its parent's, for a sub-agent) is scrolled into view when it sits
+  // outside the visible rows, before the page card slides off it.
+  const listRef = useRef<FlatList<DrawerItem>>(null);
+  const visibleKeysRef = useRef<Set<string> | null>(null);
+  const revealPendingRef = useRef(false);
+  const revealRetriedRef = useRef(false);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const activeIdsRef = useRef({ active: activeProjectSessionId, parent: activeParentSessionId });
+  activeIdsRef.current = { active: activeProjectSessionId, parent: activeParentSessionId };
+  const needsYouIdsRef = useRef(needsYouSessions);
+  needsYouIdsRef.current = needsYouSessions;
+  const needsYouOpenRef = useRef(needsYouOpen);
+  needsYouOpenRef.current = needsYouOpen;
+  // Stays pending until the row is found (it may arrive with the open's
+  // refetch), the user scrolls, or the drawer closes.
+  const listHeightRef = useRef(0);
+  const lastVisibleIndexRef = useRef(-1);
+  const sectionRowsRef = useRef<Record<DrawerSectionId, readonly ProjectSession[]>>({
+    pinned: pinnedRows,
+    sessions: mineRoots,
+    shared: sharedRoots,
+    automated: automatedRoots,
+  });
+  sectionRowsRef.current = { pinned: pinnedRows, sessions: mineRoots, shared: sharedRoots, automated: automatedRoots };
+  const listBottomPaddingRef = useRef(listBottomPadding);
+  listBottomPaddingRef.current = listBottomPadding;
+  // A row that leaves Needs you drops its measurement: when it rejoins, the
+  // reveal waits for its new layout.
+  useEffect(() => {
+    const ids = new Set(needsYouSessions.map((session) => session.session_id));
+    for (const id of needsYouRowsRef.current.keys()) if (!ids.has(id)) needsYouRowsRef.current.delete(id);
+    if (ids.size === 0) needsYouGroupYRef.current = null;
+  }, [needsYouSessions]);
+  const onListLayout = useCallback((event: LayoutChangeEvent) => {
+    listHeightRef.current = event.nativeEvent.layout.height;
+    // No viewability report a frame after layout: no list row shows (the
+    // header fills the screen), which the reveal reads as "none visible".
+    requestAnimationFrame(() => {
+      if (visibleKeysRef.current === null) visibleKeysRef.current = new Set();
+      revealOnLayoutRef.current();
+    });
+  }, []);
+  const revealActiveRow = useCallback(() => {
+    const { active, parent } = activeIdsRef.current;
+    if (!active) {
+      revealPendingRef.current = false;
+      return;
+    }
+    // Needs you rows sit in the list header: reveal by their measured offset.
+    const needsYouId = [active, parent].find(
+      (id) => id && needsYouIdsRef.current.some((session) => session.session_id === id)
+    );
+    if (needsYouId) {
+      const groupY = needsYouGroupYRef.current;
+      // Collapsed: its header (the group's first 36pt) stands for the row.
+      const row = needsYouOpenRef.current
+        ? needsYouRowsRef.current.get(needsYouId)
+        : { y: 0, height: DRAWER_ROW_HEIGHT };
+      // The pinned bottom bar covers the list's last rows.
+      const viewport = listHeightRef.current - listBottomPaddingRef.current;
+      // Wait for the header and the list to lay out.
+      if (groupY === null || !row || viewport <= 0) return;
+      revealPendingRef.current = false;
+      const top = groupY + row.y;
+      const scrollY = listScrollY.value;
+      // The top fade covers the first rows too.
+      if (top >= scrollY + LIST_TOP_FADE_HEIGHT && top + row.height <= scrollY + viewport) return;
+      listRef.current?.scrollToOffset({
+        offset: Math.max(0, top - viewport * ACTIVE_ROW_VIEW_POSITION),
+        animated: false,
+      });
+      return;
+    }
+    const visible = visibleKeysRef.current;
+    const rows = itemsRef.current;
+    // Wait for the list to have rows and to report which of them show (none
+    // when Needs you fills the screen).
+    if (!visible || rows.length === 0) return;
+    const rootIndex = (id: string | null) =>
+      id ? rows.findIndex((item) => item.kind === 'root' && item.session.session_id === id) : -1;
+    let index = rootIndex(active);
+    if (index < 0) index = rootIndex(parent);
+    if (index < 0) {
+      // In a collapsed section: its header stands for the row.
+      const section = (Object.keys(sectionRowsRef.current) as DrawerSectionId[]).find((id) =>
+        sectionRowsRef.current[id].some((session) => session.session_id === active || session.session_id === parent)
+      );
+      if (section) index = rows.findIndex((item) => item.kind === 'header' && item.section === section);
+    }
+    if (index < 0) return;
+    revealPendingRef.current = false;
+    // The pinned bottom bar covers about this many of the last visible rows.
+    const coveredRows = Math.ceil(listBottomPaddingRef.current / DRAWER_ROW_HEIGHT);
+    if (visible.has(drawerItemKey(rows[index])) && index <= lastVisibleIndexRef.current - coveredRows) return;
+    revealRetriedRef.current = false;
+    listRef.current?.scrollToIndex({ index, viewPosition: ACTIVE_ROW_VIEW_POSITION, animated: false });
+  }, []);
+  revealOnLayoutRef.current = () => {
+    if (revealPendingRef.current) revealActiveRow();
+  };
+  useEffect(() => {
+    revealPendingRef.current = open;
+    if (open) revealActiveRow();
+  }, [open, revealActiveRow]);
+  const stopReveal = useCallback(() => {
+    revealPendingRef.current = false;
+  }, []);
+  useEffect(() => {
+    if (open && revealPendingRef.current) revealActiveRow();
+  }, [open, items, revealActiveRow]);
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+      visibleKeysRef.current = new Set(viewableItems.map((token) => token.key));
+      lastVisibleIndexRef.current = Math.max(-1, ...viewableItems.map((token) => token.index ?? -1));
+      if (revealPendingRef.current) revealActiveRow();
+    },
+    [revealActiveRow]
+  );
+  // The row is past the rendered window: jump near it by the average row
+  // height, then try once more after that window renders.
+  const onScrollToIndexFailed = useCallback(
+    (info: { index: number; averageItemLength: number }) => {
+      listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+      if (revealRetriedRef.current) return;
+      revealRetriedRef.current = true;
+      requestAnimationFrame(() =>
+        listRef.current?.scrollToIndex({ index: info.index, viewPosition: ACTIVE_ROW_VIEW_POSITION, animated: false })
+      );
+    },
+    []
   );
 
   const handleNewSession = useCallback(() => {
     navigateOnce(onNewSession);
   }, [navigateOnce, onNewSession]);
 
-  // The app's one settings page (AccountPage), inside the project stack, so
-  // its hamburger opens this drawer.
-  const goToAccount = useCallback(
-    () => navigateOnce(() => onNavigateRoute(PROJECT_ACCOUNT_ROUTE)),
-    [navigateOnce, onNavigateRoute]
-  );
+  // Settings: a page sheet (SettingsSheet). On iOS it presents over the open
+  // drawer, which stays open under it: closing the sheet returns to the
+  // sidebar. A second tap finds the sheet on top and does nothing
+  // (`drawerRouteMove` → `none`). On Android the sheet renders inside the
+  // page card, which the open drawer pushes aside, so the drawer closes first.
+  const goToAccount = useCallback(() => {
+    if (Platform.OS === 'android') {
+      navigateOnce(() => onNavigateRoute(PROJECT_ACCOUNT_ROUTE));
+      return;
+    }
+    haptics.tap();
+    onNavigateRoute(PROJECT_ACCOUNT_ROUTE);
+  }, [navigateOnce, onNavigateRoute]);
 
   const showPageLoader = mineLoadingMore && open;
   const listFooter = useMemo(
@@ -971,6 +1312,7 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
               mounted, so they stay expanded while the project is open. */}
           <SubsessionTreeMemory>
             <Animated.FlatList
+              ref={listRef}
               style={{ flex: 1 }}
               data={items}
               keyExtractor={drawerItemKey}
@@ -985,6 +1327,14 @@ export const ProjectLeftDrawer = React.memo(function ProjectLeftDrawer({
               onEndReachedThreshold={0.6}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={mutedColor} />}
               ListFooterComponent={listFooter}
+              onViewableItemsChanged={onViewableItemsChanged}
+              onScrollToIndexFailed={onScrollToIndexFailed}
+              onScrollBeginDrag={stopReveal}
+              onLayout={onListLayout}
+              // Rows that arrive above the visible ones (a session joining
+              // Needs you, a new run, a sub-agent list loading) keep the rows
+              // under the finger in place. Near the top, the list stays at the top.
+              maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 8 }}
             />
           </SubsessionTreeMemory>
         </DrawerOpenContext.Provider>

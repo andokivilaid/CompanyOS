@@ -26,6 +26,7 @@ import {
   collapseToolRuns,
   findToolCall,
   orderedMessages,
+  toggleKey,
   toggleableKeys,
 } from '../../../lib/turn-layout.ts';
 import { theme } from '../../../theme.ts';
@@ -35,7 +36,8 @@ import { ErrorBanner, describeSendError, describeStartError } from './error-bann
 import { matchesTranscriptBinding } from './keys.ts';
 import { TranscriptSessionProvider } from './session-context.tsx';
 import { Turn } from './turn.tsx';
-import { WorkingLine } from './working-line.tsx';
+import { WorkingLine, useStreamLost } from './working-line.tsx';
+import { findMatches, nextFind, onFindRequest } from './transcript-find.ts';
 
 /** The whole session, exactly as `useSession` returns it. */
 export type SessionState = ReturnType<typeof useSession>;
@@ -66,12 +68,11 @@ export interface TranscriptProps {
 /** The viewport shows the last row. One row of slack absorbs a fractional
  *  scroll position left by wheel acceleration. */
 export function isAtBottom(box: Pick<ScrollBoxRenderable, 'scrollTop' | 'scrollHeight' | 'viewport'>): boolean {
-  return box.scrollTop >= box.scrollHeight - box.viewport.height - 1;
+  // Exactly the bottom: one line of slack read a one-line scroll-up as "still
+  // following", and the next streamed delta pulled the reader back down.
+  return box.scrollTop >= box.scrollHeight - box.viewport.height;
 }
 
-/** Rows the header clock re-renders on. One second is the finest unit any
- *  header prints, so anything faster is wasted work. */
-const CLOCK_INTERVAL_MS = 1000;
 
 export function Transcript({
   session,
@@ -84,12 +85,34 @@ export function Transcript({
   inbox,
 }: TranscriptProps) {
   const scrollRef = useRef<ScrollBoxRenderable>(null);
+  const streamLost = useStreamLost(session.projectId ?? null, session.sessionId ?? null, session.switched === true);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [cursorIndex, setCursorIndex] = useState(-1);
-  const [now, setNow] = useState(() => Date.now());
 
   const thread = useSessionLogThread(session, undefined, inbox ? { prompts: inbox } : undefined);
   const ordered = useMemo(() => (thread ? orderedMessages(sessionLogTurns(thread)) : []), [thread]);
+
+  // `/find`: the composer asks, this transcript scrolls its match into view.
+  const orderedRef = useRef(ordered);
+  orderedRef.current = ordered;
+  const lastFind = useRef<{ query: string; index: number } | null>(null);
+  useEffect(() => {
+    const sessionId = session.sessionId;
+    if (!sessionId) return;
+    return onFindRequest(sessionId, (query) => {
+      const effective = query.trim() || lastFind.current?.query || '';
+      const matches = findMatches(orderedRef.current, effective);
+      const next = nextFind(lastFind.current, effective, matches.length);
+      if (!next) {
+        lastFind.current = null;
+        onToast?.(effective ? `No message contains "${effective}".` : 'Type what to find: /find <text>');
+        return;
+      }
+      lastFind.current = next;
+      scrollRef.current?.scrollChildIntoView(`turn-${matches[next.index]}`);
+      onToast?.(`"${next.query}": match ${next.index + 1} of ${matches.length}. /find again for the older one.`);
+    });
+  }, [session.sessionId, onToast]);
 
   // Every collapsible row in the whole transcript, in document order. The
   // cursor is an index into THIS list, so `J`/`K` never land on a row that
@@ -97,30 +120,28 @@ export function Transcript({
   const rowKeys = useMemo(
     () =>
       ordered.flatMap((message) =>
-        toggleableKeys(collapseToolRuns(classifySessionLogMessage(message).parts)),
+        toggleableKeys(collapseToolRuns(classifySessionLogMessage(message).parts), expanded),
       ),
-    [ordered],
+    [ordered, expanded],
   );
 
-  // A clock tick only while something is running: an idle transcript's
-  // "3m ago" does not need to become "4m ago" on a session nobody is watching.
   const busy = session.isBusy || session.working.state === 'working';
-  useEffect(() => {
-    if (!busy) return;
-    const timer = setInterval(() => setNow(Date.now()), CLOCK_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [busy]);
 
   const cursorKey = focused && cursorIndex >= 0 ? (rowKeys[cursorIndex] ?? null) : null;
 
   const toggle = useCallback((key: string) => {
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setExpanded((current) => toggleKey(current, key));
   }, []);
+
+  // A click on a row's header opens or closes it and puts the cursor there. It is
+  // the way in where the transcript never takes focus (the minimal layout).
+  const clickRow = useCallback(
+    (key: string) => {
+      setCursorIndex(rowKeys.indexOf(key));
+      toggle(key);
+    },
+    [rowKeys, toggle],
+  );
 
   const scrollBy = useCallback((delta: number) => {
     scrollRef.current?.scrollBy(delta);
@@ -217,9 +238,8 @@ export function Transcript({
   });
 
   return (
-    // `overflow: hidden` is load-bearing, not tidiness: without it the
-    // scrollbox's last row painted over the working line below it ("idle"
-    // overwrote "◆ kortix · now" in a live frame).
+    // `overflow: hidden` clips rows the column cannot fit. What keeps the
+    // scrollbox off the working line is its `flexBasis={0}` below.
     <TranscriptSessionProvider projectId={session.projectId ?? null} sessionId={session.sessionId ?? null}>
     <box flexDirection="column" width={width} height={height} overflow="hidden">
       <scrollbox
@@ -228,6 +248,10 @@ export function Transcript({
         stickyScroll
         stickyStart="bottom"
         flexGrow={1}
+        // Zero basis: only the rows the siblings leave. The `auto` basis kept the
+        // full column height once the content grew past it (an opened part), so
+        // the last row painted under the working line ("idle" over its text).
+        flexBasis={0}
         // NOT `scrollbarOptions={{ visible: true }}` — forcing both bars on
         // blanks the viewport in 0.5.11 (verified: the content rows render
         // empty and only the bar glyphs paint). Let the bars auto-show.
@@ -238,15 +262,16 @@ export function Transcript({
           <text fg={theme.faint}>No messages yet. Type a prompt below.</text>
         ) : null}
         {ordered.map((message) => (
-          <Turn
-            key={message.message_id}
-            message={message}
-            width={Math.max(width - 2, 12)}
-            expanded={expanded}
-            cursorKey={cursorKey}
-            streaming={busy && message.message_id === lastMessageId}
-            now={now}
-          />
+          <box key={message.message_id} id={`turn-${message.message_id}`} flexDirection="column" flexShrink={0}>
+            <Turn
+              message={message}
+              width={Math.max(width - 2, 12)}
+              expanded={expanded}
+              cursorKey={cursorKey}
+              onToggle={clickRow}
+              streaming={busy && message.message_id === lastMessageId}
+            />
+          </box>
         ))}
       </scrollbox>
 
@@ -261,6 +286,7 @@ export function Transcript({
       ) : null}
 
       <WorkingLine
+        streamLost={streamLost}
         working={session.working}
         isBusy={session.isBusy}
         phase={session.phase}
@@ -315,8 +341,8 @@ export function SessionPrompts({ session, focused, width, onToast }: SessionProm
         focused={focused}
         width={width}
         toolCall={findToolCall(thread?.messages ?? [], permission.tool)}
-        onReply={(id, reply) => {
-          void session.answerPermission(id, reply).catch(fail);
+        onReply={(id, reply, message) => {
+          void session.answerPermission(id, reply, message).catch(fail);
         }}
       />
     );

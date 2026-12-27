@@ -473,6 +473,23 @@ describe('FileViewer — markdown frontmatter', () => {
   // is asserted here is the WIRING — that the viewer hands the whole file to
   // the component that splits frontmatter off before the parser sees it.
 
+  // With the artifact editors on, the file reads as the doc (`MarkdownDoc`): its text loads in the
+  // browser, so the server render holds the frame and the frontmatter card. Links and editing are
+  // covered in the DOM (`markdown-viewers.test.tsx`).
+  test('docMarkdown: the frontmatter is a card above the doc, never a heading', () => {
+    const html = renderToStaticMarkup(
+      <IntlTestProvider locale="en" onError={() => {}}>
+        <Wrapped>
+          <FileViewer docMarkdown fileName="MEMORY.md" path="/workspace/memory/MEMORY.md" content={'---\ntitle: Index\n---\n[sibling](sibling.md)'} />
+        </Wrapped>
+      </IntlTestProvider>,
+    );
+    expect(html).toContain('class="kx-doc"');
+    expect(html).toContain('Index');
+    expect(html).not.toContain('title:');
+    expect(html).not.toMatch(/<h[1-6]/);
+  });
+
   test('the markdown branch renders through MarkdownWithFrontmatter', () => {
     // The bug: the raw file went straight to the markdown renderer. Markdown
     // then read `---` as a thematic break and the closing `---` as a setext
@@ -498,5 +515,25 @@ describe('FileViewer — source pane inset', () => {
     expect(txt).toMatch(
       /class="[^"]*\bw-fit\b[^"]*\bmin-w-full\b[^"]*\[&amp;_code\]:text-\[13px\]/,
     );
+  });
+});
+
+describe('HTML with no runtime behind it (bytesOnly)', () => {
+  function renderPage(bytesOnly: boolean): string {
+    return renderToStaticMarkup(
+      <Wrapped>
+        <UiProvider>
+          <IntlTestProvider>
+            <FileViewer content="<h1>Volume page</h1>" fileName="page.html" path="/workspace/page.html" bytesOnly={bytesOnly} />
+          </IntlTestProvider>
+        </UiProvider>
+      </Wrapped>,
+    );
+  }
+
+  test('the page renders from the bytes the viewer holds, never waiting on the preview server', () => {
+    // The live viewer waits on the computer's preview server; with no runtime behind the file it never does.
+    expect(renderPage(false)).toContain('Starting preview server');
+    expect(renderPage(true)).not.toContain('Starting preview server');
   });
 });

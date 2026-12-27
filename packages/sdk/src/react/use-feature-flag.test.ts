@@ -228,6 +228,67 @@ describe('useFeatureFlag', () => {
     expect(useFeatureFlag('p', 'agentmail_email').enabled).toBe(true);
   });
 
+  test('secrets_egress graduated: enforced exposure is offered in every project', () => {
+    // 2026-11-23. A stored `secrets_egress: false` from the flag era is inert.
+    withDetail({ secrets_egress: false });
+    expect(useFeatureFlag('p', 'secrets_egress').enabled).toBe(true);
+
+    withDetail(undefined);
+    expect(useFeatureFlag('p', 'secrets_egress').enabled).toBe(true);
+
+    expect(useFeatureFlag(null, 'secrets_egress').enabled).toBe(true);
+  });
+
+  test('desktop_tabs graduated: the desktop tab strip is on for every project', () => {
+    // 2026-12-15. A stored `desktop_tabs: false` from the flag era is inert.
+    withDetail({ desktop_tabs: false });
+    expect(useFeatureFlag('p', 'desktop_tabs').enabled).toBe(true);
+
+    withDetail(undefined);
+    expect(useFeatureFlag('p', 'desktop_tabs').enabled).toBe(true);
+
+    expect(useFeatureFlag(null, 'desktop_tabs').enabled).toBe(true);
+  });
+
+  test('artifact_feature_flag graduated: the artifact editors are on for every project', () => {
+    // 2026-12-21. A stored `artifact_feature_flag: false` from the flag era is inert.
+    withDetail({ artifact_feature_flag: false });
+    expect(useFeatureFlag('p', 'artifact_feature_flag').enabled).toBe(true);
+
+    withDetail(undefined);
+    expect(useFeatureFlag('p', 'artifact_feature_flag').enabled).toBe(true);
+
+    expect(useFeatureFlag(null, 'artifact_feature_flag').enabled).toBe(true);
+  });
+
+  test('desktop_toolbar graduated: the desktop title-bar toolbar is on for every project', () => {
+    // 2026-12-07. A stored `desktop_toolbar: false` from the flag era is inert.
+    withDetail({ desktop_toolbar: false });
+    expect(useFeatureFlag('p', 'desktop_toolbar').enabled).toBe(true);
+
+    withDetail(undefined);
+    expect(useFeatureFlag('p', 'desktop_toolbar').enabled).toBe(true);
+
+    expect(useFeatureFlag(null, 'desktop_toolbar').enabled).toBe(true);
+  });
+
+  test('workspace settings stay on even with an old opt-out or no project data', () => {
+    withDetail({ simple_workspace: false });
+    expect(useFeatureFlag('p', 'simple_workspace').enabled).toBe(true);
+    expect(useFeatureFlag(null, 'simple_workspace').enabled).toBe(true);
+  });
+
+  test('review_home graduated: Review is the workspace home for every project', () => {
+    // 2026-12-15. A stored `review_home: false` from the flag era is inert.
+    withDetail({ review_home: false });
+    expect(useFeatureFlag('p', 'review_home').enabled).toBe(true);
+
+    withDetail(undefined);
+    expect(useFeatureFlag('p', 'review_home').enabled).toBe(true);
+
+    expect(useFeatureFlag(null, 'review_home').enabled).toBe(true);
+  });
+
   test('pooled_provider_secrets graduated: provider keys and key selection are on for every project', () => {
     // 2026-11-12. A stored `pooled_provider_secrets: false` from the flag era is inert.
     withDetail({ pooled_provider_secrets: false });
@@ -283,6 +344,12 @@ describe('resolveFeatureFlag', () => {
     expect(resolveFeatureFlag(undefined, 'workspace_volume')).toBe(false);
   });
 
+  test('chrome reads the row: the API sends whether it serves Kortix in Chrome, not a constant', () => {
+    expect(resolveFeatureFlag({ chrome: true }, 'chrome')).toBe(true);
+    expect(resolveFeatureFlag({ chrome: false }, 'chrome')).toBe(false);
+    expect(resolveFeatureFlag(undefined, 'chrome')).toBe(false);
+  });
+
   test('graduated keys are on for every project, even against a contrary row', () => {
     expect(resolveFeatureFlag({ review_center: false }, 'review_center')).toBe(true);
     expect(resolveFeatureFlag({ agent_tunnel: false }, 'agent_tunnel')).toBe(true);
@@ -300,15 +367,15 @@ describe('useFeatureFlags', () => {
   /** The keys the map carries: FEATURE_FLAG_KEYS plus the graduated keys the API still resolves per project. */
   const SERVED_MAP_KEYS = [
     'reminders',
-    'secrets_egress',
     'us_region',
     'event_triggers',
+    'channels',
     'chat',
     'shared_drives',
     'goals',
     'email_channel',
+    'phone_channel',
     'session_groups',
-    'chrome',
     'agent_teams',
     'voice_call',
     'chat_input',
@@ -316,14 +383,33 @@ describe('useFeatureFlags', () => {
     'spaces_proactive',
     'program_agents',
     'evals',
-    'desktop_tabs',
-    'calendar',
     'review_swipe',
+    'platinum_cache',
+    'managed_pi',
+    'sidebar_rail',
+    'kortix_v2_ux',
+    'kortix_bot',
+    'agent_rail',
+    'config_volume',
+    'memory_v2',
+    'change_request_automerge',
+    'change_request_lifecycle',
+    'path_access',
+    'config_one_tree',
+    'agent_vault',
+    'agent_payments',
+    'platinum_browser',
     'volumes',
     'drives',
     'artifacts',
     'workspace_volume',
+    'chrome',
     'session_log',
+    'untrusted_sessions',
+    'canvas',
+    'review_automation',
+    'review_outcome',
+    'google_ai_ultra',
   ] as const;
 
   test('reads the ONE bare project row, never the detail', () => {
@@ -370,6 +456,14 @@ describe('useFeatureFlags', () => {
       if (['shared_drives', 'event_triggers', 'artifacts', 'session_log', 'volumes'].includes(key)) continue;
       expect(flags[key]).toBe(false);
     }
+  });
+
+  test('the Managed PI flag requires an explicit true on the project row', () => {
+    withDetail({});
+    expect(useFeatureFlags('p').flags.managed_pi).toBe(false);
+
+    withDetail({ managed_pi: true });
+    expect(useFeatureFlags('p').flags.managed_pi).toBe(true);
   });
 
   test('every member is false until the row answers', () => {

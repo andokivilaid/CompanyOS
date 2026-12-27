@@ -69,21 +69,35 @@ case "$mode" in
     # collisions are order-dependent and can silently pass or fail depending
     # on which files happen to run adjacently.
     #
-    # Four workers are safe on a 32 GiB CI runner. A 12 GiB agent sandbox needs
-    # two: four workers exhausted it during a detached 924-file suite. Explicit
-    # KORTIX_API_TEST_WORKERS remains available for known dedicated runners.
+    # Workers are also capped by CPU cores: the suite is CPU-bound, so more
+    # workers than cores only adds contention. Explicit KORTIX_API_TEST_WORKERS
+    # remains available for known dedicated runners.
     # Bun retains memory across isolated files inside each worker process. A
     # single-worker run reached 8.9 GiB RSS before the final files. Restart
-    # workers after each bounded batch, and run every batch even if one fails.
+    # workers after each bounded batch of 40 files per worker (the old 80-file
+    # batch only bounded a 2-worker run), and run every batch even if one fails.
     test_files=()
     while IFS= read -r file; do test_files+=("$file"); done <<< "$files"
-    batch_size=80
+    batch_size=$(( api_test_workers * 40 ))
     batch_count=$(( (count + batch_size - 1) / batch_size ))
     echo "API unit suite: $count files in $batch_count batches; Bun workers: $api_test_workers" >&2
+    # Deal the slowest-first list round-robin across batches. Contiguous
+    # slices piled every listed slow file into the first batches: with 22
+    # batches the first took 143 s while the rest were all fast files.
+    batches=()
+    for ((i=0; i<batch_count; i++)); do batches[$i]=""; done
+    index=0
+    for test_file in "${test_files[@]}"; do
+      batch_index=$(( index % batch_count ))
+      batches[$batch_index]+="$test_file"$'\n'
+      index=$(( index + 1 ))
+    done
     failed=0
-    for ((offset=0; offset<count; offset+=batch_size)); do
-      batch=("${test_files[@]:offset:batch_size}")
-      batch_number=$((offset / batch_size + 1))
+    for ((batch_number=1; batch_number<=batch_count; batch_number++)); do
+      batch=()
+      while IFS= read -r file; do
+        if [ -n "$file" ]; then batch+=("$file"); fi
+      done <<< "${batches[$((batch_number - 1))]}"
       echo "API unit batch $batch_number/$batch_count: ${#batch[@]} files" >&2
       coverage_args=()
       if [[ -n "$coverage_dir" ]]; then

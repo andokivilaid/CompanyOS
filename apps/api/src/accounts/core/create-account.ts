@@ -6,6 +6,7 @@ import { config } from '../../config';
 import { assignRole, SYSTEM_ACTOR } from '../../iam/assignments';
 import { logger } from '../../lib/logger';
 import { db } from '../../shared/db';
+import { captureProductEvent } from '../../shared/product-analytics';
 import { syncSignupContactToMailtrap } from '../mailtrap-contacts';
 import { insertAccountRow, type AccountRow } from '../../workspaces/rows';
 
@@ -58,7 +59,12 @@ export async function createOwnedAccount(input: {
   if (config.KORTIX_BILLING_INTERNAL_ENABLED) {
     try {
       // One free grant per person: only their first workspace gets credits.
-      const freeCredits = input.freeCredits === false ? false : await claimFirstWorkspaceFreeCredits(userId, account.accountId);
+      // The claim row is written either way: it marks the workspace that may
+      // start the signup trial (`startSignupTrial`).
+      const claimed = input.freeCredits === false ? false : await claimFirstWorkspaceFreeCredits(userId, account.accountId);
+      // With the card-backed signup trial on, the first workspace gets no Free
+      // credits: its credits come from the trial, which needs a card.
+      const freeCredits = claimed && !config.KORTIX_SIGNUP_TRIAL_ENABLED;
       await initializeFreeTierAccount(account.accountId, { freeCredits });
     } catch (err) {
       logger.warn('[accounts] Failed to initialize free tier', {
@@ -76,6 +82,13 @@ export async function createOwnedAccount(input: {
       }),
     );
   }
+
+  captureProductEvent({
+    userId,
+    event: 'account_created',
+    accountId: account.accountId,
+    dedupeKey: account.accountId,
+  });
 
   return account;
 }

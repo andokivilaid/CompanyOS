@@ -9,8 +9,8 @@
  * `MONO_FONT_FAMILY` in place of Menlo.
  */
 
-import { useEffect, useMemo, useState } from 'react';
-import { View, Pressable, ScrollView } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { FlatList, View, Pressable } from 'react-native';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SheetScrollView, SheetRawTextInput } from '@/components/kortix/sheet-parts';
@@ -28,6 +28,43 @@ import { useToast } from '@/components/kortix/toast-provider';
 import { shortRef } from '@/lib/review/review-detail';
 
 
+const BranchPillItem = memo(function BranchPillItem({
+  branch,
+  selected,
+  onSelect,
+  primary,
+  primaryLight,
+  fg,
+  muted,
+  border,
+}: {
+  branch: ProjectBranch;
+  selected: boolean;
+  onSelect: (name: string) => void;
+  primary: string;
+  primaryLight: string;
+  fg: string;
+  muted: string;
+  border: string;
+}) {
+  const handlePress = useCallback(() => {
+    haptics.selection();
+    onSelect(branch.name);
+  }, [onSelect, branch.name]);
+  return (
+    <Pressable
+      onPress={handlePress}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, borderWidth: 1.5, borderColor: selected ? primary : border, backgroundColor: selected ? primaryLight : 'transparent' }}
+    >
+      <GitBranch size={13} color={selected ? primary : muted} />
+      <Text style={{ fontSize: 13, fontFamily: MONO_FONT_FAMILY, color: selected ? primary : fg }}>{shortRef(branch.name)}</Text>
+      {branch.is_default && <Text style={{ fontSize: 10, fontFamily: 'Roobert-Medium', color: muted }}>default</Text>}
+    </Pressable>
+  );
+});
+
+const branchKey = (b: ProjectBranch) => b.name;
+
 function BranchPills({
   options,
   value,
@@ -43,26 +80,34 @@ function BranchPills({
   const fg = isDark ? THEME.dark.foreground : THEME.light.foreground;
   const muted = isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground;
   const border = isDark ? withAlpha(THEME.dark.foreground, 0.12) : withAlpha(THEME.light.foreground, 0.12);
+  const renderBranch = useCallback(
+    ({ item }: { item: ProjectBranch }) => (
+      <BranchPillItem
+        branch={item}
+        selected={value === item.name}
+        onSelect={onSelect}
+        primary={theme.primary}
+        primaryLight={theme.primaryLight}
+        fg={fg}
+        muted={muted}
+        border={border}
+      />
+    ),
+    [value, onSelect, theme.primary, theme.primaryLight, fg, muted, border],
+  );
   if (options.length === 0) {
     return <Text style={{ fontSize: 13, color: muted }}>No other versions.</Text>;
   }
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 2 }} keyboardShouldPersistTaps="handled">
-      {options.map((b) => {
-        const on = value === b.name;
-        return (
-          <Pressable
-            key={b.name}
-            onPress={() => { haptics.selection(); onSelect(b.name); }}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, borderWidth: 1.5, borderColor: on ? theme.primary : border, backgroundColor: on ? theme.primaryLight : 'transparent' }}
-          >
-            <GitBranch size={13} color={on ? theme.primary : muted} />
-            <Text style={{ fontSize: 13, fontFamily: MONO_FONT_FAMILY, color: on ? theme.primary : fg }}>{shortRef(b.name)}</Text>
-            {b.is_default && <Text style={{ fontSize: 10, fontFamily: 'Roobert-Medium', color: muted }}>default</Text>}
-          </Pressable>
-        );
-      })}
-    </ScrollView>
+    <FlatList
+      horizontal
+      data={options}
+      keyExtractor={branchKey}
+      renderItem={renderBranch}
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
+      keyboardShouldPersistTaps="handled"
+    />
   );
 }
 

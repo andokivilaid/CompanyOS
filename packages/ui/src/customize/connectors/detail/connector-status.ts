@@ -51,7 +51,6 @@ export const STATUS_WORD = {
 /** What the connector runs over: its provider, named the way a person says it. */
 export function connectorRunsOver(provider: AdminConnector['provider']): string {
   if (provider === 'composio') return 'Composio';
-  if (provider === 'pipedream') return 'Pipedream';
   if (provider === 'openapi') return 'OpenAPI';
   if (provider === 'graphql') return 'GraphQL';
   return providerLabel(provider);

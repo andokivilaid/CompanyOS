@@ -40,6 +40,7 @@
  */
 
 import { CATALOG as catalog } from '@kortix/llm-catalog';
+import { setLiveProviderHosts } from './provider-api-hosts';
 import {
   type LlmProviderCatalogSource,
   type LlmProviderEntry,
@@ -125,6 +126,14 @@ export function applyLiveLlmProviderCatalog(raw: RawCatalog): void {
     modelCount: raw.model_count,
     live: true,
   };
+  setLiveProviderHosts(
+    LLM_PROVIDERS.map((entry) => ({
+      id: entry.id,
+      label: entry.label,
+      envVars: entry.authRequirement.methods.flatMap((m) => m.envVars),
+      apiHost: entry.apiHost,
+    })),
+  );
   catalogRevision += 1;
   for (const subscriber of catalogSubscribers) subscriber();
 }

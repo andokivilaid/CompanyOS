@@ -171,6 +171,15 @@ describe('a box an earlier dev stack created under another quick tunnel', () => 
     });
   });
 
+  test('a session whose old box is already gone takes the message: its next open boots a new one', async () => {
+    await withBox(OLD_TUNNEL, 'https://new-tunnel-it.trycloudflare.com', async () => {
+      await db.execute(sql`
+        UPDATE kortix.session_sandboxes SET metadata = '{"ephemeralRetiredExternalId": "sbx-gone"}'::jsonb
+         WHERE session_id = ${SESSION_ID}`);
+      expect(await deliverThroughQueue({ ...reply('retired-ui'), source: 'ui' })).toBe('queued');
+    });
+  });
+
   test('a box of this tunnel takes the follow-up as before', async () => {
     await withBox('https://same-tunnel-it.trycloudflare.com', 'https://same-tunnel-it.trycloudflare.com/', async () => {
       expect(await deliverThroughQueue(reply('slack:T1:C1:1700000000.000901'))).toBe('queued');

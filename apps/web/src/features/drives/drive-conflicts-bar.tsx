@@ -1,9 +1,9 @@
 'use client';
 
 import { Button } from '@kortix/ui/button';
+import Hint from '@kortix/ui/hint';
 import { Popover, PopoverContent, PopoverTrigger } from '@kortix/ui/popover';
 import { errorToast } from '@kortix/ui/toast';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@kortix/ui/tooltip';
 import { useDismissDriveConflict, useDriveConflicts } from '@kortix/ui/files';
 import { useFormatter, useNow, useTranslations } from '@/i18n/use-translations';
 import { FolderOpenIcon, XIcon } from '@phosphor-icons/react';
@@ -31,22 +31,19 @@ function RowAction({
   children: ReactNode;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className="text-muted-foreground"
-          aria-label={label}
-          disabled={disabled}
-          onClick={onClick}
-        >
-          {children}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
+    <Hint label={label}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        className="text-muted-foreground"
+        aria-label={label}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        {children}
+      </Button>
+    </Hint>
   );
 }
 
@@ -81,7 +78,7 @@ export function DriveConflictsBar({
   return (
     <div className="absolute right-3 bottom-3 z-20">
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger variant="outline" size="sm" className="text-xs">
+        <PopoverTrigger variant="outline" size="md" className="text-xs">
           <span aria-hidden className="bg-kortix-orange size-1.5 shrink-0 rounded-full" />
           <span className="font-medium tabular-nums">{t('conflictCount', { count: list.length })}</span>
         </PopoverTrigger>
@@ -110,7 +107,7 @@ export function DriveConflictsBar({
               return (
                 <li
                   key={conflict.conflictId}
-                  className="group hover:bg-foreground/5 focus-within:bg-foreground/5 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5"
+                  className="group hover:bg-foreground/5 focus-within:bg-foreground/5 flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5"
                 >
                   <div className="min-w-0 flex-1" title={conflict.path}>
                     <p className="truncate text-xs font-medium">{name}</p>
@@ -128,7 +125,7 @@ export function DriveConflictsBar({
                         onOpenFolder(parentDrivePath(conflict.path));
                       }}
                     >
-                      <FolderOpenIcon className="size-3.5" />
+                      <FolderOpenIcon />
                     </RowAction>
                     <RowAction
                       label={t('conflictDismiss')}
@@ -140,7 +137,7 @@ export function DriveConflictsBar({
                         )
                       }
                     >
-                      <XIcon className="size-3.5" />
+                      <XIcon />
                     </RowAction>
                   </div>
                 </li>

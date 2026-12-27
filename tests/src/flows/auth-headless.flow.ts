@@ -1,9 +1,10 @@
 /**
  * Headless regular auth — /v1/auth/* (apps/api/src/auth/headless.ts + index.ts).
  * Public client config, sign-up, password sign-in, refresh, magic link, OTP
- * verify, social start, password reset/update, user, sign-out — all through the Kortix API against
- * the local GoTrue. Maps to spec AUTH-3..AUTH-6.
+ * verify, social start, password reset/update, user, sign-out, mobile handoff — all through the Kortix API against
+ * the local GoTrue. Maps to spec AUTH-3..AUTH-10.
  */
+import { createHash } from "node:crypto";
 import { flow } from "../core/flow";
 
 const password = "Ke2e-headless-2026!";
@@ -81,7 +82,7 @@ flow(
   },
 );
 
-// ── AUTH-4: magic link + OTP verify ──────────────────────────────────────────
+// ── AUTH-4: magic link + token-hash verify (email sign-in is link only) ──────
 flow("AUTH-4", { domain: "auth", tags: ["deployed"], routes: ["POST /v1/auth/sign-in/magic-link", "POST /v1/auth/verify-otp", "POST /v1/access/check-email"] }, async (ctx) => {
   const email = `${ctx.fixtures.name("magic")}@example.test`.toLowerCase();
   await ctx.step("magic link → 200 sent (creates the user)", async () => {
@@ -103,11 +104,21 @@ flow("AUTH-4", { domain: "auth", tags: ["deployed"], routes: ["POST /v1/auth/sig
     const body = check.json<any>();
     if (JSON.stringify(body) !== JSON.stringify({ allowed: true })) throw new Error(`check-email = ${JSON.stringify(body)}`);
   });
-  await ctx.step("verify-otp: a bogus code → 4xx with GoTrue's error; a non-http redirect is ignored, not fatal", async () => {
-    const r = await ctx.client.as(ctx.P.ANON).post("/v1/auth/verify-otp", { email, token: "000000", type: "magiclink" });
-    r.status([400, 401, 403, 422]).body().exists("$.error");
-    const bad = await ctx.client.as(ctx.P.ANON).post("/v1/auth/verify-otp", { email, token: "1", type: "magiclink" });
-    bad.status(400);
+  // The email carries a link only: the six-digit code form is refused before
+  // GoTrue, for every type and also beside a token hash.
+  await ctx.step("verify-otp: the emailed-code form {email,token} → 400 for every type, never reaching GoTrue", async () => {
+    for (const type of ["magiclink", "signup", "email", "recovery"]) {
+      const r = await ctx.client.as(ctx.P.ANON).post("/v1/auth/verify-otp", { email, token: "000000", type });
+      r.status(400).body().has("$.message", "Validation failed");
+    }
+    const mixed = await ctx.client.as(ctx.P.ANON).post("/v1/auth/verify-otp", { email, token: "000000", token_hash: "a".repeat(56), type: "magiclink" });
+    mixed.status(400).body().has("$.message", "Validation failed");
+  });
+  await ctx.step("verify-otp: a malformed token hash → 400; a well-formed unknown one → 4xx with GoTrue's error", async () => {
+    const malformed = await ctx.client.as(ctx.P.ANON).post("/v1/auth/verify-otp", { token_hash: "000000", type: "magiclink" });
+    malformed.status(400);
+    const unknown = await ctx.client.as(ctx.P.ANON).post("/v1/auth/verify-otp", { token_hash: "0".repeat(56), type: "magiclink" });
+    unknown.status([400, 401, 403, 422]).body().exists("$.error");
   });
 });
 
@@ -155,5 +166,52 @@ flow("AUTH-6", { domain: "auth", routes: ["POST /v1/auth/password/reset", "POST 
     upd.status(200).body().has("$.user.email", email);
     const again = await ctx.client.as(ctx.P.ANON).post("/v1/auth/sign-in/password", { email, password: "Another-pass-2026!" });
     again.status(200);
+  });
+});
+
+// ── AUTH-10: one-time, PKCE-bound mobile sign-in handoff ─────────────────────
+flow("AUTH-10", { domain: "auth", routes: ["POST /v1/auth/mobile-handoff/issue", "POST /v1/auth/mobile-handoff/exchange"] }, async (ctx) => {
+  const email = `${ctx.fixtures.name("handoff")}@example.test`.toLowerCase();
+  const verifier = "k".repeat(43);
+  const challenge = createHash("sha256").update(verifier, "ascii").digest("base64url");
+  const state = `${ctx.fixtures.name("state")}.${challenge}`;
+  const signup = await ctx.client.as(ctx.P.ANON).post("/v1/auth/signup", { email, password });
+  const signupBody = signup.json<any>();
+  const session = signupBody?.session;
+  const userId = signupBody?.user?.id;
+  await ctx.step("issue: ANON → 401; a plain state or a malformed exchange → 400 before GoTrue", async () => {
+    const anon = await ctx.client.as(ctx.P.ANON).post("/v1/auth/mobile-handoff/issue", { refresh_token: "synthetic-refresh", state });
+    anon.status(401);
+    if (session) {
+      const plainState = await ctx.client.as(ctx.P.ANON).post(
+        "/v1/auth/mobile-handoff/issue",
+        { refresh_token: "synthetic-refresh", state: "plain-state" },
+        { headers: { Authorization: `Bearer ${session.access_token}` } },
+      );
+      plainState.status(400);
+    }
+    const malformed = await ctx.client.as(ctx.P.ANON).post("/v1/auth/mobile-handoff/exchange", { code: "not-a-code", code_verifier: verifier, state });
+    malformed.status(400).body().exists("$.error");
+  });
+  await ctx.step("issue + exchange: a signed-in session becomes a one-time code; wrong verifier/state refused; replay refused", async () => {
+    if (!session) return; // confirmation-gated deployment: covered by the refusal step above
+    const issued = await ctx.client.as(ctx.P.ANON).post(
+      "/v1/auth/mobile-handoff/issue",
+      { refresh_token: session.refresh_token, state },
+      { headers: { Authorization: `Bearer ${session.access_token}` } },
+    );
+    issued.status(200).body().exists("$.code");
+    const code = issued.json<any>().code as string;
+    if (code.includes(session.access_token) || code.includes(session.refresh_token)) throw new Error("handoff code leaked a session token");
+
+    const wrongVerifier = await ctx.client.as(ctx.P.ANON).post("/v1/auth/mobile-handoff/exchange", { code, code_verifier: "w".repeat(43), state });
+    wrongVerifier.status(400).body().has("$.error", "invalid_grant");
+    const wrongState = await ctx.client.as(ctx.P.ANON).post("/v1/auth/mobile-handoff/exchange", { code, code_verifier: verifier, state: `other.${challenge}` });
+    wrongState.status(400).body().has("$.error", "invalid_grant");
+
+    const exchanged = await ctx.client.as(ctx.P.ANON).post("/v1/auth/mobile-handoff/exchange", { code, code_verifier: verifier, state });
+    exchanged.status(200).body().exists("$.session.access_token").exists("$.session.refresh_token").has("$.user.id", userId);
+    const replay = await ctx.client.as(ctx.P.ANON).post("/v1/auth/mobile-handoff/exchange", { code, code_verifier: verifier, state });
+    replay.status(400).body().has("$.error", "invalid_grant");
   });
 });

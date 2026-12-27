@@ -105,6 +105,8 @@ export function connectorHref(
     connect?: { connectionId: string };
     /** Open "Add account" once, right after Install added the profile. */
     addAccount?: boolean;
+    /** Added from this agent's page: the connector page links back to it. */
+    forAgent?: string;
   } = {},
 ): string {
   const segment = options.app ? options.app.slug : CONNECTED_APP_SEGMENT;
@@ -112,6 +114,7 @@ export function connectorHref(
   if (options.tab) params.set('tab', options.tab);
   if (options.connect) params.set('connect', options.connect.connectionId);
   if (options.addAccount) params.set('add', '1');
+  if (options.forAgent) params.set('for', options.forAgent);
   return withQuery(
     `${base(projectId)}/${encodeURIComponent(segment)}/${encodeURIComponent(connectorSlug)}`,
     params,

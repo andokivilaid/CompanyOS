@@ -1,284 +1,497 @@
 /**
- * useDictation — the composer's voice input. The platform speech
- * recogniser (`expo-speech-recognition`) writes the words into the text field
- * as they are spoken; the user edits and sends as normal. No backend.
+ * useDictation — the composer's voice input, transcribed by Kortix.
  *
- * - `start()` asks for the microphone and speech permissions, then listens.
- *   Words are appended to what was typed before (`dictationDraft`).
- * - `finish()` keeps the words. `cancel()` puts the text back as it was.
- * - `levels` is the input volume history for the waveform, on the UI thread.
+ * - `start()` asks for the microphone once, then records an m4a clip
+ *   (expo-audio). The waveform reads the recorder's metering on a timer into a
+ *   shared value, so the composer never re-renders per sample.
+ * - The clip is recorded straight into the document directory and kept until
+ *   its words are in the composer (`lib/session/dictation-clips.ts`).
+ * - `finish()` stops, uploads the clip as an Expo `File` (`transcribeDictation`,
+ *   billed 1 credit per minute from the workspace credits), writes the text after what was
+ *   typed (`dictationDraft`), and only then deletes the clip.
+ * - A failed upload, a closed screen or a killed app keeps the clip:
+ *   `pending` lists it, `retry()` sends it again, `discard()` deletes it.
+ * - `cancel()` while recording drops the clip; while uploading it stops the
+ *   upload and keeps the clip in `pending`.
+ * - Recording stops by itself at the server's `max_seconds`, or when the app
+ *   leaves the foreground (iOS pauses the microphone there), and is uploaded.
  *
- * OTA safety: `runtimeVersion` is a fixed string, so an OTA update can reach a
- * binary built before this native module, and Expo Go never has it. The
- * package calls `requireNativeModule` at import and throws when the module is
- * missing, so it is required only after `requireOptionalNativeModule` finds
- * it. Without the module `available` is false and the mic button is hidden.
+ * `available` is true only when the server says it serves dictation for the
+ * project (`getDictationInfo`): a self-host without managed models, or an API
+ * older than the route, hides the mic.
  */
 import * as React from 'react';
-import { Linking, Platform } from 'react-native';
-import { requireOptionalNativeModule } from 'expo';
+import { File } from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
+import { AppState, Linking } from 'react-native';
+import { router } from 'expo-router';
+import {
+  AudioQuality,
+  IOSOutputFormat,
+  getRecordingPermissionsAsync,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+  type RecordingOptions,
+} from 'expo-audio';
+import { useQuery } from '@tanstack/react-query';
 import { useSharedValue, type SharedValue } from 'react-native-reanimated';
+import { getDictationInfo, transcribeDictation } from '@kortix/sdk';
 
 import { useToast } from '@/components/kortix/toast-provider';
+import { useAuthContext } from '@/contexts';
 import { haptics } from '@/lib/haptics';
 import { log } from '@/lib/logger';
 import {
   DICTATION_BAR_COUNT,
-  EMPTY_TRANSCRIPT,
+  DICTATION_MAX_SECONDS,
   dictationDraft,
-  dictationErrorMessage,
-  dictationLocale,
-  levelFromVolume,
+  dictationFailure,
+  levelFromMetering,
   pushLevel,
-  reduceTranscript,
-  transcriptText,
-  type Transcript,
 } from '@/lib/session/dictation';
+import { clipFileName, keptClips, removeClip } from '@/lib/session/dictation-clips';
+import { registerDictation, dictationReleased } from '@/lib/session/dictation-lifecycle';
+import { isDictationConsumed, persistDictationDraft } from '@/stores/composer-draft-store';
 import { resetAudioMode } from '@/lib/sounds';
 
-type SpeechModule = typeof import('expo-speech-recognition').ExpoSpeechRecognitionModule;
+/** One waveform bar per sample. */
+const METER_INTERVAL_MS = 80;
 
-const NATIVE_MODULE_PRESENT = requireOptionalNativeModule('ExpoSpeechRecognition') != null;
-
-function speechModule(): SpeechModule | null {
-  if (!NATIVE_MODULE_PRESENT) return null;
-  return (require('expo-speech-recognition') as typeof import('expo-speech-recognition'))
-    .ExpoSpeechRecognitionModule;
-}
-
-/** After `stop()`, the recogniser's final result and `end` normally arrive within ~300 ms. */
-const FINISH_TIMEOUT_MS = 2000;
-
-/** How often the recogniser reports the input volume: one waveform bar per sample. */
-const VOLUME_INTERVAL_MS = 80;
+/** Mono AAC in an m4a: ~480 KB a minute, well under the 25 MB clip cap at 10 minutes. */
+const RECORDING: RecordingOptions = {
+  extension: '.m4a',
+  sampleRate: 44100,
+  numberOfChannels: 1,
+  bitRate: 64000,
+  isMeteringEnabled: true,
+  android: { outputFormat: 'mpeg4', audioEncoder: 'aac' },
+  ios: {
+    outputFormat: IOSOutputFormat.MPEG4AAC,
+    audioQuality: AudioQuality.HIGH,
+    linearPCMBitDepth: 16,
+    linearPCMIsBigEndian: false,
+    linearPCMIsFloat: false,
+  },
+  web: { mimeType: 'audio/webm', bitsPerSecond: 64000 },
+};
 
 export type DictationState = 'idle' | 'starting' | 'listening' | 'stopping';
 
 const SILENT_LEVELS = Array.from({ length: DICTATION_BAR_COUNT }, () => 0);
 
-function deviceLocale(): string {
-  try {
-    return dictationLocale(Intl.DateTimeFormat().resolvedOptions().locale);
-  } catch {
-    return 'en-US';
-  }
-}
+export const dictationInfoKey = (projectId: string) => ['dictation-info', projectId] as const;
 
 export interface Dictation {
-  /** This binary has the recogniser. In a dev build without it the button still shows and explains. */
+  /** The server serves dictation for this project: the composer shows the mic. */
   available: boolean;
   state: DictationState;
   /** `state !== 'idle'`: the control row shows the listening bar. */
   active: boolean;
   levels: SharedValue<number[]>;
+  /** Kept clips whose words never reached the composer, oldest first. */
+  pending: string[];
   start: () => void;
   finish: () => void;
   cancel: () => void;
+  /** Send a kept clip again. */
+  retry: (uri: string) => void;
+  /** Delete a kept clip. */
+  discard: (uri: string) => void;
+}
+
+// Shared by all mounted composers: a clip cannot be uploaded twice concurrently.
+const uploadingClips = new Set<string>();
+const consumedClips = new Set<string>();
+
+interface DictationSession {
+  userId: string;
+  projectId: string;
+  draftKey: string | null;
+  recording: boolean;
+  upload: AbortController | null;
+  /** The clip on disk, kept until its words are in the composer. */
+  uri: string | null;
+  /** Cancel dropped the clip: delete it once the recorder lets go of it. */
+  dropped: boolean;
+  /** The words came back and are being saved: Cancel can no longer lose them. */
+  saving: boolean;
+}
+
+/** Leave the record category, so the next sound plays through the speaker again. */
+function endRecordingAudioMode() {
+  setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+  resetAudioMode();
 }
 
 export function useDictation({
   value,
   onChangeText,
+  projectId,
+  draftKey,
 }: {
   value: string;
   onChangeText: (text: string) => void;
+  /** The workspace the words are billed to. Without one there is no mic. */
+  projectId?: string;
+  draftKey?: string | null;
 }): Dictation {
   const toast = useToast();
+  const { user } = useAuthContext();
+  const userId = user?.id;
+  const recorder = useAudioRecorder(RECORDING);
   const [state, setState] = React.useState<DictationState>('idle');
+  const [pending, setPending] = React.useState<string[]>([]);
   const levels = useSharedValue<number[]>(SILENT_LEVELS);
+
+  const info = useQuery({
+    queryKey: dictationInfoKey(projectId ?? ''),
+    queryFn: () => getDictationInfo(projectId!),
+    enabled: !!projectId,
+    // The price and availability change with a deploy, not per visit.
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+  const maxSeconds = info.data?.max_seconds ?? DICTATION_MAX_SECONDS;
 
   // The session reads the latest props without restarting on every keystroke.
   const valueRef = React.useRef(value);
   valueRef.current = value;
   const onChangeRef = React.useRef(onChangeText);
   onChangeRef.current = onChangeText;
+  const draftKeyRef = React.useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  const projectRef = React.useRef(projectId);
+  projectRef.current = projectId;
+  const userRef = React.useRef(userId);
+  userRef.current = userId;
 
-  const session = React.useRef<{
-    base: string;
-    transcript: Transcript;
-    cancelled: boolean;
-    lang: string;
-    retriedLang: boolean;
-    /** `language-not-supported` arrived: the next `end` restarts in English. */
-    restartInEnglish: boolean;
-    subscriptions: { remove: () => void }[];
-    finishTimer: ReturnType<typeof setTimeout> | null;
-  } | null>(null);
+  const session = React.useRef<DictationSession | null>(null);
+  /** The composer this take belongs to changed user, workspace or draft: its words must not land here. */
+  const moved = React.useCallback(
+    (s: DictationSession) =>
+      projectRef.current !== s.projectId || userRef.current !== s.userId || draftKeyRef.current !== s.draftKey,
+    []
+  );
+
+  const keep = React.useCallback((uri: string) => {
+    setPending((list) => (list.includes(uri) ? list : [...list, uri]));
+  }, []);
+  const forget = React.useCallback((uri: string) => {
+    setPending((list) => list.filter((kept) => kept !== uri));
+    void removeClip(uri);
+  }, []);
+
+  // Clips an earlier screen, launch or failure left on disk for this user and workspace.
+  React.useEffect(() => {
+    if (!userId || !projectId) {
+      setPending([]);
+      return;
+    }
+    let live = true;
+    void keptClips(userId, projectId).then((clips) => {
+      if (live) setPending(clips.filter((uri) => uri !== session.current?.uri));
+    });
+    return () => {
+      live = false;
+    };
+  }, [userId, projectId]);
 
   const teardown = React.useCallback(() => {
     const s = session.current;
     if (!s) return;
-    s.subscriptions.forEach((sub) => sub.remove());
-    if (s.finishTimer) clearTimeout(s.finishTimer);
+    s.recording = false;
     session.current = null;
     levels.value = SILENT_LEVELS;
-    resetAudioMode();
     setState('idle');
   }, [levels]);
 
-  const begin = React.useCallback((module: SpeechModule, lang: string) => {
+  const upload = React.useCallback(
+    async (s: DictationSession, uri: string) => {
+      const pid = s.projectId;
+      if (!pid) {
+        teardown();
+        keep(uri);
+        return;
+      }
+      if (uploadingClips.has(uri) || consumedClips.has(uri)) {
+        teardown();
+        return;
+      }
+      uploadingClips.add(uri);
+      setState('stopping');
+      const abort = new AbortController();
+      s.upload = abort;
+      try {
+        let text: string;
+        try {
+          if (await isDictationConsumed(uri)) { teardown(); return; }
+          const file = await FileSystem.getInfoAsync(uri);
+          if (!file.exists || ('size' in file && file.size === 0)) throw new Error('The saved recording is no longer on this phone.');
+          // An Expo `File`, never a `{ uri }` part: `expo/fetch` reads the file's
+          // bytes and refuses a React Native uri part ("Unsupported FormDataPart").
+          ({ text } = await transcribeDictation(pid, new File(uri), {
+            surface: 'mobile',
+            signal: abort.signal,
+          }));
+        } catch (error) {
+          // Cancelled or unmounted meanwhile: the clip stays on disk.
+          if (session.current !== s) return;
+          if (moved(s)) { teardown(); return; }
+          teardown();
+          keep(uri);
+          const failure = dictationFailure(error);
+          if (!failure) return;
+          log.warn('[dictation] transcription failed', error);
+          haptics.error();
+          toast.error(failure.message, {
+            action: failure.billing
+              ? { label: 'Billing', onPress: () => router.push('/billing') }
+              : { label: 'Retry', onPress: () => retryRef.current(uri) },
+          });
+          return;
+        }
+        // Unmounted meanwhile: no composer to write into, so the clip stays for the next one.
+        if (session.current !== s) return;
+        if (moved(s)) { teardown(); return; }
+        if (text) {
+          s.saving = true;
+          let base = valueRef.current;
+          let next = dictationDraft(base, text);
+          try {
+            const key = s.draftKey;
+            if (!key) throw new Error('No persistent composer draft is available.');
+            for (;;) {
+              await persistDictationDraft(key, next, uri);
+              if (session.current !== s) return;
+              if (moved(s)) { teardown(); return; }
+              if (valueRef.current === base) break;
+              base = valueRef.current;
+              next = dictationDraft(base, text);
+            }
+          } catch (error) {
+            log.warn('[dictation] could not save the dictated words', error);
+            teardown();
+            keep(uri);
+            toast.error('Could not save the dictated words. Your recording is kept.');
+            return;
+          }
+          if (session.current !== s) return;
+          if (moved(s)) { teardown(); return; }
+          onChangeRef.current(next);
+          haptics.success();
+        } else {
+          toast.info("Didn't catch that.");
+        }
+        teardown();
+        // The words are persisted and in the composer: only now may the clip go.
+        consumedClips.add(uri);
+        forget(uri);
+      } finally {
+        uploadingClips.delete(uri);
+      }
+    },
+    [forget, keep, moved, teardown, toast]
+  );
+
+  const retry = React.useCallback(
+    (uri: string) => {
+      // One clip at a time: a running recording or upload owns the session.
+      if (session.current || !userRef.current || !projectRef.current) return;
+      // Reject stale toast closures, foreign clips, and a clip already consumed elsewhere.
+      const own = `dictation-${userRef.current}-${projectRef.current}-`;
+      if (!uri.split('/').at(-1)?.startsWith(own)) return;
+      const s: DictationSession = { userId: userRef.current, projectId: projectRef.current, draftKey: draftKeyRef.current ?? null, recording: false, upload: null, uri, dropped: false, saving: false };
+      session.current = s;
+      void upload(s, uri);
+    },
+    [upload]
+  );
+  const retryRef = React.useRef(retry);
+  retryRef.current = retry;
+
+  const finish = React.useCallback(async () => {
     const s = session.current;
-    if (!s) return;
-    s.lang = lang;
-    module.start({
-      lang,
-      interimResults: true,
-      // Listens until the user taps Done; on Android 13+ it also mutes the start beep.
-      continuous: true,
-      addsPunctuation: true,
-      // Apple's server recogniser stops after about a minute; on-device has no limit.
-      requiresOnDeviceRecognition: Platform.OS === 'ios' && module.supportsOnDeviceRecognition(),
-      iosTaskHint: 'dictation',
-      volumeChangeEventOptions: { enabled: true, intervalMillis: VOLUME_INTERVAL_MS },
-    });
-  }, []);
+    if (!s || s.upload || !s.recording) return;
+    haptics.selection();
+    s.recording = false;
+    setState('stopping');
+    try {
+      await recorder.stop();
+    } catch (error) {
+      log.warn('[dictation] stop failed', error);
+    }
+    endRecordingAudioMode();
+    const uri = s.uri ?? recorder.uri ?? recorder.getStatus().url;
+    if (s.dropped) {
+      void removeClip(uri); // cancelled while stopping
+      return;
+    }
+    if (session.current !== s) return; // unmounted: the clip stays on disk
+    if (!uri) {
+      teardown();
+      toast.error('Dictation stopped. Try again.');
+      return;
+    }
+    s.uri = uri;
+    if (s.projectId !== projectRef.current || s.userId !== userRef.current) {
+      teardown();
+      return;
+    }
+    await upload(s, uri);
+  }, [recorder, teardown, toast, upload]);
 
   const start = React.useCallback(async () => {
-    if (session.current) return;
-    const module = speechModule();
-    if (!module) {
-      toast.info('Dictation needs a new app build', {
-        description: 'Expo Go and older builds do not include speech recognition.',
-      });
-      return;
-    }
-    if (!module.isRecognitionAvailable()) {
-      toast.error('Speech recognition is not available on this device.');
-      return;
-    }
-
+    const pid = projectRef.current;
+    const uid = userRef.current;
+    if (session.current || !pid || !uid || dictationReleased(uid)) return;
     haptics.tap();
-    setState('starting');
-    const s = {
-      base: valueRef.current,
-      transcript: EMPTY_TRANSCRIPT,
-      cancelled: false,
-      lang: deviceLocale(),
-      retriedLang: false,
-      restartInEnglish: false,
-      subscriptions: [] as { remove: () => void }[],
-      finishTimer: null as ReturnType<typeof setTimeout> | null,
-    };
+    const s: DictationSession = { userId: uid, projectId: pid, draftKey: draftKeyRef.current ?? null, recording: false, upload: null, uri: null, dropped: false, saving: false };
     session.current = s;
+    setState('starting');
 
-    let permission;
+    let granted = false;
     try {
-      permission = await module.getPermissionsAsync();
-      if (!permission.granted && permission.canAskAgain) {
-        permission = await module.requestPermissionsAsync();
-      }
+      let permission = await getRecordingPermissionsAsync();
+      if (!permission.granted && permission.canAskAgain) permission = await requestRecordingPermissionsAsync();
+      granted = permission.granted;
     } catch (error) {
       log.warn('[dictation] permission check failed', error);
-      permission = null;
     }
     if (session.current !== s) return; // cancelled while the prompt was up
-    if (!permission?.granted) {
+    if (!granted) {
       teardown();
       toast.error('Kortix cannot use the microphone', {
-        description: 'Allow microphone and speech recognition in Settings.',
+        description: 'Allow the microphone in Settings to dictate.',
         action: { label: 'Settings', onPress: () => void Linking.openSettings() },
       });
       return;
     }
 
-    s.subscriptions.push(
-      module.addListener('start', () => {
-        if (session.current === s) setState((prev) => (prev === 'starting' ? 'listening' : prev));
-      }),
-      module.addListener('result', (event) => {
-        if (session.current !== s || s.cancelled) return;
-        s.transcript = reduceTranscript(s.transcript, {
-          isFinal: event.isFinal,
-          transcript: event.results[0]?.transcript ?? '',
-        });
-        onChangeRef.current(dictationDraft(s.base, transcriptText(s.transcript)));
-      }),
-      module.addListener('volumechange', (event) => {
-        if (session.current !== s) return;
-        levels.value = pushLevel(levels.value, levelFromVolume(event.value));
-      }),
-      module.addListener('error', (event) => {
-        if (session.current !== s) return;
-        // The device locale may have no recogniser; English always does.
-        if (event.error === 'language-not-supported' && !s.retriedLang && s.lang !== 'en-US') {
-          s.retriedLang = true;
-          s.restartInEnglish = true;
-          return;
-        }
-        log.warn('[dictation] error', event.error, event.message);
-        const message = s.cancelled ? null : dictationErrorMessage(event.error);
-        if (message) {
-          haptics.error();
-          toast.error(message);
-        }
-      }),
-      module.addListener('end', () => {
-        if (session.current !== s) return;
-        if (s.restartInEnglish) {
-          s.restartInEnglish = false;
-          try {
-            begin(module, 'en-US');
-            return;
-          } catch (error) {
-            log.warn('[dictation] English restart failed', error);
-          }
-        }
-        teardown();
-      })
-    );
-
     try {
-      begin(module, s.lang);
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      // The document directory, under this user's and workspace's name: it survives routine cache eviction.
+      await recorder.prepareToRecordAsync({ ...RECORDING, directory: 'document', fileName: clipFileName(uid, pid) });
+      s.uri = recorder.uri;
+      if (session.current !== s || dictationReleased(uid)) {
+        endRecordingAudioMode();
+        void removeClip(s.uri);
+        return;
+      }
+      recorder.record();
     } catch (error) {
-      log.warn('[dictation] start failed', error);
+      log.warn('[dictation] recording failed to start', error);
+      endRecordingAudioMode();
       teardown();
-      toast.error('Dictation stopped. Try again.');
+      void removeClip(s.uri);
+      toast.error('The microphone is in use by another app.');
+      return;
     }
-  }, [begin, levels, teardown, toast]);
+    s.recording = true;
+    setState('listening');
+  }, [recorder, teardown, toast]);
 
-  const finish = React.useCallback(() => {
+  React.useEffect(() => {
+    if (state !== 'listening') return;
     const s = session.current;
-    const module = speechModule();
-    if (!s || !module) return;
-    haptics.selection();
-    setState('stopping');
-    module.stop();
-    // `end` normally tears down; this covers a recogniser that never sends it.
-    s.finishTimer = setTimeout(() => {
-      if (session.current !== s) return;
-      module.abort();
-      teardown();
-    }, FINISH_TIMEOUT_MS);
-  }, [teardown]);
+    if (!s || !s.recording) return;
+    const meterId = setInterval(() => {
+      if (session.current !== s || !s.recording) return;
+      const status = recorder.getStatus();
+      levels.value = pushLevel(levels.value, levelFromMetering(status.metering));
+      if (status.durationMillis >= maxSeconds * 1000) void finish();
+    }, METER_INTERVAL_MS);
+    return () => clearInterval(meterId);
+  }, [finish, levels, maxSeconds, recorder, state]);
 
   const cancel = React.useCallback(() => {
     const s = session.current;
-    if (!s) return;
+    if (!s || s.saving) return;
     haptics.selection();
-    s.cancelled = true;
-    onChangeRef.current(s.base);
-    speechModule()?.abort();
+    if (s.upload) {
+      // The take is recorded: stop waiting for its words, keep the clip.
+      s.upload.abort();
+      teardown();
+      if (s.uri) keep(s.uri);
+      return;
+    }
+    // Starting or stopping: `start` and `finish` delete the clip once they see this.
+    s.dropped = true;
+    const recording = s.recording;
     teardown();
-  }, [teardown]);
+    if (recording) {
+      recorder
+        .stop()
+        .catch(() => {})
+        .then(() => removeClip(s.uri))
+        .finally(endRecordingAudioMode);
+    }
+  }, [keep, recorder, teardown]);
 
-  // Leaving the screen mid-dictation stops the microphone.
+  const discard = React.useCallback(
+    (uri: string) => {
+      if (session.current?.uri === uri) return;
+      forget(uri);
+    },
+    [forget]
+  );
+
+  // iOS pauses the microphone in the background and may end the app there:
+  // stop the take while the app can still close the file, and send it.
+  React.useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'background' && session.current?.recording) void finish();
+    });
+    return () => subscription.remove();
+  }, [finish]);
+
+  React.useEffect(() => {
+    if (!userId) return;
+    return registerDictation(userId, async () => {
+      const s = session.current;
+      if (!s) return;
+      s.upload?.abort();
+      s.recording = false;
+      s.dropped = true;
+      teardown();
+      try { await recorder.stop(); } catch { /* already released */ }
+      endRecordingAudioMode();
+      await removeClip(s.uri);
+    });
+  }, [userId, recorder, teardown]);
+
+  // Leaving the screen mid-dictation stops the microphone. The clip stays on
+  // disk, and the next composer of this workspace offers it again.
   React.useEffect(
     () => () => {
-      if (!session.current) return;
-      session.current.cancelled = true;
-      speechModule()?.abort();
-      teardown();
+      const s = session.current;
+      if (!s) return;
+      s.upload?.abort();
+      if (s.recording) {
+        s.recording = false;
+        // The recorder may already be released with the screen (which stops it too).
+        try {
+          void recorder.stop().catch(() => {});
+        } catch {
+          // released
+        }
+        endRecordingAudioMode();
+      }
+      session.current = null;
     },
-    [teardown]
+    [recorder]
   );
 
   return {
-    available: NATIVE_MODULE_PRESENT || __DEV__,
+    available: !!projectId && !!userId && info.data?.available === true,
     state,
     active: state !== 'idle',
     levels,
+    pending,
     start: () => void start(),
-    finish,
+    finish: () => void finish(),
     cancel,
+    retry,
+    discard,
   };
 }

@@ -24,14 +24,27 @@ import { Skeleton } from '@kortix/ui/skeleton';
 import { Textarea } from '@kortix/ui/textarea';
 import { errorToast } from '@kortix/ui/toast';
 import {
-  ArrowClockwiseIcon, CaretDownIcon, CaretLeftIcon, CheckCircleIcon, DownloadSimpleIcon, FileXlsIcon, FileCsvIcon, FlagIcon, MagicWandIcon,
-  PencilSimpleIcon, PlusIcon, StopIcon, TableIcon, TrashIcon, XIcon,
+  ArrowClockwiseIcon,
+  CaretDownIcon,
+  CaretLeftIcon,
+  CheckCircleIcon,
+  FileXlsIcon,
+  FileCsvIcon,
+  FlagIcon,
+  MagicWandIcon,
+  PencilSimpleIcon,
+  PlusIcon,
+  StopIcon,
+  TableIcon,
+  TrashIcon,
+  XIcon,
 } from '@phosphor-icons/react';
 import { useMutation, useQuery } from 'convex/react';
 import type { FunctionReturnType } from 'convex/server';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { DownloadIcon } from '@kortix/ui/icons';
 
 type View = NonNullable<FunctionReturnType<typeof api.reviews.get>>;
 type Cell = View['cells'][number];
@@ -72,7 +85,7 @@ function Grid({ view, selected, onSelect, onRerun, onEdit, onDelete, busy }: {
 }) {
   const at = new Map(view.cells.map((c) => [`${c.documentId}:${c.columnKey}`, c]));
   return (
-    <div className="overflow-auto rounded-xl border border-border bg-card" data-testid="review-grid">
+    <div className="overflow-auto rounded-2xl border border-border bg-card" data-testid="review-grid">
       <table className="w-max min-w-full border-separate border-spacing-0 text-[13px]">
         <thead>
           <tr>
@@ -83,7 +96,7 @@ function Grid({ view, selected, onSelect, onRerun, onEdit, onDelete, busy }: {
               <th key={c.key} className="sticky top-0 z-10 w-44 border-b sm:w-52 border-border bg-card px-1 py-1 text-left text-xs font-medium text-muted-foreground">
                 <DropdownMenu>
                   <DropdownMenuTrigger
-                    className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring"
+                    className="flex w-full items-center gap-1 rounded-lg px-2 py-1 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring"
                     title={c.prompt}
                     data-testid="column-header"
                   >
@@ -202,7 +215,7 @@ function CellPanel({ view, k, onClose, onMove }: { view: View; k: string; onClos
   });
 
   return (
-    <aside className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4" data-testid="cell-panel">
+    <aside className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4" data-testid="cell-panel">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="truncate text-xs text-muted-foreground">{doc?.filename}</p>
@@ -223,8 +236,8 @@ function CellPanel({ view, k, onClose, onMove }: { view: View; k: string; onClos
         >
           <Textarea aria-label="Value" value={editing} onChange={(e) => setEditing(e.target.value)} className="min-h-20 text-sm" autoFocus />
           <div className="flex gap-2">
-            <Button size="sm" type="submit" disabled={!editing.trim()}>Save</Button>
-            <Button size="sm" type="button" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+            <Button type="submit" disabled={!editing.trim()}>Save</Button>
+            <Button type="button" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
           </div>
         </form>
       ) : (
@@ -234,26 +247,26 @@ function CellPanel({ view, k, onClose, onMove }: { view: View; k: string; onClos
       )}
       {cell?.edited && <p className="text-xs text-muted-foreground">Edited by a lawyer. Runs never overwrite it.</p>}
       {cell?.aiValue !== undefined && cell.aiValue !== null && (
-        <div className="rounded-lg border border-brand/30 bg-brand/5 p-2.5 text-xs">
+        <div className="rounded-xl border border-brand/30 bg-brand/5 p-2.5 text-xs">
           <p className="font-medium">A newer AI answer differs</p>
           <p className="mt-1 text-muted-foreground">{valueText(cell.aiValue, col.format as CellFormat)}</p>
-          <Button size="sm" variant="outline" className="mt-2 h-7" onClick={() => act('accept_ai')}>Use the newer answer</Button>
+          <Button variant="outline" className="mt-2 h-7" onClick={() => act('accept_ai')}>Use the newer answer</Button>
         </div>
       )}
       {cell?.note && <p className="text-xs leading-relaxed text-muted-foreground">{cell.note}</p>}
       {done && editing === null && (
         <div className="flex flex-wrap gap-1.5">
-          <Button size="sm" variant={cell.reviewStatus === 'verified' ? 'default' : 'outline'} className="h-7" onClick={() => act(cell.reviewStatus === 'verified' ? 'clear' : 'verify')}>
+          <Button variant={cell.reviewStatus === 'verified' ? 'default' : 'outline'} className="h-7" onClick={() => act(cell.reviewStatus === 'verified' ? 'clear' : 'verify')}>
             <CheckCircleIcon className="size-4" /> {cell.reviewStatus === 'verified' ? 'Verified' : 'Verify'}
           </Button>
-          <Button size="sm" variant={cell.reviewStatus === 'flagged' ? 'default' : 'outline'} className="h-7" onClick={() => act(cell.reviewStatus === 'flagged' ? 'clear' : 'flag')}>
+          <Button variant={cell.reviewStatus === 'flagged' ? 'default' : 'outline'} className="h-7" onClick={() => act(cell.reviewStatus === 'flagged' ? 'clear' : 'flag')}>
             <FlagIcon className="size-4" /> {cell.reviewStatus === 'flagged' ? 'Flagged' : 'Flag'}
           </Button>
-          <Button size="sm" variant="outline" className="h-7" onClick={startEdit}>
+          <Button variant="outline" className="h-7" onClick={startEdit}>
             <PencilSimpleIcon className="size-4" /> Edit
           </Button>
           {cell.edited && (
-            <Button size="sm" variant="ghost" className="h-7" onClick={() => act('revert')}>Back to the AI answer</Button>
+            <Button variant="ghost" className="h-7" onClick={() => act('revert')}>Back to the AI answer</Button>
           )}
         </div>
       )}
@@ -313,7 +326,7 @@ function ColumnEditor({ view, columnKey, onClose }: { view: View; columnKey: str
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="col-prompt">Question</Label>
-              <Button type="button" size="sm" variant="ghost" className="h-7 text-muted-foreground" onClick={() => setPrompt(promptFor(label, format))}>
+              <Button type="button" variant="ghost" className="h-7 text-muted-foreground" onClick={() => setPrompt(promptFor(label, format))}>
                 <MagicWandIcon className="size-4" /> Write it for me
               </Button>
             </div>
@@ -447,13 +460,13 @@ export default function ReviewPage() {
         <span className="text-xs text-muted-foreground">
           {view.documents.length} documents × {view.columns.length} columns · {verified} verified · {flagged} flagged
         </span>
-        <Button size="sm" variant="outline" disabled={!!live} onClick={() => setAdding(true)}>
+        <Button variant="outline" disabled={!!live} onClick={() => setAdding(true)}>
           <PlusIcon className="size-4" /> Add column
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="outline" disabled={!latest} data-testid="export">
-              <DownloadSimpleIcon className="size-4" /> Export <CaretDownIcon className="size-3" />
+            <Button variant="outline" disabled={!latest} data-testid="export">
+              <DownloadIcon className="size-4" /> Export <CaretDownIcon className="size-3" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-52">
@@ -468,7 +481,7 @@ export default function ReviewPage() {
       </div>
 
       {live && (
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-2.5" data-testid="run-progress">
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-card px-4 py-2.5" data-testid="run-progress">
           <Loading className="size-4 text-brand" />
           <span className="text-sm">{live.columnKeys ? `Filling ${live.columnKeys.length} column${live.columnKeys.length === 1 ? '' : 's'}` : 'Reading the documents'}</span>
           <div className="h-1.5 min-w-32 flex-1 overflow-hidden rounded-full bg-muted">
@@ -477,13 +490,13 @@ export default function ReviewPage() {
           <span className="font-mono text-xs tabular-nums" data-testid="cell-counter">{filled} / {scope.length} cells</span>
           <span className="text-xs text-muted-foreground"><Elapsed from={live.startedAt} to={live.finishedAt} /></span>
           <Link href={`${base}/runs/${live._id}`} className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">Run details</Link>
-          <Button size="sm" variant="ghost" className="h-7" onClick={() => cancel({ runId: live._id }).catch((e) => errorToast('Could not cancel', { description: errorText(e) }))}>
+          <Button variant="ghost" className="h-7" onClick={() => cancel({ runId: live._id }).catch((e) => errorToast('Could not cancel', { description: errorText(e) }))}>
             <StopIcon className="size-4" /> Cancel
           </Button>
         </div>
       )}
       {!live && latest && latest.status !== 'succeeded' && (
-        <div className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-2.5 text-sm">
+        <div className="flex items-center gap-3 rounded-2xl border border-border bg-card px-4 py-2.5 text-sm">
           <RunStatusBadge status={latest.status as never} />
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{latest.title}</span>
           <Link href={`${base}/runs/${latest._id}`} className="text-xs underline-offset-2 hover:underline">Run details</Link>

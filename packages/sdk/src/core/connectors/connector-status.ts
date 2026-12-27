@@ -2,7 +2,7 @@
  * What state a project connector is in, and how a surface names it: its setup
  * status, the three-state tone every list shows (Connected, Needs account,
  * Error), its provider's label, and whether its accounts sign in through a
- * managed partner (Composio, Pipedream).
+ * managed partner (Composio).
  *
  * Pure and framework-free. The web connectors pages (`packages/ui`) and the
  * TUI's `/connectors` screen read the same rules from here, so a connector
@@ -106,14 +106,15 @@ export function connectorUsable(status: ConnectorSetupStatus, accountCount: numb
 
 /**
  * Forward-facing provider label. A managed connector names its partner
- * (Composio, Pipedream): it is never just an "App".
+ * (Composio): it is never just an "App".
  */
 export function connectorProviderLabel(provider: AdminConnector['provider']): string {
   if (provider === 'composio') return 'Composio';
-  if (provider === 'pipedream') return 'Pipedream';
   if (provider === 'channel') return 'Channel';
   if (provider === 'computer') return 'Computer';
   if (provider === 'postman') return 'Postman';
+  // A workspace App that serves the connector (`provider: app`).
+  if (provider === 'app') return 'App';
   // The catalogue's words for the same ways in.
   if (provider === 'openapi') return 'REST API';
   if (provider === 'graphql') return 'GraphQL';
@@ -123,7 +124,7 @@ export function connectorProviderLabel(provider: AdminConnector['provider']): st
 
 /** Providers whose accounts are authorized through the normalized Connect Link gateway. */
 export function isManagedConnectorProvider(provider: AdminConnector['provider']): boolean {
-  return provider === 'composio' || provider === 'pipedream';
+  return provider === 'composio';
 }
 
 /** The name a connector shows: its display name, else its slug. */

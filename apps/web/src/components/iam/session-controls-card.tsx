@@ -152,11 +152,12 @@ export function SessionControlsCard({ accountId, canManage }: SessionControlsCar
   if (policyQuery.isLoading) {
     return (
       <>
-        <SettingsRow label={tI18nComplete.raw('text3c0cab50c4fa')}>
-          <Skeleton className="h-8 w-24 shrink-0 rounded-md" />
+        {/* The loaded rows: the same label, help line and unit, the field as a bar. */}
+        <SettingsRow label={tI18nComplete.raw('text3c0cab50c4fa')} description={tI18nComplete.raw('textae91ce96c73d')}>
+          <MinutesSkeleton />
         </SettingsRow>
-        <SettingsRow label={tI18nComplete.raw('text89a0623d0982')}>
-          <Skeleton className="h-8 w-24 shrink-0 rounded-md" />
+        <SettingsRow label={tI18nComplete.raw('text89a0623d0982')} description={tI18nComplete.raw('text593451c315cf')}>
+          <MinutesSkeleton />
         </SettingsRow>
       </>
     );
@@ -212,15 +213,26 @@ export function SessionControlsCard({ accountId, canManage }: SessionControlsCar
           permanently-disabled button sitting at the bottom of it. */}
       {canManage && dirty ? (
         <div className="flex items-center justify-end gap-2 px-4 py-3">
-          <Button variant="ghost" size="sm" onClick={handleReset} disabled={saveMutation.isPending}>
+          <Button variant="ghost" onClick={handleReset} disabled={saveMutation.isPending}>
             {tI18nComplete.raw('text19766ed6ccb2')}
           </Button>
-          <Button size="sm" onClick={handleSave} disabled={!valid || saveMutation.isPending}>
+          <Button onClick={handleSave} disabled={!valid || saveMutation.isPending}>
             {saveMutation.isPending ? <Loading className="size-3.5 shrink-0" /> : null}
             {tI18nComplete.raw('text1509f561f241')}
           </Button>
         </div>
       ) : null}
+    </>
+  );
+}
+
+/** `MinutesInput` while the policy loads: the field's box and its unit, so the row keeps its width. */
+function MinutesSkeleton() {
+  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  return (
+    <>
+      <Skeleton className="h-[29px] w-24 shrink-0 rounded-lg py-0" />
+      <span className="text-muted-foreground shrink-0 text-xs">{tI18nComplete.raw('text90e63d85fa1a')}</span>
     </>
   );
 }
@@ -256,7 +268,7 @@ function MinutesInput({
         disabled={disabled}
         // Not `variant="popover"`: the group around it is itself `bg-popover`,
         // so a popover-tinted input would vanish into it (see `general-tab.tsx`).
-        className="h-8 w-24 tabular-nums"
+        className="w-24 tabular-nums"
       />
       <span className="text-muted-foreground shrink-0 text-xs">
         {tI18nComplete.raw('text90e63d85fa1a')}
@@ -317,7 +329,9 @@ export function AccountSessionsPanel({ accountId, canManage }: SessionControlsCa
         }
         description={tI18nComplete.raw('textae1a933f025e')}
       />
-      <div className="bg-popover overflow-hidden rounded-md border">
+      {/* The settings card, hung to the keyline: the first and last cells pad
+          `px-4`, so the user column starts on the heading's edge. */}
+      <div className="bg-popover border-border/60 overflow-hidden rounded-xl border sm:-mx-4 [&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4">
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">

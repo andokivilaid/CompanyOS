@@ -55,6 +55,11 @@ test('listArtifacts with one agent and no unbound sends one repeated agent key',
   expect(last().url).toBe('http://test.local/v1/workspaces/p1/artifacts?agent=builder');
 });
 
+test('listArtifacts sends session_id: only what one session published', async () => {
+  await listArtifacts('p1', { session_id: 's-1', limit: 12 });
+  expect(last().url).toBe('http://test.local/v1/workspaces/p1/artifacts?session_id=s-1&limit=12');
+});
+
 test('getArtifact sends no query when the version option is empty or undefined', async () => {
   await getArtifact('p1', 'a1');
   expect(last().url).toBe('http://test.local/v1/workspaces/p1/artifacts/a1');

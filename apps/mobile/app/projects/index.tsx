@@ -34,6 +34,8 @@ import {
 import { Text } from '@/components/ui/text';
 import { Icon } from '@/components/ui/icon';
 import { Avatar } from '@/components/kortix/avatar';
+import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { useToast } from '@/components/kortix/toast-provider';
 import { KortixLogo } from '@/components/kortix/KortixLogo';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { useWebCreateHandoff } from '@/components/projects/useWebCreateHandoff';
@@ -64,7 +66,7 @@ import { projectToRow } from '@/lib/ui/format';
 import { THEME } from '@/lib/utils/theme';
 
 function SkeletonRow() {
-  const opacity = React.useRef(new Animated.Value(0.5)).current;
+  const [opacity] = React.useState(() => new Animated.Value(0.5));
   React.useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
@@ -139,6 +141,7 @@ export default function ProjectsPage() {
   // return here.
   const openWorkspace = React.useCallback(
     (p: KortixProject) => {
+      haptics.selection();
       if (p.account_id) setSelectedAccountId(p.account_id);
       router.replace(projectHref(p.project_id));
     },
@@ -152,8 +155,8 @@ export default function ProjectsPage() {
     [router],
   );
 
-  // Row ⋯ menu: a bottom sheet of actions (Open, Archive) with an
-  // AlertDialog confirm for Archive. See components/projects/ProjectActions.
+  // Row ⋯ menu: a bottom sheet of actions (Open, Archive) with a
+  // confirm for Archive (the native alert on iOS). See components/projects/ProjectActions.
   const [menuProject, setMenuProject] = React.useState<KortixProject | null>(null);
   const onRowMenu = React.useCallback((p: KortixProject) => {
     haptics.selection();
@@ -190,6 +193,7 @@ export default function ProjectsPage() {
     />
   );
 
+  const toast = useToast();
   const stateAction = useWorkspaceStateAction();
   const renderItem = React.useCallback(
     ({ item }: { item: WorkspaceRow }) => {
@@ -205,7 +209,17 @@ export default function ProjectsPage() {
             onPress={() =>
               stateAction.mutate(
                 { workspaceId: item.project.project_id, state: deleting ? 'deleting' : 'setup_required' },
-                { onSuccess: () => openWorkspace(item.project) },
+                {
+                  onSuccess: () => openWorkspace(item.project),
+                  onError: () => {
+                    haptics.warning();
+                    toast.error(
+                      deleting
+                        ? t('workspace.restoreFailed', "Couldn't restore this workspace")
+                        : t('workspace.setUpFailed', "Couldn't set up this workspace"),
+                    );
+                  },
+                },
               )
             }
             accessibilityRole="button"
@@ -225,9 +239,13 @@ export default function ProjectsPage() {
                   : t('workspace.setupRequired', 'Paid, no repository yet')}
               </Text>
             </View>
-            <Text variant="small" className="text-foreground">
-              {busy ? '…' : deleting ? t('workspace.restore', 'Restore') : t('workspace.setUp', 'Set up')}
-            </Text>
+            {busy ? (
+              <KortixLoader size="small" />
+            ) : (
+              <Text variant="small" className="text-foreground">
+                {deleting ? t('workspace.restore', 'Restore') : t('workspace.setUp', 'Set up')}
+              </Text>
+            )}
           </PressableSurface>
         );
       }
@@ -266,7 +284,7 @@ export default function ProjectsPage() {
         </PressableSurface>
       );
     },
-    [onRowMenu, openWorkspace, t, stateAction],
+    [onRowMenu, openWorkspace, t, stateAction, toast],
   );
 
   const invitationsHeader =

@@ -10,6 +10,7 @@ import { loadSlackTokenForProject } from '../install-store';
 import { postEphemeral } from '../slack-api';
 import { escapeMrkdwn, sessionWebUrl } from './util';
 import { lookupEmailsByUserIds } from '../../projects/lib/access';
+import { KEEPS_TO_OWNER_DECISION, KEEPS_TO_OWNER_NOTICE, markMemberAdmitted, sessionKeepsToItsOwner } from '../core/person-only-secrets';
 import { chatUser, lookupChatIdentity, lookupChatUserForKortixUser, resolveProjectChatActor } from '../core/identity';
 
 const PLATFORM = 'slack';
@@ -35,6 +36,8 @@ function policyFromMetadata(metadata: Record<string, unknown> | null | undefined
 }
 
 async function grantSessionMember(sessionId: string, userId: string): Promise<void> {
+  // The mark first: no value only the owner may use enters the session once the member can reach it.
+  await markMemberAdmitted(sessionId);
   await db
     .insert(projectSessionGrants)
     .values({ sessionId, principalType: 'member', principalId: userId })
@@ -224,10 +227,27 @@ export async function ensureSlackThreadParticipant(input: {
     return true;
   }
 
-  if (policy === 'project_open') {
+  /** Admit the member, unless the session holds a value only its owner may use. */
+  const admit = async (): Promise<boolean> => {
+    if (await sessionKeepsToItsOwner({ projectId: input.projectId, sessionId: input.sessionId, userId: input.actorUserId })) {
+      const notifyWith = input.channel ? await loadSlackTokenForProject(input.projectId) : null;
+      if (notifyWith && input.channel) {
+        await postEphemeral(
+          notifyWith,
+          input.channel,
+          input.slackUserId,
+          KEEPS_TO_OWNER_NOTICE,
+          [{ type: 'section', text: { type: 'mrkdwn', text: `*This Kortix session stays private.*\n${KEEPS_TO_OWNER_NOTICE}` } }],
+          input.threadId,
+        );
+      }
+      return false;
+    }
     await grantSessionMember(input.sessionId, input.actorUserId);
     return true;
-  }
+  };
+
+  if (policy === 'project_open') return admit();
 
   const token = input.channel ? await loadSlackTokenForProject(input.projectId) : null;
   if (policy === 'owner_only') {
@@ -252,10 +272,7 @@ export async function ensureSlackThreadParticipant(input: {
     return false;
   }
 
-  if (await approvedParticipantExists(input)) {
-    await grantSessionMember(input.sessionId, input.actorUserId);
-    return true;
-  }
+  if (await approvedParticipantExists(input)) return admit();
 
   const loaded = await loadParticipant(input);
   // A decision from an earlier session in this thread does not carry over.
@@ -417,6 +434,9 @@ export async function decideSlackThreadJoin(input: {
   }
   if (!('userId' in (await resolveProjectChatActor(deciderUser, session.projectId)))) {
     return { ok: false, text: 'Your Kortix account no longer has access to this Kortix workspace, so you cannot approve people for it.' };
+  }
+  if (input.decision === 'approved' && (await sessionKeepsToItsOwner({ projectId: session.projectId, sessionId: input.sessionId, userId: requesterUserId }))) {
+    return { ok: false, text: KEEPS_TO_OWNER_DECISION };
   }
 
   const now = new Date();

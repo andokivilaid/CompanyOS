@@ -1,6 +1,7 @@
 'use client';
 
 import type { Agent, FlatModel, ProviderListResponse } from '@kortix/sdk/react';
+import { useFeatureFlag, useProjectConfig } from '@kortix/sdk/react';
 import { isMyKortixAgentName } from '@kortix/shared';
 import {
   CaretDownIcon,
@@ -83,7 +84,7 @@ const PANEL_WIDTH = 'w-[min(37rem,calc(100vw-1.5rem))]';
 const MORE_ROW = '__more';
 
 /** The extra rows, in the order the list shows them. */
-const EXTRA_ORDER = ['connectors', 'secrets', 'provider-keys', 'sandbox'];
+const EXTRA_ORDER = ['connectors', 'secrets', 'files', 'provider-keys', 'sandbox'];
 
 
 export type ChatInputRowId = 'agent' | 'model' | 'effort' | (string & {});
@@ -107,6 +108,7 @@ export interface ChatInputControlProps {
   showModel: boolean;
   models: FlatModel[];
   modelsLoading?: boolean;
+  onRetryModels?: () => void;
   selectedModel: ChatInputModelKey | null;
   /** What the agent runs on with no override. See `inheritedModelFor`. */
   inheritedModel?: ChatInputModelKey | null;
@@ -203,6 +205,7 @@ export function ChatInputControl({
   showModel,
   models,
   modelsLoading,
+  onRetryModels,
   selectedModel,
   inheritedModel,
   onModelChange,
@@ -217,7 +220,8 @@ export function ChatInputControl({
   const tHardcodedUi = useTranslations('hardcodedUi');
   const tPooled = useTranslations('pooledSecrets');
   const overrides = useChatInputOverrides();
-  const { primaryAgents, label } = useComposerAgentChoices(agents);
+  const defaultAgent = useProjectConfig(projectId ?? null)?.default_agent ?? null;
+  const { primaryAgents, label } = useComposerAgentChoices(agents, selectedAgent, defaultAgent);
   const baseId = useId();
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -242,6 +246,13 @@ export function ChatInputControl({
     isMyKortixAgentName,
   );
   const displayedName = agentChoice.name ?? undefined;
+  // Flag `kortix_v2_ux`: Secrets splits into "From this Agent" and "From you",
+  // as in the session's overrides panel (`session-overrides-toolbar.tsx`).
+  const v2Ux = useFeatureFlag(projectId ?? null, 'kortix_v2_ux').enabled;
+  const secretsLayers = useMemo(
+    () => (v2Ux ? { myKortix: !!displayedName && isMyKortixAgentName(displayedName) } : undefined),
+    [v2Ux, displayedName],
+  );
   const agentLabel = displayedName ? label(displayedName) : t('chatInputAgent');
 
   const effortChoices = useMemo(
@@ -364,6 +375,10 @@ export function ChatInputControl({
     } else if (row.id === 'sandbox') {
       item.name = t('chatInputMachine');
       item.description = t('chatInputMachineDescription');
+    } else if (row.id === 'files') {
+      // Your files (AD84): the value names what the session will see, its
+      // default included ("None of your files"), not "Agent default".
+      item.value = row.summary;
     }
     items.push(item);
   }
@@ -395,7 +410,8 @@ export function ChatInputControl({
     ...(extraItems.length > 0 ? [MORE_ROW] : []),
     ...(moreOpen ? extraItems.map((item) => item.id) : []),
   ];
-  const visible = items.filter((item) => listIds.includes(item.id));
+  const listIdSet = new Set(listIds);
+  const visible = items.filter((item) => listIdSet.has(item.id));
   const active = visible.find((item) => item.id === activeId) ?? visible[0];
 
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -662,7 +678,7 @@ export function ChatInputControl({
               <MagnifyingGlassIcon />
             </InputGroupSearchIcon>
             <InputGroupSearchInput
-              size="sm"
+              size="md"
               data-chat-input-search=""
               value={search}
               onChange={(event) => setSearch(event.target.value)}
@@ -678,11 +694,8 @@ export function ChatInputControl({
               key={agent.name}
               checked={agent.name === displayedName}
               onSelect={() => onAgentChange?.(agent.name)}
-              icon={<AgentMark slug={agent.name} size={21} tile={28} />}
+              icon={<AgentMark slug={agent.name} size={14} />}
               label={label(agent.name)}
-              description={
-                isMyKortixAgentName(agent.name) ? t('myKortixRoutes') : agent.description
-              }
             />
           ))}
           {filteredAgents.length === 0 ? (
@@ -713,7 +726,7 @@ export function ChatInputControl({
       </div>
     );
   } else if (active?.id === 'secrets' && scopeData) {
-    editor = <SecretsPane scope={scopeData} />;
+    editor = <SecretsPane scope={scopeData} layers={secretsLayers} />;
   } else if (active?.id === 'connectors' && scopeData) {
     editor = <ConnectorsPane scope={scopeData} />;
   } else if (active?.id === 'provider-keys' && keyData) {
@@ -737,9 +750,8 @@ export function ChatInputControl({
           ref={triggerRef}
           type="button"
           variant="ghost"
-          size="sm"
           aria-label={[`${t('chatInput')}: ${agentLabel}`, ...spokenParts].join(' · ')}
-          className="text-muted-foreground data-[state=open]:text-foreground hit-area-y-3 min-w-0 rounded-lg"
+          className="text-muted-foreground data-[state=open]:text-foreground hit-area-y-3 min-w-0 rounded-full"
         >
           <AgentMark slug={displayedName ?? agentLabel} />
           <span className={cn('max-w-[7rem] truncate', triggerLabelClassName)}>{agentLabel}</span>
@@ -779,7 +791,7 @@ export function ChatInputControl({
         // The composer card's surface and corners: the panel reads as the
         // composer grown upward, not as a menu beside it.
         className={cn(
-          'bg-background overflow-hidden rounded-xl p-0',
+          'bg-background overflow-hidden rounded-2xl p-0',
           PANEL_WIDTH,
           // A dialog opened from inside sits above: the panel steps out of its way.
           suspended && 'invisible',
@@ -848,7 +860,7 @@ export function ChatInputControl({
                       tabIndex={-1}
                       data-row-id={MORE_ROW}
                       onClick={() => toggleMore()}
-                      className="focus-visible:ring-ring hover:bg-hover text-foreground flex min-h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded-md px-2 py-1 text-left text-sm outline-none focus-visible:ring-2"
+                      className="focus-visible:ring-ring hover:bg-hover text-foreground flex min-h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded-lg px-2 py-1 text-left text-sm outline-none focus-visible:ring-2"
                     >
                       <span className="flex size-4 shrink-0 items-center justify-center">
                         <CaretRightIcon
@@ -892,7 +904,7 @@ export function ChatInputControl({
                       if (hoverTimer.current) clearTimeout(hoverTimer.current);
                     }}
                     className={cn(
-                      'focus-visible:ring-ring text-foreground flex min-h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded-md py-1 pr-2 text-left text-sm outline-none focus-visible:ring-2',
+                      'focus-visible:ring-ring text-foreground flex min-h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded-lg py-1 pr-2 text-left text-sm outline-none focus-visible:ring-2',
                       // Rows under "More" step in by one icon, so they read as its children.
                       item.extra ? 'pl-6' : 'pl-2',
                       selected ? 'bg-active' : 'hover:bg-hover',
@@ -936,7 +948,6 @@ export function ChatInputControl({
                       <Button
                         type="button"
                         variant="ghost"
-                        size="xs"
                         disabled={saving}
                         onClick={active.onReset}
                         className="-mt-0.5 -mr-1.5 shrink-0"
@@ -952,6 +963,7 @@ export function ChatInputControl({
                       appearance="inline"
                       models={models}
                       modelsLoading={modelsLoading}
+                      onRetryModels={onRetryModels}
                       selectedModel={selectedModel}
                       onSelect={onModelChange}
                       providers={providers}
@@ -982,7 +994,6 @@ export function ChatInputControl({
               </p>
               <Button
                 type="button"
-                size="xs"
                 disabled={saving || overrides.saveDisabled}
                 onClick={() => void saveAndClose()}
               >

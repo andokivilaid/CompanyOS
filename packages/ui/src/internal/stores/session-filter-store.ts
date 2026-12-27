@@ -60,8 +60,8 @@ function scopeKey(projectId: string, surface: SessionViewSurface): string {
  * `??` and not `||`: a surface that has explicitly chosen "no filters" stores
  * an empty array, and that is a real answer, not an absent one. Only
  * `undefined` — never chosen here — falls through to the sidebar. So the page
- * opens showing exactly what the sidebar shows, and stops tracking it the
- * moment you change something on the page.
+ * opens with the sidebar's choices (but its Source filter and its folds), and
+ * stops tracking each the moment you change it on the page.
  */
 function readScoped<V>(
   map: Record<string, V>,
@@ -104,6 +104,12 @@ interface State {
   accessFiltersByProject: Record<string, SessionAccessFilter[]>;
   /** Label facet: the list asks the server for sessions carrying EVERY label. */
   labelFiltersByProject: Record<string, string[]>;
+  /**
+   * Agent facet (`kortix_v2_ux`): one Agent's slug. The list then shows the
+   * sessions that Agent made for its chats, which it leaves out otherwise.
+   * Not persisted: a reload lists every session again.
+   */
+  agentFilterByProject: Record<string, string>;
 }
 
 /**
@@ -125,6 +131,8 @@ interface Actions {
   ) => void;
   toggleOwnerFilter: (projectId: string, ownerKey: string, surface?: SessionViewSurface) => void;
   toggleLabelFilter: (projectId: string, label: string, surface?: SessionViewSurface) => void;
+  /** `agent`: one Agent's slug, or null for every session. */
+  setAgentFilter: (projectId: string, agent: string | null, surface?: SessionViewSurface) => void;
   toggleAccessFilter: (
     projectId: string,
     value: SessionAccessFilter,
@@ -170,7 +178,8 @@ export const selectOrderMode = makeScopedSelector('orderByProject', 'activity');
 
 export const selectStatusFilters = makeScopedSelector('statusFiltersByProject', EMPTY_LIST);
 
-export const selectSourceFilters = makeScopedSelector('sourceFiltersByProject', EMPTY_LIST);
+// All sessions must not inherit the sidebar's source visibility choices.
+export const selectSourceFilters = makeScopedSelector('sourceFiltersByProject', EMPTY_LIST, false);
 
 export const selectOwnerFilters = makeScopedSelector('ownerFiltersByProject', EMPTY_LIST);
 
@@ -180,8 +189,14 @@ export const selectLabelFilters = makeScopedSelector('labelFiltersByProject', EM
 
 export const selectHiddenSections = makeScopedSelector('hiddenSectionsByProject', EMPTY_LIST);
 
+/** The Agent whose sessions the list shows, or null. A surface never inherits it: only the sidebar offers the facet. */
+export const selectAgentFilter =
+  (projectId: string, surface: SessionViewSurface = 'sidebar') =>
+  (s: State): string | null =>
+    s.agentFilterByProject[scopeKey(projectId, surface)] || null;
+
 /**
- * The ONE piece of state a surface does not inherit: every section starts
+ * Collapse is surface-local, as source visibility is: every section starts
  * expanded, and a fold only applies where it was made.
  *
  * Grouping, ordering and the filters are preferences — how you want sessions
@@ -232,7 +247,7 @@ export const useSessionFilterStore = create<State & Actions>()(
       toggleStatusFilter: toggleScoped('statusFiltersByProject'),
 
       sourceFiltersByProject: {},
-      toggleSourceFilter: toggleScoped('sourceFiltersByProject'),
+      toggleSourceFilter: toggleScoped('sourceFiltersByProject', false),
 
       ownerFiltersByProject: {},
       toggleOwnerFilter: toggleScoped('ownerFiltersByProject'),
@@ -243,6 +258,13 @@ export const useSessionFilterStore = create<State & Actions>()(
       labelFiltersByProject: {},
       toggleLabelFilter: toggleScoped('labelFiltersByProject'),
 
+      agentFilterByProject: {},
+      setAgentFilter: (projectId, agent, surface = 'sidebar') => {
+        const key = scopeKey(projectId, surface);
+        if ((get().agentFilterByProject[key] || null) === agent) return;
+        set({ agentFilterByProject: { ...get().agentFilterByProject, [key]: agent ?? '' } });
+      },
+
       resetFilters: (projectId, surface = 'sidebar') => {
         const key = scopeKey(projectId, surface);
         set({
@@ -251,6 +273,7 @@ export const useSessionFilterStore = create<State & Actions>()(
           ownerFiltersByProject: { ...get().ownerFiltersByProject, [key]: [] },
           accessFiltersByProject: { ...get().accessFiltersByProject, [key]: [] },
           labelFiltersByProject: { ...get().labelFiltersByProject, [key]: [] },
+          agentFilterByProject: { ...get().agentFilterByProject, [key]: '' },
         });
       },
 

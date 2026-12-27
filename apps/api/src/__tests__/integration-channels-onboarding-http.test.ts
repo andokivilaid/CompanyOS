@@ -2,9 +2,10 @@
  * Integration test (real local DB, real routes): turning Channels on and off.
  *
  * - Only a project admin (`project.settings.write`, the Manager role)
- *   turns `chat` on or off. A member gets 403 and nothing changes.
- *   (The other writer, `PUT /v1/admin/api/projects/:id/features`, is for
- *   platform operators only.)
+ *   turns the legacy `channels` flag off. A member gets 403 and nothing
+ *   changes. Turning it on is operator-only since #14620 (2026-12-15): a
+ *   project admin gets 403 `feature_operator_only`, so the turn-ons below
+ *   write the flag as the route does after its operator check.
  * - First turn-on: no "turned on again" record, even when `#general` is made
  *   by a channel list before the toggle effect runs.
  * - Turn on again: sessions started while it was off are filed into
@@ -26,6 +27,7 @@ import {
 } from '@kortix/db';
 import { and, eq, sql } from 'drizzle-orm';
 import { runFeatureFlagToggleEffects, toggleEffectsSettled } from '../feature-flags/toggle-effects';
+import { writeProjectFeatureFlag } from '../feature-flags/write';
 import { app } from '../index';
 import { createAccountToken } from '../repositories/account-tokens';
 import { db } from '../shared/db';
@@ -66,18 +68,24 @@ const base = `/v1/projects/${PROJECT}`;
 const channelsMeta = async () =>
   ((await db.select({ m: projects.metadata }).from(projects).where(eq(projects.projectId, PROJECT)))[0]!.m as any)?.channels;
 
-const ON = { experimental: { chat: true } };
-const OFF = { experimental: { chat: false } };
+const ON = { experimental: { channels: true } };
+const OFF = { experimental: { channels: false } };
 
 /**
- * PATCH the flag, then run the toggle effect once more and await it, with the
- * context the write produced (`writtenAt` = the row's `updated_at`). The copy
- * the route started behind its response converges to the same state; the test
- * awaits it too (`toggleEffectsSettled`), so nothing writes after an assertion.
+ * Write the flag, then run the toggle effect once more and await it, with the
+ * context the write produced (`writtenAt` = the row's `updated_at`). Off: the
+ * manager's PATCH. On: the write the route makes for a platform operator
+ * (turning it on is operator-only). The copy the write started behind it
+ * converges to the same state; the test awaits it too (`toggleEffectsSettled`),
+ * so nothing writes after an assertion.
  */
 async function toggle(projectId: string, enabled: boolean, between?: () => Promise<unknown>) {
-  const res = await req('PATCH', `/v1/projects/${projectId}/features`, keys[`manager:${projectId}`]!, { feature: 'chat', enabled });
-  expect(res.status).toBe(200);
+  if (enabled) {
+    expect(await writeProjectFeatureFlag(projectId, 'channels', true, { operatorChecked: true })).not.toBeNull();
+  } else {
+    const res = await req('PATCH', `/v1/projects/${projectId}/features`, keys[`manager:${projectId}`]!, { feature: 'channels', enabled });
+    expect(res.status).toBe(200);
+  }
   await between?.();
   const [row] = await db.select().from(projects).where(eq(projects.projectId, projectId));
   const ctx = { key: 'chat' as const, projectId, accountId: ACCOUNT, metadata: row!.metadata, previousMetadata: enabled ? OFF : ON, writtenAt: row!.updatedAt };
@@ -92,7 +100,7 @@ const introMarks = async (projectId: string) =>
 beforeAll(async () => {
   await db.insert(accounts).values({ accountId: ACCOUNT, name: 'channels-onboarding' });
   await db.insert(projects).values([
-    { splitPending: true, projectId: PROJECT, accountId: ACCOUNT, name: 'Northwind', repoUrl: 'https://example.test/n.git', metadata: { experimental: { chat: true } } },
+    { splitPending: true, projectId: PROJECT, accountId: ACCOUNT, name: 'Northwind', repoUrl: 'https://example.test/n.git', metadata: { experimental: { channels: true } } },
     { splitPending: true, projectId: OFF_PROJECT, accountId: ACCOUNT, name: 'Acme', repoUrl: 'https://example.test/a.git' },
     { splitPending: true, projectId: FIRST_PROJECT, accountId: ACCOUNT, name: 'Globex', repoUrl: 'https://example.test/g.git' },
   ]);
@@ -123,13 +131,21 @@ afterAll(async () => {
   await db.delete(accounts).where(eq(accounts.accountId, ACCOUNT));
 });
 
-describe('only a project admin turns Channels on or off', () => {
+describe('only a project admin turns Channels off, and only an operator turns it on', () => {
   test('a member gets 403 naming project.settings.write, and the flag stays on', async () => {
-    const res = await req('PATCH', `${base}/features`, keys.priya, { feature: 'chat', enabled: false });
+    const res = await req('PATCH', `${base}/features`, keys.priya, { feature: 'channels', enabled: false });
     expect(res.status).toBe(403);
     expect(JSON.stringify(await res.json())).toContain('(workspace.settings.write)');
     const [row] = await db.select({ m: projects.metadata }).from(projects).where(eq(projects.projectId, PROJECT));
-    expect((row!.m as any).experimental.chat).toBe(true);
+    expect((row!.m as any).experimental.channels).toBe(true);
+  });
+
+  test('a project admin turning it on gets 403 feature_operator_only, and the flag stays off', async () => {
+    const res = await req('PATCH', `/v1/projects/${FIRST_PROJECT}/features`, keys[`manager:${FIRST_PROJECT}`]!, { feature: 'channels', enabled: true });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'feature_operator_only', feature: 'channels' });
+    const [row] = await db.select({ m: projects.metadata }).from(projects).where(eq(projects.projectId, FIRST_PROJECT));
+    expect((row!.m as any)?.experimental?.channels).toBeUndefined();
   });
 });
 
@@ -192,7 +208,7 @@ describe('turning Channels on again', () => {
     // Turn on without the route, so this effect is the only one: the flag write as `writeProjectFeatureFlag` does it.
     const [row] = await db
       .update(projects)
-      .set({ metadata: { experimental: { chat: true } }, updatedAt: sql`date_trunc('milliseconds', now())` })
+      .set({ metadata: { experimental: { channels: true } }, updatedAt: sql`date_trunc('milliseconds', now())` })
       .where(eq(projects.projectId, PROJECT))
       .returning();
     // The first marks INSERT for this project fails once (a sequence survives the rollback).

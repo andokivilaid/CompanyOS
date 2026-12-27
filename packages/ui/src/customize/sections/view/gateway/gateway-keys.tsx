@@ -127,7 +127,7 @@ export function GatewayKeys({
             description={tI18nComplete.raw('text16da5dfc6a3b')}
             action={
               canWrite ? (
-                <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
+                <Button variant="outline" onClick={() => setCreating(true)}>
                   {tI18nComplete.raw('textb6cde9030cef')}
                 </Button>
               ) : undefined
@@ -139,13 +139,13 @@ export function GatewayKeys({
         // a header row with the count and New key, then flat rows split by
         // hairlines — key tile, name (+ status when not active), one meta
         // line, and a ⋯ that keeps Revoke one click away.
-        <div className="bg-surface overflow-hidden rounded-lg border" data-gateway-key-list="">
+        <div className="bg-surface overflow-hidden rounded-xl border" data-gateway-key-list="">
           <div className="flex h-12 items-center justify-between gap-3 border-b pr-2 pl-4">
             <span className="text-foreground text-sm font-medium">
               {tTokens('keyCount', { count: keys.length })}
             </span>
             {canWrite ? (
-              <Button size="sm" variant="ghost" className="gap-1.5" onClick={() => setCreating(true)}>
+              <Button variant="ghost" className="gap-1.5" onClick={() => setCreating(true)}>
                 <Plus className="size-3.5 shrink-0" />
                 {tTokens('newKey')}
               </Button>
@@ -174,7 +174,7 @@ export function GatewayKeys({
                   : [];
               return (
                 <li key={k.key_id} className="flex items-center gap-3 px-4 py-3">
-                  <span className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-md">
+                  <span className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-lg">
                     <KeyRound className="size-4" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -203,7 +203,7 @@ export function GatewayKeys({
       )}
 
       <Modal open={creating} onOpenChange={(n) => (n ? undefined : setCreating(false))}>
-        <ModalContent className="sm:max-w-md">
+        <ModalContent className="lg:max-w-md">
           <ModalHeader>
             <ModalTitle>{tI18nComplete.raw('textd7d351ef148e')}</ModalTitle>
             <ModalDescription>{tI18nComplete.raw('text8a01d0208ec9')}</ModalDescription>
@@ -223,7 +223,7 @@ export function GatewayKeys({
             </div>
           </ModalBody>
           <ModalFooter className="sm:justify-between">
-            <Button type="button" variant="outline-ghost" onClick={() => setCreating(false)}>
+            <Button type="button" variant="outline" onClick={() => setCreating(false)}>
               {tI18nComplete.raw('text19766ed6ccb2')}
             </Button>
             <Button disabled={!name.trim() || createKey.isPending} onClick={submit}>
@@ -316,13 +316,12 @@ function RevealKeyDialog({
         <div className="space-y-3 px-6 pb-5">
           {/* The key's own name labels the field: one line, no "created just now". */}
           <span className="text-muted-foreground block truncate text-xs">{created.name}</span>
-          <div className="bg-background -mt-1.5 flex items-center gap-2 rounded-md border py-1.5 pr-1.5 pl-3">
+          <div className="bg-background -mt-1.5 flex items-center gap-2 rounded-lg border py-1.5 pr-1.5 pl-3">
             <code className="text-foreground min-w-0 flex-1 truncate font-mono text-xs">
               {created.secret_key}
             </code>
             <Button
               type="button"
-              size="xs"
               className="shrink-0 gap-1.5"
               aria-label={copied ? tI18nComplete.raw('text8d525e5f158b') : tI18nComplete.raw('texte47c8bae740d')}
               onClick={() => void copy(created.secret_key)}
@@ -361,7 +360,7 @@ function RevealKeyDialog({
               {t('storedConfirm')}
             </label>
           </div>
-          <Button size="sm" disabled={!stored} onClick={onClose}>
+          <Button disabled={!stored} onClick={onClose}>
             {tI18nComplete.raw('text11a6767d5674')}
           </Button>
         </div>

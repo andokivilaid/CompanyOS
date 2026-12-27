@@ -48,7 +48,7 @@ export type AttachedFile =
  * `person`: a member of a space (`@` menu inside a space only); it leaves the composer as plain `@token` text.
  * `drive`: a file in the project's Drive. `label` is its name, `value` its Drive path.
  */
-export type MentionKind = 'file' | 'agent' | 'session' | 'person' | 'drive';
+export type MentionKind = 'file' | 'agent' | 'session' | 'person' | 'drive' | 'app' | 'artifact' | 'goal' | 'review';
 
 /**
  * Every kind of chip the editor document can hold.
@@ -73,4 +73,6 @@ export interface TrackedMention {
   kind: MentionKind;
   label: string;
   value?: string; // session ID for session mentions, Drive path for drive mentions
+  /** A `file` mention that is an artifact: its id and title (`label` is its Files path). */
+  artifact?: { id: string; title: string };
 }

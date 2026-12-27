@@ -34,7 +34,11 @@ mock.module('../repositories/api-keys', () => ({
   },
 }));
 
+// Spread the real module: `mock.module` replaces it wholesale, and the auth
+// middleware's import graph (the agent gate, the in-process caller) reads other exports.
+import * as realAccountTokens from '../repositories/account-tokens';
 mock.module('../repositories/account-tokens', () => ({
+  ...realAccountTokens,
   validateAccountToken: async () => ({ isValid: false, error: 'invalid' }),
 }));
 

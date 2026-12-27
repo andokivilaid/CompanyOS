@@ -13,9 +13,14 @@
  * and both routes refuse a request that names one (`400`). Add the key here in
  * the same change that adds the server reader.
  */
+import { AGENT_HANDLE_KEY, SESSION_INBOUND_KEY } from '@kortix/api-contract/multi-agent';
 import { SUBAGENT_NOTIFY_PARENT_KEY } from '@kortix/api-contract/runtime-relay';
 
 export const SERVER_MANAGED_SESSION_METADATA_KEYS = [
+  // Session trust (shared/session-trust.ts): the agent rule gate judges a
+  // session by it, so only the server marks it, and the mark never reverts.
+  'trust',
+  'trust_reason',
   // The router (`chat_front`): only session-create.ts marks a front (front-thread.ts).
   'kortix_front',
   // Thread files: the thread's folder name and message numbering (memory/thread-files.ts).
@@ -91,12 +96,13 @@ export const SERVER_MANAGED_SESSION_METADATA_KEYS = [
   // it. No client may forge it.
   'legacy_migration',
   // Channel origin. Reply targets and the channel runtime env
-  // (`session-channel-env.ts`, the Slack/Teams/email/Telegram/Discord relays).
+  // (`session-channel-env.ts`, the Slack/Teams/email/Telegram/Discord/phone relays).
   'slack',
   'teams',
   'email',
   'telegram',
   'discord',
+  'phone',
   // Activity-ordered session list (`session-list.ts` `orderByActivity`). The
   // server stamps conversation activity; a client value would let it fake a
   // sidebar position.
@@ -107,6 +113,32 @@ export const SERVER_MANAGED_SESSION_METADATA_KEYS = [
   // The session's /workspace volume (platform/services/workspace-volume.ts):
   // its boxes mount it and a delete deletes it.
   'workspace_volume',
+  // Automatic Space memory's sync mark (projects/lib/space-memory-update): a
+  // forged future mark would keep the session out of the Space memory for good.
+  'space_memory_synced_seq',
+  'space_memory_synced_at',
+  // The session's config pin (`SESSION_CONFIG_VERSION_KEY`, session-create.ts):
+  // the config volume version its box compiles at. A client value would pick
+  // the governance the box runs under.
+  'config_version',
+  // The session's branch moved outside its own pushes through Kortix
+  // (`SESSION_FOREIGN_PUSH_KEY`, session-foreign-push.ts): its requests no
+  // longer merge by themselves. A client that could remove it would turn
+  // auto-merge back on.
+  'auto_merge_foreign_push',
+  // The commit the session's own latest push through Kortix left on its branch
+  // (`SESSION_PUSHED_TIP_KEY`, session-foreign-push.ts): auto-merge merges only
+  // that head. A client value would vouch for a commit someone else wrote.
+  'auto_merge_pushed_tip',
+  // The agent's open request for its person (`request_human`, connectors/kortix-agent/browser/handoff.ts):
+  // Done clears it and tells the agent with its reason, so a client value would put words in the agent's prompt.
+  'browser_request',
+  // Which of its person's own files the session sees (`file_scope` on create,
+  // drives/own-files.ts): the Files access and the mount plan read it.
+  'file_scope',
+  // A running agent switch (session-agent-lock.ts): prompts wait for it, so a
+  // client value would hold the session's queue.
+  'agent_switch',
 ] as const;
 
 /**
@@ -125,8 +157,13 @@ export const SERVER_MANAGED_SESSION_METADATA_KEYS = [
  *   (`channels/question-release.ts`), removing the owner's confirmation step.
  * - `notify_parent`: each finished turn is delivered into the parent session
  *   (`projects/subagent-notice.ts`, a background subagent).
+ * - `inbound`: whether another session's message is delivered, held or
+ *   refused (`projects/peer-messages`). Its own route, `PUT …/inbound`,
+ *   takes it from a person who may prompt the session.
+ * - `agent_handle`: the name `send_message` resolves `to: "@name"` by
+ *   (`projects/team-tasks/service.ts`).
  */
-export const OWNER_MANAGED_SESSION_METADATA_KEYS = ['unattended', SUBAGENT_NOTIFY_PARENT_KEY] as const;
+export const OWNER_MANAGED_SESSION_METADATA_KEYS = ['unattended', SUBAGENT_NOTIFY_PARENT_KEY, SESSION_INBOUND_KEY, AGENT_HANDLE_KEY] as const;
 
 export const PATCH_SERVER_MANAGED_SESSION_METADATA_KEYS = [
   ...SERVER_MANAGED_SESSION_METADATA_KEYS,

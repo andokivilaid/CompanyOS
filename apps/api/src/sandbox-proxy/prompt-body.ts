@@ -16,14 +16,14 @@
 export const DEFAULT_AGENT_SENTINEL = 'default';
 
 /** The body's `agent` field, or null. Pure + exported so it is unit-tested
- *  against a real `/command` body without provisioning a box. */
-export function requestedPromptAgent(
-  body: ArrayBuffer | undefined,
-  incomingHeaders: Headers,
-): string | null {
+ *  against a real `/command` body without provisioning a box.
+ *
+ *  The body is read as JSON whatever its `content-type` says: the runtime
+ *  parses a turn-start body that way (kortixd `readJsonBody`) and runs the
+ *  agent it names, so every gate that reads the agent here must see the same
+ *  name. A body that is not JSON names no agent. */
+export function requestedPromptAgent(body: ArrayBuffer | undefined): string | null {
   if (!body) return null;
-  const contentType = incomingHeaders.get('content-type') ?? '';
-  if (!contentType.toLowerCase().includes('application/json')) return null;
   try {
     const parsed = JSON.parse(new TextDecoder().decode(body)) as {
       agent?: unknown;
@@ -109,20 +109,22 @@ export function requestedPromptManagedModelId(
 // for — regardless of which concrete name the client speculatively echoed.
 //
 // Pure + exported so the rewrite is unit-tested on a real `/command` body — the
-// rest of `{command, arguments, variant}` must survive it intact.
-export function bodyWithoutPromptAgent(
-  body: ArrayBuffer | undefined,
-  incomingHeaders: Headers,
-): ArrayBuffer | undefined {
+// rest of `{command, arguments, variant}` must survive it intact. Like
+// `requestedPromptAgent`, it reads the body as JSON whatever its
+// `content-type` says.
+export function bodyWithoutPromptAgent(body: ArrayBuffer | undefined): ArrayBuffer | undefined {
+  return withPromptAgent(body, undefined);
+}
+
+/** The body naming `agent` (undefined: none). A body that is not JSON stays as it is. */
+export function withPromptAgent(body: ArrayBuffer | undefined, agent: string | undefined): ArrayBuffer | undefined {
   if (!body) return body;
-  const contentType = incomingHeaders.get('content-type') ?? '';
-  if (!contentType.toLowerCase().includes('application/json')) return body;
   try {
     const parsed = JSON.parse(new TextDecoder().decode(body)) as {
       agent?: unknown;
     };
-    if (!('agent' in parsed)) return body;
-    parsed.agent = undefined;
+    if (!agent && !('agent' in parsed)) return body;
+    parsed.agent = agent;
     return new TextEncoder().encode(JSON.stringify(parsed)).buffer;
   } catch {
     return body;

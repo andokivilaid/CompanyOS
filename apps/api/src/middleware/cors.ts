@@ -1,21 +1,6 @@
 import { cors } from 'hono/cors';
 import { KORTIX_EXTENSION_ORIGIN } from '../shared/kortix-extension';
-
-const CLOUD_ORIGINS = [
-  'https://www.kortix.com',
-  'https://kortix.com',
-  'https://dev.kortix.com',
-  'https://staging.kortix.com',
-  'https://kortix.cloud',
-  'https://www.kortix.cloud',
-];
-
-const LOCAL_ORIGINS = [
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-  'http://localhost:3010',
-  'http://127.0.0.1:3010',
-];
+import { trustedWebOrigins } from '../shared/web-origins';
 
 const PREVIEW_ORIGIN = /^https:\/\/[a-z0-9-]+\.(vercel\.app|preview\.kortix\.com)$/i;
 /** `PREVIEW_ORIGIN` as CSP source expressions. */
@@ -26,10 +11,8 @@ interface CorsMiddlewareOptions {
   extraOrigins: string[];
 }
 
-/** The web app origins the API trusts: the cloud and local hosts, and `extraOrigins`. */
-export function trustedWebOrigins(extraOrigins: readonly string[]): Set<string> {
-  return new Set([...CLOUD_ORIGINS, ...LOCAL_ORIGINS, ...extraOrigins.map((origin) => origin.trim()).filter(Boolean)]);
-}
+// The origins live in shared/web-origins.ts: the App framing policy reads them too.
+export { trustedWebOrigins };
 
 /** The http(s) origin of `value`, or null when it is not an http(s) URL. */
 function httpOrigin(value: string): string | null {
@@ -105,6 +88,10 @@ export function createCorsMiddleware(options: CorsMiddlewareOptions) {
       // The retired read-only admin bypass. The API ignores it; it stays allowed
       // so an older SDK that still sends it passes its preflight.
       'X-Kortix-Admin-Bypass',
+      // A drive save sends the ETag it read back as `If-Match` (409 when the file
+      // changed since). `ETag` is exposed below, so without this the browser's
+      // preflight refuses every conditional save (KRTX-5752).
+      'If-Match',
     ],
     exposeHeaders: [
       'X-RateLimit-Limit',
@@ -117,6 +104,8 @@ export function createCorsMiddleware(options: CorsMiddlewareOptions) {
       'X-Audit-Capped',
       'X-Audit-Complete',
       'X-Audit-Next-Cursor',
+      // Cost-export callers need the cap to warn when a cross-origin CSV reaches it.
+      'X-Kortix-Row-Cap',
       // The sandbox proxy's failure attribution (`proxy-hop.ts`). It HAS to be
       // declared here and not only on the proxy's own response: this middleware
       // is mounted with `app.use('*', …)` on the same app the proxy is routed
@@ -138,6 +127,10 @@ export function createCorsMiddleware(options: CorsMiddlewareOptions) {
       // read could not be split from outside precisely because nothing exposed
       // this. See middleware/upstream-timing.ts.
       'Server-Timing',
+      // A streamed file preview reloads when the daemon's metadata ETag for
+      // the file changes (KRTX-5752). It is not CORS-safelisted, so the
+      // cross-origin HEAD that reads it would see null without this.
+      'ETag',
     ],
     credentials: true,
     maxAge: 600,

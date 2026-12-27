@@ -44,7 +44,10 @@ function okRow(values: Record<string, unknown>): Record<string, unknown> {
   return { cr_id: `cr-${rowCounter}`, number: values.number, title: values.title };
 }
 
+// Spread the real module: a hand-listed stub loses every export added later.
+const realDb = await import('../shared/db');
 mock.module('../shared/db', () => ({
+  ...realDb,
   db: {
     select: () => ({
       from: () => ({

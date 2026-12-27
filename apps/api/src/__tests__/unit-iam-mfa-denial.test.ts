@@ -61,3 +61,14 @@ describe('buildDenialError', () => {
     expect(text).toContain('made.up_action');
   });
 });
+
+test('raw token denial points to approved App credentials without returning a bearer', async () => {
+  const token = await buildDenialError('token.create', 'agent_human_only_action').getResponse().json();
+  expect(token.message).toContain('Raw credential creation remains person-only');
+  expect(token.message).toContain('kortix secrets create-service-account');
+  expect(token.message).toContain('after a person approves');
+  expect(token.message).toContain('without returning its bearer');
+  const billing = await buildDenialError('billing.write', 'agent_human_only_action').getResponse().json();
+  expect(billing.message).toContain('payments in Billing');
+  expect(billing.message).not.toContain('create-service-account');
+});

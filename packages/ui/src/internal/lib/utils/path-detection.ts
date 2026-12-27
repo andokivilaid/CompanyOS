@@ -173,6 +173,9 @@ const COMMON_NON_FILES = new Set([
 
 // URL protocols — skip anything that looks like a URL
 const URL_PROTOCOL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+const LEADING_DELIMS_RE = /^["'`(\[{<]+/;
+const EXT_SUFFIX_RE = /\.(\w{1,10})$/;
+const LINE_COL_SUFFIX_RE = /:\d+(?::\d+)?$/;
 
 /**
  * Check if a regex match at the given position is embedded inside a URL.
@@ -185,14 +188,18 @@ const URL_PROTOCOL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
  */
 function isEmbeddedInUrl(text: string, matchStart: number): boolean {
   let i = matchStart - 1;
-  while (i >= 0 && !/\s/.test(text[i])) {
+  while (i >= 0) {
+    const code = text.charCodeAt(i);
+    if (code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11 || code === 160) {
+      break;
+    }
     i--;
   }
   const tokenStart = i + 1;
   if (tokenStart >= matchStart) return false;
   const preceding = text.slice(tokenStart, matchStart);
   // Strip leading delimiters (quotes, brackets) that might wrap the URL
-  const stripped = preceding.replace(/^["'`(\[{<]+/, '');
+  const stripped = preceding.replace(LEADING_DELIMS_RE, '');
   return URL_PROTOCOL_RE.test(stripped);
 }
 
@@ -236,12 +243,10 @@ const FILE_PATH_PATTERN = [
 ].join('');
 
 /**
- * Pre-compiled global regex for scanning text.
- * NOTE: we recreate per call because global regexes are stateful.
+ * Pre-compiled module-level global regex for scanning text.
+ * Reset `lastIndex = 0` before every scan so no `new RegExp` runs per word.
  */
-function getPathRegex(): RegExp {
-  return new RegExp(FILE_PATH_PATTERN, 'gm');
-}
+const FILE_PATH_REGEX = new RegExp(FILE_PATH_PATTERN, 'gm');
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -286,7 +291,7 @@ export function looksLikeFilePath(text: string): boolean {
   // Must contain at least one slash
   if (!text.includes('/')) return false;
   // Extract extension
-  const extMatch = text.replace(/:\d+(?::\d+)?$/, '').match(/\.(\w{1,10})$/);
+  const extMatch = text.replace(LINE_COL_SUFFIX_RE, '').match(EXT_SUFFIX_RE);
   if (!extMatch) return false;
   return COMMON_EXTENSIONS.has(extMatch[1].toLowerCase());
 }
@@ -296,13 +301,16 @@ export function looksLikeFilePath(text: string): boolean {
  * Returns an array of PathMatch objects with positions and parsed line/col.
  */
 export function detectFilePaths(text: string): PathMatch[] {
-  if (!text || text.length < 4) return [];
+  // Fast-path O(1) gate: every valid match requires at least 4 chars, a slash, and a dot.
+  if (!text || text.length < 4 || text.indexOf('/') === -1 || text.indexOf('.') === -1) {
+    return [];
+  }
 
-  const regex = getPathRegex();
+  FILE_PATH_REGEX.lastIndex = 0;
   const matches: PathMatch[] = [];
   let m: RegExpExecArray | null;
 
-  while ((m = regex.exec(text)) !== null) {
+  while ((m = FILE_PATH_REGEX.exec(text)) !== null) {
     const pathPart = m[1];
     const lineColPart = m[2] || '';
     const fullMatch = pathPart + lineColPart;
@@ -318,7 +326,7 @@ export function detectFilePaths(text: string): PathMatch[] {
     if (COMMON_NON_FILES.has(pathPart.toLowerCase())) continue;
 
     // Verify extension is known
-    const extMatch = pathPart.match(/\.(\w{1,10})$/);
+    const extMatch = EXT_SUFFIX_RE.exec(pathPart);
     if (!extMatch || !COMMON_EXTENSIONS.has(extMatch[1].toLowerCase())) continue;
 
     // Parse line:col if present
@@ -340,6 +348,7 @@ export function detectFilePaths(text: string): PathMatch[] {
     });
   }
 
+  FILE_PATH_REGEX.lastIndex = 0;
   return matches;
 }
 

@@ -18,6 +18,7 @@ import { afterEach, expect, jest, mock, test } from 'bun:test';
 import { NextIntlClientProvider } from '@/i18n/use-translations';
 import { type ReactTestInstance, act, create } from 'react-test-renderer';
 import messages from '../../../../../translations/en.json';
+import { inputOtpMock } from '@/test-utils/input-otp-mock';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const preferences = new Map<string, string>();
@@ -49,6 +50,8 @@ let emailFailureStatus: number | null = null;
 // The mode the send action answers with (the server-side existence check that
 // decides which email GoTrue mints). Null = an older action answer without it.
 let emailCodeMode: string | null = null;
+type Submitted = { path: string; email: FormDataEntryValue | null };
+let lastSubmit: Submitted | null = null;
 mock.module('./actions', () => ({
   resolveAuthMode: async () => ({ mode: resolvedMode }),
 }));
@@ -57,7 +60,9 @@ mock.module('@/lib/auth/submit-auth', () => ({
   AUTH_TIMEOUT_MESSAGE: 'This is taking longer than expected. Please try again.',
   AUTH_NETWORK_MESSAGE: 'The request could not be sent. Please try again.',
   AUTH_UNEXPECTED_MESSAGE: 'Something went wrong. Please try again.',
-  submitAuthForm: async (_path: string, _body: FormData) => {
+  submitAuthForm: async (path: string, body: FormData) => {
+    lastSubmit = { path, email: body.get('email') };
+    if (path.startsWith('/api/auth/password')) return { ok: false, reason: 'server' as const, message: 'stop', status: 400 };
     emailCodeSends += 1;
     if (emailFailure) {
       return {
@@ -82,6 +87,7 @@ mock.module('@/lib/env-config', () => ({
 }));
 const uiToastMock = () => ({ errorToast: () => {} });
 mock.module('@kortix/ui/toast', uiToastMock);
+mock.module('@kortix/ui/input-otp', inputOtpMock);
 const { default: AuthPage } = await import('./page');
 
 async function continueWithEmail(
@@ -185,7 +191,7 @@ test('every resolution hands off to the link action — the server gates closed 
       // The send result carries no mode, so the step renders the eligible
       // send's copy (KRTX-3504): the mail is a sign-in link or a confirmation
       // link, and only the mailbox knows which.
-      expect(JSON.stringify(root.toJSON())).toContain('Enter the code sent to');
+      expect(JSON.stringify(root.toJSON())).toContain('Open the link we sent to');
     } finally {
       await act(async () => root.unmount());
     }
@@ -204,7 +210,7 @@ test('a closed-signup send renders the conditional copy, never a delivery promis
     expect(emailCodeSends).toBe(1);
     const json = JSON.stringify(root.toJSON());
     expect(json).toContain('If');
-    expect(json).toContain('has an account, a code is on its way');
+    expect(json).toContain('has an account, a sign-in link is on its way');
     // The unconditional delivery promise would claim a mail an unknown
     // address never receives.
     expect(json).not.toContain('We emailed');
@@ -226,7 +232,7 @@ test('a new address is told a confirmation email is on its way, not a link', asy
     expect(emailCodeSends).toBe(1);
     expect(JSON.stringify(root.toJSON())).toContain('Confirm the email we sent to');
     expect(JSON.stringify(root.toJSON())).toContain('to continue.');
-    expect(JSON.stringify(root.toJSON())).not.toContain('Enter the code sent');
+    expect(JSON.stringify(root.toJSON())).not.toContain('Open the link we sent');
   } finally {
     emailCodeMode = null;
     await act(async () => root.unmount());
@@ -239,7 +245,7 @@ test('a returning account keeps the sign-in link copy the mailbox matches', asyn
   emailCodeSends = 0;
   const root = await continueWithEmail('returning@example.test');
   try {
-    expect(JSON.stringify(root.toJSON())).toContain('Enter the code sent to');
+    expect(JSON.stringify(root.toJSON())).toContain('Open the link we sent to');
     expect(JSON.stringify(root.toJSON())).not.toContain('Confirm the email');
   } finally {
     emailCodeMode = null;
@@ -257,13 +263,13 @@ test('the password form still offers the email link as an explicit choice', asyn
     // The entry send armed the per-address cooldown that the password form's
     // link button now honors; let it lapse before the explicit choice.
     await cooldownElapsed(root, 60);
-    const linkButton = buttonByLabel(root, 'Email me a code');
+    const linkButton = buttonByLabel(root, 'Email me a link');
     expect(linkButton).toBeDefined();
     if (!linkButton) throw new Error('Email-link button did not render');
     expect(linkButton.props.disabled).toBe(false);
     await act(async () => linkButton.props.onClick());
     expect(emailCodeSends).toBe(2);
-    expect(JSON.stringify(root.toJSON())).toContain('Enter the code sent to');
+    expect(JSON.stringify(root.toJSON())).toContain('Open the link we sent to');
   } finally {
     jest.useRealTimers();
     await act(async () => root.unmount());
@@ -276,7 +282,7 @@ test('a non-rate-limit send failure stays visible and the retry stays available'
   emailCodeSends = 0;
   const root = await continueWithEmail('returning@example.test');
   const linkButton = () => {
-    const button = buttonByLabel(root, 'Email me a code');
+    const button = buttonByLabel(root, 'Email me a link');
     if (!button) throw new Error('Email-link button did not render');
     return button;
   };
@@ -298,7 +304,7 @@ test('a non-rate-limit send failure stays visible and the retry stays available'
     emailFailure = null;
     await act(async () => linkButton().props.onClick());
     expect(root.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
-    expect(JSON.stringify(root.toJSON())).toContain('Enter the code sent to');
+    expect(JSON.stringify(root.toJSON())).toContain('Open the link we sent to');
   } finally {
     emailFailure = null;
     emailFailureStatus = null;
@@ -317,7 +323,7 @@ test('a rate-limited send cools the password form link button down', async () =>
   emailCodeSends = 0;
   const root = await continueWithEmail('returning@example.test');
   const linkButton = () => {
-    const button = buttonByLabel(root, 'Email me a code');
+    const button = buttonByLabel(root, 'Email me a link');
     if (!button) throw new Error('Email-link button did not render');
     return button;
   };
@@ -352,7 +358,7 @@ test('a rate-limited send cools the password form link button down', async () =>
     emailFailureStatus = null;
     await act(async () => linkButton().props.onClick());
     expect(emailCodeSends).toBe(3);
-    expect(JSON.stringify(root.toJSON())).toContain('Enter the code sent to');
+    expect(JSON.stringify(root.toJSON())).toContain('Open the link we sent to');
   } finally {
     emailFailure = null;
     emailFailureStatus = null;
@@ -376,6 +382,46 @@ test('entry offers password sign-in without sending an email', async () => {
     expect(tree.root.findByProps({ autoComplete: 'current-password', type: 'password' }).props.name).toBe('password');
     expect(JSON.stringify(tree.toJSON())).toContain('Welcome back');
     expect(emailCodeSends).toBe(0);
+  } finally {
+    await act(async () => tree.unmount());
+  }
+});
+
+// KRTX-5397: the form is the page. No side pane and no app carousel competes
+// with it, on the entry step, the sign-in and sign-up link steps or the
+// password form.
+test('the entry, link and password steps render the form alone, with no side pane', async () => {
+  for (const mode of ['signin', 'signup']) {
+    // The password choice of the first pass is remembered: start each pass fresh.
+    preferences.clear();
+    resolvedMode = mode;
+    emailCodeSends = 0;
+    const root = await continueWithEmail(`${mode}@example.test`);
+    const expectFormAlone = (field: string, forms: 'none' | 'some') => {
+      expect(root.root.findAllByType('aside')).toHaveLength(0);
+      expect(JSON.stringify(root.toJSON())).not.toContain('Works with the tools');
+      // The link step has no form: the email carries a link, not a code to type.
+      if (forms === 'none') expect(root.root.findAllByType('form')).toHaveLength(0);
+      else expect(root.root.findAllByType('form').length).toBeGreaterThan(0);
+      expect(JSON.stringify(root.toJSON())).toContain(field);
+    };
+    try {
+      expectFormAlone(mode === 'signin' ? 'Check your email' : 'Open the link we sent to', 'none');
+      await goToPasswordForm(root);
+      expectFormAlone(mode === 'signin' ? 'current-password' : 'new-password', 'some');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  }
+  let entry: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    entry = create(<NextIntlClientProvider locale="en" messages={messages}><AuthPage /></NextIntlClientProvider>);
+  });
+  if (!entry) throw new Error('Auth page did not render');
+  const tree = entry;
+  try {
+    expect(tree.root.findAllByType('aside')).toHaveLength(0);
+    expect(tree.root.findByProps({ autoComplete: 'email' }).props.type).toBe('email');
   } finally {
     await act(async () => tree.unmount());
   }
@@ -434,7 +480,7 @@ test('an explicit password choice survives remount without another auth email', 
   try {
     expect(emailCodeSends).toBe(1);
     expect(returning.root.findByProps({ autoComplete: 'current-password' })).toBeDefined();
-    const link = buttonByLabel(returning, 'Email me a code');
+    const link = buttonByLabel(returning, 'Email me a link');
     if (!link) throw new Error('Email-link button did not render');
     await act(async () => link.props.onClick());
     expect(emailCodeSends).toBe(2);
@@ -488,5 +534,97 @@ test('remembered password keeps enforced-SSO shut and renders closed signups as 
     } finally {
       await act(async () => tree.unmount());
     }
+  }
+});
+
+// "Use a password" with an empty entry field opens the password step with its
+// own address field, instead of refusing until the visitor types an address.
+async function passwordFirst(address: string) {
+  let root: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    root = create(<NextIntlClientProvider locale="en" messages={messages}><AuthPage /></NextIntlClientProvider>);
+  });
+  if (!root) throw new Error('Auth page did not render');
+  const tree = root;
+  await goToPasswordForm(tree);
+  const emailField = tree.root.findByProps({ id: 'credentials-email' });
+  expect(emailField.props.readOnly).toBeUndefined();
+  expect(emailField.props.autoFocus).toBe(true);
+  await act(async () => emailField.props.onChange({ target: { value: address } }));
+  await act(async () =>
+    tree.root.findByType('form').props.onSubmit({
+      preventDefault() {},
+      currentTarget: {},
+    }),
+  );
+  return tree;
+}
+
+const RealFormData = globalThis.FormData;
+function withFormData<T>(run: () => Promise<T>) {
+  // The page builds FormData from the submitted form; the test renderer has no
+  // DOM form, so hand it an empty one the page fills itself.
+  globalThis.FormData = class extends RealFormData {
+    constructor() {
+      super();
+      this.set('password', 'synthetic-password');
+    }
+  } as typeof FormData;
+  return run().finally(() => {
+    globalThis.FormData = RealFormData;
+  });
+}
+
+test('password sign-in opens without an address and resolves the mode on submit', () =>
+  withFormData(async () => {
+    resolvedMode = 'signin';
+    emailCodeSends = 0;
+    lastSubmit = null;
+    const tree = await passwordFirst('returning@example.test');
+    try {
+      expect((lastSubmit as Submitted | null)?.path).toBe('/api/auth/password?intent=signin');
+      expect((lastSubmit as Submitted | null)?.email).toBe('returning@example.test');
+      expect(JSON.stringify(tree.toJSON())).toContain('Welcome back');
+      expect(emailCodeSends).toBe(0);
+    } finally {
+      await act(async () => tree.unmount());
+    }
+  }));
+
+test('password sign-in without an address still refuses an SSO-enforced domain', () =>
+  withFormData(async () => {
+    resolvedMode = 'sso';
+    lastSubmit = null;
+    const tree = await passwordFirst('person@sso.example.test');
+    try {
+      expect(lastSubmit).toBeNull();
+      // Back on the entry step, where the SSO action lives, with the address kept.
+      expect(tree.root.findByProps({ id: 'email' }).props.value).toBe('person@sso.example.test');
+      expect(JSON.stringify(tree.toJSON())).toContain('requires single sign-on');
+    } finally {
+      await act(async () => tree.unmount());
+    }
+  }));
+
+test('"Email me a link" with no address typed returns to the email-first entry step', async () => {
+  emailCodeSends = 0;
+  let root: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    root = create(<NextIntlClientProvider locale="en" messages={messages}><AuthPage /></NextIntlClientProvider>);
+  });
+  if (!root) throw new Error('Auth page did not render');
+  const tree = root;
+  try {
+    await goToPasswordForm(tree);
+    const back = buttonByLabel(tree, 'Email me a link');
+    if (!back) throw new Error('Email-me-a-link button did not render');
+    await act(async () => back.props.onClick());
+    expect(tree.root.findAllByProps({ id: 'credentials-email' })).toHaveLength(0);
+    expect(tree.root.findByProps({ autoComplete: 'email' }).props.id).toBe('email');
+    expect(emailCodeSends).toBe(0);
+    // Continue on the entry step stays email-first: no remembered password choice.
+    expect(preferences.get('kortix:auth-method') ?? null).not.toBe('password');
+  } finally {
+    await act(async () => tree.unmount());
   }
 });

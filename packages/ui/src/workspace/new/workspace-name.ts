@@ -9,6 +9,8 @@
  * dies on the DB insert, leaving an orphaned managed repo per retry.
  */
 
+import { firstNameOf } from '../home/first-chat-name';
+
 // Mirrored from apps/api/src/projects/lib/serializers.ts:570
 export const WORKSPACE_NAME_MAX_LENGTH = 120;
 export const WORKSPACE_NAME_PATTERN = /^[a-zA-Z0-9._ -]+$/;
@@ -53,72 +55,21 @@ export function workspaceNameMessage(
   return t('validation.nameCharacters');
 }
 
-const NAME_ADJECTIVES = [
-  'Amber',
-  'Bright',
-  'Calm',
-  'Clever',
-  'Cosmic',
-  'Crisp',
-  'Golden',
-  'Lucky',
-  'Nimble',
-  'Quiet',
-  'Rapid',
-  'Silver',
-  'Steady',
-  'Sunny',
-  'Swift',
-  'Vivid',
-] as const;
-
-const NAME_NOUNS = [
-  'Atlas',
-  'Beacon',
-  'Comet',
-  'Falcon',
-  'Harbor',
-  'Horizon',
-  'Lantern',
-  'Meadow',
-  'Orbit',
-  'Pine',
-  'Quartz',
-  'Ridge',
-  'River',
-  'Summit',
-  'Tide',
-  'Willow',
-] as const;
-
 /**
- * A ready-to-use project name ("Amber Falcon"), so `/workspaces/new` opens with a valid,
- * friendly name instead of an empty required field. Always passes
- * `validateWorkspaceName` — letters and one space only. `random` is injectable
- * for tests.
+ * The name a new workspace opens with (KRTX-5734): the owner's first name, so
+ * the switcher and settings say whose workspace it is ("Ada workspace").
+ *
+ * The same privacy rule as the API's account default (`suggestAccountName`,
+ * KRTX-1812): the profile name only, never the email or a part of it. Without
+ * a usable name it is the neutral "My workspace". The first name is reduced to
+ * the characters the API accepts (accents dropped: "Zoë" → "Zoe"), which is
+ * also why there is no possessive "'s": the API refuses an apostrophe.
  */
-export function suggestWorkspaceName(random: () => number = Math.random): string {
-  const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!;
-  return `${pick(NAME_ADJECTIVES)} ${pick(NAME_NOUNS)}`;
-}
-
-/**
- * `/workspaces/new?name=` — the name the chooser's inline form already shows.
- * "More options" carries it so the page opens on the SAME name instead of a
- * second random suggestion. An invalid or absent value resolves to `null`,
- * and the page keeps its own suggestion.
- */
-export function readNameParam(params: URLSearchParams): string | null {
-  const result = validateWorkspaceName(params.get('name') ?? '');
-  return result.ok ? result.name : null;
-}
-
-/** `href` with `?name=` set to `name` (trimmed), keeping any other params. */
-export function withNameParam(href: string, name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return href;
-  const [path, query = ''] = href.split('?');
-  const params = new URLSearchParams(query);
-  params.set('name', trimmed);
-  return `${path}?${params.toString()}`;
+export function suggestWorkspaceName(metadata?: Record<string, unknown>): string {
+  const first = firstNameOf(metadata)
+    .normalize('NFD')
+    .replace(/[^a-zA-Z0-9._-]/g, '')
+    .slice(0, WORKSPACE_NAME_MAX_LENGTH - ' workspace'.length);
+  if (!/[a-zA-Z0-9]/.test(first)) return 'My workspace';
+  return `${first.charAt(0).toUpperCase()}${first.slice(1)} workspace`;
 }

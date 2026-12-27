@@ -118,6 +118,8 @@ export function buildSecretCapabilities(
     grantEnv?: string[] | 'all';
     sessionAllowlist?: string[] | null;
     sessionId?: string | null;
+    /** My Kortix: its `'all'` grant receives egress and broker rows. */
+    unscopedGrantDeliversHandles?: boolean;
   },
 ): SecretCapabilityCatalog {
   const capabilities: SecretCapability[] = [];
@@ -129,6 +131,7 @@ export function buildSecretCapabilities(
       agentGrantEnv: input.grantEnv ?? null,
       sessionAllowlist: input.sessionAllowlist ?? null,
       sessionId: input.sessionId ?? null,
+      unscopedGrantDeliversHandles: input.unscopedGrantDeliversHandles,
     });
     if (delivery.emit === 'nothing') continue;
 

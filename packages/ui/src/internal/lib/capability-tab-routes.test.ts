@@ -54,7 +54,7 @@ describe('CAPABILITY_TABS', () => {
     // The one URL. `/workspaces/<id>/channels` redirects to it, `GRADUATED`
     // points at it, and the project-home Slack tile opens it — all through
     // this function, so none of them can drift from the param the page parses.
-    expect(channelsHref('p1')).toBe('/workspaces/p1/admin/connectors?scope=channels');
+    expect(channelsHref('p1')).toBe('/workspaces/p1/settings/connectors?scope=channels');
   });
 
 
@@ -79,9 +79,9 @@ describe('the Settings tab', () => {
 
 describe('capabilityTabHref', () => {
   test('builds a project-scoped path', () => {
-    expect(capabilityTabHref('p1', 'skills')).toBe('/workspaces/p1/admin/skills');
-    expect(capabilityTabHref('p1', 'agent')).toBe('/workspaces/p1/admin/agents');
-    expect(capabilityTabHref('p1', 'triggers')).toBe('/workspaces/p1/admin/triggers');
+    expect(capabilityTabHref('p1', 'skills')).toBe('/workspaces/p1/settings/skills');
+    expect(capabilityTabHref('p1', 'agent')).toBe('/workspaces/p1/settings/agents');
+    expect(capabilityTabHref('p1', 'triggers')).toBe('/workspaces/p1/settings/triggers');
   });
 });
 
@@ -97,8 +97,8 @@ describe('reviewHref', () => {
 
 describe('triggerHref', () => {
   test('opens one trigger on the Triggers section, never through the /customize redirect that drops ?id', () => {
-    expect(triggerHref('p1', 'nightly')).toBe('/workspaces/p1/admin/triggers?id=nightly');
-    expect(triggerHref('p1', 'reminder.0123456789ab')).toBe('/workspaces/p1/admin/triggers?id=reminder.0123456789ab');
+    expect(triggerHref('p1', 'nightly')).toBe('/workspaces/p1/settings/triggers?id=nightly');
+    expect(triggerHref('p1', 'reminder.0123456789ab')).toBe('/workspaces/p1/settings/triggers?id=reminder.0123456789ab');
   });
 });
 
@@ -116,8 +116,8 @@ describe('adminResourceRowOpen: the rule the settings page and its links share',
 
 describe('agentHref', () => {
   test('nests one agent under the Agents tab and encodes the manifest key', () => {
-    expect(agentHref('p1', 'churn')).toBe('/workspaces/p1/admin/agents/churn');
-    expect(agentHref('p1', 'a b/c')).toBe('/workspaces/p1/admin/agents/a%20b%2Fc');
+    expect(agentHref('p1', 'churn')).toBe('/workspaces/p1/settings/agents/churn');
+    expect(agentHref('p1', 'a b/c')).toBe('/workspaces/p1/settings/agents/a%20b%2Fc');
   });
 });
 
@@ -127,36 +127,36 @@ describe('activeCapabilityTab', () => {
     expect(activeCapabilityTab('/workspaces/p1/customize/agents/churn/')).toBe('agent');
     // Only the third segment `agent` earns the deeper match — a skill or a
     // trigger one level down is not a route and must not light a tab.
-    expect(activeCapabilityTab('/workspaces/p1/admin/skills/foo')).toBeNull();
+    expect(activeCapabilityTab('/workspaces/p1/settings/skills/foo')).toBeNull();
     expect(activeCapabilityTab('/workspaces/p1/customize/agents/a/b')).toBeNull();
   });
   test('lights Connectors on an app page and a connector page, and no deeper', () => {
-    expect(activeCapabilityTab('/workspaces/p1/admin/connectors/resend')).toBe('connectors');
-    expect(activeCapabilityTab('/workspaces/p1/admin/connectors/connected/resend-abc123')).toBe(
+    expect(activeCapabilityTab('/workspaces/p1/settings/connectors/resend')).toBe('connectors');
+    expect(activeCapabilityTab('/workspaces/p1/settings/connectors/connected/resend-abc123')).toBe(
       'connectors',
     );
-    expect(activeCapabilityTab('/workspaces/p1/admin/connectors/connected/resend-abc123/')).toBe(
+    expect(activeCapabilityTab('/workspaces/p1/settings/connectors/connected/resend-abc123/')).toBe(
       'connectors',
     );
     expect(
-      activeCapabilityTab('/workspaces/p1/admin/connectors/connected/resend-abc123/x'),
+      activeCapabilityTab('/workspaces/p1/settings/connectors/connected/resend-abc123/x'),
     ).toBeNull();
     // Only `connectors` earns the six-segment match.
-    expect(activeCapabilityTab('/workspaces/p1/admin/skills/a/b')).toBeNull();
+    expect(activeCapabilityTab('/workspaces/p1/settings/skills/a/b')).toBeNull();
   });
   test('matches the tab segment', () => {
-    expect(activeCapabilityTab('/workspaces/p1/admin/agents')).toBe('agent');
-    expect(activeCapabilityTab('/workspaces/p1/admin/connectors')).toBe('connectors');
-    expect(activeCapabilityTab('/workspaces/p1/admin/skills')).toBe('skills');
-    expect(activeCapabilityTab('/workspaces/p1/admin/triggers')).toBe('triggers');
+    expect(activeCapabilityTab('/workspaces/p1/settings/agents')).toBe('agent');
+    expect(activeCapabilityTab('/workspaces/p1/settings/connectors')).toBe('connectors');
+    expect(activeCapabilityTab('/workspaces/p1/settings/skills')).toBe('skills');
+    expect(activeCapabilityTab('/workspaces/p1/settings/triggers')).toBe('triggers');
   });
   test('tolerates a leading locale segment the host may not strip', () => {
     expect(activeCapabilityTab('/en/workspaces/p1/customize/agents')).toBe('agent');
-    expect(activeCapabilityTab('/de/workspaces/p1/admin/connectors/resend')).toBe('connectors');
+    expect(activeCapabilityTab('/de/workspaces/p1/settings/connectors/resend')).toBe('connectors');
     expect(activeCapabilityTab('/en/workspaces/p1/customize/agents/churn')).toBe('agent');
   });
   test('ignores a trailing slash', () => {
-    expect(activeCapabilityTab('/workspaces/p1/admin/skills/')).toBe('skills');
+    expect(activeCapabilityTab('/workspaces/p1/settings/skills/')).toBe('skills');
     expect(activeCapabilityTab('/workspaces/p1/customize/agents/')).toBe('agent');
   });
   test('returns null off the capability routes', () => {
@@ -177,7 +177,7 @@ describe('activeCapabilityTab', () => {
     // redirect, not this bar's tab.
     expect(activeCapabilityTab('/workspaces/p1/settings/review')).toBeNull();
     // The Settings tab's own path IS its tab; one level deeper is not.
-    expect(activeCapabilityTab('/workspaces/p1/admin/general')).toBe('config');
-    expect(activeCapabilityTab('/workspaces/p1/admin/general/general')).toBeNull();
+    expect(activeCapabilityTab('/workspaces/p1/settings/general')).toBe('config');
+    expect(activeCapabilityTab('/workspaces/p1/settings/general/general')).toBeNull();
   });
 });

@@ -128,6 +128,14 @@ export function validatePreviewRuntimeSecrets(
       validatedValue(value, key);
     }
   }
+  const stripeSecretKey = secrets.KE2E_STRIPE_SECRET_KEY ?? '';
+  if (stripeSecretKey && !/^(sk|rk)_test_/.test(stripeSecretKey)) {
+    throw new Error('preview Stripe secret key must be a test-mode key');
+  }
+  const stripeWebhookSecret = secrets.KE2E_STRIPE_WEBHOOK_SECRET ?? '';
+  if (stripeWebhookSecret && !stripeWebhookSecret.startsWith('whsec_')) {
+    throw new Error('preview Stripe webhook secret must be a signing secret');
+  }
 }
 
 export function buildPreviewCaddyfile(publicHost: string): string {
@@ -364,8 +372,8 @@ function buildPreviewRuntimeEnvironment(
     KORTIX_PUBLIC_DISABLE_LANDING_PAGE: 'false',
     KORTIX_RESTRICT_ACCOUNT_CREATION: 'false',
     KORTIX_PUBLIC_RESTRICT_ACCOUNT_CREATION: 'false',
-    // Billing ON, with the Stripe SANDBOX (test-mode) keys below — the same
-    // posture as dev, so the subscribe -> entitlement -> managed-models path is
+    // Billing ON, with preview-scoped Stripe test-mode keys — never the staging
+    // keys — so the subscribe -> entitlement -> managed-models path is
     // exercised here rather than bypassed. An account that has not subscribed
     // is free-tier and therefore NOT entitled to managed models, which is what
     // makes an agent fall back to the faux provider: subscribe with a Stripe
@@ -388,8 +396,7 @@ function buildPreviewRuntimeEnvironment(
     SMTP_USER: 'unused',
     SMTP_PASS: 'unused',
     ENABLE_EMAIL_AUTOCONFIRM: 'false',
-    // Preview sessions run on Platinum, the reference provider. Daytona is a
-    // legacy fallback and never runs in a preview.
+    // Preview sessions run on Platinum, the only sandbox provider.
     ALLOWED_SANDBOX_PROVIDERS: 'platinum',
     PLATINUM_API_URL: input.platinumApiUrl?.trim() || 'https://api.platinum.dev',
     PLATINUM_API_KEY: platinumApiKey,

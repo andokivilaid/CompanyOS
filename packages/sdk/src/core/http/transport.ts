@@ -239,7 +239,8 @@ export async function send(
   const response = await dispatch(fetchImpl, input, init, token, signal);
   if (response.status !== 401 || !canRetry) return response;
 
-  const fresh = await refreshedToken(token);
+  // The refresh is shared: a canceled caller stops waiting, the refresh runs on.
+  const fresh = await (signal ? abortable(refreshedToken(token), signal) : refreshedToken(token));
   if (!fresh || fresh === token) return response;
   return dispatch(fetchImpl, retryInput, init, fresh, signal);
 }

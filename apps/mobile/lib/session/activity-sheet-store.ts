@@ -5,13 +5,17 @@
  * its live view (`sync`). The sheet itself is hosted once by the transcript
  * screen (`ActivitySheetHost`), so it outlives the row: a burst that re-keys,
  * turns bare, or unmounts leaves the last view on screen instead of closing it.
+ *
+ * A settled turn's "Worked for" row asks for the sheet of its whole work
+ * (`showWork`). That sheet is settled, so no burst owns it (`blockIds` empty)
+ * and no `sync` replaces it.
  */
 
 import { create } from 'zustand';
 import type { SessionLogBlock } from '@kortix/sdk';
 import type { PermissionReply } from '@/components/session/tool/tool-part-renderer';
 import type { BurstView } from './activity';
-import { ownsBurst } from './activity-sheet';
+import { ownsBurst, sheetCallIds, type ActivitySheetSource, type ActivitySheetStep } from './activity-sheet';
 
 /**
  * The context a burst carries into the sheet — moved here when the dead
@@ -33,14 +37,18 @@ export interface OpenActivitySheet {
   blockIds: string[];
   /** Every call the sheet has shown, including calls that left the burst. */
   callIds: string[];
-  view: BurstView;
+  view: ActivitySheetSource;
   context: ActivityContextValue;
+  /** The sheet's title; the host reads "Activity" without one. */
+  title?: string;
 }
 
 interface ActivitySheetState {
   sheet: OpenActivitySheet | null;
   show: (blocks: ReadonlyArray<SessionLogBlock>, view: BurstView, context: ActivityContextValue) => void;
   sync: (blocks: ReadonlyArray<SessionLogBlock>, view: BurstView, context: ActivityContextValue) => void;
+  /** A settled turn's work ("Worked for"): `workSheetSteps(work)`, titled with the row's words. */
+  showWork: (steps: ReadonlyArray<ActivitySheetStep>, context: ActivityContextValue, title: string) => void;
   close: () => void;
 }
 
@@ -59,5 +67,7 @@ export const useActivitySheetStore = create<ActivitySheetState>()((set) => ({
       const callIds = [...new Set([...sheet.callIds, ...callIdsOf(blocks)])];
       return { sheet: { blockIds: blocks.map((block) => block.id), callIds, view, context } };
     }),
+  showWork: (steps, context, title) =>
+    set({ sheet: { blockIds: [], callIds: sheetCallIds(steps), view: { running: false, steps }, context, title } }),
   close: () => set((state) => (state.sheet ? { sheet: null } : state)),
 }));

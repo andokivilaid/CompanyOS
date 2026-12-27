@@ -17,19 +17,50 @@ It manages:
   `TargetResponseTime` was retired on 2026-08-26 because its 2 s threshold
   flapped on streaming traffic; it is restored at Average > 30 s sustained for
   15 minutes, above the by-design streaming averages.
+- Prod outage alarms that page a person (`prod-outage-alarms.tf`, added
+  after the 2026-12-15 brownout that no alarm reported): API p95 above 8 s for
+  3 minutes, API `/v1` 5xx rate above 2 % (from the API request log, sandbox
+  proxy excluded), and gateway 5xx rate above 5 %. They publish to
+  `kortix-prod-euc1-outage-alerts`, which delivers to the Better Stack AWS
+  CloudWatch integration (an ALARM opens an incident, the OK resolves it).
+  The integration's endpoint is the Secrets Manager secret
+  `kortix-betterstack-cloudwatch-webhook` (eu-central-1). The thresholds and
+  the 7 days of data behind them are in the file's header.
+  `tests/prod_outage_alarms.tftest.hcl` checks them with mocked AWS reads.
+- The onboarding chat's daily AI limit (`onboarding-chat-alarm.tf`): one log
+  line of the prod API opens a Better Stack incident through the same topic. A
+  person resolves it.
+- Config watch alarms for the config volume rollout
+  (`config-watch-alarms.tf`): 11 prod alarms named
+  `kortix-prod-euc1-config-watch-*` that notify nobody (no alarm, OK or
+  insufficient-data action). An agent reads their state on demand. They cover
+  the API web service's average CPU, git reads summed over every workspace,
+  the 5xx rate and the p95 and p99 latency of the config, file and drive
+  routes and of session create and start, and warn and error lines from
+  `[config-releases]`, `[drives]` and `[repo-sync]`. The thresholds are
+  variables; the file header has the 7 days of prod data behind each. The
+  runbook is
+  `.agents/skills/learnings/work/config-volume/watch.md`.
+  `tests/config_watch_alarms.tftest.hcl` checks the names, the empty actions
+  and the patterns with mocked AWS reads.
+  `scripts/check_config_watch_patterns.py` checks the patterns with
+  CloudWatch's own parser (`aws logs test-metric-filter`, read-only); run it
+  before a merge that changes the file.
 - CPU-utilization CloudWatch alarms for every running EC2 instance in
   eu-west-2, discovered on every plan so replacement workers remain covered
   (Drata DCF-86).
 - Message-age CloudWatch alarms for the manifest queue and DLQ in dev
   (us-east-2), staging and prod (eu-west-2), with regional SNS actions
   (Drata test 115 / DCF-86). Queue names are explicit because the AWS provider
-  has no SQS discovery data source. `scripts/test_sqs_message_age_alarms.py`
+  has no SQS discovery data source. `../scripts/test_sqs_message_age_alarms.py`
   covers dev; `tests/sqs_message_age.tftest.hcl` checks the evaluated eu-west-2
   alarm plan with mocked AWS reads. All six alarms belong to this global root;
   applying the environment roots alone does not create them.
-- Regional Lambda reconcilers triggered by EC2 running-state events, plus a
-  five-minute repair schedule, so replacement instances receive the same alarm
-  without waiting for another Terraform apply.
+- EC2 CPU Lambda reconcilers in eu-west-2 and eu-central-1, triggered by
+  running-state events and a five-minute repair schedule. Both use the same
+  alarm configuration and their regional SNS topic; neither deletes alarms.
+  Frankfurt reuses its existing topic and subscriptions. A Lambda Errors alarm
+  reports failure of its CPU reconciler to that topic.
 - Regional Lambda reconcilers on a five-minute schedule, so Kubernetes-managed
   ALB creation and replacement receives all four required alarms without
   waiting for another Terraform apply. The same run deletes the
@@ -37,6 +68,10 @@ It manages:
   itself created in the retired 2 s-threshold era, and the unmanaged
   `compliance-*` ALB alarms left by the 2026-07-27 evidence pass.
 - Least-privilege SNS topic policies for EventBridge and CloudWatch delivery.
+  The Drata role's `DrataSNSSubscriptionInspection` identity policy names every
+  regional `kortix-compliance-alerts` topic (us-east-2, eu-west-2,
+  eu-central-1); `../scripts/test_drata_sns_inspection_coverage.py` guards it
+  (Drata test 115).
 - AWS Backup and EBS snapshot failure EventBridge rules and SNS targets
   (Drata DCF-99).
 - VPC flow logs for the dev (us-east-2) and staging (eu-west-2) VPCs, which had
@@ -90,8 +125,11 @@ period, instance dimension, or SNS action has drifted. Invoke the function and
 compare every running instance ID with the alarm dimensions:
 
 ```bash
-aws lambda invoke --region eu-west-2 \
-  --function-name kortix-ec2-cpu-alarm-reconciler /tmp/euw2.json
+for region in eu-west-2 eu-central-1; do
+  aws lambda invoke --region "$region" \
+    --function-name kortix-ec2-cpu-alarm-reconciler \
+    "/tmp/${region}-cpu-reconciler.json"
+done
 ```
 
 The payload must report `covered_instances == running_instances` and an empty

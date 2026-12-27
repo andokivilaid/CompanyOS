@@ -33,7 +33,7 @@ describe('ChartView', () => {
     const html = render(chart);
     expect(html).toContain('aria-label="Bar chart: Revenue. Source: billing export"');
     // One header row above the plot: the source as the title on the left, Show data on the right.
-    expect(html).toMatch(/<figure[^>]*><div[^>]*><span[^>]*title="billing export · USD"[^>]*>billing export · USD<\/span><button[^>]*>Show data<\/button><\/div><div class="flex h-\[244px\]/);
+    expect(html).toMatch(/<figure[^>]*><div[^>]*><span[^>]*title="billing export · USD"[^>]*>billing export · USD<\/span><button[^>]*>Show data<\/button><\/div><div class="flex flex-col gap-3 h-\[244px\]/);
     expect(html).toMatch(/<button type="button"[^>]*aria-haspopup="dialog"[^>]*>[\s\S]*Show data<\/button>/);
     const data = table(chart);
     expect(data).toMatch(/<th[^>]*><span class="sr-only">Label<\/span><\/th><th[^>]*>Revenue \(USD\)<\/th>/);
@@ -42,9 +42,9 @@ describe('ChartView', () => {
     expect(data).toMatch(/<td[^>]*>1,500<\/td>/);
   });
 
-  test('the legend names every series, one included (the catalog has no chart title); the figure keeps its reserved height', () => {
+  test('without a title the legend names every series, one included; the figure keeps its reserved height', () => {
     const single = render(node('root = Stack([c])\nc = BarChart(["A", "B"], [s], "survey")\ns = Series("Votes", [1, 2])'));
-    expect(legend(single)).toMatch(/<li[^>]*>[\s\S]*?Votes<\/li>/);
+    expect(legend(single)).toMatch(/<li[^>]*>[\s\S]*?Votes<\/button><\/li>/);
     expect(single).toMatch(/<span[^>]*>survey<\/span>/);
     // The plot block is fixed: the legend takes its row from the chart, never from the figure.
     expect(single).toContain(CHART_FIGURE_HEIGHT);
@@ -56,10 +56,40 @@ describe('ChartView', () => {
       ),
     );
     expect(html).toContain('aria-label="Line chart: p50, p95, p99. Source: status page"');
-    expect(legend(html)).toMatch(/<li[^>]*>[\s\S]*?p50<\/li><li[^>]*>[\s\S]*?p95<\/li><li[^>]*>[\s\S]*?p99<\/li>/);
+    expect(legend(html)).toMatch(/<li[^>]*>[\s\S]*?p50<\/button><\/li><li[^>]*>[\s\S]*?p95<\/button><\/li><li[^>]*>[\s\S]*?p99<\/button><\/li>/);
     expect(html).toContain('--color-s0: var(--chart-3)');
     expect(html).toContain('--color-s1: var(--chart-5)');
     expect(html).toContain('--color-s2: var(--foreground)');
+  });
+
+  test('a title says what the chart shows; the source moves under the plot, and one series needs no legend', () => {
+    const html = render(node('root = Stack([c])\nc = BarChart(["Q1", "Q2"], [s], "billing export", "USD", "Revenue grew in Q2")\ns = Series("Revenue", [120, 150])'));
+    expect(html).toMatch(/<span class="[^"]*text-pretty">Revenue grew in Q2<\/span>/);
+    expect(html).toMatch(/<figcaption[^>]*>billing export · USD<\/figcaption>/);
+    expect(legend(html)).toBeNull();
+    const two = render(node('root = Stack([c])\nc = BarChart(["Q1"], [s, t], "billing export", null, "Revenue and cost")\ns = Series("Revenue", [120])\nt = Series("Cost", [90])'));
+    expect(legend(two)).toContain('Cost');
+  });
+
+  test('bars whose names do not fit become rows: every name in full with its value, no axis', async () => {
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe() {}
+      disconnect() {}
+    } as never;
+    const chart = node('root = Stack([c])\nc = BarChart(["Search engine optimization", "Paid social campaigns", "Email newsletter"], [s], "export", null, "Visits by channel")\ns = Series("Visits", [4200, 3100])');
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(<ChartView node={chart} props={chart.props} renderChild={() => null} streaming={false} />, { createNodeMock: () => ({ clientWidth: 360, getBoundingClientRect: () => ({ width: 360, height: 244 }) }) });
+    });
+    const html = JSON.stringify(tree.toJSON());
+    for (const text of ['Search engine optimization', 'Paid social campaigns', 'Email newsletter', '4,200', '3,100']) expect(html).toContain(text);
+    // A missing value stays a dash, never an invented zero.
+    expect(html).toContain('—');
+    expect(tree.root.findAllByType(ChartContainer)).toHaveLength(0);
+    await act(async () => tree.unmount());
+    globalThis.ResizeObserver = original;
   });
 
   test('a series shorter than its categories shows a dash, never an invented zero', () => {
@@ -106,10 +136,10 @@ describe('ChartView', () => {
     await act(async () => {
       tree = create(<ChartView node={chart} props={chart.props} renderChild={() => null} streaming={false} />);
     });
-    const items = tree.root.findAll((n) => n.type === 'li' && n.props.role === 'button');
+    const items = tree.root.findAll((n) => n.type === 'button' && 'aria-pressed' in n.props);
     expect(items).toHaveLength(2);
     expect(items[0]!.props.className).toContain('hover:bg-hover');
-    expect(items[0]!.props.className).toContain('rounded-sm');
+    expect(items[0]!.props.className).toContain('rounded-md');
     // The figure clips: a legend pulled past its edge (a negative margin) cut the first pill off on hover.
     const list = tree.root.find((n) => n.type === 'ul' && n.findAll((c) => c.type === 'li').length === 2);
     expect(String(list.props.className)).not.toMatch(/(^|\s)-m[lx]-/);
@@ -120,7 +150,7 @@ describe('ChartView', () => {
     expect(lines().map((l) => l.props.strokeOpacity)).toEqual([1, 1]);
     await act(async () => items[0]!.props.onMouseEnter());
     expect(lines().map((l) => [l.props.name, l.props.strokeOpacity])).toEqual([['NVIDIA', 1], ['AMD', 0.15]]);
-    const item = (i: number) => tree.root.findAll((n) => n.type === 'li' && n.props.role === 'button')[i]!;
+    const item = (i: number) => tree.root.findAll((n) => n.type === 'button' && 'aria-pressed' in n.props)[i]!;
     await act(async () => item(0).props.onMouseLeave());
     expect(lines().map((l) => l.props.strokeOpacity)).toEqual([1, 1]);
 
@@ -168,9 +198,12 @@ describe('ChartView', () => {
     const settled = render(node('root = Stack([c])\nc = BarChart(["A"], [s], "x")\ns = Series("S", [1])'));
     const figureHeight = settled.match(/<figure[^>]*class="[^"]*(min-h-\[\d+px\])/)?.[1];
     expect(figureHeight).toBe('min-h-[275px]');
-    for (const type of ['BarChart', 'LineChart', 'PieChart']) {
+    const pie = render(node('root = Stack([c])\nc = PieChart([a, b], "x")\na = Slice("A", 1)\nb = Slice("B", 2)'));
+    const pieHeight = pie.match(/<figure[^>]*class="[^"]*(min-h-\[\d+px\])/)?.[1];
+    expect(pieHeight).toBe('min-h-[215px]');
+    for (const [type, height] of [['BarChart', figureHeight], ['LineChart', figureHeight], ['PieChart', pieHeight]] as const) {
       const pending = renderToStaticMarkup(<>{GenuiPending({ id: 'c', type, props: {}, partial: true })}</>);
-      expect(pending).toContain(figureHeight!);
+      expect(pending).toContain(height!);
       expect(pending).not.toMatch(/\bborder\b/);
     }
   });

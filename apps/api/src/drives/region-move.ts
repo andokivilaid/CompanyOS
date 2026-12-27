@@ -40,6 +40,7 @@
 // copy's commits. Version reads by an old commit id (file history, artifact
 // activity) find nothing on the new volume.
 
+import { failureText } from '../shared/error-cause';
 import { createHash } from 'node:crypto';
 import { drives, sessionSandboxes, type DriveVolumeMoveRecord } from '@kortix/db';
 import { and, eq, sql } from 'drizzle-orm';
@@ -406,7 +407,7 @@ export async function moveDriveToRegion(driveId: string, to: MoveTarget, opts: {
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const lifted = await liftFence(drive.driveId, startedAt).catch((e) => {
-      logger.error(`[drives] lifting the move fence of drive ${drive.driveId} failed:`, { error: e instanceof Error ? e.message : String(e) });
+      logger.error(`[drives] lifting the move fence of drive ${drive.driveId} failed:`, { error: failureText(e) });
       return false;
     });
     if (!lifted) {

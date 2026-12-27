@@ -12,16 +12,17 @@ import { useTranslations } from '@/i18n/use-translations';
  */
 
 import { Button } from '@kortix/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@kortix/ui/dialog';
+import { Field, FieldLabel } from '@kortix/ui/field';
 import { Input } from '@kortix/ui/input';
-import { Label } from '@kortix/ui/label';
+import {
+  Modal,
+  ModalBody,
+  ModalContent,
+  ModalDescription,
+  ModalFooter,
+  ModalHeader,
+  ModalTitle,
+} from '@kortix/ui/modal';
 import { errorToast } from '@kortix/ui/toast';
 import { getFrontendUrl, isDesktop, setFrontendUrl } from '@kortix/ui/internal/lib/desktop';
 import { useEffect, useState } from 'react';
@@ -63,46 +64,47 @@ export function DesktopUrlPrompt() {
   if (!isDesktop()) return null;
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>
+    <Modal open={open} onOpenChange={setOpen}>
+      <ModalContent className="lg:max-w-md">
+        <ModalHeader>
+          <ModalTitle>
             {tI18nHardcoded.raw(
               'autoComponentsDesktopDesktopUrlPromptJsxTextCustomFrontendURL8006a906',
             )}
-          </DialogTitle>
-          <DialogDescription>
+          </ModalTitle>
+          <ModalDescription>
             {tI18nHardcoded.raw(
               'autoComponentsDesktopDesktopUrlPromptJsxTextPointThisDesktop4b4ff15f',
             )}
-          </DialogDescription>
-        </DialogHeader>
+          </ModalDescription>
+        </ModalHeader>
 
-        <div className="space-y-2">
-          <Label htmlFor="desktop-custom-frontend-url">URL</Label>
-          <Input
-            id="desktop-custom-frontend-url"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder="https://kortix.your-company.com/workspaces"
-            disabled={busy}
-            autoFocus
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') apply();
-            }}
-            className="shadow-none"
-          />
-        </div>
+        <ModalBody>
+          <Field>
+            <FieldLabel htmlFor="desktop-custom-frontend-url">URL</FieldLabel>
+            <Input
+              id="desktop-custom-frontend-url"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder="https://kortix.your-company.com/workspaces"
+              disabled={busy}
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') apply();
+              }}
+            />
+          </Field>
+        </ModalBody>
 
-        <DialogFooter className="gap-2 sm:gap-2">
+        <ModalFooter>
           <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={busy}>
             {tI18nHardcoded.raw('i18nComplete.text19766ed6ccb2')}
           </Button>
           <Button type="button" onClick={apply} disabled={busy || !value.trim()}>
             {tI18nHardcoded.raw('autoComponentsDesktopDesktopUrlPromptJsxTextApplyReload0eff0716')}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
   );
 }

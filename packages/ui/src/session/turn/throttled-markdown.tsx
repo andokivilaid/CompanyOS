@@ -4,7 +4,7 @@
 
 import { memo, useMemo } from 'react';
 
-import { openGenuiFence } from '../../markdown/code/genui-fence';
+import { openGenuiFence, separateGenuiClosers, type OpenGenuiFence } from '../../markdown/code/genui-fence';
 import { UnifiedMarkdown } from '../../markdown/unified-markdown';
 import { stripKortixSystemTags } from '../../internal/lib/utils/kortix-system-tags';
 
@@ -33,15 +33,38 @@ function trimIncompleteTableRow(text: string): string {
   return lines.join('\n');
 }
 
+/** Count lines starting with optional leading whitespace + `` ``` `` without allocating a split array. */
+function countBacktickFenceLines(text: string, endExclusive = text.length): number {
+  let count = 0;
+  let pos = 0;
+  while (pos < endExclusive) {
+    let i = pos;
+    while (i < endExclusive && (text[i] === ' ' || text[i] === '\t')) i++;
+    if (
+      i + 2 < endExclusive &&
+      text[i] === '`' &&
+      text[i + 1] === '`' &&
+      text[i + 2] === '`'
+    ) {
+      count++;
+    }
+    const nl = text.indexOf('\n', pos);
+    if (nl === -1 || nl >= endExclusive) break;
+    pos = nl + 1;
+  }
+  return count;
+}
+
 /**
  * A fence opener still being written (`` ```openu ``) would render as an empty code card labelled
  * with half a language for a tick or two. While streaming, hold back a last line that opens a
  * fence until its newline arrives. A line that closes a fence is never held.
  */
 export function holdBackFenceOpener(text: string): string {
+  if (!text.includes('```')) return text;
   const start = text.lastIndexOf('\n') + 1;
   if (!text.slice(start).trimStart().startsWith('```')) return text;
-  const fencesBefore = text.slice(0, start).split('\n').filter((line) => line.trimStart().startsWith('```')).length;
+  const fencesBefore = countBacktickFenceLines(text, start);
   return fencesBefore % 2 === 0 ? text.slice(0, start) : text;
 }
 
@@ -50,16 +73,10 @@ export function holdBackFenceOpener(text: string): string {
  * generative UI fence stays open: `UnifiedMarkdown` reads it as the block still streaming and
  * closes it itself.
  */
-export function closeUnterminatedCodeFence(text: string): string {
-  if (!text) return text;
-  if (openGenuiFence(text)) return text;
-  const lines = text.split('\n');
-  let fenceCount = 0;
-  for (const line of lines) {
-    if (line.trimStart().startsWith('```')) {
-      fenceCount++;
-    }
-  }
+export function closeUnterminatedCodeFence(text: string, hasOpenGenui?: boolean): string {
+  if (!text || !text.includes('```')) return text;
+  if (hasOpenGenui === undefined ? openGenuiFence(text) : hasOpenGenui) return text;
+  const fenceCount = countBacktickFenceLines(text);
   if (fenceCount % 2 === 0) return text;
   return `${text}\n\n\`\`\``;
 }
@@ -120,19 +137,35 @@ function ThrottledMarkdownImpl({
   const { text: pacedText, streaming } = useStreamingCadence(content, isStreaming, revealKey);
   // A workflow runner's reply wraps its result in `<workflow_result>`: show the result, not the tag and its JSON.
   const pacedContent = useMemo(() => unwrapWorkflowResultBlocks(pacedText), [pacedText]);
-  const displayContent = useMemo(
-    () =>
-      streaming
-        ? closeUnterminatedCodeFence(holdBackFenceOpener(holdBackTableHeader(pacedContent)))
-        : response
-          ? stripKortixSystemTags(pacedContent)
-          : trimIncompleteTableRow(pacedContent),
-    [pacedContent, streaming, response],
-  );
+  const { displayContent, genuiOpen } = useMemo((): {
+    displayContent: string;
+    genuiOpen: OpenGenuiFence | null | undefined;
+  } => {
+    if (!streaming) {
+      const settled = response ? stripKortixSystemTags(pacedContent) : trimIncompleteTableRow(pacedContent);
+      return { displayContent: settled, genuiOpen: undefined };
+    }
+    const held = holdBackFenceOpener(holdBackTableHeader(pacedContent));
+    // Compute `openGenuiFence` once per tick and forward it to `UnifiedMarkdown`
+    // so both components never scan the whole reply twice.
+    const separated = /openui/i.test(held) ? separateGenuiClosers(held) : held;
+    const openGenui = /openui/i.test(separated) ? openGenuiFence(separated) : null;
+    const closed = closeUnterminatedCodeFence(separated, openGenui !== null);
+    return { displayContent: closed, genuiOpen: openGenui };
+  }, [pacedContent, streaming, response]);
   // Nothing revealed yet: render nothing rather than the empty-content notice.
   if (streaming && !displayContent) return null;
   // Session transcript assistant text: the one renderer (with SandboxUrlDetector) that opts in to generative UI.
-  return <UnifiedMarkdown content={displayContent} trust="agent" isStreaming={streaming} genui lineBreaks="chat" />;
+  return (
+    <UnifiedMarkdown
+      content={displayContent}
+      trust="agent"
+      isStreaming={streaming}
+      genui
+      precomputedGenuiOpen={genuiOpen}
+      lineBreaks="chat"
+    />
+  );
 }
 
 /**

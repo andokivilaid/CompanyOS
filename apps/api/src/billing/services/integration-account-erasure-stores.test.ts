@@ -219,9 +219,9 @@ describe('account erasure empties the stores outside the database', () => {
     expect(cancelledSubscriptions).toEqual([`sub_${accountId}`]);
   });
 
-  // KRTX-4883: the Daytona credential was dead (HTTP 401 "Invalid credentials"),
-  // so every parked box failed and the request answered a bare 500 whose error
-  // group named the account, not the outage.
+  // KRTX-4883: the provider credential (Daytona, since removed) was dead (HTTP
+  // 401 "Invalid credentials"), so every parked box failed and the request
+  // answered a bare 500 whose error group named the account, not the outage.
   test('a dead provider credential answers a retryable 503 and pages the outage once, not the account', async () => {
     const { accountId } = await seed();
     failBoxRemove = true;

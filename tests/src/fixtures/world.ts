@@ -120,12 +120,16 @@ interface EphemeralPlatformAdmin {
   release: () => Promise<void>;
 }
 
-/** Synthesize a user and grant it the run-scoped platform super-admin role. */
+/**
+ * Synthesize a user and grant it the run-scoped platform super-admin role. Its
+ * session passed a TOTP factor (`aal2`): every platform-admin route refuses
+ * anything less with `admin_mfa_required` (CASA ASVS 3.3.1).
+ */
 async function provisionPlatformAdmin(
   env: Env,
   runId: string,
 ): Promise<EphemeralPlatformAdmin> {
-  const platformAdmin = await synthUser(env, 'PLATFORM-ADMIN', runId);
+  const platformAdmin = await synthUser(env, 'PLATFORM-ADMIN', runId, { secondFactor: true });
   let revoke: () => Promise<void>;
   try {
     revoke = await grantEphemeralPlatformAdmin(env, platformAdmin.user.id);
@@ -405,7 +409,7 @@ export async function buildWorld(env: Env, flows: RegisteredFlow[]): Promise<Wor
       };
     },
     async user(opts) {
-      const u = await synthUser(env, opts?.label ?? 'USER', runId);
+      const u = await synthUser(env, opts?.label ?? 'USER', runId, { secondFactor: opts?.secondFactor });
       extraUserIds.push(u.user.id);
       // No account exists at sign-up (Workspaces D3). By default the user gets
       // one account of its own, created explicitly, without joining any team:
@@ -414,7 +418,9 @@ export async function buildWorld(env: Env, flows: RegisteredFlow[]): Promise<Wor
       return u.principal;
     },
     async userWithEmail(email, opts) {
-      const u = await synthUserWithEmail(env, email.toLowerCase(), opts?.label ?? 'ADDRESSEE');
+      const u = await synthUserWithEmail(env, email.toLowerCase(), opts?.label ?? 'ADDRESSEE', {
+        secondFactor: opts?.secondFactor,
+      });
       extraUserIds.push(u.user.id);
       // Same explicit account as `user()`, so account-scoped reads work for
       // this identity; `noAccount` keeps it at zero (an invitee who has

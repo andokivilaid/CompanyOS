@@ -21,7 +21,13 @@ import { XIcon } from '@phosphor-icons/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
-import { addSessionLabel, sameLabels } from './session-labels';
+import {
+  addSessionLabel,
+  formatSessionLabel,
+  isInternalSessionLabel,
+  sameLabels,
+  visibleSessionLabels,
+} from './session-labels';
 
 interface SessionLabelsModalProps {
   projectId: string;
@@ -41,6 +47,9 @@ export function SessionLabelsModal({ projectId, session, open, onOpenChange }: S
   const [draft, setDraft] = useState('');
   const [problem, setProblem] = useState<'tooLong' | 'tooMany' | null>(null);
 
+  const internalLabels = (session?.labels ?? []).filter(isInternalSessionLabel);
+  const initialVisibleLabels = visibleSessionLabels(session?.labels);
+
   // Reset the form each time the modal opens for a session (state adjusted
   // during render, not in an effect: no extra paint with stale labels).
   const openFor = open && session ? session.session_id : null;
@@ -48,7 +57,7 @@ export function SessionLabelsModal({ projectId, session, open, onOpenChange }: S
   if (openFor !== loadedFor) {
     setLoadedFor(openFor);
     if (openFor) {
-      setLabels(session?.labels ?? []);
+      setLabels(initialVisibleLabels);
       setDraft('');
       setProblem(null);
     }
@@ -57,7 +66,10 @@ export function SessionLabelsModal({ projectId, session, open, onOpenChange }: S
   const save = useMutation({
     mutationFn: (next: string[]) => {
       if (!session) throw new Error('No session selected');
-      return updateProjectSession(projectId, session.session_id, { labels: next });
+      // Preserve hidden system labels (artifact:*, agent-chat) alongside the user's edits.
+      return updateProjectSession(projectId, session.session_id, {
+        labels: [...internalLabels, ...next],
+      });
     },
     onSuccess: () => {
       successToast(t('saved'));
@@ -86,7 +98,7 @@ export function SessionLabelsModal({ projectId, session, open, onOpenChange }: S
     if (next) save.mutate(next);
   };
 
-  const unchanged = !draft.trim() && sameLabels(labels, session?.labels ?? []);
+  const unchanged = !draft.trim() && sameLabels(labels, initialVisibleLabels);
 
   return (
     <Modal
@@ -128,12 +140,12 @@ export function SessionLabelsModal({ projectId, session, open, onOpenChange }: S
             <ul className="flex flex-wrap gap-1.5" aria-label={t('title')}>
               {labels.map((label) => (
                 <li key={label}>
-                  <Badge variant="outline" size="sm" className="gap-1 pr-0.5">
-                    <span className="max-w-60 truncate">{label}</span>
+                  <Badge variant="outline" className="gap-1 pr-0.5">
+                    <span className="max-w-60 truncate">{formatSessionLabel(label)}</span>
                     <button
                       type="button"
-                      className="text-muted-foreground hover:text-foreground rounded-sm transition-colors duration-fast"
-                      aria-label={t('remove', { label })}
+                      className="text-muted-foreground hover:text-foreground rounded-md transition-colors duration-fast"
+                      aria-label={t('remove', { label: formatSessionLabel(label) })}
                       onClick={() => setLabels(labels.filter((item) => item !== label))}
                     >
                       <XIcon className="size-3" />
@@ -146,19 +158,15 @@ export function SessionLabelsModal({ projectId, session, open, onOpenChange }: S
             <p className="text-muted-foreground text-xs">{t('empty')}</p>
           )}
         </ModalBody>
-        <ModalFooter className="sm:justify-between">
+        <ModalFooter>
           <Button
-            variant="outline-ghost"
-            size="sm"
-            className="w-full sm:w-auto"
+            variant="outline"
             onClick={() => onOpenChange(false)}
             disabled={save.isPending}
           >
             {t('cancel')}
           </Button>
           <Button
-            size="sm"
-            className="w-full sm:w-auto"
             onClick={submit}
             disabled={save.isPending || unchanged}
           >

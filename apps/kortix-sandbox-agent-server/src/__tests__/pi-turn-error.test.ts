@@ -59,6 +59,27 @@ describe('pi turn errors carry a TurnErrorCode', () => {
     })
   })
 
+  test.each([
+    ['content_filter', 'Provider finish_reason: content_filter'],
+    ['incomplete.content_filter', 'Response incomplete: content_filter'],
+    ['refusal', 'The model refused to complete the request'],
+    ['sensitive', 'Provider stopped with: sensitive'],
+  ])('a provider safety stop (%s) is a ContentFilterError that names the reason', (rawStopReason, errorMessage) => {
+    expect(assistantMessageError({ stopReason: 'error', rawStopReason, errorMessage })).toEqual({
+      name: 'ContentFilterError',
+      data: { message: `The model provider's content filter stopped this reply (${rawStopReason}). It is not retried automatically.` },
+      code: 'content_filter',
+    })
+  })
+
+  test('an unknown provider stop reason stays an UnknownError with its text', () => {
+    expect(assistantMessageError({ stopReason: 'error', rawStopReason: 'error', errorMessage: 'Provider finish_reason: error' })).toEqual({
+      name: 'UnknownError',
+      data: { message: 'Provider finish_reason: error' },
+      code: 'unknown',
+    })
+  })
+
   test('aborted and length stops', () => {
     expect(assistantMessageError({ stopReason: 'aborted', errorMessage: undefined })).toEqual({
       name: 'MessageAbortedError',

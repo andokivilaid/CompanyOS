@@ -3,10 +3,15 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import * as realAccess from '../../projects/lib/access';
 import * as realAuthorize from '../../iam/authorize';
+import * as realDirectoryVisibility from '../../iam/directory-visibility';
 
 const ACCOUNT_ID = '00000000-0000-4000-a000-000000000001';
 const PROJECT_ID = '00000000-0000-4000-a000-000000000002';
 const OTHER_ACCOUNT_ID = '00000000-0000-4000-a000-000000000009';
+const USER_ID = '00000000-0000-4000-a000-000000000004';
+const OTHER_MEMBER_ID = '00000000-0000-4000-a000-000000000005';
+/** `visibleDirectory`: an admin sees every member; a plain member only themselves. */
+let directoryView: 'full' | 'own-only' = 'full';
 
 let authType = 'supabase';
 let sandboxId: string | null = null;
@@ -45,7 +50,7 @@ let projectsToReturn: Record<string, unknown>[] = [project];
 
 mock.module('../../middleware/auth', () => ({
   combinedAuth: async (c: TestContext, next: () => Promise<void>) => {
-    c.set('userId', '00000000-0000-4000-a000-000000000004');
+    c.set('userId', USER_ID);
     c.set('authType', authType);
     if (sandboxId) c.set('sandboxId', sandboxId);
     if (tokenProjectId) {
@@ -75,6 +80,15 @@ mock.module('../../iam/authorize', () => ({
     authorizedActions.push(action);
   },
   listAccessible: async () => accessibleProjects,
+}));
+
+// visibleDirectory's real `authorize` reads the action catalog in the database.
+mock.module('../../iam/directory-visibility', () => ({
+  ...realDirectoryVisibility,
+  visibleDirectory: async () =>
+    directoryView === 'full'
+      ? { userIds: null, groupIds: null, projectIds: null }
+      : { userIds: new Set([USER_ID]), groupIds: new Set(), projectIds: new Set([PROJECT_ID]) },
 }));
 
 // Spread the real module: `mock.module` replaces it WHOLESALE, so a stub that
@@ -155,9 +169,30 @@ beforeEach(() => {
   capabilityActions.length = 0;
   projectsToReturn = [project];
   accessibleProjects = { mode: 'all' };
+  directoryView = 'full';
 });
 
 describe('GET /v1/usage/cost-by-project', () => {
+  test("a caller who reads only their own spend: their own member_id → 200, another member's → 403 before any query", async () => {
+    directoryView = 'own-only';
+    const app = createTestApp();
+
+    const refused = await app.request(`/v1/usage/cost-by-project?account_id=${ACCOUNT_ID}&member_id=${OTHER_MEMBER_ID}`);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'You can read only your own spend' });
+    expect(listCalls).toBe(0);
+
+    const own = await app.request(`/v1/usage/cost-by-project?account_id=${ACCOUNT_ID}&member_id=${USER_ID}`);
+    expect(own.status).toBe(200);
+    expect(listInput).toMatchObject({ accountId: ACCOUNT_ID, memberId: USER_ID });
+  });
+
+  test('a caller who sees every member reads any member_id', async () => {
+    const response = await createTestApp().request(`/v1/usage/cost-by-project?account_id=${ACCOUNT_ID}&member_id=${OTHER_MEMBER_ID}`);
+    expect(response.status).toBe(200);
+    expect(listInput).toMatchObject({ memberId: OTHER_MEMBER_ID });
+  });
+
   test('uses pagination defaults and returns the complete rollup envelope', async () => {
     const response = await createTestApp().request(
       `/v1/usage/cost-by-project?account_id=${ACCOUNT_ID}`,

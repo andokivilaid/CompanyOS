@@ -113,6 +113,9 @@ const httpRequestDuration = new Histogram(
   'http_request_duration_seconds',
   'HTTP request latency in seconds by method and route.',
 );
+// Keep high-volume probes out of the application request/error SLO denominator.
+const probeRequestsTotal = new Counter('http_probe_requests_total', 'Health checks by method, route and status code.');
+const probeDuration = new Histogram('http_probe_duration_seconds', 'Health check latency in seconds by method and route.');
 const httpRequestsInFlight = new Gauge(
   'http_requests_in_flight',
   'In-flight HTTP requests.',
@@ -144,11 +147,12 @@ export function recordHttpRequest(args: {
   route: string;
   status: number;
   durationSeconds: number;
+  probe?: boolean;
 }): void {
   if (!metricsEnabled()) return;
   const labels = { method: args.method, route: args.route, status: String(args.status) };
-  httpRequestsTotal.inc(labels);
-  httpRequestDuration.observe(args.durationSeconds, { method: args.method, route: args.route });
+  (args.probe ? probeRequestsTotal : httpRequestsTotal).inc(labels);
+  (args.probe ? probeDuration : httpRequestDuration).observe(args.durationSeconds, { method: args.method, route: args.route });
 }
 
 export function incInFlight(): void {
@@ -171,6 +175,8 @@ export function renderMetrics(): string {
     [
       httpRequestsTotal.render(),
       httpRequestDuration.render(),
+      probeRequestsTotal.render(),
+      probeDuration.render(),
       httpRequestsInFlight.render(),
       eventLoopLag.render(),
       processGauges.rss.render(),

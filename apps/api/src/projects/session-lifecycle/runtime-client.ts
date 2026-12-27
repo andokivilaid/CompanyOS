@@ -399,14 +399,18 @@ async function sessionRuntimeAgentRoster(
    *  different set per directory, so reading the roster for `/workspace` while
    *  forwarding under another directory dropped valid project-scoped agents. */
   directory: string,
+  wanted: string,
 ): Promise<{ names: readonly string[] | null }> {
-  return runtimeAgentRoster(runtimeAgentRosterCacheKey(externalId, directory), async () => {
-    const resolved = await resolveSessionRuntimeEndpoint(callerSessionId, actorUserId);
-    if (!resolved) return null;
-    const res = await sessionRuntimeFetch(resolved.endpoint, 'GET', runtimeVerbPaths.agents(directory));
-    if (!res.ok) return null;
-    return parseRuntimeAgentNames(await res.json().catch(() => null));
-  });
+  return runtimeAgentRoster(runtimeAgentRosterCacheKey(externalId, directory), wanted, () => readRuntimeAgentNames(callerSessionId, actorUserId, directory));
+}
+
+/** The agent names the session's runtime reports now; null when it does not say. */
+export async function readRuntimeAgentNames(sessionId: string, actorUserId: string | null, directory = WORKSPACE): Promise<string[] | null> {
+  const resolved = await resolveSessionRuntimeEndpoint(sessionId, actorUserId);
+  if (!resolved) return null;
+  const res = await sessionRuntimeFetch(resolved.endpoint, 'GET', runtimeVerbPaths.agents(directory));
+  if (!res.ok) return null;
+  return parseRuntimeAgentNames(await res.json().catch(() => null));
 }
 
 /** Thrown out of `sendPrompt` when the runtime accepted a prompt and never
@@ -490,11 +494,22 @@ export async function postPrompt(
     onBodyBytes?: (bytes: number) => void;
     /** The target's sandbox row, when the delivery already read it. */
     sandboxRecord?: SandboxRecord;
+    /** The binding the forward goes under: null (the row's person) unless
+     *  `deliveryCredentialBinding` named the agent session that sent it. */
+    boundCredentialSessionId?: string | null;
     /** The queued row's source: the turn this prompt starts records it. */
     source?: string;
+    memoryPrompter?: string | null;
     /** Hand the message to the RUNNING turn (`POST .../steer`) instead of
      *  starting one. Kortix route only; throws {@link SteerNotTaken}. */
     steer?: boolean;
+    /**
+     * The name of the person who wrote this prompt (`promptAuthorName`,
+     * KRTX-5121): the box puts it above the message for the model. A steer
+     * carries it in its body (it goes to the box directly); a prompt hands it
+     * to the proxy (`promptAuthor`), which drops a client's `author`.
+     */
+    author?: string | null;
   },
 ): Promise<'accepted' | 'deduplicated' | 'failed' | 'unreachable'> {
   const parts: PromptPartWire[] =
@@ -505,6 +520,7 @@ export async function postPrompt(
         externalId,
         sessionId: callerSessionId,
         userId,
+        boundCredentialSessionId: prompt.boundCredentialSessionId ?? null,
         accountId: prompt.accountId,
         projectId: prompt.projectId,
         materializationKey: prompt.materializationKey,
@@ -539,6 +555,7 @@ export async function postPrompt(
           // Same directory the forward below sends, so the roster read and the
           // prompt forward always agree.
           overrides?.directory || WORKSPACE,
+          overrides.agent,
         )
       : { names: null },
   );
@@ -560,6 +577,7 @@ export async function postPrompt(
         ...(overrides?.variant ? { variant: overrides.variant } : {}),
         directory,
         ...(prompt?.noReply ? { no_reply: true } : {}),
+        ...(prompt?.steer && prompt.author ? { author: { name: prompt.author } } : {}),
       }),
     );
     prompt?.onBodyBytes?.(body.byteLength);
@@ -582,7 +600,11 @@ export async function postPrompt(
         // the account owner. Setting it to the target session id made every
         // trigger delivery 403 ("Not authorized to access this session") and
         // dead-letter as `delivery outcome: pending`.
-        boundCredentialSessionId: null,
+        //
+        // The one exception is `deliveryCredentialBinding`: an agent's prompt
+        // to a session it spawned, whose person alone is refused, forwards
+        // under the agent's own binding — the standing admission accepted.
+        boundCredentialSessionId: prompt?.boundCredentialSessionId ?? null,
         sandboxAuthored: false,
       },
       'POST',
@@ -601,7 +623,7 @@ export async function postPrompt(
       config.KORTIX_URL ?? '',
       undefined,
       undefined,
-      { record: prompt?.sandboxRecord, promptSource: prompt?.source },
+      { record: prompt?.sandboxRecord, promptSource: prompt?.source, promptAuthor: prompt?.author ?? null, memoryPrompter: prompt?.memoryPrompter },
     );
   };
   try {

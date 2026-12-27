@@ -6,7 +6,7 @@
  * rejection paths.
  */
 import { describe, expect, test } from 'bun:test';
-import { extractAgents, GRANTABLE_KORTIX_PERMISSIONS, sandboxFromLoadedAgents } from '../projects/agents';
+import { extractAgents, GRANTABLE_KORTIX_PERMISSIONS, sandboxFromLoadedAgents, networkFromLoadedAgents } from '../projects/agents';
 import { parseManifestString } from '../projects/triggers';
 import { GRANTABLE_KORTIX_PERMISSIONS as SCHEMA_GRANTABLE_KORTIX_PERMISSIONS } from '@kortix/manifest-schema';
 
@@ -32,9 +32,11 @@ describe('agents — grantable enum drift guard', () => {
   // either side is caught even if it happens to keep the two sides equal to
   // EACH OTHER but wrong in absolute terms (both sides sourced from the same
   // stale copy-paste, say).
-  test('77 grantable actions: all 84 workspace actions minus the 7 HUMAN_ONLY', () => {
-    // 54 → 53: artifact comments (project.artifact.comment) were removed (2026-11-06).
-    expect(GRANTABLE_KORTIX_PERMISSIONS.size).toBe(77);
+  test('81 grantable actions: all 88 workspace actions minus the 7 HUMAN_ONLY', () => {
+    expect(GRANTABLE_KORTIX_PERMISSIONS.size).toBe(81);
+    expect(GRANTABLE_KORTIX_PERMISSIONS.has('project.config.automerge')).toBe(true);
+    expect(GRANTABLE_KORTIX_PERMISSIONS.has('project.memory.read')).toBe(true);
+    expect(GRANTABLE_KORTIX_PERMISSIONS.has('project.memory.write')).toBe(true);
     expect(GRANTABLE_KORTIX_PERMISSIONS.has('project.artifact.comment')).toBe(false);
   });
 
@@ -145,6 +147,18 @@ describe('agents — `agents:` map', () => {
     });
   });
 
+  test('a program agent carries its trimmed `run`; a model agent carries none', () => {
+    const { specs, errors } = parseAgents(`
+  janitor:
+    run: "  node janitor.js  "
+  writer:
+    prompt: Write.
+`);
+    expect(errors).toEqual([]);
+    expect(specs.find((spec) => spec.name === 'janitor')?.run).toBe('node janitor.js');
+    expect(specs.find((spec) => spec.name === 'writer')?.run).toBeUndefined();
+  });
+
   test('connectors/kortix_permissions/secrets lists resolve via resolveGrantSet; `secrets` maps onto AgentSpec.env', () => {
     const { specs, errors } = parseAgents(`
   support:
@@ -169,6 +183,23 @@ describe('agents — `agents:` map', () => {
     expect(sandboxFromLoadedAgents('support', loaded)).toBe('ml');
     expect(sandboxFromLoadedAgents('default', loaded)).toBe('ml');
     expect(sandboxFromLoadedAgents('fallback', loaded)).toBeNull();
+  });
+
+  test('an agent that is off keeps its environment network: turning it off never opens its sandboxes', () => {
+    const text = [
+      'default_agent: support',
+      'environments:',
+      '  locked:',
+      '    network: { allow: [pypi.org] }',
+      'agents:',
+      '  support:',
+      '    enabled: false',
+      '    environment: locked',
+    ].join('\n');
+    const loaded = extractAgents(parseManifestString(text, 'kortix.yaml'));
+    expect(networkFromLoadedAgents('support', loaded)).toEqual({ allow: ['pypi.org'] });
+    expect(networkFromLoadedAgents('default', loaded)).toEqual({ allow: ['pypi.org'] });
+    expect(networkFromLoadedAgents('gone', loaded)).toBeNull();
   });
 
   test('"all" / "none" string forms', () => {

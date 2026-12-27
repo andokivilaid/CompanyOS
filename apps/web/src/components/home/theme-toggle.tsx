@@ -151,7 +151,7 @@ export function ThemeToggle({ variant = 'icon', className, systemTheme = true }:
         className={
           minimal
             ? cn('flex items-center gap-0.5', className)
-            : 'bg-foreground/10 shadow-custom flex items-center gap-0.5 rounded-sm p-0.5'
+            : 'bg-foreground/10 shadow-custom flex items-center gap-0.5 rounded-md p-0.5'
         }
       >
         {options.map((option) => {
@@ -168,11 +168,11 @@ export function ThemeToggle({ variant = 'icon', className, systemTheme = true }:
               className={
                 minimal
                   ? cn(
-                      'inline-flex size-7 cursor-pointer items-center justify-center rounded-md',
+                      'inline-flex size-7 cursor-pointer items-center justify-center rounded-lg',
                       'transition-colors duration-150 ease-out [&>svg]:size-4',
                       active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
                     )
-                  : '[&amp;&gt;svg]:size-4 hover:text-foreground text-foreground inline-flex size-7 cursor-pointer items-center justify-center rounded-[calc(var(--radius)-6px)] transition-colors duration-150 ease-out'
+                  : '[&amp;&gt;svg]:size-4 hover:text-foreground text-foreground inline-flex size-7 cursor-pointer items-center justify-center rounded-sm transition-colors duration-150 ease-out'
               }
               // Compact marks the active segment with a raised chip; minimal
               // has no track for a chip to sit on.

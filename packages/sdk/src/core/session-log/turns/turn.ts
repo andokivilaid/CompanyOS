@@ -36,6 +36,7 @@ import {
   type TextBlock,
   type ToolCallBlock,
 } from '../types';
+import { tailStreamOf } from '../store';
 import { isV1Thread } from '../v1-view';
 import { messageOfBlock, v1RowsOf } from './v1-parts';
 
@@ -415,8 +416,11 @@ const isInternalPrompt = (m: SessionLogMessage) =>
  * terminal turn counts the automatic retries that led to it. `internal` is index-aligned with
  * the drafts (the same flags the turn fields read).
  */
+const hasError = (d: Draft) =>
+  (d.user.kind === 'compaction' && !!d.user.error) || d.assistant.some((x) => !!x.error);
+
 function autoRetryOf(list: readonly Draft[], internal: readonly boolean[]): ({ continued: boolean; retries: number } | undefined)[] {
-  const errored = list.map((d) => errorOf(d) !== null);
+  const errored = list.map(hasError);
   const continued = list.map((_, i) => errored[i] === true && internal[i + 1] === true);
   return list.map((_, i) => {
     // A continued turn yields its row: it is never a chain's end, so its retries stay 0.
@@ -428,7 +432,13 @@ function autoRetryOf(list: readonly Draft[], internal: readonly boolean[]): ({ c
   });
 }
 
-const cache = new WeakMap<SessionLogMessage, { assistant: SessionLogMessage[]; key: string; pricing: ModelPricingLookup | undefined; heads: unknown; turn: SessionLogTurn }>();
+const sameStrings = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+
+const cache = new WeakMap<
+  SessionLogMessage,
+  { assistant: SessionLogMessage[]; key: string; pricing: ModelPricingLookup | undefined; headsKey: string; turn: SessionLogTurn }
+>();
 const NONE: readonly string[] = [];
 
 /**
@@ -454,8 +464,56 @@ function inContextOnly(thread: SessionLogThread): SessionLogThread {
   return out;
 }
 
+const responseOf = (blocks: SessionLogBlock[]) =>
+  last(blocks, (b): b is TextBlock => b.type === 'text' && !!b.text.trim()) ?? null;
+
+interface StreamView {
+  options: SessionLogTurnsOptions;
+  ext: SessionLogThread['ext'];
+  tail: SessionLogMessage | undefined;
+  turns: SessionLogTurn[];
+}
+const streamViews = new WeakMap<object, StreamView>();
+
+/** Only the last reply's text or reasoning changed. All structural fields,
+ * including tool calls, usage, completion and reply ownership, are unchanged.
+ * A late reply to an earlier turn and an inbox reorder use full grouping. */
+function extendStream(view: StreamView, source: SessionLogThread, options: SessionLogTurnsOptions): SessionLogTurn[] | undefined {
+  const prior = view.options;
+  if (view.ext !== source.ext || prior.busy !== options.busy || prior.liveMessageId !== options.liveMessageId ||
+      prior.foldCompactions !== options.foldCompactions || prior.hideOutOfContext !== options.hideOutOfContext ||
+      prior.pricing !== options.pricing || prior.threads !== options.threads) return undefined;
+  const turn = view.turns.at(-1);
+  const old = turn?.assistant.at(-1);
+  const reply = source.messages.at(-1);
+  if (!turn || !old || old !== view.tail || !reply) return undefined;
+  if (old === reply) return view.turns.slice();
+  const assistant = turn.assistant.slice();
+  assistant[assistant.length - 1] = reply;
+  const blocks = turn.blocks.slice(0, turn.blocks.length - old.blocks.length).concat(reply.blocks);
+  for (const block of reply.blocks) messageOfBlock.set(block, reply);
+  const updated = { ...turn, assistant, blocks, response: responseOf(blocks) };
+  // The cache owns its array. Never edit a list a previous caller received.
+  view.turns[view.turns.length - 1] = updated;
+  view.tail = reply;
+  const cached = cache.get(turn.user);
+  if (cached?.turn === turn) cache.set(turn.user, { ...cached, assistant, turn: updated });
+  return view.turns.slice();
+}
+
 /** The turns of `thread`, see the module header. */
 export function sessionLogTurns(source: SessionLogThread, options: SessionLogTurnsOptions = {}): SessionLogTurn[] {
+  const stream = !options.held?.length && tailStreamOf(source.messages);
+  if (!stream) return groupTurns(source, options);
+  const view = streamViews.get(stream);
+  const extended = view && extendStream(view, source, options);
+  if (extended) return extended;
+  const turns = groupTurns(source, options);
+  streamViews.set(stream, { options: { ...options }, ext: source.ext, tail: source.messages.at(-1), turns: turns.slice() });
+  return turns;
+}
+
+function groupTurns(source: SessionLogThread, options: SessionLogTurnsOptions): SessionLogTurn[] {
   const thread = options.hideOutOfContext ? inContextOnly(source) : source;
   const held = new Set(options.held ?? NONE);
   const raw = drafts(thread.messages, held);
@@ -478,14 +536,29 @@ export function sessionLogTurns(source: SessionLogThread, options: SessionLogTur
   const exact = (m: SessionLogMessage) => v1Thread || m.producer.harness === V1_IMPORT;
   const heads = options.threads ?? [];
   const known = new Set(heads.map((h) => h.thread_id));
+  const headsKey = heads.length === 0 ? '' : heads.map((h) => `${h.thread_id}:${h.spawned_by?.message_id ?? ''}`).join('\0');
+  const pendingTurnIds = new Set(working.pendingTurnIds);
   return list.map((d, i) => {
     const live = options.busy === true && working.workingTurnId === d.user.message_id;
-    const queued = working.pendingTurnIds.includes(d.user.message_id);
+    const queued = pendingTurnIds.has(d.user.message_id);
     const retries = retrying && d.assistant.includes(lastReply!);
     const chain = autoRetry[i];
     const key = `${d.partial}|${live}|${queued}|${d === anchor}|${retries}|${chain ? (chain.continued ? 'c' : '') + chain.retries : '-'}`;
     const prev = cache.get(d.user);
-    if (prev && prev.key === key && prev.pricing === options.pricing && prev.heads === options.threads && prev.assistant.length === d.assistant.length && prev.assistant.every((m, i) => m === d.assistant[i])) return prev.turn;
+    if (
+      prev &&
+      prev.key === key &&
+      prev.pricing === options.pricing &&
+      prev.assistant.length === d.assistant.length &&
+      prev.assistant.every((m, idx) => m === d.assistant[idx])
+    ) {
+      if (prev.headsKey === headsKey) return prev.turn;
+      const nextThreads = threadsOf(d, prev.turn.blocks, heads, known);
+      if (sameStrings(nextThreads, prev.turn.threads)) {
+        prev.headsKey = headsKey;
+        return prev.turn;
+      }
+    }
     const blocks = d.assistant.flatMap((m) => m.blocks);
     for (const m of d.assistant) for (const b of m.blocks) messageOfBlock.set(b, m);
     const threads = threadsOf(d, blocks, heads, known);
@@ -508,13 +581,13 @@ export function sessionLogTurns(source: SessionLogThread, options: SessionLogTur
       threads,
       plan: d === anchor,
       shell: shellOf(d),
-      response: last(blocks, (b): b is TextBlock => b.type === 'text' && !!b.text.trim()) ?? null,
+      response: responseOf(blocks),
       attachments: d.user.blocks.filter((b): b is AttachmentBlock => b.type === 'attachment' && (b.mime.startsWith('image/') || b.mime === 'application/pdf')),
       live,
       queued,
       retrying: retries,
     };
-    cache.set(d.user, { assistant: d.assistant, key, pricing: options.pricing, heads: options.threads, turn });
+    cache.set(d.user, { assistant: d.assistant, key, pricing: options.pricing, headsKey, turn });
     return turn;
   });
 }

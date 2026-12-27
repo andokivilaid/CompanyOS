@@ -98,7 +98,7 @@ export function WorkflowRunCard({
       data-testid="workflow-card"
       aria-label={title}
       // Flush with the reply's text column: the card is the turn's content, not a tool row's body.
-      className="border-border mt-1.5 flex min-w-0 flex-col rounded-lg border text-xs"
+      className="border-border mt-1.5 flex min-w-0 flex-col rounded-xl border text-xs"
     >
       {/* One left edge for the header and the rows (px-4); the ring sits in the rows' 16px glyph lane. */}
       {/* Narrow cards wrap the actions under the title: the title and status keep at least basis-64. */}
@@ -144,7 +144,7 @@ export function WorkflowRunCard({
                 aria-expanded={showResult}
                 aria-controls={resultId}
                 onClick={() => setShowResult((open) => !open)}
-                className="text-foreground hover:bg-muted/60 flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs"
+                className="text-foreground hover:bg-muted/60 flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs"
               >
                 {t('result')}
                 <CaretDownIcon
@@ -193,6 +193,7 @@ export function WorkflowRunRows({
 }) {
   const t = useTranslations('tools.workflow');
   const groups = groupRows(run);
+  const openPhaseSet = openPhases ? new Set(openPhases) : null;
   const unfinished = run.agents.filter((agent) => agent.status === 'running' || agent.status === 'starting').length;
   return (
     // The rows own the type scale (the card's section sets text-xs, but the
@@ -221,7 +222,7 @@ export function WorkflowRunRows({
             phase={group.phase}
             agents={group.agents}
             waits={waits}
-            defaultOpen={openPhases?.includes(group.phase.title) ?? false}
+            defaultOpen={openPhaseSet?.has(group.phase.title) ?? false}
             live={live}
             now={now}
             onOpen={onOpen}
@@ -296,7 +297,7 @@ function PhaseRow({
   );
   // px-2.5 puts the ring on the header's and the agent rows' left edge; the trunk hangs from its
   // centre: ml-4 pl-0.5 = px-2.5 + half of the size-4 ring.
-  const rowClass = 'flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left';
+  const rowClass = 'flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left';
   return (
     <section aria-label={phase.title} data-workflow-phase={phase.title} className="flex flex-col">
       {opens ? (
@@ -361,8 +362,9 @@ function CappedAgentList({
           <button
             type="button"
             data-workflow-row
+            aria-expanded={false}
             onClick={() => setAll(true)}
-            className="text-muted-foreground hover:text-foreground flex h-9 w-full cursor-pointer items-center rounded-md px-2.5 text-left"
+            className="text-muted-foreground hover:text-foreground flex h-9 w-full cursor-pointer items-center rounded-lg px-2.5 text-left"
           >
             {t('showAll', { count: agents.length })}
           </button>
@@ -381,8 +383,8 @@ function TrunkLines({ continues }: { continues: boolean }) {
   return (
     <>
       {continues && <span aria-hidden className="border-border pointer-events-none absolute top-0 -bottom-px left-0 border-l-2" />}
-      {/* Whole-pixel geometry: the elbow meets the row's first line at py-2 (7.36px) + half its 20px line = 17px. */}
-      <span aria-hidden className="border-border pointer-events-none absolute top-0 left-0 h-[17px] w-3.5 rounded-bl-md border-b-2 border-l-2" />
+      {/* Whole-pixel geometry: the elbow meets the row's first line at py-1 (3.68px) + half its 20px line = 13.68px, rounded to 14px. */}
+      <span aria-hidden className="border-border pointer-events-none absolute top-0 left-0 h-[14px] w-3.5 rounded-bl-lg border-b-2 border-l-2" />
     </>
   );
 }
@@ -484,7 +486,7 @@ function AgentRow({
   );
 
   const rowClass = cn(
-    'flex min-h-9 min-w-0 flex-1 items-start gap-2.5 rounded-md px-2.5 py-2',
+    'flex min-h-7 min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2.5 py-1',
     agent.sessionId && 'hover:bg-muted/40',
   );
 
@@ -506,13 +508,13 @@ function AgentRow({
       )}
       {/* A running agent keeps Restart and Stop beside its row (Claude Code's `r` and `x`): the row opens it. */}
       {live && working && !!agent.sessionId && stop.enabled && (
-        <span className="flex shrink-0 items-center py-1.5">
+        <span className="flex shrink-0 items-center py-1">
           {stop.restart && (
             <Hint label={tm('restartHint')} side="top">
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-xs"
+                size="icon"
                 aria-label={tm('restartAgent', { label: agent.label })}
                 disabled={retrying || stopping}
                 aria-busy={retrying}
@@ -527,7 +529,7 @@ function AgentRow({
             <Button
               type="button"
               variant="ghost"
-              size="icon-xs"
+              size="icon"
               aria-label={t('stopAgent', { label: agent.label })}
               disabled={stopping}
               aria-busy={stopping}
@@ -545,7 +547,7 @@ function AgentRow({
           aria-label={t('retryAgent', { label: agent.label })}
           disabled={retrying}
           onClick={() => stop.restart?.run(agent)}
-          className="text-foreground hover:bg-muted/60 my-1 flex h-7 shrink-0 cursor-pointer items-center rounded-md px-2 disabled:opacity-50"
+          className="text-foreground hover:bg-muted/60 my-1 flex h-7 shrink-0 cursor-pointer items-center rounded-lg px-2 disabled:opacity-50"
         >
           {t('retryNow')}
         </button>

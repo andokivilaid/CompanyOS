@@ -240,7 +240,7 @@ export default function DebugTurnErrorPage() {
                 </span>
               )}
             </div>
-            <Button variant="outline" size="sm" onClick={() => setOpenAll((value) => !value)}>
+            <Button variant="outline" onClick={() => setOpenAll((value) => !value)}>
               {openAll ? 'Close all rows' : 'Open all rows'}
             </Button>
           </div>
@@ -251,7 +251,7 @@ export default function DebugTurnErrorPage() {
             <li
               key={debugCase.title}
               data-pass={pass}
-              className="bg-popover border-border space-y-3 rounded-md border px-4 py-3"
+              className="bg-popover border-border space-y-3 rounded-lg border px-4 py-3"
             >
               <div className="flex items-center justify-between gap-3">
                 <h2 className="text-foreground text-sm font-medium">{debugCase.title}</h2>

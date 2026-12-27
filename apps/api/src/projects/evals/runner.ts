@@ -18,6 +18,7 @@
  * Every step is short and repeatable: a step that dies leaves the trial in
  * its status, and the next tick runs the step again.
  */
+import { templateNeedFor, verifierTemplateNeedFor, type TemplateNeed } from './template-plan';
 import { randomUUID } from 'node:crypto';
 import { evalTrials, gatewayRequestLogs, projectSessions, sandboxTemplates, sessionTurns } from '@kortix/db';
 import { EVAL_LIMITS, isEvalBuiltinAgent, type EvalException, type EvalJobConfig, type EvalRewards } from '@kortix/api-contract';
@@ -28,14 +29,13 @@ import { logger } from '../../lib/logger';
 import { db } from '../../shared/db';
 import { createTemplate, listTemplatesForProject } from '../../snapshots/templates';
 import { projectsView } from '../../workspaces/rows';
-import { withProjectGitAuth } from '../lib/git';
 import type { ProjectRow } from '../lib/serializers';
 import { extendSandboxDeadline } from '../sandbox-deadline';
 import { createSession, drainSessionLifecycleQueue, enqueueContinueSessionCommand } from '../session-lifecycle';
 import { abortRuntimeTurn } from '../session-lifecycle/abort-runtime-turn';
 import { stopSession } from '../session-lifecycle/stop';
 import { boxOps, boxReady, kill, launch, listFiles, poll, readTextFile, sessionBox, uploadDir, type Box } from './box';
-import { dockerfileCopies, dockerfileSteps, dockerfileWorkdir, INLINE_CONTEXT_LIMITS, inlineDockerfile, renderDockerfile, type DockerfileStep, healthcheckStep, withoutHarborIgnored, type HarborHealthcheck, type HarborStep, type HarborTask, type HealthcheckState } from './harbor-task';
+import { dockerfileWorkdir, INLINE_CONTEXT_LIMITS, inlineDockerfile, healthcheckStep, withoutHarborIgnored, type HarborHealthcheck, type HarborStep, type HarborTask, type HealthcheckState } from './harbor-task';
 import { artifactFiles, type CollectedArtifact } from './artifacts';
 import { readArtifacts, restoreArtifacts } from './artifact-transfer';
 import { EvalTrialError, minRewardFailure, multiStepRewards, parseRewards, shouldRetry, toEvalException, turnFailureType } from './scoring';
@@ -55,13 +55,16 @@ import {
   listTrials,
   refreshJobStats,
   setJobStatus,
+  keptAgentsOf,
   startedByOf,
+  type JobAgents,
   updateTrial,
   type EvalJobRow,
   type EvalTrialRow,
 } from './store';
-import { loadTask, loadTaskFolder, treeFor, type EvalTaskRef } from './task-source';
-import { readManifestEvals } from './config';
+import { loadTask, loadTaskFolder, projectAt, treeFor, type EvalTaskRef } from './task-source';
+import { bootedAgent, readManifestEvals, sandboxAgents } from './config';
+import { scriptAgent } from './script-agent';
 import { readSessionLogPage } from '../session-log-read';
 import { FEATURE_FLAGS_ENV_NAME, featureFlagsEnvValue } from '../lib/feature-flag-env';
 
@@ -93,6 +96,8 @@ const RUNNER_DEADLINE_GRANT_MS = 10 * 60_000;
 const VERIFIER_FILES_MAX = 20;
 
 interface RunState {
+  /** A retry: the agents its caller was asked about (`keptAgentsOf`, store.ts). */
+  agents?: JobAgents;
   /** The session exists (`createSession` returned). */
   session_created?: boolean;
   /** The sandbox template the session boots, when the task needs its own. */
@@ -179,9 +184,12 @@ async function sessionProject(ctx: TrialContext, trial: EvalTrialRow): Promise<P
   return row;
 }
 
+/** The job's config version: its commit or config volume version, else the default branch. */
+const jobRef = (ctx: TrialContext): string => ctx.job.commitSha ?? ctx.project.defaultBranch;
+
 async function loadTrialTask(ctx: TrialContext, trial: EvalTrialRow): Promise<{ task: HarborTask; tree: ReturnType<typeof treeFor> }> {
-  const gitProject = await withProjectGitAuth(ctx.project);
-  const tree = treeFor(gitProject, ctx.job.commitSha ?? gitProject.defaultBranch, taskRef(trial));
+  // The config volume needs no git credential: only a read git serves resolves it (`projectAt`).
+  const tree = treeFor(await projectAt(ctx.project, jobRef(ctx)), jobRef(ctx), taskRef(trial));
   return { task: await loadTask(tree, taskRef(trial)), tree };
 }
 
@@ -200,82 +208,7 @@ export function verifierTimeoutSec(config: EvalJobConfig, task: Pick<HarborTask,
 
 // ── The sandbox a task needs ─────────────────────────────────────────────────
 
-const gb = (mb: number | null): number | undefined => (mb ? Math.max(1, Math.ceil(mb / 1024)) : undefined);
-
-/**
- * The `sandbox.templates` slug a trial boots, or null for the agent's own
- * sandbox. A task that names `docker_image` or ships a Dockerfile gets a
- * template of its own, made on first use and shared by every later trial of
- * the same image and size. A Dockerfile in the project repository that copies
- * nothing builds from its path. Any other Dockerfile builds from its text; one
- * that copies the task's files has them written in when the template is made
- * (`inlineDockerfile`): templates build without a build context.
- */
-export interface TemplateNeed {
-  slug: string;
-  image: string | null;
-  dockerfilePath: string | null;
-  /** The Dockerfile itself, when it copies nothing from the task. */
-  dockerfile: string | null;
-  /** A Dockerfile that copies the task's files: its steps and the task folder its context is (`environment`, `tests`). */
-  context: { folder: string; steps: DockerfileStep[] } | null;
-  spec: { cpu?: number; memoryGb?: number; diskGb?: number };
-}
-
-/** What a task's files are at: the identity of a template built from them. */
-function contentIdentity(ref: EvalTaskRef, commit: string | null): string {
-  if (ref.kind === 'package') return `pkg:${ref.org}/${ref.name}@${ref.content_hash}`;
-  if (ref.kind === 'git') return `git:${ref.git_url}@${ref.commit}/${ref.path}`;
-  return `repo:${commit ?? ''}/${ref.path}`;
-}
-
-/** One environment definition as a template: a prebuilt image, a Dockerfile in the project repository, or a Dockerfile's text. */
-function templateNeed(
-  definition: { dockerImage: string | null; hasDockerfile: boolean; dockerfile: string | null; cpus: number | null; memoryMb: number | null; storageMb: number | null },
-  file: string,
-  ref: EvalTaskRef,
-  commit: string | null,
-): TemplateNeed | null {
-  if (!definition.dockerImage && !definition.hasDockerfile) return null;
-  let steps: DockerfileStep[] | null = null;
-  if (!definition.dockerImage) {
-    if (!definition.dockerfile?.trim()) throw new EvalTrialError('TaskUnsupportedError', `This task's ${file} is empty or could not be read.`);
-    const read = dockerfileSteps(definition.dockerfile, file);
-    if ('reason' in read) throw new EvalTrialError('TaskUnsupportedError', read.reason);
-    steps = read;
-  }
-  const copies = steps !== null && dockerfileCopies(steps);
-  const dockerfilePath = steps && !copies && ref.kind === 'repo' ? `${ref.path}/${file}` : null;
-  const dockerfile = steps && !copies && !dockerfilePath ? renderDockerfile(steps) : null;
-  const context = steps && copies ? { folder: file.slice(0, file.lastIndexOf('/')), steps } : null;
-  const spec = { cpu: definition.cpus ? Math.ceil(definition.cpus) : undefined, memoryGb: gb(definition.memoryMb), diskGb: gb(definition.storageMb) };
-  // A template that copies the task's files is the Dockerfile and those files: the task's content names it.
-  const source = definition.dockerImage ?? dockerfilePath ?? (context ? `context:${definition.dockerfile}:${contentIdentity(ref, commit)}` : `dockerfile:${dockerfile}`);
-  const identity = JSON.stringify([source, spec.cpu ?? 0, spec.memoryGb ?? 0, spec.diskGb ?? 0]);
-  return { slug: `eval-${new Bun.CryptoHasher('sha256').update(identity).digest('hex').slice(0, 16)}`, image: definition.dockerImage ?? null, dockerfilePath, dockerfile, context, spec };
-}
-
-/** The project sandbox template a task's custom environment needs, or null for the default sandbox. Pure: the job start checks it too. */
-export function templateNeedFor(task: HarborTask, ref: EvalTaskRef, commit: string | null = null): TemplateNeed | null {
-  return templateNeed(task, 'environment/Dockerfile', ref, commit);
-}
-
-/**
- * The template a separate verifier boots, by Harbor's image precedence, or
- * null for a fresh default sandbox. `tests/Dockerfile` builds without the
- * tests folder as its context, so the runner uploads the tests into that
- * image too (to `/tests`, where the Dockerfile copies them).
- */
-export function verifierTemplateNeedFor(task: HarborTask, ref: EvalTaskRef, commit: string | null = null): TemplateNeed | null {
-  const env = task.verifierEnvironment;
-  if (task.verifierMode !== 'separate' || !env) return null;
-  return templateNeed(env, env.source === 'tests-dockerfile' ? 'tests/Dockerfile' : 'environment/Dockerfile', ref, commit);
-}
-
-/** Every template a task's trial may create: the agent's and a separate verifier's. */
-export function templateNeedsFor(task: HarborTask, ref: EvalTaskRef, commit: string | null = null): TemplateNeed[] {
-  return [templateNeedFor(task, ref, commit), verifierTemplateNeedFor(task, ref, commit)].filter((need): need is TemplateNeed => need !== null);
-}
+export { templateNeedFor, verifierTemplateNeedFor, templateNeedsFor, type TemplateNeed } from './template-plan';
 
 async function sandboxSlugFor(ctx: TrialContext, task: HarborTask, ref: EvalTaskRef): Promise<string | null> {
   if (ctx.config.environment.sandbox) return ctx.config.environment.sandbox;
@@ -286,8 +219,7 @@ async function sandboxSlugFor(ctx: TrialContext, task: HarborTask, ref: EvalTask
 /** The Dockerfile a template is made from: the task's files written in when it copies them. */
 async function templateDockerfile(ctx: TrialContext, need: TemplateNeed, ref: EvalTaskRef): Promise<string | null> {
   if (!need.context) return need.dockerfile;
-  const gitProject = await withProjectGitAuth(ctx.project);
-  const tree = treeFor(gitProject, ctx.job.commitSha ?? gitProject.defaultBranch, ref);
+  const tree = treeFor(await projectAt(ctx.project, jobRef(ctx)), jobRef(ctx), ref);
   const root = `${ref.path ? `${ref.path}/` : ''}${need.context.folder}`;
   const files = new Map<string, Uint8Array>();
   let total = 0;
@@ -307,7 +239,8 @@ async function templateDockerfile(ctx: TrialContext, need: TemplateNeed, ref: Ev
 /** Make a template on first use, when whoever started the job may. */
 async function ensureTemplate(ctx: TrialContext, need: TemplateNeed, label: string, ref: EvalTaskRef): Promise<string> {
   const { slug, image, dockerfilePath, spec } = need;
-  const gitProject = await withProjectGitAuth(ctx.project);
+  // The templates of kortix.yaml at the default branch, from the store that serves it.
+  const gitProject = await projectAt(ctx.project, ctx.project.defaultBranch);
   const existing = (await listTemplatesForProject(gitProject)).find((template) => template.slug === slug);
   if (existing) return slug;
   // A sandbox template is project infrastructure (POST /sandbox-templates needs project.sandbox.write): a job creates
@@ -378,17 +311,17 @@ const modelId = (ref: string | null): string | null => (ref ? ref.replace(/^kort
 
 /**
  * The agent a session of `oracle` or `nop` runs as. They call no model, so the
- * session only provides the sandbox: the first agent kortix.yaml declares,
- * because My Kortix (often the default) always boots its own sandbox and never
- * a task's image.
+ * session only provides the sandbox. Fresh workspaces use My Kortix so setup
+ * and reference solutions can configure agents under the existing rules.
+ * Other tasks use a declared agent because My Kortix cannot boot a task image.
  */
-async function sandboxAgentFor(ctx: TrialContext, trial: EvalTrialRow): Promise<string> {
-  const project = await sessionProject(ctx, trial);
-  const gitProject = await withProjectGitAuth(project);
+async function sandboxAgentFor(ctx: TrialContext, trial: EvalTrialRow, project: ProjectRow): Promise<string> {
+  const approved = keptAgentsOf(ctx.job, trial).sandbox_agent;
+  if (approved && project.projectId === ctx.project.projectId) return approved;
   // A fresh workspace is read at its own head: the job's commit is another repository's.
-  const ref = project.projectId === ctx.project.projectId ? (ctx.job.commitSha ?? gitProject.defaultBranch) : gitProject.defaultBranch;
-  const { declared } = await readManifestEvals(gitProject, ref).catch(() => ({ declared: [] as string[] }));
-  return declared.find((name) => name !== 'mykortix' && name !== 'my_kortix') ?? 'default';
+  const ref = project.projectId === ctx.project.projectId ? jobRef(ctx) : project.defaultBranch;
+  const { declared } = await readManifestEvals(await projectAt(project, ref), ref).catch(() => ({ declared: [] as string[] }));
+  return scriptAgent(project.projectId !== ctx.project.projectId, sandboxAgents(declared)[0]!);
 }
 
 /**
@@ -448,20 +381,24 @@ async function startTrial(ctx: TrialContext, trial: EvalTrialRow): Promise<void>
     // caller's child: a child runs another harness (no follow-through check, no goal mode), so a job an agent starts would
     // score a harness nobody uses. In a fresh workspace it runs as its owner: the person who started the job.
     const startedBy = fresh ? null : startedByOf(ctx.job);
+    const project = await sessionProject(ctx, trial);
+    const agentName = builtin ? await sandboxAgentFor(ctx, trial, project) : bootedAgent(trial.agent, keptAgentsOf(ctx.job, trial), project.projectId === ctx.project.projectId);
     const result = await createSession({
       source: fresh ? EVAL_TRIAL_SESSION_SOURCE : EVAL_SESSION_SOURCE,
-      project: await sessionProject(ctx, trial),
+      project,
       userId: ctx.job.createdBy ?? ctx.project.accountId,
       requestingPrincipalType: startedBy?.principal_type ?? 'human',
       authType: startedBy?.auth_type ?? null,
       apiKeyType: startedBy?.api_key_type ?? null,
       inSession: startedBy?.in_session ?? false,
       callerSessionId: null,
+      // A job an agent started: the trial sees no more of the person's files than that session (file-scope.ts).
+      fileScopeFromSessionId: startedBy?.caller_session_id ?? null,
       body: {
         session_id: trial.sessionId,
         name: `Eval: ${trial.taskName} · ${trial.agent}`.slice(0, 120),
         // `oracle` and `nop` run no model: the session only provides the sandbox.
-        agent_name: builtin ? await sandboxAgentFor(ctx, trial) : trial.agent,
+        agent_name: agentName,
         ...(!builtin && trial.model ? { model: trial.model } : {}),
         ...(!builtin && !runState(trial).prompt_deferred ? { initial_prompt: trialPrompt(task, firstStep) } : {}),
         ...(runState(trial).sandbox_slug ? { sandbox_slug: runState(trial).sandbox_slug } : {}),
@@ -784,9 +721,19 @@ async function colleaguesQuiet(ctx: TrialContext, trial: EvalTrialRow, state: Ru
  * as the person reads both. Null when the log holds no reply yet.
  */
 export async function finalReply(sessionId: string): Promise<string | null> {
+  return replyOf(await lastLogPage(sessionId));
+}
+
+type LogPage = { messages?: Array<{ role?: string; blocks?: Array<{ type?: string; text?: unknown }> }> };
+
+/** The last page of the session's log, or null. */
+async function lastLogPage(sessionId: string): Promise<LogPage | null> {
   const page = await readSessionLogPage({ sessionId, threadId: null, beforeSeq: null, limit: 100 }).catch(() => null);
-  if (!page || page === 'unknown_thread') return null;
-  const messages = (page as { messages?: Array<{ role?: string; blocks?: Array<{ type?: string; text?: unknown }> }> }).messages ?? [];
+  return !page || page === 'unknown_thread' ? null : (page as LogPage);
+}
+
+function replyOf(page: LogPage | null): string | null {
+  const messages = page?.messages ?? [];
   const texts: string[] = [];
   for (const message of [...messages].reverse()) {
     if (message.role !== 'assistant') {
@@ -800,16 +747,37 @@ export async function finalReply(sessionId: string): Promise<string | null> {
   return texts.length ? texts.join('\n\n') : null;
 }
 
+/** Under `verifier_file_bytes_max` (1 MiB), the most a trial folder keeps of one log file. */
+const SESSION_LOG_FILE_MAX_BYTES = 900_000;
+
+/** The page as JSON, cut to its newest messages when it is too big to keep. */
+function sessionLogFile(page: LogPage): string {
+  const messages = page.messages ?? [];
+  for (let keep = messages.length; keep > 0; keep = Math.floor(keep / 2)) {
+    const text = JSON.stringify(keep === messages.length ? page : { ...page, messages: messages.slice(-keep), truncated: true }, null, 1);
+    if (new TextEncoder().encode(text).length <= SESSION_LOG_FILE_MAX_BYTES) return text;
+  }
+  return JSON.stringify({ truncated: true, messages: [] });
+}
+
 /**
  * Give the verifier the agent's last reply at `/logs/agent/response.md`
  * (Harbor's agent log folder): a grader of a chat agent checks or judges
- * what the agent answered, not only the files it left.
+ * what the agent answered, not only the files it left. The same page of the
+ * session log goes to `/logs/agent/session-log.json`: a fresh workspace is
+ * deleted with its sessions after the trial, and this copy is what is left
+ * of what the agent did.
  */
 async function writeFinalReply(box: Box, sessionId: string): Promise<void> {
-  const reply = await finalReply(sessionId);
-  if (reply === null) return;
-  await uploadDir(box, '/logs/agent/reply', [{ path: 'response.md', bytes: new TextEncoder().encode(reply) as Uint8Array<ArrayBuffer> }]);
-  await boxExec(box, 'mv -f /logs/agent/reply/response.md /logs/agent/response.md && rmdir /logs/agent/reply');
+  const page = await lastLogPage(sessionId);
+  if (!page) return;
+  const files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer> }> = [];
+  const encode = (text: string) => new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
+  const reply = replyOf(page);
+  if (reply !== null) files.push({ path: 'response.md', bytes: encode(reply) });
+  files.push({ path: 'session-log.json', bytes: encode(sessionLogFile(page)) });
+  await uploadDir(box, '/logs/agent/reply', files);
+  await boxExec(box, `${files.map((file) => `mv -f /logs/agent/reply/${file.path} /logs/agent/${file.path}`).join(' && ')} && rmdir /logs/agent/reply`);
 }
 
 /** The agent stopped. Record its failure, then grade when the policy says so. */
@@ -926,7 +894,7 @@ async function createVerifierSession(ctx: TrialContext, trial: EvalTrialRow, tas
   if (!(await sessionExists(sessionId))) {
     const startedBy = startedByOf(ctx.job);
     // A task image boots on an agent that takes any template; with none, a fresh copy of the agent's own sandbox.
-    const agentName = state.verifier_slug || isEvalBuiltinAgent(trial.agent) ? await sandboxAgentFor(ctx, trial) : trial.agent;
+    const agentName = state.verifier_slug || isEvalBuiltinAgent(trial.agent) ? await sandboxAgentFor(ctx, trial, ctx.project) : bootedAgent(trial.agent, keptAgentsOf(ctx.job, trial), true);
     const result = await createSession({
       source: EVAL_SESSION_SOURCE,
       project: ctx.project,
@@ -936,6 +904,7 @@ async function createVerifierSession(ctx: TrialContext, trial: EvalTrialRow, tas
       apiKeyType: startedBy?.api_key_type ?? null,
       inSession: startedBy?.in_session ?? false,
       callerSessionId: null,
+      fileScopeFromSessionId: startedBy?.caller_session_id ?? null,
       body: {
         session_id: sessionId,
         name: `Eval verifier: ${trial.taskName} · ${trial.agent}`.slice(0, 120),

@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import type { ReviewItem } from '@kortix/sdk';
+import type { ChangeRequest, ReviewItem } from '@kortix/sdk';
 
-import { anchorChangeRequests, changeRequestStatusLabel, sessionChangeRequests } from './session-change-requests';
+import {
+  anchorChangeRequests,
+  canRevertChangeRequest,
+  changeRequestStatusLabel,
+  sessionChangeRequests,
+} from './session-change-requests';
 
 function change(id: string, over: Partial<ReviewItem> & { number?: number } = {}): ReviewItem {
   const { number, ...rest } = over;
@@ -40,6 +45,80 @@ describe('changeRequestStatusLabel', () => {
     expect(changeRequestStatusLabel(change('cr:a', { number: 8, status: 'approved' }))).toBe('Change request #8 · Applied');
     expect(changeRequestStatusLabel(change('cr:a', { number: 8, status: 'rejected' }))).toBe('Change request #8 · Closed');
     expect(changeRequestStatusLabel(change('cr:a', { status: 'changes_requested' }))).toBe('Change request · Changes requested');
+  });
+});
+
+// Config Volume P1.8: the row reads the request's `merge_mode`, `auto_merge` and `revert`.
+function record(over: Partial<ChangeRequest>): ChangeRequest {
+  return { cr_id: 'a', number: 8, status: 'open', base_ref: 'main', ...over } as ChangeRequest;
+}
+const autoMerge = (status: 'held' | 'checking', reason: string | null): ChangeRequest['auto_merge'] => ({
+  status,
+  code: status === 'held' ? 'CR_AUTOMERGE_NOT_PERMITTED' : null,
+  reason,
+  agent: 'kortix',
+  head_commit_sha: null,
+  checked_at: '2026-12-04T08:01:00.000Z',
+});
+const revert = { commit_sha: '9f8e7d6c5b4a3210', reverted_by: 'u-1', reverted_at: '2026-12-04T09:00:00.000Z' };
+
+describe('changeRequestStatusLabel with the request', () => {
+  const approved = change('cr:a', { number: 8, status: 'approved' });
+
+  test('a request auto-merge merged reads "Merged automatically"', () => {
+    expect(changeRequestStatusLabel(approved, record({ status: 'merged', merge_mode: 'auto' }))).toBe(
+      'Change request #8 · Merged automatically',
+    );
+  });
+
+  test('a reverted request reads "Reverted" with the revert commit', () => {
+    expect(changeRequestStatusLabel(approved, record({ status: 'merged', merge_mode: 'auto', revert }))).toBe(
+      'Change request #8 · Reverted in commit 9f8e7d6',
+    );
+  });
+
+  test('a held request names the reason, in the CLI’s words', () => {
+    expect(
+      changeRequestStatusLabel(change('cr:a', { number: 8 }), record({ auto_merge: autoMerge('held', 'Needs a person.') })),
+    ).toBe('Change request #8 · Waits for a person to review and merge it. Needs a person.');
+  });
+
+  test('a held request says what happens next, as the CLI and web do', () => {
+    const held = (reason: string, over: { code?: string; retryable?: boolean }) =>
+      changeRequestStatusLabel(change('cr:a', { number: 8 }), record({ auto_merge: { ...autoMerge('held', reason)!, ...over } }));
+    expect(held('The check could not run.', { retryable: true })).toBe(
+      'Change request #8 · Not merged yet. It is checked again on the next push. The check could not run.',
+    );
+    expect(held('kortix.yaml does not parse.', { code: 'MANIFEST_INVALID' })).toBe(
+      'Change request #8 · Not merged. Fix it and push: the push checks it again. kortix.yaml does not parse.',
+    );
+    expect(held('Two edits meet.', { code: 'MERGE_CONFLICT' })).toBe(
+      'Change request #8 · Not merged. Fix it and push: the push checks it again. Two edits meet.',
+    );
+    expect(held('A key is in the diff.', { code: 'CR_SECRET_DETECTED' })).toBe(
+      'Change request #8 · Not merged. Fix it and push: the push checks it again. A key is in the diff.',
+    );
+  });
+
+  test('a request a run checks now reads "Checking"', () => {
+    expect(changeRequestStatusLabel(change('cr:a', { number: 8 }), record({ auto_merge: autoMerge('checking', null) }))).toBe(
+      'Change request #8 · Checking',
+    );
+  });
+
+  test('a request a person merged keeps the plain word', () => {
+    expect(changeRequestStatusLabel(approved, record({ status: 'merged' }))).toBe('Change request #8 · Applied');
+  });
+});
+
+describe('canRevertChangeRequest', () => {
+  test('only a merged, not reverted request, to a viewer who may merge', () => {
+    const merged = record({ status: 'merged', merge_mode: 'auto' });
+    expect(canRevertChangeRequest(merged, true)).toBe(true);
+    expect(canRevertChangeRequest(merged, false)).toBe(false);
+    expect(canRevertChangeRequest({ ...merged, revert }, true)).toBe(false);
+    expect(canRevertChangeRequest(record({}), true)).toBe(false);
+    expect(canRevertChangeRequest(undefined, true)).toBe(false);
   });
 });
 

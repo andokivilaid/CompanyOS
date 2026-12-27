@@ -1,6 +1,6 @@
 // Agent-minted SETUP LINKS — short-lived links the in-sandbox agent mints so
-// a human can (a) enter a project secret VALUE, or (b) 1-click connect a
-// Pipedream app, without the agent ever seeing the value/credential itself.
+// a human can (a) enter a project secret VALUE, or (b) sign in to a
+// connector's app, without the agent ever seeing the value/credential itself.
 // See apps/api/src/projects/routes/setup-links.ts for the server-side handlers.
 
 import { backendApi } from '../../http/api-client';
@@ -53,7 +53,7 @@ export const requestProjectSecret = requestWorkspaceSecret;
 
 /** @deprecated Use `RequestWorkspaceConnectorInput`. Kept permanently. */
 export interface RequestProjectConnectorInput {
-  /** The Pipedream connector slug (already declared in kortix.yaml). */
+  /** The connector slug (already declared in kortix.yaml). */
   slug: string;
   /**
    * Who the account this link creates belongs to. Defaults to `me` — the human
@@ -83,7 +83,7 @@ export interface ConnectorRequestLink {
   expires_at: string;
 }
 
-/** Mint a link a human opens to 1-click connect a Pipedream app (Quick Connect). */
+/** Mint a link a human opens to sign in to a connector's app (Quick Connect). */
 export async function requestWorkspaceConnector(
   projectId: string,
   input: RequestProjectConnectorInput,
@@ -123,6 +123,8 @@ export interface ApprovalLinkDetails {
   status: string;
   /** False once resolved (or expired) — render the outcome, not buttons. */
   pending: boolean;
+  /** State of the associated run; null when there is none. */
+  run_state?: string | null;
   /**
    * REDACTED arguments the call would run with — the answer to "where is this
    * actually going?". Credential-shaped fields are replaced server-side and

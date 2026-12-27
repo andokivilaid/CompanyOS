@@ -12,12 +12,14 @@
  * A refresh the provider refuses keeps the last stored snapshot.
  */
 import { accountSecretResources } from '@kortix/db';
-import { byWindowLength, isBlockingWindow, resetIso, usageSnapshot, type SubscriptionUsage, type UsageWindowInput } from '@kortix/llm-gateway';
+import { CLAUDE_AGENT_PROVIDER_ID } from '@kortix/api-contract/claude-agent';
+import { byWindowLength, isBlockingWindow, resetIso, usageSnapshot, windowId, type SubscriptionUsage, type UsageWindowInput } from '@kortix/llm-gateway';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from '@hono/zod-openapi';
 import { db } from '../shared/db';
 import { logger } from '../lib/logger';
 import { readAccountSecret } from '../secrets/account-resource';
+import { MODEL_REFUSED } from '../secrets/account-routing';
 import { CODEX_USER_AGENT, resolveCodexAccountCredential } from './credentials/codex';
 import { parseCodexAuth } from './credentials/codex-core';
 
@@ -123,17 +125,37 @@ export function mergeSubscriptionUsage(stored: SubscriptionUsage | null, next: S
  * Store a snapshot unless a newer one is already stored: two replicas may
  * report the same login out of order. A response snapshot keeps the stored
  * windows it does not name (`mergeSubscriptionUsage`).
+ *
+ * `served`: the snapshot came from a model answer on this login (the gateway's
+ * report), not from the provider's usage endpoint. It then also clears a Claude
+ * account's 403 reason (`markClaudeAccountForbidden`) stored before the answer:
+ * Anthropic serves the account again. A ChatGPT account's refused model
+ * (`markCodexAccountModelRefused`) clears the same way. A usage-endpoint read
+ * proves nothing about either, so it never clears the reason.
  */
-export async function recordSubscriptionUsage(secretId: string, accountId: string, usage: SubscriptionUsage): Promise<void> {
+export async function recordSubscriptionUsage(secretId: string, accountId: string, usage: SubscriptionUsage, options: { served?: boolean } = {}): Promise<void> {
   const where = and(eq(accountSecretResources.secretId, secretId), eq(accountSecretResources.accountId, accountId));
   // Read, merge and write under the row lock: a concurrent write cannot land
   // between the read and the merge and be dropped.
   await db.transaction(async (tx) => {
-    const [row] = await tx.select({ usage: accountSecretResources.usage }).from(accountSecretResources).where(where).for('update');
+    const [row] = await tx.select({
+      usage: accountSecretResources.usage,
+      providerId: accountSecretResources.providerId,
+      verifyStatus: accountSecretResources.verifyStatus,
+      verifiedAt: accountSecretResources.verifiedAt,
+    }).from(accountSecretResources).where(where).for('update');
     if (!row) return;
+    const observedAt = Date.parse(usage.observed_at);
     const stored = storedSubscriptionUsage(row.usage);
-    if (stored && Date.parse(stored.observed_at) > Date.parse(usage.observed_at)) return;
-    await tx.update(accountSecretResources).set({ usage: mergeSubscriptionUsage(stored, usage) }).where(where);
+    const newer = !(stored && Date.parse(stored.observed_at) > observedAt);
+    // An answer observed before the 403 was stored (a request still in flight) clears nothing.
+    const refusedEarlier = row.providerId === CLAUDE_AGENT_PROVIDER_ID ? row.verifyStatus === 'invalid' : row.verifyStatus === MODEL_REFUSED;
+    const servedAgain = Boolean(options.served) && refusedEarlier && (!row.verifiedAt || row.verifiedAt.getTime() < observedAt);
+    if (!newer && !servedAgain) return;
+    await tx.update(accountSecretResources).set({
+      ...(newer ? { usage: mergeSubscriptionUsage(stored, usage) } : {}),
+      ...(servedAgain ? { verifyStatus: null, verifyMessage: null, verifiedAt: null } : {}),
+    }).where(where);
   });
 }
 
@@ -210,7 +232,7 @@ const CLAUDE_WINDOWS: Record<string, number | null> = { five_hour: 300, seven_da
  * with `utilization` 0–100, and `extra_usage` (`is_enabled`, `utilization`)
  * when the plan pays for usage past its limits.
  */
-export function claudeUsageFromBody(body: unknown, now = Date.now()): SubscriptionUsage | null {
+export function claudeUsageFromBody(body: unknown, now = Date.now(), capacity = false): SubscriptionUsage | null {
   if (!body || typeof body !== 'object') return null;
   const windows: UsageWindowInput[] = [];
   for (const [name, minutes] of Object.entries(CLAUDE_WINDOWS)) {
@@ -228,7 +250,14 @@ export function claudeUsageFromBody(body: unknown, now = Date.now()): Subscripti
   if (extra?.is_enabled === true && typeof extra.utilization === 'number') {
     windows.push({ fallback: 'extra_usage', used_percent: extra.utilization, window_minutes: null, resets_at: null });
   }
-  return withLimit(usageSnapshot(windows.sort(byWindowLength), { limited: false, now, source: 'usage_endpoint' }), false);
+  windows.sort(byWindowLength);
+  // Display snapshots round to tenths. Routing must retain the provider's exact
+  // utilization so a nearly full window never becomes evidence of exhaustion.
+  const usage: SubscriptionUsage | null = capacity && windows.length ? {
+    windows: windows.map(({ fallback, ...window }) => ({ id: windowId(window.window_minutes, fallback), ...window })),
+    limited: false, observed_at: new Date(now).toISOString(), source: 'usage_endpoint',
+  } : usageSnapshot(windows, { limited: false, now, source: 'usage_endpoint' });
+  return withLimit(usage, false);
 }
 
 type UsageRow = Pick<typeof accountSecretResources.$inferSelect,
@@ -244,7 +273,22 @@ async function fetchJson(fetchImpl: FetchImpl, url: string, headers: Record<stri
   return response.json().catch(() => null);
 }
 
-async function providerUsage(row: UsageRow, fetchImpl: FetchImpl): Promise<SubscriptionUsage | null> {
+// Routing must reject malformed evidence before the display parser can drop or
+// normalize it. Null windows are an explicit provider absence, not a bad read.
+const capacityWindow = z.object({
+  utilization: z.number().finite().min(0).max(100),
+  resets_at: z.string().datetime({ offset: true }).nullable().optional(),
+}).nullable().optional();
+const claudeCapacityBody = z.object(Object.fromEntries(
+  Object.keys(CLAUDE_WINDOWS).map(name => [name, capacityWindow]),
+)).extend({
+  extra_usage: z.object({
+    is_enabled: z.boolean(),
+    utilization: z.number().finite().min(0).max(100).nullable().optional(),
+  }).refine(extra => !extra.is_enabled || typeof extra.utilization === 'number').nullable().optional(),
+}).strict();
+
+async function providerUsage(row: UsageRow, fetchImpl: FetchImpl, capacity = false): Promise<SubscriptionUsage | null> {
   if (row.providerId === 'claude-agent') {
     const token = readAccountSecret(row.accountId, row.secretId, row.valueEnc);
     if (!token) return null;
@@ -253,7 +297,8 @@ async function providerUsage(row: UsageRow, fetchImpl: FetchImpl): Promise<Subsc
       fetchJson(fetchImpl, 'https://api.anthropic.com/api/oauth/usage', headers),
       refreshClaudeAccount(row, headers, fetchImpl),
     ]);
-    return claudeUsageFromBody(body);
+    if (capacity && !claudeCapacityBody.safeParse(body).success) return null;
+    return claudeUsageFromBody(body, Date.now(), capacity);
   }
   // Read-only: the stored access token as is. A usage read never refreshes a
   // login and never marks it for reconnection; model calls do both. An expired
@@ -321,4 +366,11 @@ export async function refreshSubscriptionUsage(
   })().finally(() => inflight.delete(row.secretId));
   inflight.set(row.secretId, pending);
   return pending;
+}
+
+/** A routing decision needs a successful provider read, never the UI's cached
+ * fallback after authentication/network failure. Does not alter the UI refresh contract. */
+export async function readSubscriptionCapacity(row: UsageRow, fetchImpl: FetchImpl = (input, init) => fetch(input, init)): Promise<SubscriptionUsage | null> {
+  const usage = await providerUsage(row, fetchImpl, true);
+  return usage?.windows.length ? usage : null;
 }

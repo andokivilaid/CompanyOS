@@ -1,7 +1,7 @@
 import type { JSONContent } from '@tiptap/core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { Window } from 'happy-dom';
-import { createElement, type RefObject } from 'react';
+import { Activity, createElement, type RefObject } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import type { ComposerEditorHandle } from '../editor/composer-editor';
@@ -169,6 +169,45 @@ describe('useComposerDraft after a send that keeps its text on screen', () => {
     expect(savedText(SESSION)).toBeNull();
   });
 
+  test('the session page opening before the send settles does not get the sent text', () => {
+    const editor = fakeEditor('');
+    const home = mountHome(editor.ref, []);
+    const type = (text: string) =>
+      act(() => {
+        editor.set(text);
+        home.hook().handleDocChange(doc(text), false);
+        jest.advanceTimersByTime(1000);
+      });
+
+    type('Do this job');
+    act(() => home.hook().sendStarted());
+    // Not accepted yet: a reload still finds the message.
+    expect(savedText(HOME)).toBe('Do this job');
+    home.navigate();
+
+    expect(savedText(SESSION)).toBeNull();
+    expect(savedText(HOME)).toBeNull();
+  });
+
+  test('a refused send, or text typed while it runs, is a draft again', () => {
+    for (const again of ['refused', 'typed'] as const) {
+      const editor = fakeEditor('');
+      const home = mountHome(editor.ref, []);
+      const type = (text: string) =>
+        act(() => {
+          editor.set(text);
+          home.hook().handleDocChange(doc(text), false);
+          jest.advanceTimersByTime(1000);
+        });
+      type('First');
+      act(() => home.hook().sendStarted());
+      if (again === 'refused') act(() => home.hook().sendRefused());
+      else type('First and more');
+      home.navigate();
+      expect(savedText(SESSION)).toBe(again === 'refused' ? 'First' : 'First and more');
+    }
+  });
+
   test('a text-only send leaves no draft behind', () => {
     const editor = fakeEditor('Plain text, no files');
     const home = mountHome(editor.ref, []);
@@ -259,5 +298,48 @@ describe('useComposerDraft after a send that keeps its text on screen', () => {
 
     expect(savedText(HOME)).toBe('Create failed, try again');
     expect(readDraft(HOME, USER)?.uploads).toEqual([UPLOAD]);
+  });
+});
+
+// A session view kept mounted behind the visible one (KRTX-5860) is hidden by an `<Activity>`.
+// Hiding destroys the composer's editor (TipTap tears it down in an effect cleanup), and showing
+// the view again creates a new, empty one.
+describe('useComposerDraft in a session view hidden and shown again', () => {
+  test('the new editor gets the unsent draft back', () => {
+    const editor = fakeEditor('');
+    const restored: string[] = [];
+    let hook: Hook | null = null;
+    const Harness = ({ ready }: { ready: boolean }) => {
+      hook = useComposerDraft({
+        scope: SESSION,
+        editorRef: editor.ref,
+        editorReady: ready,
+        attachedFiles: [],
+        hasPrefill: false,
+        onRestore: (draft) => restored.push(JSON.stringify(draft.doc).match(/"text":"([^"]*)"/)?.[1] ?? ''),
+      });
+      return null;
+    };
+    const view = (mode: 'visible' | 'hidden', ready: boolean) => (
+      <Activity mode={mode}>
+        <Harness ready={ready} />
+      </Activity>
+    );
+    let renderer: ReactTestRenderer | null = null;
+    act(() => {
+      renderer = create(view('visible', true));
+    });
+    editor.set('unsent words');
+    act(() => hook?.handleDocChange(doc('unsent words'), false));
+
+    // Hidden: the editor goes away and the draft is saved.
+    act(() => renderer?.update(view('hidden', false)));
+    expect(savedText(SESSION)).toBe('unsent words');
+    // Shown again: a new, empty editor is created after the view is visible.
+    editor.set('');
+    act(() => renderer?.update(view('visible', false)));
+    act(() => renderer?.update(view('visible', true)));
+
+    expect(restored).toEqual(['unsent words']);
   });
 });

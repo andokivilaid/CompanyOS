@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -134,5 +134,33 @@ describe('applyScaffold', () => {
     expect(result.written).toContain('README.md');
     expect(readFileSync(join(dir, 'README.md'), 'utf8')).not.toBe('CUSTOM README');
     expect(readFileSync(join(dir, 'README.md'), 'utf8')).toContain('Overwrite');
+  });
+});
+
+describe('applyScaffold never writes through a link out of the checkout', () => {
+  let outside: string;
+  beforeEach(() => {
+    outside = mkdtempSync(join(tmpdir(), 'kortix-scaffold-outside-'));
+  });
+  afterEach(() => {
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  test.each([
+    ['a dangling kortix.yaml link, files kept', true, false],
+    ['a kortix.yaml link to a file, files overwritten', false, true],
+  ])('%s: refused before any write, the link target untouched', (_case, preserveExisting, exists) => {
+    const target = join(outside, 'target.yaml');
+    if (exists) writeFileSync(target, 'name: outside\n', 'utf8');
+    symlinkSync(target, join(dir, 'kortix.yaml'));
+    expect(() => applyScaffold({ repoRoot: dir, projectName: 'Linked', template: 'minimal', preserveExisting })).toThrow('outside the folder');
+    expect(exists ? readFileSync(target, 'utf8') : existsSync(target)).toBe(exists ? 'name: outside\n' : false);
+    expect(existsSync(join(dir, 'README.md'))).toBe(false);
+  });
+
+  test('a linked folder out of the checkout: refused, nothing written there', () => {
+    symlinkSync(outside, join(dir, 'agents'));
+    expect(() => applyScaffold({ repoRoot: dir, projectName: 'Linked', template: 'minimal' })).toThrow('outside the folder');
+    expect(readdirSync(outside)).toEqual([]);
   });
 });

@@ -96,13 +96,13 @@
       },
       "destructive-foreground": { "light": "oklch(0.9851 0 0)", "dark": "oklch(0.9851 0 0)", "hex": ["#fafafa", "#fafafa"], "utility": "text-destructive-foreground", "mobile": true },
       "border": {
-        "light": "oklch(0.9128 0 0)",
-        "dark": "oklch(0.2686 0 0)",
-        "hex": ["#e2e2e2", "#262626"],
+        "light": "oklch(0.8953 0 0)",
+        "dark": "oklch(0.2924 0 0)",
+        "hex": ["#dcdcdc", "#2c2c2c"],
         "ramp": "hairline",
         "utility": "border-border",
         "mobile": true,
-        "use": "Every border. There is one border color."
+        "use": "The border token. One border reads it: border-border (global, every element by default), this value mixed 17.5% toward --background at 0.8px. There is no emphasis border. Defined in packages/ui/src/styles/theme.css."
       },
       "input": { "light": "oklch(0.9461 0 0)", "dark": "oklch(0.2264 0 0)", "hex": ["#ededed", "#1c1c1c"], "ramp": "surface-2", "utility": "bg-input", "mobile": true, "use": "Legacy. Add no new use: fields use bg-popover." },
       "ring": {
@@ -286,6 +286,13 @@
       "8xl": { "size": "6rem", "line_height": "1", "px": 96, "surface": "marketing" }
     },
     "weights": { "normal": "body, meta (default, do not write it)", "medium": "row title, label, active nav", "semibold": "detail title, with tracking-tight" },
+    "weight_values": {
+      "note": "Roobert is variable (wght 300-900), so a step can sit between the named instances. normal and medium are tuned by eye (Jay, 2026-11-25); Emitted as --font-weight-*, which the font-normal / font-medium / font-semibold / font-bold utilities read.",
+      "normal": 430,
+      "medium": 470,
+      "semibold": 550,
+      "bold": 600
+    },
     "tracking": { "normal": "0em", "tight": "-0.025em (Tailwind default) with text-2xl and up, and on mono" },
     "portable_text": {
       "note": "Tailwind stock values. The web app does not override them. Emitted to tokens.css only, for HTML outside apps/web that has no Tailwind utilities: use var(--tracking-tight) and var(--leading-*), never a literal.",
@@ -312,11 +319,16 @@
   "radius": {
     "base": "0.625rem",
     "web": {
-      "sm": { "value": "calc(var(--radius) - 4px)", "px": 6, "use": "Status icon tiles, small chips, the segmented chip, menu rows" },
-      "md": { "value": "calc(var(--radius) - 2px)", "px": 8, "use": "Panels, rows, tables, cards, buttons: the default" },
-      "lg": { "value": "var(--radius)", "px": 10, "use": "Floating panels: menu, popover, select content" },
-      "xl": { "value": "calc(var(--radius) + 4px)", "px": 14, "use": "Rare: large media containers" },
-      "2xl": { "value": "1rem", "px": 16, "use": "Marketing surfaces only" }
+      "note": "The ladder copies the reference sheet exactly (D56): xs 2, sm 4, md 6, lg 8, xl 10, 2xl 12, 3xl 16, 4xl 20, 5xl 24, full = pill. Every step is an offset from --radius (10px, the xl step), so a host that sets --radius moves the whole ladder. lg is the default corner of every control and row.",
+      "xs": { "value": "calc(var(--radius) - 8px)", "px": 2, "use": "Hairline marks: progress ends, tiny swatches" },
+      "sm": { "value": "calc(var(--radius) - 6px)", "px": 4, "use": "Kbd, chips inside a control, small tags" },
+      "md": { "value": "calc(var(--radius) - 4px)", "px": 6, "use": "Rows inside a floating panel (menu, select, command items), status tiles, small buttons" },
+      "lg": { "value": "calc(var(--radius) - 2px)", "px": 8, "use": "The default: buttons, inputs, textareas, select triggers, tabs, toggles, sidebar rows, panels and tables in page flow" },
+      "xl": { "value": "var(--radius)", "px": 10, "use": "Floating panels: dropdown, popover, hover card, select and command content" },
+      "2xl": { "value": "calc(var(--radius) + 2px)", "px": 12, "use": "Cards, dialogs, the composer" },
+      "3xl": { "value": "calc(var(--radius) + 6px)", "px": 16, "use": "Large media and sheets: the app ceiling" },
+      "4xl": { "value": "calc(var(--radius) + 10px)", "px": 20, "use": "Marketing surfaces only" },
+      "5xl": { "value": "calc(var(--radius) + 14px)", "px": 24, "use": "Marketing surfaces only" }
     },
     "mobile": {
       "sm": 6,
@@ -324,18 +336,16 @@
       "lg": 10,
       "xl": 12,
       "2xl": 16,
-      "note": "Mobile xl/2xl are Tailwind 3 defaults (0.75rem, 1rem), not derived from --radius. rounded-xl is 14px on web and 12px on mobile. Decision J-5."
+      "note": "Mobile keeps its own steps (NativeWind, apps/mobile/tailwind.config.js); xl/2xl are Tailwind 3 defaults (0.75rem, 1rem). Web moved to the D56 ladder on 2026-12-11, so the same class name can differ by a step between web and mobile. Decision J-5."
     }
   },
   "elevation": {
-    "rule": "In page flow = border, no shadow. Floating = shadow + hairline border. Never dark:shadow-*.",
-    "source": "Tailwind 4.3.3 defaults (node_modules/tailwindcss/theme.css:406-412). Kortix defines no shadow tokens.",
+    "rule": "In page flow = border, no shadow. Floating = shadow + hairline border (bg-popover border shadow-xs). Three steps only, each a smooth stack of faint layers: there is no shadow-lg, shadow-xl or shadow-2xl. Never dark:shadow-*.",
+    "source": "xs, sm, md: the smooth layered stacks of shadow-plugin 2.1.1 (MIT, shadow.floriankiem.com), copied as values into packages/ui/src/styles/theme.css; the plugin is not installed. lg, xl and 2xl are removed (--shadow-*: initial).",
     "steps": {
-      "xs": { "value": "0 1px 2px 0 rgb(0 0 0 / 0.05)", "use": "Chips, the segmented chip, slider thumbs" },
-      "sm": { "value": "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)", "use": "Sticky bars" },
-      "md": { "value": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)", "use": "Dropdowns, selects, popovers" },
-      "lg": { "value": "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)", "use": "Modals, sheets, toasts" },
-      "xl": { "value": "0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)", "use": "Command palette, floating windows" }
+      "xs": { "value": "0 0 4px 0 rgb(0 0 0 / 0.04)", "use": "Dropdowns, selects, popovers, hover cards; chips, the segmented chip, slider thumbs" },
+      "sm": { "value": "0 18px 47px 0 rgb(0 0 0 / 0.03), 0 7.5px 19px 0 rgb(0 0 0 / 0.02), 0 4px 10.5px 0 rgb(0 0 0 / 0.02), 0 2.3px 5.8px 0 rgb(0 0 0 / 0.01), 0 1.2px 3.1px 0 rgb(0 0 0 / 0.01), 0 0.5px 1.3px 0 rgb(0 0 0 / 0.01)", "use": "Sticky bars" },
+      "md": { "value": "0 17.54px 23.39px 0 rgb(0 0 0 / 0.04), 0 9.4px 12.5px 0 rgb(0 0 0 / 0.03), 0 5.25px 7px 0 rgb(0 0 0 / 0.02), 0 2.79px 3.72px -2px rgb(0 0 0 / 0.01), 0 1.16px 1.5px 0 rgb(0 0 0 / 0.01)", "use": "Modals, sheets, the command palette" }
     }
   },
   "effects": {
@@ -389,8 +399,8 @@
     "card_padding": "40px",
     "mobile_frame_padding": "16px 8px",
     "mobile_card_padding": "32px 24px",
-    "card_radius": "md",
-    "button_radius": "md",
+    "card_radius": "lg",
+    "button_radius": "lg",
     "button_padding": "12px 20px",
     "logo_url": "https://kortix.com/brandkit/Logo/Brandmark/PNG/Brandmark%20Black.png",
     "logo_width_px": 20,
@@ -431,7 +441,7 @@
     "extra_declarations": { "border-width": "1.5px" },
     "documented_differences": [
       "text-xs is 12px on mobile and 13px on web (NativeWind uses the Tailwind 3 scale).",
-      "rounded-xl is 12px on mobile and 14px on web (Tailwind 3 default, not derived from --radius).",
+      "Mobile keeps its own radius steps (sm 6, md 8, lg 10, xl 12, 2xl 16): web follows the D56 ladder (sm 4, md 6, lg 8, xl 10, 2xl 12).",
       "ring utility is 20% alpha on mobile (apps/mobile/tailwind.config.js)."
     ],
     "generated": "Color declarations in apps/mobile/global.css come from the oklch values above. Layout, type and radius on mobile stay in tailwind.config.js and are not generated."

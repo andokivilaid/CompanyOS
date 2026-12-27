@@ -19,7 +19,7 @@ export interface InstallTarget {
   /** The app's display name. The connector and its first account are named from it. */
   appName: string;
   provider: AdminConnector['provider'];
-  /** Authorization runs through a hosted Connect Link (Composio, Pipedream). */
+  /** Authorization runs through a hosted Connect Link (Composio). */
   managed: boolean;
   /** A NEW direct connector needs a credential before it works. */
   needsCredential: boolean;
@@ -41,7 +41,7 @@ export function discoverInstallTarget(appName: string, variant: InstallableVaria
 export function easyConnectInstallTarget(app: EasyConnectApp): InstallTarget {
   return {
     appName: app.name,
-    provider: app.provider ?? 'pipedream',
+    provider: app.provider,
     managed: true,
     needsCredential: false,
     buildDraft: (input) => buildEasyConnectConnectorDraft(app, input),

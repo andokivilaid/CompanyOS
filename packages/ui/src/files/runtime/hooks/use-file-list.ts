@@ -2,10 +2,11 @@
 
 import { useFilesStore } from '../../../internal/stores/files-store';
 import type { FileNode } from '../../../internal/files/types';
-import { fileListKeys, useRuntimeStore } from '@kortix/sdk/react';
+import { fileListKeys } from '@kortix/sdk/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { listFiles } from '../../../internal/files/runtime-files';
+import { useFilesScope } from './use-files-scope';
 
 // Keyed by the SDK factory, which the live event stream invalidates.
 export { fileListKeys };
@@ -17,7 +18,7 @@ export { fileListKeys };
  * Hidden (dot) files are filtered out unless showHidden is enabled in the store.
  */
 export function useFileList(dirPath: string, options?: { enabled?: boolean }) {
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
+  const serverUrl = useFilesScope();
   const showHidden = useFilesStore((s) => s.showHidden);
 
   const query = useQuery<FileNode[]>({
@@ -55,7 +56,7 @@ export function useFileList(dirPath: string, options?: { enabled?: boolean }) {
  */
 export function useInvalidateFileList() {
   const queryClient = useQueryClient();
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
+  const serverUrl = useFilesScope();
 
   return (dirPath?: string) => {
     if (dirPath) {

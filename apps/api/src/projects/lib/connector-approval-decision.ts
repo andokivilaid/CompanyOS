@@ -9,6 +9,7 @@ import { connectorCalls, connectorHeldCalls, projectSessions, sessionLifecycleCo
 import { and, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import { APPROVAL_RERUN_WINDOW_MS, approvalNotExpired, isApprovalExpired } from '../../connectors/approval-expiry';
 import { approvalPreviewReviewable } from '../../connectors/args-preview';
+import { approvalRequestLine } from '../../connectors/approval-request-line';
 import { approvalExpiredAuditEvent, approvalResolvedAuditEvent } from '../../connectors/call-audit';
 import { HELD_CALL_QUEUE } from '../../connectors/held-call-store';
 import { enqueueJobs } from '../../shared/job-queue';
@@ -37,6 +38,8 @@ export interface PendingApprovalRow {
   resolvedAt: Date | null;
   resultSummary: unknown;
   expiresAt: Date | null;
+  /** When the session asked: the resume text names it. */
+  createdAt: Date;
 }
 
 /** The one pending-approval column list: a new column cannot drift between
@@ -52,6 +55,7 @@ const PENDING_APPROVAL_COLUMNS = {
   resolvedAt: connectorCalls.resolvedAt,
   resultSummary: connectorCalls.resultSummary,
   expiresAt: connectorCalls.expiresAt,
+  createdAt: connectorCalls.createdAt,
 };
 
 export async function loadApprovalRow(
@@ -83,14 +87,25 @@ export async function approvalTargetSession(
   return approvalTargetOf(row, session);
 }
 
-/** The prompt that tells the agent what the human decided — and what they said. */
-export function approvalResumeText(actionPath: string, decision: ApprovalDecision, note: string): string {
+/**
+ * The prompt that tells the agent how a person decided its pending call. It
+ * names when the session asked and the redacted arguments, so an agent whose
+ * script made the call can tell which call it is.
+ */
+export function approvalResumeText(
+  row: Pick<PendingApprovalRow, 'actionPath' | 'createdAt' | 'resultSummary'>,
+  decision: ApprovalDecision,
+  note: string,
+): string {
+  const request = approvalRequestLine(row);
+  const asked = request ? `\n${request}` : '';
+  const fromApprover = note ? `\n\nMessage from the approver:\n${note}` : '';
   if (decision === 'approve') {
-    return `Your pending approval to run ${actionPath} was approved. It has not run yet: repeat the exact same call now (same arguments and account), and it runs once. The approval lapses ${APPROVAL_RERUN_WINDOW_MS / 60_000} minutes after the decision.${note ? `\n\nMessage from the approver:\n${note}` : ''}`;
+    return `Your pending approval to run ${row.actionPath} was approved. It has not run yet: repeat the exact same call now (same arguments and account), and it runs once. The approval lapses ${APPROVAL_RERUN_WINDOW_MS / 60_000} minutes after the decision.${asked}${fromApprover}`;
   }
   return note
-    ? `Your request to run ${actionPath} was denied. Message from the approver:\n${note}`
-    : `Your request to run ${actionPath} was denied — continue without it.`;
+    ? `Your request to run ${row.actionPath} was denied.${asked}${fromApprover}`
+    : `Your request to run ${row.actionPath} was denied — continue without it.${asked}`;
 }
 
 export function normalizeApprovalNote(value: unknown): string {
@@ -112,6 +127,8 @@ export async function decideConnectorApproval(input: {
   decision: ApprovalDecision;
   note: string;
   actorUserId: string;
+  /** The approval surface verified the person's second factor, not the agent's. */
+  mfaVerified?: boolean;
   auditSource: string;
   resume: 'queue' | 'caller';
   /** A decision pressed on a chat card, kept on the held row: `label` names
@@ -141,6 +158,7 @@ export async function decideConnectorApproval(input: {
     ...existingDetail,
     decision,
     decided_by: input.actorUserId,
+    approval_mfa_verified: decision === 'approve' && input.mfaVerified === true,
     ...(note ? { decision_note: note } : {}),
   };
   const callbackValues =
@@ -151,7 +169,7 @@ export async function decideConnectorApproval(input: {
           accountId: input.accountId,
           sessionId: row.sessionId,
           actorUserId: input.actorUserId,
-          text: approvalResumeText(row.actionPath, decision, note),
+          text: approvalResumeText(row, decision, note),
           executionId: row.executionId,
           availableAt: new Date(),
           idempotencyKey: `approval-resume:${row.executionId}`,
@@ -308,6 +326,7 @@ export async function resolveApprovalAs(input: {
     decision: input.decision,
     note: input.note,
     actorUserId: input.caller.callerUserId,
+    mfaVerified: input.caller.mfaVerified,
     auditSource: input.auditSource,
     resume: 'queue',
     updateStaleCard: input.updateStaleCard && (() => input.updateStaleCard!(row)),

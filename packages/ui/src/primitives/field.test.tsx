@@ -48,7 +48,7 @@ describe('Field', () => {
 
   test('variant="outline" renders the outline variant', () => {
     const markup = render(<Field variant="outline" />);
-    expect(markup).toContain('border-border rounded-md border px-3 py-2.5');
+    expect(markup).toContain('border-border rounded-lg border px-3 py-2.5');
   });
 
   test('className reaches the rendered element', () => {

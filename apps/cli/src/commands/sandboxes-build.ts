@@ -6,6 +6,7 @@
  * Mirrors apps/api `POST /workspaces/:id/sandbox-templates/reconcile` and
  * `GET /workspaces/:id/snapshots`.
  */
+import { extractSandboxTemplates } from '@kortix/shared/sandbox';
 import { type ApiClient, ApiError } from '../api/client.ts';
 import { C, status, trim } from '../style.ts';
 
@@ -53,15 +54,13 @@ export async function reconcileTemplates(client: ApiClient, base: string): Promi
   }
 }
 
-/** The project templates kortix.yaml declares (`sandbox.templates[].slug`), the platform default excluded. */
+/**
+ * The project templates kortix.yaml declares: one per environment that builds an image
+ * (`extractSandboxTemplates`), the platform default excluded. `data` is a parsed manifest
+ * (`parseManifestText`), so an older `sandbox.templates` file arrives as `environments`.
+ */
 export function declaredTemplateSlugs(data: Record<string, unknown> | null | undefined): string[] {
-  const sandbox = data?.sandbox;
-  if (!sandbox || typeof sandbox !== 'object' || Array.isArray(sandbox)) return [];
-  const templates = (sandbox as Record<string, unknown>).templates;
-  if (!Array.isArray(templates)) return [];
-  return templates
-    .map((entry) => (entry && typeof entry === 'object' ? (entry as Record<string, unknown>).slug : undefined))
-    .filter((slug): slug is string => typeof slug === 'string' && slug.trim() !== '' && slug !== 'default');
+  return extractSandboxTemplates(data).map((template) => template.slug);
 }
 
 /** One line per template: ready, building (with the wait command) or the error. */

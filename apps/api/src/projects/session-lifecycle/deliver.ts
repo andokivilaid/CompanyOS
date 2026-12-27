@@ -3,6 +3,7 @@ import type { ProvisionTimeline } from '../../platform/services/provision-timeli
 import { projectSessions, sessionSandboxes } from '@kortix/db';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../../shared/db';
+import { switchedAgentOf } from '../../shared/switched-agent';
 import { openSession } from '../session-open';
 import { type SandboxRecord } from '../../sandbox-proxy/backend';
 import { healSupersededSessionToken } from '../lib/heal-session-token';
@@ -387,6 +388,7 @@ export async function awakeDeliveryTarget(sessionId: string): Promise<DeliveryTa
       status: box.status,
       baseUrl: box.baseUrl || '',
       serviceKey: typeof serviceKey === 'string' ? serviceKey : null,
+      switchedAgentLoaded: switchedAgentOf(box.metadata)?.loaded ?? null,
     },
   };
 }

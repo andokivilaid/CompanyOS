@@ -328,7 +328,7 @@ export function CustomProviderForm({
           ) : null}
 
           <div className="flex gap-2 pt-1">
-            <Button type="submit" size="sm" disabled={save.isPending} className="gap-1.5">
+            <Button type="submit" disabled={save.isPending} className="gap-1.5">
               {save.isPending ? (
                 <>
                   <Loading className="size-3.5 shrink-0" />

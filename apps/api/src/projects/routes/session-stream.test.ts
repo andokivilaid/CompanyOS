@@ -101,16 +101,29 @@ mock.module('../../shared/pg-broadcast', () => ({
     }),
 }));
 
+const realAccessRecheck = await import('../../shared/stream-access-recheck');
+let revokeStream: () => void = () => {};
+let accessStops = 0;
+mock.module('../../shared/stream-access-recheck', () => ({
+  ...realAccessRecheck,
+  recheckStreamAccess: (_check: () => Promise<boolean>, onRevoked: () => void) => {
+    revokeStream = onRevoked;
+    return () => { accessStops += 1; };
+  },
+}));
+
 let presenceRenewals: Array<{ userId: string; sessionId: string; tabId: string; extendDeadline: boolean }> = [];
 let presenceExpiries: Array<{ userId: string; sessionId: string; tabId: string; wroteUntil: Date }> = [];
 const LEASE_WRITTEN_UNTIL = new Date('2026-10-09T12:01:30.000Z');
 /** What a renewal stored: the lease's new expiry, or null when the tab has no lease. */
 let renewResult: Date | null = LEASE_WRITTEN_UNTIL;
+let pendingRenewal: Promise<Date | null> | null = null;
+let reconcilerReleases = 0;
 mock.module('../lib/session-presence', () => ({
   PRESENCE_RENEW_MS: 30_000,
   renewSessionPresence: async (userId: string, sessionId: string, tabId: string, opts: { extendDeadline: boolean }) => {
     presenceRenewals.push({ userId, sessionId, tabId, extendDeadline: opts.extendDeadline });
-    return renewResult;
+    return pendingRenewal ?? renewResult;
   },
   expireSessionPresence: async (userId: string, sessionId: string, tabId: string, wroteUntil: Date) => {
     presenceExpiries.push({ userId, sessionId, tabId, wroteUntil });
@@ -174,7 +187,7 @@ mock.module('../lib/session-control-reconciler', () => ({
     noteRuntimeReachability: (reachable: boolean, reason: string | null) => {
       reachability.push({ reachable, reason });
     },
-    release: () => {},
+    release: () => { reconcilerReleases += 1; },
     };
   },
   publishRuntimeStateFrame: () => null,
@@ -287,6 +300,9 @@ beforeEach(() => {
   presenceRenewals = [];
   presenceExpiries = [];
   renewResult = LEASE_WRITTEN_UNTIL;
+  pendingRenewal = null;
+  reconcilerReleases = 0;
+  accessStops = 0;
   mayStartSession = true;
   healthReads = 0;
   nextHealth = () => ({
@@ -1048,3 +1064,39 @@ describe('P4.4: schema=v2', () => {
   });
 });
 
+
+
+describe('writer lifetime characterization', () => {
+  test('overflow then cancellation releases the reconciler once and ignores later publications', async () => {
+    const response = await openStream('?channels=control');
+    const reader = response.body!.getReader();
+    await reader.read();
+    await Promise.resolve();
+    const filler = 'x'.repeat(1_000_000);
+    for (let i = 0; i < 10; i++) {
+      publishControlEvent(SESSION_ID, 'kortix.control.queue', { prompts: [], filler, i });
+    }
+    await expect(reader.read()).rejects.toThrow('slow consumer');
+    await reader.cancel().catch(() => {});
+    revokeStream();
+    publishControlEvent(SESSION_ID, 'kortix.control.queue', { prompts: [] });
+    expect(reconcilerReleases).toBe(1);
+    expect(accessStops).toBe(1);
+  });
+
+  test('a renewal completing after cancellation retains the existing no-expiry behavior', async () => {
+    if (loadedProject) Object.assign(loadedProject, { actor: { credential: { kind: 'jwt' } } });
+    let finish: (value: Date) => void = () => {};
+    pendingRenewal = new Promise((resolve) => { finish = resolve; });
+    const response = await openStream('?channels=control&tab_id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    const reader = response.body!.getReader();
+    await reader.read();
+    expect(presenceRenewals).toHaveLength(1);
+    await reader.cancel();
+    finish(LEASE_WRITTEN_UNTIL);
+    await pendingRenewal;
+    await Promise.resolve();
+    expect(presenceExpiries).toEqual([]);
+    expect(reconcilerReleases).toBe(1);
+  });
+});

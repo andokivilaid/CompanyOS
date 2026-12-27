@@ -155,6 +155,10 @@ PODS:
     - ExpoModulesCore
   - ExpoHaptics (58.0.7):
     - ExpoModulesCore
+  - ExpoImage (58.0.19):
+    - ExpoModulesCore
+  - ExpoImageManipulator (58.0.16):
+    - ExpoModulesCore
   - ExpoImagePicker (58.0.10):
     - ExpoModulesCore
   - ExpoKeepAwake (58.0.3):
@@ -162,6 +166,8 @@ PODS:
   - ExpoLinearGradient (58.0.3):
     - ExpoModulesCore
   - ExpoLinking (58.0.15):
+    - ExpoModulesCore
+  - ExpoLocalization (58.0.5):
     - ExpoModulesCore
   - ExpoLogBox (58.0.15):
     - React-Core
@@ -206,7 +212,7 @@ PODS:
   - ExpoRouter (58.0.29):
     - ExpoModulesCore
     - RNScreens
-  - ExpoSpeechRecognition (57.1.0):
+  - ExpoShareIntentModule (9.0.0):
     - ExpoModulesCore
   - ExpoSplashScreen (58.0.12):
     - ExpoModulesCore
@@ -220,6 +226,8 @@ PODS:
     - ExpoModulesCore
     - ExpoModulesWorklets
     - React-RCTFabric
+  - ExpoVideo (58.0.14):
+    - ExpoModulesCore
   - ExpoWebBrowser (58.0.7):
     - ExpoModulesCore
   - EXStructuredHeaders (58.0.1)
@@ -292,11 +300,6 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
-  - PurchasesHybridCommon (17.55.1):
-    - RevenueCat (= 5.67.1)
-  - PurchasesHybridCommonUI (17.55.1):
-    - PurchasesHybridCommon (= 17.55.1)
-    - RevenueCatUI (= 5.67.1)
   - RCT-Folly (2024.11.18.00):
     - RCT-Folly/Default (= 2024.11.18.00)
     - ReactNativeDependencies
@@ -2216,9 +2219,6 @@ PODS:
     - React-utils (= 0.88.1)
     - ReactNativeDependencies
   - ReactNativeDependencies (0.88.1)
-  - RevenueCat (5.67.1)
-  - RevenueCatUI (5.67.1):
-    - RevenueCat (= 5.67.1)
   - RNCAsyncStorage (2.2.0):
     - hermes-engine
     - RCTRequired
@@ -2316,12 +2316,6 @@ PODS:
     - ReactNativeDependencies
     - RNWorklets
     - Yoga
-  - RNPaywalls (9.15.2):
-    - PurchasesHybridCommonUI (= 17.55.1)
-    - React-Core
-  - RNPurchases (9.15.2):
-    - PurchasesHybridCommon (= 17.55.1)
-    - React-Core
   - RNReanimated (4.7.1):
     - hermes-engine
     - RCTRequired
@@ -2626,10 +2620,13 @@ DEPENDENCIES:
   - "ExpoFont (from `../../../node_modules/.pnpm/expo-font@58.0.11_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-font/ios/ExpoFont.podspec`)"
   - "ExpoGlassEffect (from `../../../node_modules/.pnpm/expo-glass-effect@58.0.5_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-glass-effect/ios`)"
   - "ExpoHaptics (from `../../../node_modules/.pnpm/expo-haptics@58.0.7_expo@58.0.22/node_modules/expo-haptics/ios`)"
+  - "ExpoImage (from `../../../node_modules/.pnpm/expo-image@58.0.19_expo@58.0.22_react-native-web@0.21.4_react-native@0.88.1_react@19.3.0/node_modules/expo-image/ios/ExpoImage.podspec`)"
+  - "ExpoImageManipulator (from `../../../node_modules/.pnpm/expo-image-manipulator@58.0.16_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-image-manipulator/ios/ExpoImageManipulator.podspec`)"
   - "ExpoImagePicker (from `../../../node_modules/.pnpm/expo-image-picker@58.0.10_expo@58.0.22/node_modules/expo-image-picker/ios`)"
   - "ExpoKeepAwake (from `../../../node_modules/.pnpm/expo-keep-awake@58.0.3_expo@58.0.22_react@19.3.0/node_modules/expo-keep-awake/ios`)"
   - "ExpoLinearGradient (from `../../../node_modules/.pnpm/expo-linear-gradient@58.0.3_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-linear-gradient/ios`)"
   - "ExpoLinking (from `../../../node_modules/.pnpm/expo-linking@58.0.15_expo@58.0.22_react-native@0.88.1_react@19.3.0_typescript@6.0.3/node_modules/expo-linking/ios`)"
+  - "ExpoLocalization (from `../../../node_modules/.pnpm/expo-localization@58.0.5_expo@58.0.22_react@19.3.0/node_modules/expo-localization/ios`)"
   - "ExpoLogBox (from `../../../node_modules/.pnpm/@expo+log-box@58.0.15_@expo+dom-webview@58.0.2_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/@expo/log-box`)"
   - "ExpoModulesCore (from `../../../node_modules/.pnpm/expo-modules-core@58.0.30_react-native-worklets@0.13.0_react-native@0.88.1_react@19.3.0/node_modules/expo-modules-core/ExpoModulesCore.podspec`)"
   - "ExpoModulesJSI (from `../../../node_modules/.pnpm/expo-modules-jsi@58.0.22_react-native@0.88.1/node_modules/expo-modules-jsi/apple`)"
@@ -2637,12 +2634,13 @@ DEPENDENCIES:
   - "ExpoModulesWorkletsAdapter (from `../../../node_modules/.pnpm/expo-modules-core@58.0.30_react-native-worklets@0.13.0_react-native@0.88.1_react@19.3.0/node_modules/expo-modules-core`)"
   - "ExpoNotifications (from `../../../node_modules/.pnpm/expo-notifications@58.1.7_expo@58.0.22_react-native@0.88.1_react@19.3.0_typescript@6.0.3/node_modules/expo-notifications/ios`)"
   - "ExpoRouter (from `../../../node_modules/.pnpm/expo-router@58.0.29_@expo+log-box@58.0.15_@expo+metro-runtime@58.0.17_@expo+ui@58.0.26_@types_gugl5o2hfjwslndbbi3euowci4/node_modules/expo-router/ios`)"
-  - "ExpoSpeechRecognition (from `../../../node_modules/.pnpm/expo-speech-recognition@57.1.0_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-speech-recognition/ios`)"
+  - "ExpoShareIntentModule (from `../../../node_modules/.pnpm/expo-share-intent@9.0.0_expo-constants@58.0.14_expo-linking@58.0.15_expo@58.0.22_react-native_hirjf2wobppdij3ep5o4da3l5u/node_modules/expo-share-intent/ios`)"
   - "ExpoSplashScreen (from `../../../node_modules/.pnpm/expo-splash-screen@58.0.12_expo@58.0.22_typescript@6.0.3/node_modules/expo-splash-screen/ios`)"
   - "ExpoStatusBar (from `../../../node_modules/.pnpm/expo-status-bar@58.0.4_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-status-bar/ios`)"
   - "ExpoSystemUI (from `../../../node_modules/.pnpm/expo-system-ui@58.0.7_expo@58.0.22_react-native-web@0.21.4_react-native@0.88.1/node_modules/expo-system-ui/ios`)"
   - "ExpoTrackingTransparency (from `../../../node_modules/.pnpm/expo-tracking-transparency@58.0.2_expo@58.0.22_react-native@0.88.1/node_modules/expo-tracking-transparency/ios`)"
   - "ExpoUI (from `../../../node_modules/.pnpm/@expo+ui@58.0.26_@babel+core@7.29.7_expo@58.0.22_react-dom@19.3.0_react-native-worklets@0.13._t37uyszqv5hzu637kqd7yd4yie/node_modules/@expo/ui/ios`)"
+  - "ExpoVideo (from `../../../node_modules/.pnpm/expo-video@58.0.14_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-video/ios`)"
   - "ExpoWebBrowser (from `../../../node_modules/.pnpm/expo-web-browser@58.0.7_expo@58.0.22_react-native@0.88.1/node_modules/expo-web-browser/ios`)"
   - "EXStructuredHeaders (from `../../../node_modules/.pnpm/expo-structured-headers@58.0.1/node_modules/expo-structured-headers/ios`)"
   - "EXUpdates (from `../../../node_modules/.pnpm/expo-updates@58.0.20_expo-dev-client@58.0.18_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-updates/ios`)"
@@ -2741,8 +2739,6 @@ DEPENDENCIES:
   - "RNCMaskedView (from `../../../node_modules/.pnpm/@react-native-masked-view+masked-view@0.3.2_react-native@0.88.1_react@19.3.0/node_modules/@react-native-masked-view/masked-view`)"
   - "RNGestureHandler (from `../../../node_modules/.pnpm/react-native-gesture-handler@3.3.0_react-native@0.88.1_react@19.3.0/node_modules/react-native-gesture-handler`)"
   - "RNLiveMarkdown (from `../../../node_modules/.pnpm/@expensify+react-native-live-markdown@0.1.364_expensify-common@2.0.224_react-native-worklets@_hepglmxyh7zydqqnuenlov4rk4/node_modules/@expensify/react-native-live-markdown`)"
-  - "RNPaywalls (from `../../../node_modules/.pnpm/react-native-purchases-ui@9.15.2_react-native-purchases@9.15.2_react-native-web@0.21.4_react-native@0.88.1_react@19.3.0/node_modules/react-native-purchases-ui`)"
-  - "RNPurchases (from `../../../node_modules/.pnpm/react-native-purchases@9.15.2_react-native-web@0.21.4_react-native@0.88.1_react@19.3.0/node_modules/react-native-purchases`)"
   - "RNReanimated (from `../../../node_modules/.pnpm/react-native-reanimated@4.7.1_react-native-worklets@0.13.0_react-native@0.88.1_react@19.3.0/node_modules/react-native-reanimated`)"
   - "RNScreens (from `../../../node_modules/.pnpm/react-native-screens@4.30.1_react-native@0.88.1_react@19.3.0/node_modules/react-native-screens`)"
   - "RNSVG (from `../../../node_modules/.pnpm/react-native-svg@15.16.0_react-native@0.88.1_react@19.3.0/node_modules/react-native-svg`)"
@@ -2753,11 +2749,7 @@ DEPENDENCIES:
 SPEC REPOS:
   trunk:
     - lottie-ios
-    - PurchasesHybridCommon
-    - PurchasesHybridCommonUI
     - ReachabilitySwift
-    - RevenueCat
-    - RevenueCatUI
 
 EXTERNAL SOURCES:
   boost:
@@ -2810,6 +2802,10 @@ EXTERNAL SOURCES:
     :path: "../../../node_modules/.pnpm/expo-glass-effect@58.0.5_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-glass-effect/ios"
   ExpoHaptics:
     :path: "../../../node_modules/.pnpm/expo-haptics@58.0.7_expo@58.0.22/node_modules/expo-haptics/ios"
+  ExpoImage:
+    :podspec: "../../../node_modules/.pnpm/expo-image@58.0.19_expo@58.0.22_react-native-web@0.21.4_react-native@0.88.1_react@19.3.0/node_modules/expo-image/ios/ExpoImage.podspec"
+  ExpoImageManipulator:
+    :podspec: "../../../node_modules/.pnpm/expo-image-manipulator@58.0.16_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-image-manipulator/ios/ExpoImageManipulator.podspec"
   ExpoImagePicker:
     :path: "../../../node_modules/.pnpm/expo-image-picker@58.0.10_expo@58.0.22/node_modules/expo-image-picker/ios"
   ExpoKeepAwake:
@@ -2818,6 +2814,8 @@ EXTERNAL SOURCES:
     :path: "../../../node_modules/.pnpm/expo-linear-gradient@58.0.3_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-linear-gradient/ios"
   ExpoLinking:
     :path: "../../../node_modules/.pnpm/expo-linking@58.0.15_expo@58.0.22_react-native@0.88.1_react@19.3.0_typescript@6.0.3/node_modules/expo-linking/ios"
+  ExpoLocalization:
+    :path: "../../../node_modules/.pnpm/expo-localization@58.0.5_expo@58.0.22_react@19.3.0/node_modules/expo-localization/ios"
   ExpoLogBox:
     :path: "../../../node_modules/.pnpm/@expo+log-box@58.0.15_@expo+dom-webview@58.0.2_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/@expo/log-box"
   ExpoModulesCore:
@@ -2832,8 +2830,8 @@ EXTERNAL SOURCES:
     :path: "../../../node_modules/.pnpm/expo-notifications@58.1.7_expo@58.0.22_react-native@0.88.1_react@19.3.0_typescript@6.0.3/node_modules/expo-notifications/ios"
   ExpoRouter:
     :path: "../../../node_modules/.pnpm/expo-router@58.0.29_@expo+log-box@58.0.15_@expo+metro-runtime@58.0.17_@expo+ui@58.0.26_@types_gugl5o2hfjwslndbbi3euowci4/node_modules/expo-router/ios"
-  ExpoSpeechRecognition:
-    :path: "../../../node_modules/.pnpm/expo-speech-recognition@57.1.0_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-speech-recognition/ios"
+  ExpoShareIntentModule:
+    :path: "../../../node_modules/.pnpm/expo-share-intent@9.0.0_expo-constants@58.0.14_expo-linking@58.0.15_expo@58.0.22_react-native_hirjf2wobppdij3ep5o4da3l5u/node_modules/expo-share-intent/ios"
   ExpoSplashScreen:
     :path: "../../../node_modules/.pnpm/expo-splash-screen@58.0.12_expo@58.0.22_typescript@6.0.3/node_modules/expo-splash-screen/ios"
   ExpoStatusBar:
@@ -2844,6 +2842,8 @@ EXTERNAL SOURCES:
     :path: "../../../node_modules/.pnpm/expo-tracking-transparency@58.0.2_expo@58.0.22_react-native@0.88.1/node_modules/expo-tracking-transparency/ios"
   ExpoUI:
     :path: "../../../node_modules/.pnpm/@expo+ui@58.0.26_@babel+core@7.29.7_expo@58.0.22_react-dom@19.3.0_react-native-worklets@0.13._t37uyszqv5hzu637kqd7yd4yie/node_modules/@expo/ui/ios"
+  ExpoVideo:
+    :path: "../../../node_modules/.pnpm/expo-video@58.0.14_expo@58.0.22_react-native@0.88.1_react@19.3.0/node_modules/expo-video/ios"
   ExpoWebBrowser:
     :path: "../../../node_modules/.pnpm/expo-web-browser@58.0.7_expo@58.0.22_react-native@0.88.1/node_modules/expo-web-browser/ios"
   EXStructuredHeaders:
@@ -3039,10 +3039,6 @@ EXTERNAL SOURCES:
     :path: "../../../node_modules/.pnpm/react-native-gesture-handler@3.3.0_react-native@0.88.1_react@19.3.0/node_modules/react-native-gesture-handler"
   RNLiveMarkdown:
     :path: "../../../node_modules/.pnpm/@expensify+react-native-live-markdown@0.1.364_expensify-common@2.0.224_react-native-worklets@_hepglmxyh7zydqqnuenlov4rk4/node_modules/@expensify/react-native-live-markdown"
-  RNPaywalls:
-    :path: "../../../node_modules/.pnpm/react-native-purchases-ui@9.15.2_react-native-purchases@9.15.2_react-native-web@0.21.4_react-native@0.88.1_react@19.3.0/node_modules/react-native-purchases-ui"
-  RNPurchases:
-    :path: "../../../node_modules/.pnpm/react-native-purchases@9.15.2_react-native-web@0.21.4_react-native@0.88.1_react@19.3.0/node_modules/react-native-purchases"
   RNReanimated:
     :path: "../../../node_modules/.pnpm/react-native-reanimated@4.7.1_react-native-worklets@0.13.0_react-native@0.88.1_react@19.3.0/node_modules/react-native-reanimated"
   RNScreens:
@@ -3082,23 +3078,27 @@ SPEC CHECKSUMS:
   ExpoFont: 77eaad26c6a7ef6be8d431963358def09d8e3a73
   ExpoGlassEffect: 6594e055df1e0b88d34cc189ba0b21589adec6bf
   ExpoHaptics: c95d1e2162895e710b68dd912eec619900ebdf33
+  ExpoImage: 69b777ce0fc32071c656d0a949c17c616d0575bd
+  ExpoImageManipulator: a480e23723df0ed8d2d67b1251eb3a0afe26a42e
   ExpoImagePicker: a466134ec92fed0b38bbf9062c7eb5f3c8c49d94
   ExpoKeepAwake: fd18a5d233329013c578030ad399d8e10b252b5f
   ExpoLinearGradient: 0a669599d57e1421c4718d59eed8c96fe02c1467
   ExpoLinking: c4c98c2c889e183ab2cdd95c5d0739a3e187e6c0
+  ExpoLocalization: ed930f5d68e7b3c2073a04787358839e1a8e1680
   ExpoLogBox: 9bfba7bb99c806b678703e6c62323f3c4785e706
-  ExpoModulesCore: c6998a5169798f9f9bc61a3b4a4e59216f4d6329
+  ExpoModulesCore: 134924c3410c6b1918bc927c19cefbed08843cd6
   ExpoModulesJSI: 68a068c5214c88982f236bb26dd44fa004f10f35
   ExpoModulesWorklets: 25684e76e7b886dd31bf4538c3fd657bf07a694b
   ExpoModulesWorkletsAdapter: 94ca1a8fc6e26254ab27d5aa197c11403dcbaebd
   ExpoNotifications: 490c89589ecd1df1c014f569d833b650b44deac2
   ExpoRouter: 03899d5c94d2e5c5e4dadae1fd0ba71a50f162d8
-  ExpoSpeechRecognition: fd92a178301c067e3a4919396820a8cd5ce7043f
+  ExpoShareIntentModule: def6f9d4d3adf52a0079a0debf860f48de415c91
   ExpoSplashScreen: e60a9120f4e05377f92278b0c94cfb0ef39eb351
   ExpoStatusBar: 56aa9746e1bee4d8adbab12f4d7efc97000ac49f
   ExpoSystemUI: bfbae2409cccd81019ac00a8f57a8724f0534cfd
   ExpoTrackingTransparency: 8092242760ec865a6b2995fb6b3ab1c905b45eb0
   ExpoUI: 4858de8884f87c37ff0630b2b903eff83707bd65
+  ExpoVideo: c5e2fee14f8121f42077e3bf24ce7739ab3b8d9a
   ExpoWebBrowser: 2156882323a8634b7f01a8e2595d52187eb42fea
   EXStructuredHeaders: d38b81fb2ff838c15bf28135deb247e76293d2b9
   EXUpdates: 70c7858cd27bbd2b327a36ff3576e054c74061b9
@@ -3111,8 +3111,6 @@ SPEC CHECKSUMS:
   KortixContextMenu: 9af742d12cc5e6e01e30653955041ec83d3a3d7d
   lottie-ios: 8f959969761e9c45d70353667d00af0e5b9cadb3
   lottie-react-native: 8c5abb70e92e1651693384e4bdf2f525ff96e6e0
-  PurchasesHybridCommon: ecd9d7c586287625f1225b8de5e24c1021502270
-  PurchasesHybridCommonUI: 3056a3d261529f6adb8f74ecc3ab7f1cc0d3fab4
   RCT-Folly: 82921e585c0400eda46fac1068297aa9dfb035e4
   RCTDeprecation: c62b9b3fbf0d26b76755f3ebd1c913a4fb469dde
   RCTRequired: d0563e2484633b657976195f0543e180133afd3a
@@ -3196,14 +3194,10 @@ SPEC CHECKSUMS:
   ReactCodegen: 13971cc8592268797a33c162201a6110e7ed1619
   ReactCommon: b63ce798b898ed77c6cfdeb80b18080161f52ed5
   ReactNativeDependencies: a5164c3ebbe90d992022b5d9cbabbf770a6d7d05
-  RevenueCat: 9357239a9f0978285e68983637b8a602e65c94f0
-  RevenueCatUI: 6f9291da540f98baf405b5bdfc46b2d5547b704a
   RNCAsyncStorage: 47ffec1d3f091c4a21881654bbd5e2e7f62efbc9
   RNCMaskedView: a9c7c7992c85d8073707286fb59a857bc786cbd5
   RNGestureHandler: ddbdf3f293a498368803f8181ff157271ac05c48
   RNLiveMarkdown: 79376f82e805eed833eced8e2f870822f87f367c
-  RNPaywalls: 26e03d5c8ca04e9d89319eebbe8d26c14faa0a5e
-  RNPurchases: 4f6b0209e2fb4152bda0d0276a2a46d2b3416752
   RNReanimated: 021c235c9ea63f10de24bd6b30551131e563346d
   RNScreens: e4c2c2aa9576604868c0b250096c295a487e1d9e
   RNSVG: c3f9498aa208ae99a217dd3d698251677b224890

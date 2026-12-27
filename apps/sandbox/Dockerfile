@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 #
-# Kortix sandbox image — the base Daytona snapshot for every project
-# session. Bakes:
+# Kortix sandbox image — the reference base layout for every project
+# session's snapshot. Bakes:
 #   - git + ca-certificates + curl  (project repo materialization)
 #   - uv + uv-managed Python       (Python tools resolve dependencies per command)
 #   - pnpm + Node.js + npm         (pinned runtime toolchain)
@@ -23,9 +23,6 @@
 #
 # Build from the repo root:
 #   docker build -f apps/sandbox/Dockerfile -t kortix/kortix-sandbox:dev .
-#
-# To register with Daytona, push to a registry then point the snapshot
-# at the resulting image:tag.
 
 # ─── Stage 1: build the agent binary ────────────────────────────────────
 
@@ -49,6 +46,10 @@ RUN bun install --frozen-lockfile
 COPY packages/api-contract /repo/packages/api-contract
 COPY packages/shared/src/peer-message-prompt.ts /repo/packages/shared/src/peer-message-prompt.ts
 COPY packages/shared/src/ssrf-guard.ts /repo/packages/shared/src/ssrf-guard.ts
+COPY packages/shared/src/workspace-tree.ts /repo/packages/shared/src/workspace-tree.ts
+COPY packages/shared/src/workspace-tree-client.ts /repo/packages/shared/src/workspace-tree-client.ts
+COPY packages/shared/src/workspace-tree-fs.ts /repo/packages/shared/src/workspace-tree-fs.ts
+COPY packages/shared/src/utils/string.ts /repo/packages/shared/src/utils/string.ts
 COPY packages/sdk/src/core/session/wire-message-id.ts /repo/packages/sdk/src/core/session/wire-message-id.ts
 COPY packages/sdk/src/core/wire-values.ts /repo/packages/sdk/src/core/wire-values.ts
 COPY packages/voice/src /repo/packages/voice/src
@@ -75,11 +76,14 @@ ARG TARGETARCH
 
 WORKDIR /cli
 COPY apps/cli ./apps/cli
+COPY packages/agent-tunnel ./packages/agent-tunnel
 COPY packages/llm-catalog ./packages/llm-catalog
 COPY packages/manifest-schema ./packages/manifest-schema
 COPY packages/sdk ./packages/sdk
 COPY packages/shared ./packages/shared
 COPY packages/starter ./packages/starter
+# The CLI carries the computer agent (`kortix __computer-agent`).
+COPY packages/agent-tunnel ./packages/agent-tunnel
 RUN printf '{"name":"kortix-cli-build","private":true,"workspaces":["apps/cli","packages/*"]}\n' > package.json \
     && case "${TARGETARCH:-}" in \
         amd64) export BUN_COMPILE_TARGET=bun-linux-x64 ;; \
@@ -197,6 +201,8 @@ RUN PNPM_VERSION="$(python -c "import json; print(json.load(open('/tmp/kortix-ru
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \
     AGENT_BROWSER_EXECUTABLE_PATH=/home/kortix/.local/bin/chromium \
     AGENT_BROWSER_ARGS=--no-sandbox,--disable-dev-shm-usage,--test-type,--disable-infobars \
+    AGENT_BROWSER_IDLE_TIMEOUT_MS=0 \
+    AGENT_BROWSER_NO_VERSION_CHECK=1 \
     PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=1800000
 # The non-root sandbox user has passwordless sudo by design (sudoers above);
 # playwright --with-deps installs apt packages as root.
@@ -225,6 +231,12 @@ RUN AGENT_BROWSER_VERSION="$(node -e "console.log(require('/tmp/kortix-runtime-v
     && test -x "${pw_shell_dir}/${pw_shell}" \
     && chromium --version \
     && env -u AGENT_BROWSER_EXECUTABLE_PATH agent-browser doctor 2>&1 | grep -qE 'pass.+chrome-linux64/chrome'
+
+# The `kortix` agent-browser credential plugin (website logins the agent never
+# sees). Same bytes as AGENT_BROWSER_PLUGIN_CONFIG_B64 in
+# packages/shared/src/sandbox/dockerfile-layer.ts (unit-runtime-versions.test.ts).
+RUN printf %s eyJwbHVnaW5zIjpbeyJuYW1lIjoia29ydGl4IiwiY29tbWFuZCI6Ii91c3IvbG9jYWwvYmluL2tvcnRpeCIsImFyZ3MiOlsic2VjcmV0cyIsImJyb3dzZXItcGx1Z2luIl0sImNhcGFiaWxpdGllcyI6WyJjcmVkZW50aWFsLnJlYWQiXX1dfQ== | base64 -d > /home/kortix/.agent-browser/config.json \
+    && agent-browser plugin list 2>&1 | grep -q kortix
 
 # hadolint ignore=DL4006
 RUN BUN_VERSION="$(node -e "console.log(require('/tmp/kortix-runtime-versions.json').bun)")" \

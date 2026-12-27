@@ -497,14 +497,16 @@ describe.if(hasDatabase)('GET /v1/accounts/:accountId/iam/roles', () => {
       roles: Array<{ role_id: string; key: string; is_system: boolean; resource_type: string }>;
     };
     const system = roles.filter((r) => r.is_system);
-    // All SIX seeded rows, the object-grant marker included — it is a system
-    // role, and the edit guards have to recognise it. The three Files folder
-    // roles are seeded too but never listed: they are only the level of a
-    // folder grant, set from the Files access dialog.
+    // All SEVEN seeded rows, the object-grant marker included — it is a system
+    // role, and the edit guards have to recognise it — and `agent-default`, the
+    // reach of an agent nobody gave a role (AD86), which the agent role picker
+    // offers. The three Files folder roles are seeded too but never listed:
+    // they are only the level of a folder grant, set from the Files access dialog.
     expect(system.map((r) => `${r.resource_type}:${r.key}`).sort()).toEqual([
       'account:admin',
       'account:member',
       'account:owner',
+      'project:agent-default',
       'project:agent-user',
       'project:manager',
       'project:member',

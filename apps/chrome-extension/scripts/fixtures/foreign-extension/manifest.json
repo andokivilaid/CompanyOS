@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Smoke foreign extension",
+  "version": "1.0.0",
+  "description": "Test fixture: frames its own page into ?foreign=1 pages, like a password manager does. Chrome then refuses other extensions' chrome.debugger.attach to that tab.",
+  "content_scripts": [{ "matches": ["<all_urls>"], "js": ["inject.js"] }],
+  "web_accessible_resources": [{ "resources": ["frame.html"], "matches": ["<all_urls>"] }]
+}

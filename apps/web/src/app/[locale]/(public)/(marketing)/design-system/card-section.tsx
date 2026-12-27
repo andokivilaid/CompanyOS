@@ -14,7 +14,6 @@ import {
   KeyIcon,
   LightningIcon,
   PlugsConnectedIcon,
-  RobotIcon,
   ShieldCheckIcon,
   SparkleIcon,
   TerminalWindowIcon,
@@ -38,6 +37,7 @@ import {
 } from '@kortix/ui/card';
 import { localizeUiCatalog } from '@kortix/ui/i18n';
 import { DemoContainer, InfoHint, SpecRow } from './spec';
+import { AgentIcon } from '@kortix/ui/icons';
 
 /**
  * Body of the Card section. The `#comp-card` anchor, the heading and the
@@ -96,23 +96,14 @@ const BUTTON_VARIANTS: ComponentProps<typeof CardButton>['variant'][] = [
   'link',
   'brand',
   'destructive',
-  'muted',
+  'secondary',
 ];
 
-/** Button's labelled sizes, shortest box first. `default` is what a CardButton
+/** Button's labelled sizes, shortest box first. `md` is what a CardButton
  *  renders at when the prop is omitted — Button's own default, not a card one.
- *  The square `icon-*` sizes are in the same union but are not shown here: an
- *  icon-only button needs an accessible name, which is a caller's job. */
-const BUTTON_SIZES: ComponentProps<typeof CardButton>['size'][] = [
-  'xs',
-  'base',
-  'toolbar',
-  'sm',
-  'magic-sm',
-  'default',
-  'lg',
-  'xl',
-];
+ *  The square `icon` size is in the same union but is not shown
+ *  here: an icon-only button needs an accessible name, which is a caller's job. */
+const BUTTON_SIZES: ComponentProps<typeof CardButton>['size'][] = ['default', 'lg', 'lg'];
 
 // ── local chrome ─────────────────────────────────────────
 
@@ -371,7 +362,7 @@ export function CardSection() {
         <CardGroup columns={3} separated border="outlined">
           <Card label={tI18nComplete.raw('textb6eb7c48522c')}>
             <CardHeader>
-              <CardMedia icon={RobotIcon} />
+              <CardMedia icon={AgentIcon} />
               <CardTitle>{tI18nComplete.raw('texta35abcd6dac9')}</CardTitle>
               <CardDescription>{tI18nComplete.raw('textc09bd5ffeba2')}</CardDescription>
             </CardHeader>

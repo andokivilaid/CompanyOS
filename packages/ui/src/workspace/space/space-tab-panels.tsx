@@ -1,5 +1,8 @@
 'use client';
 
+import { ArtifactFileView } from '../../artifacts/artifact-file-view';
+import { ArtifactFrame, SLIDE_STAGE } from '../../artifacts/artifact-frame';
+import { artifactFrameKey } from '../../artifacts/frame-policy';
 import { useState, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
@@ -16,7 +19,6 @@ import {
   useAppAccess,
   useArtifact,
   useArtifacts,
-  useFeatureFlag,
   useProjectApps,
   useProjectConfig,
   useProjectGoals,
@@ -92,18 +94,28 @@ export function SpaceTabPanel({
   }
 }
 
+const conjunctionListFormatters = new Map<string, Intl.ListFormat>();
+function getConjunctionListFormat(locale: string): Intl.ListFormat {
+  let formatter = conjunctionListFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.ListFormat(locale, { type: 'conjunction' });
+    conjunctionListFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
 /** A space with no tab: what it is for, its agents, and how to add a tab. */
 function SpaceIntro({ projectId, space }: { projectId: string; space: ManifestSpace }) {
   const t = useTranslations('spaces');
   const locale = useLocale();
   const agents = agentsInSpace(space.name, useProjectConfig(projectId)?.agents ?? []);
-  const names = new Intl.ListFormat(locale, { type: 'conjunction' }).format(agents.map((slug) => agentDisplayName(slug)));
+  const names = getConjunctionListFormat(locale).format(agents.map((slug) => agentDisplayName(slug)));
   return (
     <div className="flex max-w-2xl flex-col gap-3 px-5 py-5">
       {agents.length ? (
         <span className="flex -space-x-1">
           {agents.map((name) => (
-            <AgentMark key={name} slug={name} size={21} className="ring-background ring-2" />
+            <AgentMark key={name} slug={name} size={21} className="bg-background ring-background ring-2" />
           ))}
         </span>
       ) : null}
@@ -135,7 +147,7 @@ function ViewAll({ href }: { href: string | null }) {
   if (!href) return null;
   return (
     <div className="flex justify-end">
-      <Button asChild size="sm" variant="ghost">
+      <Button asChild variant="ghost">
         <Link href={href}>{t('viewAll')}</Link>
       </Button>
     </div>
@@ -143,7 +155,7 @@ function ViewAll({ href }: { href: string | null }) {
 }
 
 function Rows({ children }: { children: ReactNode }) {
-  return <ul className="border-border divide-border flex flex-col divide-y rounded-md border">{children}</ul>;
+  return <ul className="border-border divide-border flex flex-col divide-y rounded-lg border">{children}</ul>;
 }
 
 function Row({ href, mark, meta, children }: { href: string | null; mark?: ReactNode; meta?: ReactNode; children: ReactNode }) {
@@ -172,7 +184,7 @@ function LoadingRows() {
   return (
     <div className="flex flex-col gap-2">
       {[0, 1, 2].map((i) => (
-        <Skeleton key={i} className="h-10 w-full rounded-md" />
+        <Skeleton key={i} className="h-10 w-full rounded-lg" />
       ))}
     </div>
   );
@@ -185,7 +197,7 @@ function Failed({ onRetry }: { onRetry: () => void }) {
       size="sm"
       title={t('loadError')}
       action={
-        <Button size="sm" variant="outline" onClick={onRetry}>
+        <Button variant="outline" onClick={onRetry}>
           {t('retry')}
         </Button>
       }
@@ -386,7 +398,7 @@ export function AppTab({ projectId, slug, missingAction }: { projectId: string; 
   const app = apps.data?.find((candidate) => candidate.slug === slug);
   const live = !!app && !!app.active_deployment_id && appCan(app, 'preview') && app.viewer_can_access !== false;
   const access = useAppAccess(projectId, live && app ? app.app_id : null, { policy: false, session: live });
-  if (apps.isLoading) return <Centered><Skeleton className="h-64 w-full max-w-4xl rounded-md" /></Centered>;
+  if (apps.isLoading) return <Centered><Skeleton className="h-64 w-full max-w-4xl rounded-lg" /></Centered>;
   if (!app) {
     return (
       <Centered>
@@ -410,7 +422,7 @@ export function ArtifactTab({ projectId, artifactId, missingAction }: { projectI
   const t = useTranslations('spaces');
   const artifact = useArtifact(projectId, artifactId);
   const href = uiRoutes().artifacts(projectId);
-  if (artifact.isLoading) return <Centered><Skeleton className="h-64 w-full max-w-4xl rounded-md" /></Centered>;
+  if (artifact.isLoading) return <Centered><Skeleton className="h-64 w-full max-w-4xl rounded-lg" /></Centered>;
   if (!artifact.data) {
     return (
       <Centered>
@@ -423,7 +435,7 @@ export function ArtifactTab({ projectId, artifactId, missingAction }: { projectI
       <div className="border-border flex shrink-0 items-center gap-2 border-b px-5 py-1.5">
         <span className="text-foreground min-w-0 flex-1 truncate text-sm font-medium">{artifact.data.title}</span>
         {href ? (
-          <Button asChild size="sm" variant="ghost">
+          <Button asChild variant="ghost">
             <Link href={`${href}/${artifact.data.artifact_id}`}>
               <ArrowSquareOutIcon />
               {t('openArtifact')}
@@ -431,12 +443,36 @@ export function ArtifactTab({ projectId, artifactId, missingAction }: { projectI
           </Button>
         ) : null}
       </div>
-      <iframe
-        src={artifact.data.view_url}
-        title={artifact.data.title}
-        sandbox={ARTIFACT_SANDBOX}
-        className="bg-background min-h-0 w-full flex-1"
-      />
+      {artifact.data.type === 'file' ? (
+        // A deck, a sheet, a PDF: the Files viewer, never a frame (the browser would download it).
+        <div className="relative min-h-0 flex-1">
+          <div className="absolute inset-0">
+            <ArtifactFileView
+              viewUrl={artifact.data.view_url}
+              entry={artifact.data.entry}
+              revision={artifact.data.updated_at}
+            />
+          </div>
+        </div>
+      ) : artifact.data.kind === 'slides' ? (
+        // An HTML deck lays out at 1920 × 1080 and scales to fit, as in the Library.
+        <div className="relative min-h-0 flex-1">
+          <ArtifactFrame
+            frameKey={`${artifactFrameKey(artifact.data)}:space`}
+            src={artifact.data.view_url}
+            title={artifact.data.title}
+            className="absolute inset-0"
+            stage={SLIDE_STAGE}
+          />
+        </div>
+      ) : (
+        <iframe
+          src={artifact.data.view_url}
+          title={artifact.data.title}
+          sandbox={ARTIFACT_SANDBOX}
+          className="bg-background min-h-0 w-full flex-1"
+        />
+      )}
     </div>
   );
 }
@@ -465,7 +501,7 @@ function LinkTab({ tab }: { tab: SpaceTab }) {
         description={<span className="font-mono wrap-anywhere">{url}</span>}
         action={
           safe ? (
-            <Button asChild size="sm" variant="outline">
+            <Button asChild variant="outline">
               <a href={url} target="_blank" rel="noopener noreferrer">
                 <ArrowSquareOutIcon />
                 {t('openLink', { host: hostOf(url) })}

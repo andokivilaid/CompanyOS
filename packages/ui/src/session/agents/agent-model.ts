@@ -85,7 +85,11 @@ export function isActive(state: AgentRowState): boolean {
  * the agent apart (`agent_name`), never in the title.
  */
 export function subagentTitle(name: string): string {
-  return name.replace(/\s*\(@[^)]*\)\s*$/, '').trim();
+  const title = name.trim();
+  if (!title.endsWith(')')) return title;
+  // The suffix starts after the previous `)`. Plain index reads: a title is free text of any length.
+  const at = title.indexOf('(@', title.lastIndexOf(')', title.length - 2) + 1);
+  return at < 0 ? title : title.slice(0, at).trim();
 }
 
 export function agentRowOf(session: ProjectSession): AgentRow {
@@ -128,6 +132,7 @@ export function stripGroups(input: {
   now: number;
 }): StripGroups {
   const seen = new Set<string>();
+  const teammateSet = new Set(input.teammates);
   const agents: AgentRow[] = [];
   const team: AgentRow[] = [];
   for (const session of [...input.teammates, ...input.children]) {
@@ -136,7 +141,7 @@ export function stripGroups(input: {
     seen.add(session.session_id);
     const row = agentRowOf(session);
     if (!isActive(row.state) && row.state !== 'idle' && input.now - row.activityMs > RECENT_MS) continue;
-    const isTeammate = session.team_lead_session_id === input.leadSessionId || input.teammates.includes(session);
+    const isTeammate = session.team_lead_session_id === input.leadSessionId || teammateSet.has(session);
     (isTeammate ? team : agents).push(row);
   }
   const order = (a: AgentRow, b: AgentRow) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || b.activityMs - a.activityMs;

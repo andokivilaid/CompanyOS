@@ -6,14 +6,22 @@ import {
 } from '../../shared/dead-credential-log';
 import { logWindowDecision, logWindowWarnDecision } from '../../shared/log-window';
 import { PROJECT_ACTIONS, authorize } from '../../iam';
-import { actorForUser } from '../../iam/actor';
+import { actorForUser, type Actor } from '../../iam/actor';
 import { logger } from '../../lib/logger';
 import { setContextField } from '../../lib/request-context';
-import { canAccessPreviewSandbox, canAccessSandboxSession, takeSessionAccessRefusal } from '../../shared/preview-ownership';
+import {
+  canAccessPreviewSandbox,
+  canAccessSandboxSession,
+  previewAdminMfaRequired,
+  takeSessionAccessRefusal,
+} from '../../shared/preview-ownership';
+import { adminMfaRequiredError } from '../../shared/admin-mfa';
 import type { SandboxRecord } from '../backend';
 import { DEFAULT_AGENT_SENTINEL, jsonProxyError } from '../pre-prompt-env-sync';
 import { classifyRuntimeRequest, stripInBoxProxyPrefix } from '../runtime-request';
 import { carriesSessionData } from '../session-data-ports';
+import { refusesNonComputerLink } from '../computer-link-path';
+import { viewModeOn } from '../../config-releases/view-mode';
 
 // Who may reach a sandbox through the proxy: the caller's access kind, the
 // account/session ownership gates, the platform-only control paths that are
@@ -22,6 +30,9 @@ import { carriesSessionData } from '../session-data-ports';
 export type PreviewProxyAccess =
   | {
       kind: 'principal';
+      /** Resolve the credential-bearing actor only for workspace file mutations.
+       * Absent fails closed; preview cookies minted before it existed stay read-only. */
+      workspaceWriteActor?: (accountId: string) => Promise<Actor | null>;
       userId: string;
       /** The caller's own session when the credential is bound to one (a sandbox
        *  token). Kortix-as-a-Backend shares ONE userId across every end-user, so
@@ -44,6 +55,15 @@ export type PreviewProxyAccess =
        *  Set only by the direct client routes. Absent = keep the token's
        *  identity (server-side delivery binds in `continueSession`). */
       bindTurnIdentity?: boolean;
+      /** The caller's agent grant holds `project.session.start` (no grant: true), so a
+       *  session token reads the workspace files and log of a session it may message.
+       *  Absent = false: it only ever widens a read. */
+      agentMayMessage?: boolean;
+      /** The credential is a browser session at `aal2`, the only one that may
+       *  use the platform-admin override (CASA ASVS 3.3.1): a preview cookie or
+       *  WebSocket ticket says so in its claim. Absent = read from the current
+       *  request (`requestAdminMfaVerified`), which is false for every token. */
+      adminMfaVerified?: boolean;
     }
   | { kind: 'public_share' };
 
@@ -91,21 +111,26 @@ export function bindSandboxRequestContext(
   setContextField('sandboxId', sandboxId);
 }
 
-/** Account-membership gate for a principal: throws 403 when the caller may not reach this box. */
+/**
+ * Account-membership gate for a principal: throws 403 when the caller may not
+ * reach this box, `admin_mfa_required` when only a platform admin's TOTP
+ * step-up would admit them.
+ */
 export async function assertPreviewSandboxAccess(
   access: PreviewProxyAccess,
   sandboxId: string,
   userId: string,
   record: SandboxRecord,
 ): Promise<void> {
-  if (
-    access.kind === 'principal' &&
-    !(await canAccessPreviewSandbox({
-      previewSandboxId: sandboxId,
-      userId,
-      sandbox: { sandboxId: record.sandboxId, accountId: record.accountId, projectId: record.projectId },
-    }))
-  ) {
+  if (access.kind !== 'principal') return;
+  const allowed = await canAccessPreviewSandbox({
+    previewSandboxId: sandboxId,
+    userId,
+    sandbox: { sandboxId: record.sandboxId, accountId: record.accountId, projectId: record.projectId },
+    adminMfaVerified: access.adminMfaVerified,
+  });
+  if (!allowed) {
+    if (await previewAdminMfaRequired(userId, access.adminMfaVerified)) throw adminMfaRequiredError();
     throw new HTTPException(403, {
       message: `${PREVIEW_SANDBOX_DENIED_MESSAGE}, userId: ${userId}, sandboxId: ${sandboxId}`,
     });
@@ -129,14 +154,30 @@ export async function refuseSessionOrControlAccess(input: {
   queryString: string;
   origin: string;
   method: string;
+  /** Only the API's admitted prompt materializer sets this target-bound authority. */
+  promptFileDeliverySessionId?: string;
 }): Promise<Response | null> {
   const { access, record, sandboxId, userId, callerSessionId, boundCredentialSessionId, upstreamPort, remainingPath, queryString, origin, method } = input;
-  // Reading the box's session log is the one proxied request a session token may
-  // aim at a session that spawned it (`kortix sessions log <parent>`): the REST
-  // route allows it, so this gate must too. Every other request stays strict.
-  const spawnAncestorRead = isSessionLogRead(upstreamPort, method, remainingPath)
-    ? async () => (await import('../../projects/surface')).isSpawnAncestor(record.projectId, boundCredentialSessionId, record.sessionId)
-    : undefined;
+  // A session token reads the session log and the workspace files of a session
+  // that spawned it, or of one it may message (`kortix sessions log|cp|files`):
+  // the REST read routes allow both, so this gate must too. A read only; every
+  // write, prompt and control request stays strict.
+  const spawnAncestorRead =
+    boundCredentialSessionId !== null &&
+    (isSessionLogRead(upstreamPort, method, remainingPath) || isWorkspaceFileRead(upstreamPort, method, remainingPath))
+      ? async () => {
+          const surface = await import('../../projects/surface');
+          if (await surface.isSpawnAncestor(record.projectId, boundCredentialSessionId, record.sessionId)) return true;
+          return surface.sessionTokenMayMessage({
+            userId,
+            accountId: record.accountId,
+            projectId: record.projectId,
+            sessionId: record.sessionId,
+            agentMayPrompt: access.kind === 'principal' && access.agentMayMessage === true,
+            boundCredentialSessionId,
+          });
+        }
+      : undefined;
   // Every port serves this session: the daemon its conversation + owner-synced
   // secrets, a dev server or 3211 its workspace. Gate on SESSION visibility (mirrors loadVisibleSession on the
   // REST side), not just account membership — closes the window where a member
@@ -177,12 +218,30 @@ export async function refuseSessionOrControlAccess(input: {
       message: 'Not authorized to access this session',
     });
   }
+  const promptFileDelivery = input.promptFileDeliverySessionId === record.sessionId &&
+    access.kind === 'principal' && !access.sandboxAuthored && callerSessionId === record.sessionId;
+  if (isWorkspaceFileWrite(upstreamPort, method, remainingPath) && !promptFileDelivery) {
+    if (boundCredentialSessionId !== null && boundCredentialSessionId !== record.sessionId) {
+      return jsonProxyError({ error: 'A session can only change its own workspace files', code: 'session_read_only' }, 403, origin);
+    }
+    const actor = access.kind === 'principal' ? await access.workspaceWriteActor?.(record.accountId) : null;
+    const verdict = actor ? await authorize(actor, PROJECT_ACTIONS.PROJECT_SESSION_START, { type: 'project', id: record.projectId }) : null;
+    if (!verdict?.allowed) {
+      return jsonProxyError({ error: 'Not authorized to change workspace files', code: verdict?.reason ?? 'workspace_write_forbidden' }, 403, origin);
+    }
+  }
   // /kortix/env is a platform-only control endpoint that writes the sandbox's
   // live secret env. The API reaches it server-to-server (postEnvToDaemon),
   // never through this user-facing proxy — block it so an account member can't
   // inject arbitrary env into a sandbox by POSTing /v1/p/<id>/8000/kortix/env.
   if (carriesSessionData(upstreamPort) && /^\/kortix\/env(?:$|[/?#])/.test(remainingPath)) {
     return jsonProxyError({ error: 'not found' }, 404, origin);
+  }
+  // /kortix/link is a person's computer's socket, opened only by its machine
+  // credential on the WebSocket edge (computer-link-socket.ts). No HTTP caller
+  // and no other credential reaches it.
+  if (refusesNonComputerLink(upstreamPort, remainingPath)) {
+    return jsonProxyError({ error: 'only a computer may link' }, 403, origin);
   }
   // `/kortix/refresh?base=1` force-resets the session's branch onto the base tip
   // — `git checkout -B <branch> <sha>`, where the branch IS the session id — so
@@ -225,9 +284,30 @@ export async function refuseSessionOrControlAccess(input: {
  * `/proxy/<any port>/…` to that user port, so stripping would call a read of a
  * user's own dev server a log read.
  */
+/**
+ * Does this request only read the session's workspace files: a `GET` or `HEAD`
+ * of the daemon's `/file` (list, content, raw, status) or `/find` routes? The
+ * path is the canonical one (`canonicalProxyPath`), so an encoded spelling
+ * cannot pass for a read.
+ */
+export function isWorkspaceFileRead(upstreamPort: number, method: string, remainingPath: string): boolean {
+  const verb = method.toUpperCase();
+  if ((verb !== 'GET' && verb !== 'HEAD') || upstreamPort !== 8000) return false;
+  return /^\/(?:file(?:\/(?:content|raw|status))?|find(?:\/file)?)\/?$/.test(remainingPath.split('?')[0]!);
+}
+
 export function isSessionLogRead(upstreamPort: number, method: string, remainingPath: string): boolean {
   if (method !== 'GET' || upstreamPort !== 8000) return false;
   return /^\/kortix\/runtime\/log(?:\/messages\/[^/?#]+)?\/?$/.test(remainingPath);
+}
+
+/** A mutation of the daemon's file routes, including its in-box proxy spelling. */
+export function isWorkspaceFileWrite(upstreamPort: number, method: string, remainingPath: string): boolean {
+  if (!carriesSessionData(upstreamPort) || ['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) return false;
+  // A nested daemon port has the same authority; an app port serves arbitrary user code.
+  const nested = /^\/proxy\/(\d+)(?=\/)/.exec(remainingPath);
+  if (nested && !carriesSessionData(Number(nested[1]))) return false;
+  return /^\/file(?:\/|$)/.test(stripInBoxProxyPrefix(remainingPath));
 }
 
 /**
@@ -333,6 +413,28 @@ export async function agentSwitchRefusal(
   );
 }
 
+/**
+ * The `409 agent_switch_needs_new_session` of a turn start that switches a
+ * view-mode session to another agent (OQ2 / AD32,
+ * `AGENT_SWITCH_NEEDS_NEW_SESSION` in config-releases/view.ts), or null.
+ * Every prompt delivery to a box passes here: the inbox drain
+ * (`postPrompt`), a client's own turn start, and the box's own. `project` is
+ * the row the undeclared-agent check read for this switch: none, no switch.
+ * View mode is read off its metadata, so outside it this answers null with
+ * no query and no import.
+ */
+export async function viewSwitchRefusal(
+  project: { manifestPath?: string | null; metadata?: unknown } | undefined,
+  record: { projectId: string; agentName?: string | null },
+  requestedAgent: string | null,
+  origin?: string,
+): Promise<Response | null> {
+  if (!project || !requestedAgent || !viewModeOn(project)) return null;
+  const { viewAgentSwitchRefusal } = await import('../../config-releases/view');
+  const refusal = await viewAgentSwitchRefusal({ projectId: record.projectId, manifestPath: project.manifestPath, metadata: project.metadata }, record.agentName ?? null, requestedAgent, 'turn');
+  return refusal ? jsonProxyError({ ...refusal, requested_agent: requestedAgent }, 409, origin) : null;
+}
+
 // A concrete agent different from the session's own is a SWITCH: authorize it
 // exactly like the legacy `default` path below. The legacy `default` sentinel
 // is non-binding: clients can echo a resolved default before the session's
@@ -358,4 +460,71 @@ function isConcreteAgentSwitch(requestedAgent: string | null, sessionAgent: stri
   // caller genuinely is asking to run that agent, and a member entitled to it
   // passes exactly as they do on the concrete-to-concrete path.
   return requestedAgent !== sessionAgent;
+}
+
+/**
+ * The agent boundary for a turn a sandbox's own credential starts through this
+ * proxy: running another agent there (a body that switches agent, or another
+ * session's turn) is a call, decided as the API decides it (`@call`,
+ * `@call.<name>`; Block by default with no person behind the caller's token).
+ * Response to refuse, or null. Turns a person starts are not an agent's call.
+ */
+export async function agentCallRefusal(
+  access: PreviewProxyAccess,
+  record: { projectId: string; sessionId: string; agentName?: string | null },
+  requestedAgent: string | null,
+  origin?: string,
+): Promise<Response | null> {
+  if (access.kind !== 'principal' || !access.sandboxAuthored || !access.callerSessionId) return null;
+  const sessionAgent = record.agentName ?? DEFAULT_AGENT_SENTINEL;
+  const switched = isConcreteAgentSwitch(requestedAgent, sessionAgent);
+  const sameSession = access.callerSessionId === record.sessionId;
+  if (sameSession && !switched) return null;
+  const [{ db }, { accountTokens, readStoredAgentGrant }, { and, eq, isNull }, { decideAgentBoundaryFor }, { resolveHandlerAgent, loadProjectRow }] =
+    await Promise.all([
+      import('../../shared/db'),
+      import('@kortix/db'),
+      import('drizzle-orm'),
+      import('../../connectors/project-policies'),
+      import('../../projects/surface'),
+    ]);
+  const [token] = await db
+    .select({ projectId: accountTokens.projectId, agentGrant: accountTokens.agentGrant, onBehalfOfUserId: accountTokens.onBehalfOfUserId })
+    .from(accountTokens)
+    .where(and(eq(accountTokens.sessionId, access.callerSessionId), eq(accountTokens.status, 'active'), isNull(accountTokens.revokedAt)))
+    .limit(1);
+  const grant = token ? readStoredAgentGrant(token.agentGrant) : null;
+  if (!token?.projectId || !grant?.agent) return null;
+  let target = switched ? (requestedAgent as string) : sessionAgent;
+  if (target === DEFAULT_AGENT_SENTINEL) {
+    const row = await loadProjectRow(record.projectId);
+    target = row ? await resolveHandlerAgent(row as never, 'default') : '*';
+  }
+  // Another workspace's agent by name could match a rule here for a different agent: any agent.
+  const targets = record.projectId === token.projectId ? [target] : ['*'];
+  const decided = await decideAgentBoundaryFor(token.projectId, grant, targets, { unattended: token.onBehalfOfUserId === null });
+  if (decided.action === 'always_run') return null;
+  // A held call needs the approval flow, which runs only on the API route: the
+  // proxy cannot hold a raw turn, so it names the route that can.
+  if (decided.action === 'require_approval') {
+    return jsonProxyError(
+      {
+        error: `Calling the agent '${target}' needs a person's approval. Send the turn through the Kortix API (POST /v1/workspaces/${record.projectId}/sessions/${record.sessionId}/prompts): it waits there for a person to approve it.`,
+        code: 'approval_required',
+        requested_agent: target,
+      },
+      403,
+      origin,
+    );
+  }
+  // A call boundary is a rule a person changes, not a grant: no ask.
+  return jsonProxyError(
+    {
+      error: `This agent may not call the agent '${target}'. A person can allow it under "Call other agents" on the agent's page.`,
+      code: 'agent_boundary',
+      requested_agent: target,
+    },
+    403,
+    origin,
+  );
 }

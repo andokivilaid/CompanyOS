@@ -1,6 +1,7 @@
 'use client';
 
 import { CopyButton } from '@kortix/ui/markdown';
+import { InteractionProvider } from '@kortix/ui/interaction-provider';
 import { KortixLogo } from '@/components/sidebar/kortix-logo';
 import { Badge } from '@kortix/ui/badge';
 import { Button } from '@/components/ui/marketing/button';
@@ -85,7 +86,7 @@ function ChatBubble({
 
 function KortixAvatar() {
   return (
-    <span className="bg-primary flex size-8 shrink-0 items-center justify-center rounded-md">
+    <span className="bg-primary flex size-8 shrink-0 items-center justify-center rounded-lg">
       <KortixLogo size={15} className="text-background" />
     </span>
   );
@@ -93,7 +94,7 @@ function KortixAvatar() {
 
 function PersonAvatar({ initial }: { initial: string }) {
   return (
-    <span className="bg-muted text-foreground flex size-8 shrink-0 items-center justify-center rounded-md text-xs font-semibold">
+    <span className="bg-muted text-foreground flex size-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold">
       {initial}
     </span>
   );
@@ -143,7 +144,7 @@ function useChatAsks() {
             {['launch-deck.pptx', 'launch-post.md'].map((f) => (
               <span
                 key={f}
-                className="border-border text-muted-foreground rounded-sm border px-2 py-0.5 font-mono text-[11px]"
+                className="border-border text-muted-foreground rounded-md border px-2 py-0.5 font-mono text-[11px]"
               >
                 {f}
               </span>
@@ -256,7 +257,7 @@ function EmailSurface() {
           SCROLL_FADE,
         )}
       >
-        <div className="border-border shrink-0 rounded-lg border p-3.5 sm:p-4">
+        <div className="border-border shrink-0 rounded-xl border p-3.5 sm:p-4">
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-foreground text-sm font-semibold">
               {tI18nComplete.raw('text430c7db2e9a3')}
@@ -271,7 +272,7 @@ function EmailSurface() {
           </p>
         </div>
 
-        <div className="border-border bg-card rounded-lg border p-3.5 sm:p-4">
+        <div className="border-border bg-card rounded-xl border p-3.5 sm:p-4">
           <div className="flex items-center gap-2">
             <KortixAvatar />
             <div>
@@ -290,7 +291,7 @@ function EmailSurface() {
             {['proposal-northwind.pdf', 'usage-2026.xlsx'].map((f) => (
               <span
                 key={f}
-                className="border-border text-muted-foreground rounded-sm border px-2.5 py-1 font-mono text-[11px]"
+                className="border-border text-muted-foreground rounded-md border px-2.5 py-1 font-mono text-[11px]"
               >
                 {f}
               </span>
@@ -341,7 +342,7 @@ function MobileSurface() {
           <div
             key={src}
             className={cn(
-              'border-border bg-background flex justify-center overflow-hidden rounded-2xl border shadow-md',
+              'border-border bg-background flex justify-center overflow-hidden rounded-3xl border shadow-md',
               'aspect-[640/1385] max-h-full min-w-0 flex-1',
               'sm:aspect-auto sm:h-full sm:max-h-[460px] sm:w-auto sm:flex-none',
               i === 1 ? 'sm:-translate-y-3' : 'sm:translate-y-3',
@@ -644,8 +645,10 @@ function WebSurface() {
  *  prompt. */
 function CopyInstallCommand() {
   return (
-    <span className="border-border bg-background/80 absolute top-2 right-2 z-10 inline-flex rounded-md border shadow-sm backdrop-blur-sm sm:top-3 sm:right-3">
-      <CopyButton code={KORTIX_CLI_INSTALL_COMMAND} />
+    <span className="border-border bg-background/80 absolute top-2 right-2 z-10 inline-flex rounded-lg border shadow-sm backdrop-blur-sm sm:top-3 sm:right-3">
+      <InteractionProvider>
+        <CopyButton code={KORTIX_CLI_INSTALL_COMMAND} />
+      </InteractionProvider>
     </span>
   );
 }
@@ -767,7 +770,7 @@ export function HeroSurfaces() {
 
   return (
     <div className="w-full">
-      <div className="border-border bg-card h-[340px] overflow-hidden rounded-lg border shadow-2xl lg:h-[clamp(600px,calc(100svh-20px),520px)]">
+      <div className="border-border bg-card h-[340px] overflow-hidden rounded-xl border shadow-md lg:h-[clamp(600px,calc(100svh-20px),520px)]">
         <SurfacePanel surface={active} />
       </div>
 

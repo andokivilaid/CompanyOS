@@ -1,3 +1,15 @@
+import { companyEmailError } from '@/lib/personal-email';
+
+/** One public sales event, used by the embed and its direct fallback. */
+export const SALES_BOOKING_URL = 'https://cal.com/team/kortix/intro';
+export const SALES_BOOKING_LINK = new URL(SALES_BOOKING_URL).pathname.slice(1);
+
+/** Why this address cannot book, as a `workingSessionCopy` key. Every booking form asks here. */
+export function bookingEmailError(email: string): 'errorEmail' | 'errorWorkEmail' | null {
+  const problem = companyEmailError(email);
+  return problem === 'invalid' ? 'errorEmail' : problem === 'personal' ? 'errorWorkEmail' : null;
+}
+
 /** The fields of Cal.com's `bookingSuccessfulV2` embed event that we read. */
 export interface CalBooking {
   uid?: string;
@@ -26,6 +38,26 @@ export function subscribeBookingSuccess(
   const callback: BookingListener = (e) => onBooked(e.detail.data);
   cal('on', { action: 'bookingSuccessfulV2', callback });
   return () => cal('off', { action: 'bookingSuccessfulV2', callback });
+}
+
+/** The embed reports when the inline calendar is usable or cannot open. */
+export type CalLoadEventApi = (
+  method: 'on' | 'off',
+  args: { action: 'linkReady' | 'linkFailed'; callback: () => void },
+) => void;
+
+export function subscribeCalendarLoad(
+  cal: CalLoadEventApi,
+  onChange: (state: 'ready' | 'unavailable') => void,
+): () => void {
+  const ready = () => onChange('ready');
+  const failed = () => onChange('unavailable');
+  cal('on', { action: 'linkReady', callback: ready });
+  cal('on', { action: 'linkFailed', callback: failed });
+  return () => {
+    cal('off', { action: 'linkReady', callback: ready });
+    cal('off', { action: 'linkFailed', callback: failed });
+  };
 }
 
 interface BookedSlot {

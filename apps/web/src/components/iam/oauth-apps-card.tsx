@@ -1,6 +1,6 @@
 'use client';
 
-import { useTranslations } from '@/i18n/use-translations';
+import { useLocale, useTranslations } from '@/i18n/use-translations';
 /**
  * OAuth apps: the account's "Sign in with Kortix" client registry.
  *
@@ -55,7 +55,8 @@ import {
   SelectValue,
 } from '@kortix/ui/select';
 import { SettingsSubsectionHeader } from '@kortix/ui/settings-subsection-header';
-import { Skeleton } from '@kortix/ui/skeleton';
+import { SETTINGS_ROW_GROUP_CLASS } from '@kortix/ui/settings-row';
+import { CountSkeleton, KeylineListSkeleton } from '@kortix/ui/customize/shared/capability-skeleton';
 import { Switch } from '@kortix/ui/switch';
 import { Textarea } from '@kortix/ui/textarea';
 import { errorToast, successToast } from '@kortix/ui/toast';
@@ -75,11 +76,10 @@ import {
   rotateOAuthClientSecret,
   updateOAuthClient,
 } from '@/lib/iam-client';
-import { relativeTime } from '@kortix/ui/internal/lib/relative-time';
+import { timeAgo } from '@kortix/ui/internal/lib/relative-time';
 import {
   AppWindowIcon,
   ArrowsClockwiseIcon,
-  CopyIcon,
   PencilSimpleIcon,
   PlusIcon,
   TrashIcon,
@@ -87,8 +87,8 @@ import {
 } from '@phosphor-icons/react';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from '@/components/site-link';
+import { Copy } from '@kortix/ui/icons';
 
-import { IamTable, IamTableCell, IamTableHead, IamTableRow } from './iam-table';
 
 const OAUTH_CLIENTS_KEY = (accountId: string) => ['oauth-clients', accountId];
 
@@ -134,6 +134,7 @@ export type ParsedRedirectUris = { ok: true; value: string[] } | { ok: false; er
  */
 export function parseRedirectUris(text: string): ParsedRedirectUris {
   const out: string[] = [];
+  const seen = new Set<string>();
   for (const rawLine of text.split(/\r?\n/)) {
     const value = rawLine.trim();
     if (!value) continue;
@@ -152,7 +153,10 @@ export function parseRedirectUris(text: string): ParsedRedirectUris {
     if (url.hash || value.endsWith('#')) {
       return { ok: false, error: `Redirect URIs can't carry a #fragment: ${value}` };
     }
-    if (!out.includes(value)) out.push(value);
+    if (!seen.has(value)) {
+      seen.add(value);
+      out.push(value);
+    }
   }
   if (out.length === 0) return { ok: false, error: 'Add at least one redirect URI.' };
   if (out.length > MAX_REDIRECT_URIS) {
@@ -184,10 +188,10 @@ function OAuthAppSheetFooter({ accountId, client }: { accountId: string; client?
   return (
     // Cancel on the left edge, the commit action on the right.
     <div className="flex w-full items-center justify-between gap-2">
-      <Button type="button" variant="outline-ghost" size="sm" onClick={sheet.close} disabled={pending}>
+      <Button type="button" variant="outline" onClick={sheet.close} disabled={pending}>
         {tI18nComplete.raw('text19766ed6ccb2')}
       </Button>
-      <Button type="submit" form={oauthAppFormId(client)} size="sm" disabled={pending} className="gap-1.5">
+      <Button type="submit" form={oauthAppFormId(client)} disabled={pending} className="gap-1.5">
         {pending ? <Loading className="size-3.5 shrink-0" /> : null}
         {client ? tI18nComplete.raw('textdd0ae7a5cbcf') : tI18nComplete.raw('text02290f388fa8')}
       </Button>
@@ -217,10 +221,41 @@ export interface OAuthAppsCardProps {
   accountId: string;
   /** `token.create` / `token.revoke` — hides the register action and every row action when false. */
   canManage: boolean;
+  /**
+   * False on the OAuth apps page: its page header names
+   * the list, so the list leads with its count and Register app, as API keys does.
+   */
+  heading?: boolean;
 }
 
-export function OAuthAppsCard({ accountId, canManage }: OAuthAppsCardProps) {
+/** What OAuth apps are, and the guide: the list's description, or the page's. */
+/**
+ * The OAuth apps subtitle with its guide link. `quiet`: the link keeps the
+ * subtitle's muted color (API keys › OAuth apps).
+ */
+export function OAuthAppsDescription({ quiet = false }: { quiet?: boolean }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  return (
+    <>
+      {tI18nComplete.raw('text04d35c3117b5')}{' '}
+      <Link
+        href="/docs/developers#sign-in-with-kortix"
+        className={
+          quiet
+            ? 'hover:text-foreground decoration-border underline underline-offset-2 transition-colors'
+            : 'text-foreground underline underline-offset-2'
+        }
+      >
+        {tI18nComplete.raw('text83b3b277abbf')}
+      </Link>
+    </>
+  );
+}
+
+export function OAuthAppsCard({ accountId, canManage, heading = true }: OAuthAppsCardProps) {
+  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const tKeys = useTranslations('workspaces.settings.keys');
+  const locale = useLocale();
   const queryClient = useQueryClient();
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: OAUTH_CLIENTS_KEY(accountId) });
@@ -284,30 +319,20 @@ export function OAuthAppsCard({ accountId, canManage }: OAuthAppsCardProps) {
     });
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-3">
       <SettingsSubsectionHeader
-        title={tI18nComplete.raw('textafff11a43d8f')}
-        description={
-          <>
-            {tI18nComplete.raw('text04d35c3117b5')}{' '}
-            <code className="text-foreground font-mono">createKortixAuth</code>{' '}
-            {tI18nComplete.raw('text75857a458999')}{' '}
-            <code className="text-foreground font-mono">@kortix/sdk/server</code>.{' '}
-            <Link href="/docs/developers#sign-in-with-kortix" className="text-foreground underline underline-offset-2">
-              {tI18nComplete.raw('text83b3b277abbf')}
-            </Link>
-            .
-          </>
+        title={
+          heading
+            ? tI18nComplete.raw('textafff11a43d8f')
+            : clientsQuery.isLoading
+              ? <CountSkeleton />
+              : tKeys('appCount', { count: clients.length })
         }
+        description={heading ? <OAuthAppsDescription /> : undefined}
         action={
           canManage ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              className="gap-1.5"
-              onClick={() => openRegister()}
-            >
-              <PlusIcon className="size-4 shrink-0" />
+            <Button variant="secondary" className="gap-1.5" onClick={() => openRegister()}>
+              <PlusIcon className="size-3.5 shrink-0" />
               {tI18nComplete.raw('text02290f388fa8')}
             </Button>
           ) : undefined
@@ -315,130 +340,120 @@ export function OAuthAppsCard({ accountId, canManage }: OAuthAppsCardProps) {
       />
 
       {clientsQuery.isLoading ? (
-        <div className="space-y-2">
-          {Array.from({ length: 2 }).map((_, index) => (
-            <Skeleton key={index} className="h-14 rounded-md" />
-          ))}
-        </div>
+        // One row in the card the list draws, at the empty line's height.
+        <KeylineListSkeleton rows={1} rowClassName="min-h-14 py-0" trailing={false} />
       ) : clientsQuery.error ? (
         <ErrorState
           size="sm"
           title={tI18nComplete.raw('text084b1840b3f4')}
           description={clientsQuery.error instanceof Error ? clientsQuery.error.message : undefined}
           action={
-            <Button variant="outline" size="sm" onClick={() => clientsQuery.refetch()}>
+            <Button variant="outline" onClick={() => clientsQuery.refetch()}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
         />
-      ) : clients.length === 0 ? null : (
-        // No apps, no chrome — same rule as the service account list above it:
-        // the register action lives in the header where the eye already lands.
-        <IamTable label={tI18nComplete.raw('textafff11a43d8f')}>
-          <IamTableHead>
-            <IamTableCell header>{tI18nComplete.raw('text0d04bfeb7d64')}</IamTableCell>
-            <IamTableCell header width="w-24">{tI18nComplete.raw('textbaaddf70fb5d')}</IamTableCell>
-            <IamTableCell header width="w-40">{tI18nComplete.raw('text721353f1b4eb')}</IamTableCell>
-            <IamTableCell header width="w-14" align="end">{tI18nComplete.raw('text0d5644ff52ce')}</IamTableCell>
-            <IamTableCell header width="w-20" align="end">{tI18nComplete.raw('textd70b9e24bca2')}</IamTableCell>
-            <IamTableCell width="w-7" />
-          </IamTableHead>
+      ) : clients.length === 0 ? (
+        // One quiet line in the card a filled list draws; Register app stays
+        // in the header above it.
+        <p className={cn(SETTINGS_ROW_GROUP_CLASS, 'text-muted-foreground flex min-h-14 items-center px-4 py-3 text-sm')}>
+          {tI18nComplete.raw('text6a0f3c2e91b4')}
+        </p>
+      ) : (
+        // The General settings card: rows on the page's text edge (keyline),
+        // hairlines inset to that edge. Name on top, what it is under it.
+        <div className={SETTINGS_ROW_GROUP_CLASS} role="list" aria-label={tI18nComplete.raw('textafff11a43d8f')}>
           {clients.map((client) => {
-            const kebab: KebabItem[] = [
-              {
-                label: tI18nComplete.raw('text0d683ef7eb96'),
-                icon: <CopyIcon className="size-3.5 shrink-0" />,
-                onSelect: () =>
-                  void copyValue(
-                    client.client_id,
-                    tI18nComplete.raw('text07247959e9ef'),
-                    tI18nComplete.raw('text19efd469fc32'),
-                  ),
-              },
-              ...(canManage
-                ? ([
-                    {
-                      label: tI18nComplete.raw('textf8301e6fd45e'),
-                      icon: <PencilSimpleIcon className="size-3.5 shrink-0" />,
-                      onSelect: () => openEdit(client),
-                    },
-                    ...(client.client_type === 'confidential'
-                      ? [
-                          {
-                            label: tI18nComplete.raw('text4405518d273b'),
-                            icon: <ArrowsClockwiseIcon className="size-3.5 shrink-0" />,
-                            separated: true,
-                            onSelect: () => setPending({ client, action: 'rotate' }),
-                          },
-                        ]
-                      : []),
-                    {
-                      label: tI18nComplete.raw('text70ddc8217e8b'),
-                      icon: <TrashIcon className="size-3.5 shrink-0" />,
-                      variant: 'destructive',
-                      separated: true,
-                      onSelect: () => setPending({ client, action: 'delete' }),
-                    },
-                  ] satisfies KebabItem[])
-                : []),
-            ];
-            const rowBusy = busy && pending?.client.client_id === client.client_id;
-            return (
-              <IamTableRow key={client.client_id} muted={!client.active}>
-                <IamTableCell>
-                  <EntityAvatar icon={AppWindowIcon} label={client.name} size="xs" />
-                  <span className={cn('truncate', client.active && 'font-medium')}>
-                    {client.name}
+              const kebab: KebabItem[] = [
+                {
+                  label: tI18nComplete.raw('text0d683ef7eb96'),
+                  icon: <Copy className="size-3.5 shrink-0" />,
+                  onSelect: () =>
+                    void copyValue(
+                      client.client_id,
+                      tI18nComplete.raw('text07247959e9ef'),
+                      tI18nComplete.raw('text19efd469fc32'),
+                    ),
+                },
+                ...(canManage
+                  ? ([
+                      {
+                        label: tI18nComplete.raw('textf8301e6fd45e'),
+                        icon: <PencilSimpleIcon className="size-3.5 shrink-0" />,
+                        onSelect: () => openEdit(client),
+                      },
+                      ...(client.client_type === 'confidential'
+                        ? [
+                            {
+                              label: tI18nComplete.raw('text4405518d273b'),
+                              icon: <ArrowsClockwiseIcon className="size-3.5 shrink-0" />,
+                              separated: true,
+                              onSelect: () => setPending({ client, action: 'rotate' }),
+                            },
+                          ]
+                        : []),
+                      {
+                        label: tI18nComplete.raw('text70ddc8217e8b'),
+                        icon: <TrashIcon className="size-3.5 shrink-0" />,
+                        variant: 'destructive',
+                        separated: true,
+                        onSelect: () => setPending({ client, action: 'delete' }),
+                      },
+                    ] satisfies KebabItem[])
+                  : []),
+              ];
+              const rowBusy = busy && pending?.client.client_id === client.client_id;
+              return (
+                <div key={client.client_id} role="listitem" className="flex min-h-16 items-center gap-4 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={cn(
+                          'truncate text-sm font-medium',
+                          client.active ? 'text-foreground' : 'text-muted-foreground',
+                        )}
+                      >
+                        {client.name}
+                      </span>
+                      {client.active ? null : (
+                        <span className="text-muted-foreground shrink-0 text-xs">
+                          {tI18nComplete.raw('textca7981b46ecf')}
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-muted-foreground mt-0.5 truncate text-xs">
+                      <span
+                        title={
+                          client.client_type === 'confidential'
+                            ? tI18nComplete.raw('text41cb2b40561f')
+                            : tI18nComplete.raw('text4e7a78e97ff7')
+                        }
+                      >
+                        {CLIENT_TYPE_LABEL[client.client_type]}
+                      </span>
+                      {' · '}
+                      <span title={client.redirect_uris.join('\n')}>
+                        {redirectHostSummary(client.redirect_uris)}
+                      </span>
+                    </p>
+                  </div>
+                  <span className="text-muted-foreground hidden shrink-0 text-xs tabular-nums sm:block">
+                    {timeAgo(client.created_at, locale)}
                   </span>
-                  {client.active ? null : (
-                    <span className="text-muted-foreground shrink-0 text-xs">
-                      {tI18nComplete.raw('textca7981b46ecf')}
-                    </span>
-                  )}
-                </IamTableCell>
-                <IamTableCell
-                  width="w-24"
-                  className="text-muted-foreground"
-                >
-                  <span
-                    title={
-                      client.client_type === 'confidential'
-                        ? tI18nComplete.raw('text41cb2b40561f')
-                        : tI18nComplete.raw('text4e7a78e97ff7')
-                    }
-                  >
-                    {CLIENT_TYPE_LABEL[client.client_type]}
+                  <span className="flex size-7 shrink-0 items-center justify-center">
+                    {rowBusy ? (
+                      <Loading className="size-3.5" />
+                    ) : (
+                      <RowKebab
+                        items={kebab}
+                        label={tI18nComplete('text33da220b1a34', { value0: client.name })}
+                      />
+                    )}
                   </span>
-                </IamTableCell>
-                <IamTableCell width="w-40" className="text-muted-foreground">
-                  <span className="truncate" title={client.redirect_uris.join('\n')}>
-                    {redirectHostSummary(client.redirect_uris)}
-                  </span>
-                </IamTableCell>
-                <IamTableCell
-                  width="w-14"
-                  align="end"
-                  className="text-muted-foreground tabular-nums"
-                >
-                  <span title={client.scopes.join(' ')}>{client.scopes.length}</span>
-                </IamTableCell>
-                <IamTableCell width="w-20" align="end" className="text-muted-foreground">
-                  {relativeTime(client.created_at)}
-                </IamTableCell>
-                <IamTableCell width="w-7" align="end">
-                  {rowBusy ? (
-                    <Loading className="size-3.5" />
-                  ) : (
-                    <RowKebab
-                      items={kebab}
-                      label={tI18nComplete('text33da220b1a34', { value0: client.name })}
-                    />
-                  )}
-                </IamTableCell>
-              </IamTableRow>
-            );
-          })}
-        </IamTable>
+                </div>
+              );
+            })}
+        </div>
       )}
 
 
@@ -491,7 +506,7 @@ export function OAuthAppsCard({ accountId, canManage }: OAuthAppsCardProps) {
                 <SecretReveal client={rotated} />
               </ModalBody>
               <ModalFooter>
-                <Button type="button" size="sm" onClick={() => setRotated(null)}>
+                <Button type="button" onClick={() => setRotated(null)}>
                   {tI18nComplete.raw('text11a6767d5674')}
                 </Button>
               </ModalFooter>
@@ -614,7 +629,7 @@ function OAuthAppSheetForm({ accountId, scopesSupported, client }: OAuthAppSheet
         ),
         body: <SecretReveal client={created} />,
         footer: (
-          <Button type="button" size="sm" onClick={sheet.close}>
+          <Button type="button" onClick={sheet.close}>
             {tI18nComplete.raw('text11a6767d5674')}
           </Button>
         ),
@@ -670,10 +685,12 @@ function OAuthAppSheetForm({ accountId, scopesSupported, client }: OAuthAppSheet
     }
   }
 
+  const selectedScopes = new Set(form.scopes);
+
   const toggleScope = (scope: string, checked: boolean) =>
     patch({
       scopes: checked
-        ? scopesSupported.filter((s) => s === scope || form.scopes.includes(s))
+        ? scopesSupported.filter((s) => s === scope || selectedScopes.has(s))
         : form.scopes.filter((s) => s !== scope),
     });
 
@@ -783,7 +800,7 @@ function OAuthAppSheetForm({ accountId, scopesSupported, client }: OAuthAppSheet
           <Label>{tI18nComplete.raw('text0d5644ff52ce')}</Label>
           {/* The sidebar's Connect MCP / Connect your computer block: one
               filled row per scope, a 1px seam between them, outer corners
-              rounded-md and inner corners rounded-sm. No border, no padding. */}
+              rounded-lg and inner corners rounded-md. No border, no padding. */}
           <div className="flex flex-col gap-px">
             {scopesSupported.map((scope) => (
               // The Checkbox's own label IS the row: one fill, one padding.
@@ -792,10 +809,10 @@ function OAuthAppSheetForm({ accountId, scopesSupported, client }: OAuthAppSheet
               // Its hover/checked tints are overridden so the row stays flat.
               <Checkbox
                 key={scope}
-                checked={form.scopes.includes(scope)}
+                checked={selectedScopes.has(scope)}
                 onCheckedChange={(checked) => toggleScope(scope, checked === true)}
                 disabled={mutation.isPending}
-                className="bg-hover hover:bg-hover has-data-[state=checked]:bg-hover has-data-[state=checked]:hover:bg-hover items-start rounded-sm px-2.5 py-2 first:rounded-t-md last:rounded-b-md [&>button]:mt-px"
+                className="bg-hover hover:bg-hover has-data-[state=checked]:bg-hover has-data-[state=checked]:hover:bg-hover items-start rounded-md px-2.5 py-2 first:rounded-t-lg last:rounded-b-lg [&>button]:mt-px"
                 label={
                   <span className="flex min-w-0 flex-col">
                     <span className="font-medium">{scope}</span>
@@ -813,7 +830,7 @@ function OAuthAppSheetForm({ accountId, scopesSupported, client }: OAuthAppSheet
         </div>
 
         {isEdit ? (
-          <div className="flex items-center justify-between gap-4 rounded-md border px-4 py-3">
+          <div className="flex items-center justify-between gap-4 rounded-lg border px-4 py-3">
             <div className="min-w-0 space-y-0.5">
               <Label htmlFor={fieldId('active')}>
                 {tI18nComplete.raw('text92340695899b')}

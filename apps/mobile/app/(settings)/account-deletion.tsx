@@ -41,7 +41,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
-import { SettingsGroup, SettingsPage, SettingsRow } from '@/components/kortix/settings-list';
+import { SettingsGroup, SettingsPage, SettingsRow, SettingsSelectRow } from '@/components/kortix/settings-list';
 import { useToast } from '@/components/kortix/toast-provider';
 import { useLanguage } from '@/contexts';
 import {
@@ -105,11 +105,6 @@ export default function AccountDeletionScreen() {
     const timer = setTimeout(() => setFinalArmed(true), FINAL_CONFIRM_ARM_DELAY_MS);
     return () => clearTimeout(timer);
   }, [confirmOpen, confirmStep]);
-
-  const selectTiming = (value: DeletionTiming) => {
-    haptics.selection();
-    setTiming(value);
-  };
 
   const openConfirm = () => {
     haptics.warning();
@@ -239,20 +234,17 @@ export default function AccountDeletionScreen() {
           />
         </SettingsGroup>
 
-        <SettingsGroup title={t('accountDeletion.when', 'When')}>
-          <SettingsRow
-            icon={Clock}
-            label={t('accountDeletion.in14Days', 'In 14 days')}
-            checked={!immediate}
-            right={null}
-            onPress={() => selectTiming('scheduled')}
-          />
-          <SettingsRow
-            icon={Zap}
-            label={t('accountDeletion.immediately', 'Immediately')}
-            checked={immediate}
-            right={null}
-            onPress={() => selectTiming('immediate')}
+        {/* One row; its value opens the native dropdown (In 14 days · Immediately). */}
+        <SettingsGroup>
+          <SettingsSelectRow
+            icon={immediate ? Zap : Clock}
+            label={t('accountDeletion.when', 'When')}
+            value={timing}
+            options={[
+              { value: 'scheduled', label: t('accountDeletion.in14Days', 'In 14 days'), systemImage: 'clock' },
+              { value: 'immediate', label: t('accountDeletion.immediately', 'Immediately'), systemImage: 'bolt' },
+            ]}
+            onChange={setTiming}
           />
         </SettingsGroup>
 

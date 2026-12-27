@@ -24,6 +24,7 @@ import { Text } from '@/components/ui/text';
 import { MarkdownActionsProvider } from '@/components/markdown/inline-code';
 import { QuestionPrompt } from '@/components/session/QuestionPrompt';
 import { SessionBusyIndicator } from '@/components/session/session-busy-indicator';
+import { BUSY_WORKING_LABEL } from '@/lib/session/busy-status';
 import { SessionTurn } from '@/components/session/SessionTurn';
 import { ActivitySheetHost } from '@/components/session/turn/activity-sheet';
 import { usePendingPermissions, usePendingQuestions, useSessionStatus } from '@/lib/session/session-store';
@@ -180,7 +181,8 @@ export function SessionFixtureScreen() {
                 <View className="px-4">
                   <SessionBusyIndicator
                     sessionId={SESSION_ID}
-                    style={turns.length > 0 ? { marginTop: webSpace(6) } : undefined}
+                    statusText={BUSY_WORKING_LABEL}
+                    style={turns.length > 0 ? { marginTop: webSpace(2.5) } : undefined}
                   />
                 </View>
               ) : undefined

@@ -21,9 +21,12 @@
  * back to the generic ui-sans-serif / ui-monospace stacks. */
 
 /* Tailwind scans the package source for class names. The i18n catalog is
-   copy, not markup: its words must not become utilities. */
+   copy, not markup: its words must not become utilities. Test files never
+   ship: a class only an assertion names must not become one either. */
 @source "../";
 @source not "../i18n/en.ts";
+@source not "../**/*.{test,spec}.{ts,tsx}";
+@source not "../**/{__fixtures__,__tests__,test-utils}";
 
 @import './dotmatrix-loader.css';
 @import './components.css';
@@ -80,11 +83,6 @@
 :root[data-reduce-motion] .animate-spinner-orbit,
 :root[data-reduce-motion] .animate-spinner-spin {
   animation: spinner-orbit 1.4s linear infinite !important;
-}
-:root[data-reduce-motion] .animate-spinner-dash {
-  animation: none !important;
-  stroke-dashoffset: 34;
-  transform: none;
 }
 :root[data-reduce-motion] .animate-spinner-spokes {
   animation: spinner-spokes 1.4s linear infinite !important;
@@ -195,7 +193,11 @@
   --color-chart-1: var(--chart-1);
   --color-ring: var(--ring);
   --color-input: var(--input);
-  --color-border: var(--border);
+  /* One border. `border-border` (the default on every element) is the
+     global hairline: the --border token mixed 17.5% toward the canvas
+     (82.5%: 10% more contrast than the old 75%, 2026-11-26). There is no
+     emphasis border. A theme sets --border only. */
+  --color-border: color-mix(in oklab, var(--border) 82.5%, var(--background));
   /* Interaction overlays — translucent ink, not solid surfaces, so a hover or
      selection tint blends over whatever substrate is behind it (canvas,
      surface-1, an image). Used by Card's proximity highlight + selected fill. */
@@ -247,22 +249,28 @@
    --ease-default, --shadow-md). `reference` stops Tailwind from also emitting
    them into :root, where `--text-sm: var(--text-sm, …)` would be a cycle. */
 @theme inline reference {
-  /* Bare `rounded` (4px at the default --radius). */
+  /* Bare `rounded` (4px at the default --radius): the sm step. */
   --radius: calc(var(--radius) - 6px);
   /* Line width of `border`, `border-t|x|…` and `divide-*` with no value
-     (1px unless a host sets --border-width). Heavier strokes in the components
-     are multiples of it: border-[length:calc(var(--border-width,1px)*1.5)]. */
-  --default-border-width: var(--border-width, 1px);
+     (0.8px unless a host sets --border-width; a browser draws it as the
+     nearest whole device pixel at or below it, never less than one). Heavier
+     strokes in the components are multiples of a 1px base, not of this:
+     border-[length:calc(var(--border-width,1px)*1.5)]. */
+  --default-border-width: var(--border-width, 0.8px);
   /* Elevation. Tailwind's default shadow values, read through a variable so a
      host can flatten or deepen every shadow-* step. The fallback keeps
      --tw-shadow-color, so shadow-black/20 still tints the default. */
+  /* xs, sm and md are the smooth stacks of shadow-plugin 2.1.1 (Florian Kiem,
+     MIT; shadow.floriankiem.com), copied as values: several faint layers
+     instead of one dark one. 2xs stays Tailwind's default. lg, xl and 2xl are
+     removed (`initial`): shadow-lg, shadow-xl and shadow-2xl emit nothing. */
   --shadow-2xs: var(--shadow-2xs, 0 1px var(--tw-shadow-color, rgb(0 0 0 / 0.05)));
-  --shadow-xs: var(--shadow-xs, 0 1px 2px 0 var(--tw-shadow-color, rgb(0 0 0 / 0.05)));
-  --shadow-sm: var(--shadow-sm, 0 1px 3px 0 var(--tw-shadow-color, rgb(0 0 0 / 0.1)), 0 1px 2px -1px var(--tw-shadow-color, rgb(0 0 0 / 0.1)));
-  --shadow-md: var(--shadow-md, 0 4px 6px -1px var(--tw-shadow-color, rgb(0 0 0 / 0.1)), 0 2px 4px -2px var(--tw-shadow-color, rgb(0 0 0 / 0.1)));
-  --shadow-lg: var(--shadow-lg, 0 10px 15px -3px var(--tw-shadow-color, rgb(0 0 0 / 0.1)), 0 4px 6px -4px var(--tw-shadow-color, rgb(0 0 0 / 0.1)));
-  --shadow-xl: var(--shadow-xl, 0 20px 25px -5px var(--tw-shadow-color, rgb(0 0 0 / 0.1)), 0 8px 10px -6px var(--tw-shadow-color, rgb(0 0 0 / 0.1)));
-  --shadow-2xl: var(--shadow-2xl, 0 25px 50px -12px var(--tw-shadow-color, rgb(0 0 0 / 0.25)));
+  --shadow-xs: var(--shadow-xs, 0 0 4px 0 color-mix(in srgb, var(--tw-shadow-color, black) 4%, transparent));
+  --shadow-sm: var(--shadow-sm, 0 18px 47px 0 color-mix(in srgb, var(--tw-shadow-color, black) 3%, transparent), 0 7.5px 19px 0 color-mix(in srgb, var(--tw-shadow-color, black) 2%, transparent), 0 4px 10.5px 0 color-mix(in srgb, var(--tw-shadow-color, black) 2%, transparent), 0 2.3px 5.8px 0 color-mix(in srgb, var(--tw-shadow-color, black) 1%, transparent), 0 1.2px 3.1px 0 color-mix(in srgb, var(--tw-shadow-color, black) 1%, transparent), 0 0.5px 1.3px 0 color-mix(in srgb, var(--tw-shadow-color, black) 1%, transparent));
+  --shadow-md: var(--shadow-md, 0 17.54px 23.39px 0 color-mix(in srgb, var(--tw-shadow-color, black) 4%, transparent), 0 9.4px 12.5px 0 color-mix(in srgb, var(--tw-shadow-color, black) 3%, transparent), 0 5.25px 7px 0 color-mix(in srgb, var(--tw-shadow-color, black) 2%, transparent), 0 2.79px 3.72px -2px color-mix(in srgb, var(--tw-shadow-color, black) 1%, transparent), 0 1.16px 1.5px 0 color-mix(in srgb, var(--tw-shadow-color, black) 1%, transparent));
+  --shadow-lg: initial;
+  --shadow-xl: initial;
+  --shadow-2xl: initial;
   /* @generated kortix-brand:start theme — edit .agents/skills/kortix-brand/references/visual/visual-system.json, then run generate-tokens.ts */
   /* Type scale. Roles and surfaces are in references/visual/typography.md. */
   --text-xs: var(--text-xs, 0.8125rem);
@@ -345,15 +353,24 @@
 
 @theme inline {
   /* App typography scale. Keep html at 100% so browser and OS zoom
-  /* Standard border radius values */
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  /* Standard radius for all main form elements and UI components */
-  --radius-2xl: calc(var(--radius) + 6px);
+  /* The radius ladder (D56), the reference sheet exactly: xs 2, sm 4, md 6,
+     lg 8, xl 10, 2xl 12, 3xl 16, 4xl 20, 5xl 24, full = pill. Every step is an
+     offset from --radius (10px, the xl step), so a host that sets --radius
+     moves the whole ladder. lg is the default corner of every control and row
+     (Button, Input, Textarea, SelectTrigger, Tabs, sidebar rows); xl floating
+     panels; 2xl cards and dialogs. Values: kortix-brand visual-system.json. */
+  --radius-xs: calc(var(--radius) - 8px);
+  --radius-sm: calc(var(--radius) - 6px);
+  --radius-md: calc(var(--radius) - 4px);
+  --radius-lg: calc(var(--radius) - 2px);
+  --radius-xl: var(--radius);
+  --radius-2xl: calc(var(--radius) + 2px);
+  --radius-3xl: calc(var(--radius) + 6px);
+  --radius-4xl: calc(var(--radius) + 10px);
+  --radius-5xl: calc(var(--radius) + 14px);
   --spacing-sidebar: 1.5rem;
   --animate-accordion-down: accordion-down 0.2s ease-out;
+  --animate-caret-blink: caret-blink 1.25s ease-out infinite;
   --animate-accordion-up: accordion-up 0.2s ease-out;
   --animate-collapsible-down: collapsible-down 0.2s ease-out;
   --animate-collapsible-up: collapsible-up 0.15s ease-out;
@@ -433,6 +450,18 @@
     }
   }
 
+  /* InputOTP's fake caret. */
+  @keyframes caret-blink {
+    0%,
+    70%,
+    100% {
+      opacity: 1;
+    }
+    20%,
+    50% {
+      opacity: 0;
+    }
+  }
   @keyframes accordion-down {
     from {
       height: 0;
@@ -700,24 +729,12 @@
     0 0 0 1px color-mix(in oklab, var(--border) 60%, transparent);
 }
 
-/* The `ring-lg` preset of the same plugin: deeper layers for a card that
-   floats over the page in a corner (the promo card). */
-@utility smooth-shadow-ring-lg {
-  box-shadow:
-    0 25px 50px oklch(0 0 0 / 0.05),
-    0 12px 24px oklch(0 0 0 / 0.04),
-    0 6px 12px oklch(0 0 0 / 0.03),
-    0 3px 6px oklch(0 0 0 / 0.02),
-    0 1.5px 3px oklch(0 0 0 / 0.02),
-    0 0 0 1px color-mix(in oklab, var(--border) 60%, transparent);
-}
-
 /* ─── Liquid glass — frosted tinted surface (tokens: --liquid-glass-*) ─────
    Theme-aware: light drop-shadow, dark inset rim. Specular lives on
    background-image so this does not steal ::before from hit-area.
    Use: className="liquid-glass rounded-full" */
 @utility liquid-glass {
-  border: 1px solid var(--border);
+  border: var(--border-width, 0.8px) solid color-mix(in oklab, var(--border) 75%, var(--background));
   background-color: var(--liquid-glass-bg);
   background-image: var(--liquid-glass-highlight);
   -webkit-backdrop-filter: blur(var(--liquid-glass-blur)) saturate(var(--liquid-glass-saturate));
@@ -1015,17 +1032,11 @@
   }
 }
 
-/* Google/Material circular spinner. Two INDEPENDENTLY-SEAMLESS animations
-   compose into the signature "arc sweeps forward, growing then shrinking":
-     • the <svg> rotates the whole thing at a CONSTANT rate (linear) — base spin.
-     • the arc <circle> rotates a further 360° per cycle (ease-in-out, so it
-       speeds up then slows down) while its length grows then shrinks via
-       stroke-dashoffset.
-   Both loops return to their EXACT start state at 100% (offset 58→58, rotate
-   360°≡0°) AND meet at matching velocity (ease-in-out is ~0 at both ends, linear
-   is constant), so the loop boundary is invisible — no stop/restart glitch.
-   The old version jumped: its dash ended long (dasharray 37) and restarted as a
-   dot (dasharray 1) at a different offset, collapsing visibly every cycle. */
+/* The ring spinner: one arc of a fixed length, turning at a constant speed.
+   Rotation is the whole animation, so it runs off the main thread and keeps
+   turning while the page behind it loads. The old arc also grew and shrank
+   through `stroke-dashoffset`: a repaint on every frame, which froze whenever
+   the page was busy, on an ease that stopped the arc twice a turn. */
 @keyframes spinner-orbit {
   to {
     transform: rotate(360deg);
@@ -1038,27 +1049,9 @@
   }
 }
 
-/* r=10 → circumference ≈ 62.83. Visible arc = 62.83 − dashoffset, so it breathes
-   between ~28° (offset 58) and ~280° (offset 14). Rotate advances monotonically,
-   so the arc's head and tail only ever move forward — they never rewind. */
-@keyframes spinner-dash {
-  0% {
-    stroke-dashoffset: 58;
-    transform: rotate(0deg);
-  }
-  50% {
-    stroke-dashoffset: 14;
-    transform: rotate(180deg);
-  }
-  100% {
-    stroke-dashoffset: 58;
-    transform: rotate(360deg);
-  }
-}
-
 .animate-spinner-orbit {
   transform-origin: center;
-  animation: spinner-orbit 1.4s linear infinite;
+  animation: spinner-orbit 0.8s linear infinite;
 }
 
 /* Refresh icon etc. — constant rotation, so linear. (ease-in-out on an infinite
@@ -1066,13 +1059,6 @@
 .animate-spinner-spin {
   transform-origin: center;
   animation: spinner-spin 1s linear infinite;
-}
-
-.animate-spinner-dash {
-  transform-origin: center;
-  transform-box: fill-box;
-  stroke-dasharray: 62.83;
-  animation: spinner-dash 1.4s cubic-bezier(0.77, 0, 0.175, 1) infinite;
 }
 
 @keyframes spinner-spokes {
@@ -1091,18 +1077,12 @@
   animation: spinner-spokes 0.8s steps(8) infinite;
 }
 
-/* Reduced motion: keep a calm, constant-speed spin (a loader still needs to
-   signal activity) but drop the arc's grow/shrink and speed modulation. */
+/* Reduced motion: keep a calm, constant-speed spin, slower (a loader still
+   needs to signal activity). */
 @media (prefers-reduced-motion: reduce) {
   .animate-spinner-orbit,
   .animate-spinner-spin {
     animation: spinner-orbit 1.4s linear infinite;
-  }
-
-  .animate-spinner-dash {
-    animation: none;
-    stroke-dashoffset: 34;
-    transform: none;
   }
 
   /* Same bargain as above: a loader still has to signal activity, so keep the

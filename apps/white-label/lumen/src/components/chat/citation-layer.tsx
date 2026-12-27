@@ -122,14 +122,13 @@ export function CitationLayer({
             {onCite && shown && shown.status !== 'unverified' && (
               <Button
                 variant="outline"
-                size="sm"
                 data-testid="cite-into-composer"
                 onClick={() => onCite(`“${shown.quote}” (${shown.filename}, p. ${shown.page})`)}
               >
                 <QuotesIcon className="size-4" /> Cite
               </Button>
             )}
-            <Button variant="ghost" size="icon-sm" aria-label="Close the source" onClick={() => setActive(null)}>
+            <Button variant="ghost" size="icon" aria-label="Close the source" onClick={() => setActive(null)}>
               <XIcon className="size-4" />
             </Button>
           </div>

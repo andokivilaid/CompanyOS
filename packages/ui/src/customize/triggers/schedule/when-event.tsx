@@ -1,6 +1,5 @@
 'use client';
 
-import { AppLogo } from '../../../workspace/projects/onboarding/app-logo';
 import { Badge } from '../../../primitives/badge';
 import { Button } from '../../../primitives/button';
 import { Disclosure, DisclosureContent } from '../../../primitives/disclosure';
@@ -27,7 +26,7 @@ import { CaretRightIcon, LinkIcon, MagnifyingGlassIcon } from '@phosphor-icons/r
 import type { UseQueryResult } from '@tanstack/react-query';
 import { useState } from 'react';
 
-import { FoldTrigger, InlineError, type PatchDraft } from './composer-parts';
+import { AppGlyphTile, FoldTrigger, InlineError, type PatchDraft } from './composer-parts';
 import { EventAccountRows } from './event-account-picker';
 import {
   type ConfigDraft,
@@ -62,9 +61,9 @@ import { useEventAppConnect } from './use-event-app-connect';
 function Skeletons() {
   return (
     <div className="space-y-1.5">
-      <Skeleton className="h-12 rounded-md" />
-      <Skeleton className="h-12 rounded-md" />
-      <Skeleton className="h-12 rounded-md" />
+      <Skeleton className="h-12 rounded-lg" />
+      <Skeleton className="h-12 rounded-lg" />
+      <Skeleton className="h-12 rounded-lg" />
     </div>
   );
 }
@@ -88,7 +87,6 @@ function SearchField({
         aria-label={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        size="sm"
       />
     </InputGroupSearch>
   );
@@ -103,9 +101,9 @@ function AppTile({ app, onPick }: { app: EventApp; onPick: () => void }) {
       <button
         type="button"
         onClick={onPick}
-        className="hover:bg-accent/50 duration-fast flex w-full cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-left transition-colors"
+        className="hover:bg-accent/50 duration-fast flex w-full cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors"
       >
-        <AppLogo src={app.logo} />
+        <AppGlyphTile />
         <span className="min-w-0 flex-1">
           <span className="text-foreground block truncate text-sm font-medium">{app.name}</span>
           <span className="text-muted-foreground block text-xs">
@@ -130,7 +128,7 @@ const EVENT_CAP = 6;
 /** Expands a capped list in place; the list then scrolls with the dialog body. */
 function ShowAll({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <Button type="button" variant="ghost" size="sm" className="-mx-2 w-full" onClick={onClick}>
+    <Button type="button" variant="ghost" className="-mx-2 w-full" onClick={onClick}>
       {label}
     </Button>
   );
@@ -213,15 +211,15 @@ function AppBrowser({
 function AppHeader({ app, onChange }: { app: EventApp; onChange: () => void }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   return (
-    <div className="flex items-center gap-3 rounded-md border px-3 py-2">
-      <AppLogo src={app.logo} />
+    <div className="flex items-center gap-3 rounded-lg border px-3 py-2">
+      <AppGlyphTile />
       <span className="min-w-0 flex-1">
         <span className="text-foreground block truncate text-sm font-medium">{app.name}</span>
         <span className="text-muted-foreground block text-xs">
           <EventCount app={app} />
         </span>
       </span>
-      <Button type="button" variant="ghost" size="sm" onClick={onChange}>
+      <Button type="button" variant="ghost" onClick={onChange}>
         {tI18nComplete.raw('text5c2f9b184974')}
       </Button>
     </div>
@@ -248,7 +246,6 @@ function ConnectAppButton({ projectId, target }: { projectId: string; target: Ev
     <Button
       type="button"
       variant="outline"
-      size="sm"
       className="w-fit gap-1.5"
       disabled={Boolean(connecting)}
       onClick={() => connect(target)}
@@ -336,7 +333,7 @@ function EventList({
                 <button
                   type="button"
                   onClick={() => onPick(eventType)}
-                  className="hover:bg-accent/50 duration-fast flex w-full cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-left transition-colors"
+                  className="hover:bg-accent/50 duration-fast flex w-full cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="text-foreground block truncate text-sm font-medium">
@@ -382,8 +379,8 @@ function SelectedEvent({
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   const poll = describePollHint(eventType);
   return (
-    <div className="flex items-center gap-3 rounded-md border px-3 py-2">
-      <AppLogo src={app.logo} />
+    <div className="flex items-center gap-3 rounded-lg border px-3 py-2">
+      <AppGlyphTile />
       <span className="min-w-0 flex-1">
         <span className="text-foreground block truncate text-sm font-medium">
           {eventType.name || humanizeEventType(eventType.type)}
@@ -392,7 +389,7 @@ function SelectedEvent({
           {poll ? `${app.name} · ${poll}` : app.name}
         </span>
       </span>
-      <Button type="button" variant="ghost" size="sm" onClick={onChange}>
+      <Button type="button" variant="ghost" onClick={onChange}>
         {tI18nComplete.raw('textc0bf75bd78bf')}
       </Button>
     </div>
@@ -468,7 +465,7 @@ function Connection({
             </SelectContent>
           </Select>
         ) : (
-          <div className="bg-popover rounded-md border px-3 py-2 text-sm">
+          <div className="bg-popover rounded-lg border px-3 py-2 text-sm">
             {profileLabel(active.name, active.slug)}
           </div>
         )}
@@ -480,8 +477,9 @@ function Connection({
           projectId={projectId}
           connector={active}
           value={draft.account}
-          // Its "Connect another account" runs the Composio/Pipedream link, which an MCP server has not.
-          canConnect={canConnect && !mcp}
+          // Its "Connect another account" runs the Composio link, which an MCP server
+          // has not, and a chat channel's one account is its install.
+          canConnect={canConnect && !mcp && app.source !== 'channel'}
           onChange={(account) => patch({ profile: active.slug, account })}
         />
         {mcp && canConnect && !profileConnected(app, active.slug) ? (
@@ -545,6 +543,7 @@ export function WhenEvent({
   configErrors,
   canConnect,
   error,
+  bare = false,
 }: {
   projectId: string;
   apps: UseQueryResult<ProjectTriggerEventApps>;
@@ -557,6 +556,8 @@ export function WhenEvent({
   canConnect: boolean;
   /** The block-level problem: no app, or no event. */
   error?: string;
+  /** Under the When field's picked row, which names the app and the event: no header of its own. */
+  bare?: boolean;
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   const app = findDraftApp(apps.data?.apps ?? [], draft);
@@ -578,7 +579,7 @@ export function WhenEvent({
   }
   return (
     <div className="space-y-4">
-      {draft.eventType ? (
+      {bare ? null : draft.eventType ? (
         <SelectedEvent
           app={app}
           eventType={draft.eventType}

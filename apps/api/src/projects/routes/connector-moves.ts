@@ -1,18 +1,21 @@
-/** Move a Pipedream or Composio connector to its Kortix MCP app. The service: connectors/connector-move.ts. */
+/** Move a Composio connector to its Kortix MCP app. The service: connectors/connector-move.ts. */
 import { createRoute, z } from '@hono/zod-openapi';
 import { listConnectorMoves, moveConnector } from '../../connectors/connector-move';
 import { PROJECT_ACTIONS } from '../../iam';
 import { auth, errors, json, lenientBody } from '../../openapi';
+import { HELD_CHANGE_RESPONSE } from '../lib/held-change-response';
+import { heldBodyOf } from '../lib/config-save';
 import { readJsonObject } from '../../shared/http-body';
 import { loadProjectForUser, projectCapabilityAllowed } from '../lib/access';
 import { projectsApp } from '../lib/app';
 import { loadMutableConnection } from '../lib/connection-mutation';
 import { workspaceIdParam } from '../../shared/route-params';
+import { requestConfigWriter } from '../../middleware/config-writer';
 
 const ConnectorMoveSchema = z.object({
   slug: z.string(),
   name: z.string(),
-  provider: z.enum(['pipedream', 'composio']).openapi({ description: 'The retired provider the connector runs on.' }),
+  provider: z.enum(['composio']).openapi({ description: 'The retired provider the connector runs on.' }),
   app: z.string().nullable().openapi({ description: "The connector's app on that provider." }),
   to: z
     .object({ slug: z.string(), name: z.string(), icon: z.string().nullable() })
@@ -42,10 +45,13 @@ export function registerConnectorMoveRoutes(): void {
       ...auth,
       method: 'get',
       path: '/{workspaceId}/connector-moves',
-      summary: 'List Pipedream and Composio connectors and the Kortix app each moves to',
+      operationId: 'connectors.moves.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
+      summary: 'List Composio connectors and the Kortix app each moves to',
       request: { params: z.object({ workspaceId: z.string() }) },
       responses: {
-        200: json(z.object({ moves: z.array(ConnectorMoveSchema) }), 'Pipedream and Composio connectors'),
+        200: json(z.object({ moves: z.array(ConnectorMoveSchema) }), 'Composio connectors'),
         ...errors(403, 404),
       },
     }),
@@ -63,7 +69,10 @@ export function registerConnectorMoveRoutes(): void {
       ...auth,
       method: 'post',
       path: '/{workspaceId}/connectors/{slug}/move',
-      summary: 'Move a Pipedream or Composio connector to its Kortix app',
+      operationId: 'connectors.move',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
+      summary: 'Move a Composio connector to its Kortix app',
       description:
         'Starts a move: marks an account and returns it with `status: sign_in`. Sign in on that account with the OAuth2 routes; the connector switches to `provider: mcp` when the sign-in completes, and keeps its slug. Calling again after the sign-in finishes a move whose switch failed.',
       request: {
@@ -72,7 +81,8 @@ export function registerConnectorMoveRoutes(): void {
       },
       responses: {
         200: json(MoveResultSchema, 'The next step'),
-        ...errors(400, 403, 404, 409, 502),
+        ...HELD_CHANGE_RESPONSE,
+        ...errors(400, 403, 404, 409, 422, 502, 503),
       },
     }),
     async (c) => {
@@ -112,8 +122,14 @@ export function registerConnectorMoveRoutes(): void {
         slug: c.req.param('slug'),
         userId: loaded.userId,
         connectionId: parsed.data.connection_id,
+        writer: requestConfigWriter(c, loaded.row.accountId),
       });
-      if (!result.ok) return c.json({ error: result.error }, result.status);
+      if (!result.ok) {
+        // An agent's change waits for a person: its held answer alone (P4.4).
+        const held = heldBodyOf(result);
+        if (held) return c.json(held, 202);
+        return c.json(result.body ?? { error: result.error }, result.status as Exclude<typeof result.status, 202>);
+      }
       const { ok: _ok, ...body } = result;
       return c.json(body, 200);
     },

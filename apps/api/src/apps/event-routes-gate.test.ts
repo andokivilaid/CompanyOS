@@ -18,11 +18,21 @@ const knownApp = { current: null as { slug: string } | null };
 mock.module('./route-access', () => ({
   scopedApp: async () => knownApp.current,
 }));
+// The real surface, with the four calls this gate test controls: the connector events
+// module (#13819) imports more of it (typeSegment, emitWorkspaceEvents, …).
+const realSurface = await import('../projects/surface');
 mock.module('../projects/surface', () => ({
+  ...realSurface,
   cancelAppRun: async () => true,
   ingestAppEvents: async () => ({}),
   insertAppRun: async () => ({}),
   parseAppEventsBody: () => ({ events: [] }),
+  // drives/project-folder.ts, drives/routes.ts and the project folder import load these; inert in this suite.
+  loadProjectFolderImport: async () => ({}),
+  projectCapabilityAllowed: async () => false,
+  refusesSelfMerge: () => false,
+  repositoryAccessFromSessionMetadata: () => true,
+  resolveChangeRequestBase: () => ({ ok: true, baseRef: 'main' }),
 }));
 
 const { appEventsApp: app, registerAppEventRoutes } = await import('./event-routes');

@@ -3,12 +3,14 @@
 import { DiffStat, STATUS_BG, STATUS_BORDER, STATUS_TEXT } from '../../../primitives/status';
 import { useToolNavigation } from './infrastructure';
 import { useProjectSessionHref } from '../../../internal/lib/navigation/session-href';
+import { timeAgo } from '../../../internal/lib/relative-time';
+import { formatInTimeZone } from '../../../primitives/local-time';
 import { cn } from '../../../lib/utils';
 import {
   ArrowSquareOutIcon as ExternalLink,
   ChatCircleIcon as MessageCircle,
 } from '@phosphor-icons/react';
-import { useTranslations } from '../../../i18n';
+import { useLocale, useTranslations } from '../../../i18n';
 import { formatUsdAsCredits } from '@kortix/shared';
 import type { ParsedSessionMessage, ParsedSessionMeta } from '@kortix/shared/tool-output';
 import { useEffect, useState } from 'react';
@@ -55,39 +57,18 @@ export {
   parseSessionMetadataOutput,
 } from '@kortix/shared/tool-output';
 
-export function formatSessionTime(timestamp: number): string {
-  const d = new Date(timestamp);
-  const now = Date.now();
-  const diff = now - timestamp;
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  if (days < 7) return `${days}d ago`;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
-
-const sessionTimeFallbackFormat = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  day: 'numeric',
-  timeZone: 'UTC',
-});
-
-export function formatSessionTimeFallback(timestamp: number): string {
-  return sessionTimeFallbackFormat.format(new Date(timestamp));
-}
-
 export function SessionTimeLabel({ timestamp }: { timestamp: number }) {
-  const [label, setLabel] = useState(() => formatSessionTimeFallback(timestamp));
+  const locale = useLocale();
+  const [label, setLabel] = useState(() =>
+    formatInTimeZone(new Date(timestamp), { month: 'short', day: 'numeric' }, 'UTC', locale),
+  );
 
   useEffect(() => {
-    const update = () => setLabel(formatSessionTime(timestamp));
+    const update = () => setLabel(timeAgo(timestamp, locale));
     update();
     const intervalId = window.setInterval(update, 60_000);
     return () => window.clearInterval(intervalId);
-  }, [timestamp]);
+  }, [timestamp, locale]);
 
   return <span suppressHydrationWarning>{label}</span>;
 }
@@ -118,7 +99,7 @@ export function SessionMetadataList({ sessions }: { sessions: ParsedSessionMeta[
             })
           }
           className={cn(
-            'flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left',
+            'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left',
             navigationEnabled
               ? 'hover:bg-muted/60 group cursor-pointer transition-colors'
               : 'group cursor-default opacity-70 transition-colors',
@@ -165,12 +146,12 @@ export function InlineSessionMessagesList({ messages }: { messages: ParsedSessio
         <div
           key={msg.index}
           className={cn(
-            // `rounded-md`, not `rounded-2xl`: this card nests inside the bash
-            // tool's own `rounded-md` command card, and a 16px radius inside an
+            // `rounded-lg`, not `rounded-3xl`: this card nests inside the bash
+            // tool's own `rounded-lg` command card, and a 16px radius inside an
             // 8px one reads as a pill dropped into a panel. The conformance
             // sweep only scans `tool/tools/`, so this file never caught it.
-            'overflow-hidden rounded-md border',
-            msg.role === 'user' ? 'border-border/60' : 'border-border/40',
+            'overflow-hidden rounded-lg border',
+            msg.role === 'user' ? 'border-border' : 'border-border',
           )}
         >
           <div
@@ -221,7 +202,7 @@ export function InlineSessionMessagesList({ messages }: { messages: ParsedSessio
                         'rounded border px-1 py-0.5 text-xs',
                         toolStatus === 'completed'
                           ? cn(STATUS_BG.success, STATUS_BORDER.success, STATUS_TEXT.success)
-                          : 'bg-muted/50 border-border/50 text-muted-foreground',
+                          : 'bg-muted/50 border-border text-muted-foreground',
                       )}
                     >
                       {name}

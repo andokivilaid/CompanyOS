@@ -1,7 +1,9 @@
 # ════════════════════════════════════════════════════════════════════════════
 # TWO ROLES (audit finding "any ref can assume the prod-capable deploy role"):
-#   kortix-gha-ecs-deploy       any ref of the repo (CI on every branch and pull
-#                               request reads kortix-ci-env through it).
+#   kortix-gha-ecs-deploy       only a job on the deploying branches (dev,
+#                               staging, prod), in the dev GitHub environment, or a
+#                               pull_request_target job running default-branch code;
+#                               pull_request event jobs and arbitrary branches refuse.
 #   kortix-gha-ecs-deploy-prod  only a job with `environment: prod`
 #                               (sub = repo:kortix-ai/CompanyOS:environment:prod).
 #                               Prod ECS, prod PassRole, prod blobs. The `prod`
@@ -29,6 +31,12 @@
 #     (the ecs-api TF module names roles "<service>-exec"/"<service>-task")
 #   - Secrets Manager read of the ci, dev, preview and staging env blobs (the
 #     task-def renderer wires each blob key as a container secret)
+#   - Pulls through the ECR pull-through cache of Docker Hub, for the image
+#     build jobs (`docker-hub-cache-pull`, ecr-docker-hub-cache.tf)
+#   - Push and pull of the BuildKit layer caches of those jobs
+#     (`build-cache-push-pull`, ecr-build-cache.tf)
+#   - Push and pull of the dev images that Deploy Dev builds and rolls
+#     (`dev-images-push-pull`, ecr-dev-images.tf)
 #   Prod is the prod role's alone (kortix-gha-ecs-deploy-prod, below).
 # Reconciled with the live role on 2026-07-16 (the missing gateway PassRole
 # ARNs were added live the same day). Adopt with the import blocks below —
@@ -42,25 +50,51 @@ data "aws_iam_openid_connect_provider" "github_actions" {
 
 resource "aws_iam_role" "gha_ecs_deploy" {
   name = "kortix-gha-ecs-deploy"
-  # Any ref of the canonical repo may assume the role: dev deploys run from
-  # `dev` and `gateway`, staging from `staging`, prod from `prod`.
+  # Only the deploying branches and the dev GitHub environment may assume the
+  # role, plus pull_request_target jobs (which run default-branch workflow code:
+  # PR previews). A pull_request event job gets the `pull_request` subject with
+  # event_name=pull_request, which matches no statement here; no wildcard is
+  # trusted.
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Principal = {
-        Federated = data.aws_iam_openid_connect_provider.github_actions.arn
-      }
-      Action = "sts:AssumeRoleWithWebIdentity"
-      Condition = {
-        StringEquals = {
-          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+    Statement = [
+      {
+        Sid    = "DeployingBranchesAndDevEnvironment"
+        Effect = "Allow"
+        Principal = {
+          Federated = data.aws_iam_openid_connect_provider.github_actions.arn
         }
-        StringLike = {
-          "token.actions.githubusercontent.com:sub" = [for repo in local.github_repos : "repo:${repo}:*"]
+        Action = "sts:AssumeRoleWithWebIdentity"
+        Condition = {
+          StringEquals = {
+            "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+            "token.actions.githubusercontent.com:sub" = flatten([
+              for repo in local.github_repos : [
+                "repo:${repo}:ref:refs/heads/dev",
+                "repo:${repo}:ref:refs/heads/staging",
+                "repo:${repo}:ref:refs/heads/prod",
+                "repo:${repo}:environment:dev",
+              ]
+            ])
+          }
         }
-      }
-    }]
+      },
+      {
+        Sid    = "DefaultBranchPullRequestTarget"
+        Effect = "Allow"
+        Principal = {
+          Federated = data.aws_iam_openid_connect_provider.github_actions.arn
+        }
+        Action = "sts:AssumeRoleWithWebIdentity"
+        Condition = {
+          StringEquals = {
+            "token.actions.githubusercontent.com:aud"        = "sts.amazonaws.com"
+            "token.actions.githubusercontent.com:event_name" = "pull_request_target"
+            "token.actions.githubusercontent.com:sub"        = [for repo in local.github_repos : "repo:${repo}:pull_request"]
+          }
+        }
+      },
+    ]
   })
   tags = {
     ManagedBy  = "terraform"
@@ -154,8 +188,17 @@ resource "aws_iam_role_policy" "gha_ecs_deploy" {
           "arn:aws:iam::${local.account_id}:role/kortix-staging-euw2-exec",
           "arn:aws:iam::${local.account_id}:role/kortix-staging-euw2-gateway-task",
           "arn:aws:iam::${local.account_id}:role/kortix-staging-euw2-gateway-exec",
-          "arn:aws:iam::${local.account_id}:role/kortix-staging-euw2-web-task",
-          "arn:aws:iam::${local.account_id}:role/kortix-staging-euw2-web-exec",
+          # Frankfurt stacks (environments/*-eu-central-1).
+          "arn:aws:iam::${local.account_id}:role/kortix-dev-euc1-task",
+          "arn:aws:iam::${local.account_id}:role/kortix-dev-euc1-exec",
+          "arn:aws:iam::${local.account_id}:role/kortix-dev-euc1-gateway-task",
+          "arn:aws:iam::${local.account_id}:role/kortix-dev-euc1-gateway-exec",
+          "arn:aws:iam::${local.account_id}:role/kortix-dev-euc1-web-task",
+          "arn:aws:iam::${local.account_id}:role/kortix-dev-euc1-web-exec",
+          "arn:aws:iam::${local.account_id}:role/kortix-staging-euc1-task",
+          "arn:aws:iam::${local.account_id}:role/kortix-staging-euc1-exec",
+          "arn:aws:iam::${local.account_id}:role/kortix-staging-euc1-gateway-task",
+          "arn:aws:iam::${local.account_id}:role/kortix-staging-euc1-gateway-exec",
         ]
       },
     ]
@@ -196,6 +239,7 @@ resource "aws_iam_role_policy" "gha_ecs_deploy_secrets" {
         ]
         Resource = [
           "arn:aws:secretsmanager:eu-west-2:${local.account_id}:secret:kortix-staging-env-*",
+          "arn:aws:secretsmanager:eu-central-1:${local.account_id}:secret:kortix-staging-env-*",
         ]
       },
       {
@@ -209,6 +253,116 @@ resource "aws_iam_role_policy" "gha_ecs_deploy_secrets" {
           "arn:aws:secretsmanager:*:${local.account_id}:secret:kortix-dev*-web-env-*",
           "arn:aws:secretsmanager:*:${local.account_id}:secret:kortix-staging*-web-env-*",
         ]
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "gha_ecs_deploy_docker_hub_cache" {
+  name = "docker-hub-cache-pull"
+  role = aws_iam_role.gha_ecs_deploy.id
+  # The image build jobs pull their base images through the ECR pull-through
+  # cache of Docker Hub (ecr-docker-hub-cache.tf) with this role, assumed by
+  # .github/actions/docker-hub-cache. A first pull of a tag imports it from
+  # Docker Hub into a repository that ECR creates under the cache prefix.
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # GetAuthorizationToken supports no resource ARN: "*" is its only
+        # valid resource. The pull statement below is ARN-scoped.
+        Sid      = "EcrLogin"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      },
+      {
+        Sid    = "PullThroughDockerHubCache"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:BatchImportUpstreamImage",
+          "ecr:CreateRepository",
+          "ecr:GetDownloadUrlForLayer",
+        ]
+        Resource = "arn:aws:ecr:${local.docker_hub_cache_region}:${local.account_id}:repository/${local.docker_hub_cache_prefix}/*"
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "gha_ecs_deploy_build_cache" {
+  name = "build-cache-push-pull"
+  role = aws_iam_role.gha_ecs_deploy.id
+  # The image build jobs read and write their BuildKit layer cache in the ECR
+  # repositories of ecr-build-cache.tf with this role, through the login of
+  # .github/actions/docker-hub-cache. The same grant lets a job on a deploying
+  # branch write a cache that a dev or staging build reads, as the Docker Hub
+  # credentials in kortix-ci-env did before.
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # GetAuthorizationToken supports no resource ARN. docker-hub-cache-pull
+        # grants it too; this policy does not depend on that one.
+        Sid      = "EcrLogin"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      },
+      {
+        Sid    = "PushPullBuildCache"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:CompleteLayerUpload",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:InitiateLayerUpload",
+          "ecr:PutImage",
+          "ecr:UploadLayerPart",
+        ]
+        Resource = [for repo in aws_ecr_repository.build_cache : repo.arn]
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "gha_ecs_deploy_dev_images" {
+  name = "dev-images-push-pull"
+  role = aws_iam_role.gha_ecs_deploy.id
+  # Deploy Dev pushes the dev images to the repositories of ecr-dev-images.tf,
+  # reads them back (release gate, scan, SBOM, the Docker Hub copy), moves
+  # `:dev` and writes cosign signatures and attestations next to them. The
+  # login is the one of .github/actions/docker-hub-cache, or
+  # `aws ecr get-login-password` in a job that already holds the role. Any ref
+  # of the repo may push here, as the Docker Hub credentials in kortix-ci-env
+  # allowed for the Docker Hub dev tags before; prod never reads these images.
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # GetAuthorizationToken supports no resource ARN. The other ECR
+        # policies grant it too; this policy does not depend on them.
+        Sid      = "EcrLogin"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      },
+      {
+        Sid    = "PushPullDevImages"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:CompleteLayerUpload",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:InitiateLayerUpload",
+          "ecr:PutImage",
+          "ecr:UploadLayerPart",
+        ]
+        Resource = [for repo in aws_ecr_repository.dev_images : repo.arn]
       },
     ]
   })
@@ -260,7 +414,7 @@ resource "aws_iam_role_policy" "gha_ecs_deploy_prod" {
         Sid    = "ManageProdServices"
         Effect = "Allow"
         Action = ["ecs:UpdateService", "ecs:DescribeServices"]
-        # prod runs in eu-west-2.
+        # prod runs in eu-west-2 (kortix-prod) and, after the move, eu-central-1 (kortix-prod-euc1).
         Resource = ["arn:aws:ecs:*:${local.account_id}:service/kortix-prod*/kortix-prod*"]
       },
       {
@@ -298,8 +452,10 @@ resource "aws_iam_role_policy" "gha_ecs_deploy_prod" {
           "arn:aws:iam::${local.account_id}:role/kortix-prod-exec",
           "arn:aws:iam::${local.account_id}:role/kortix-prod-gateway-task",
           "arn:aws:iam::${local.account_id}:role/kortix-prod-gateway-exec",
-          "arn:aws:iam::${local.account_id}:role/kortix-prod-web-task",
-          "arn:aws:iam::${local.account_id}:role/kortix-prod-web-exec",
+          "arn:aws:iam::${local.account_id}:role/kortix-prod-euc1-task",
+          "arn:aws:iam::${local.account_id}:role/kortix-prod-euc1-exec",
+          "arn:aws:iam::${local.account_id}:role/kortix-prod-euc1-gateway-task",
+          "arn:aws:iam::${local.account_id}:role/kortix-prod-euc1-gateway-exec",
         ]
       },
     ]
@@ -322,12 +478,6 @@ resource "aws_iam_role_policy" "gha_ecs_deploy_prod_secrets" {
           "arn:aws:secretsmanager:*:${local.account_id}:secret:kortix-ci-env-*",
           "arn:aws:secretsmanager:*:${local.account_id}:secret:kortix-prod*-env-*",
         ]
-      },
-      {
-        Sid      = "WriteProdWebSecret"
-        Effect   = "Allow"
-        Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue"]
-        Resource = "arn:aws:secretsmanager:*:${local.account_id}:secret:kortix-prod*-web-env-*"
       },
     ]
   })

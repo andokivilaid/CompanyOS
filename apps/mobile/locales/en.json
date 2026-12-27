@@ -1002,7 +1002,23 @@
     "dailyAt9Am": "Daily at 9 AM",
     "weekdays9Am": "Weekdays 9 AM",
     "noTriggersConfigured": "No triggers configured",
-    "setupTriggersToAutomate": "Set up triggers to automate this worker"
+    "setupTriggersToAutomate": "Set up triggers to automate this worker",
+    "pausedNotice": {
+      "title": "Triggers are paused",
+      "bodyReminder": "This reminder is saved, but it won't run until triggers in this workspace resume.",
+      "bodyTrigger": "This trigger is saved, but it won't run until triggers in this workspace resume.",
+      "bodyMany": "These schedules are saved, but they won't run until triggers in this workspace resume.",
+      "resume": "Resume all triggers",
+      "runThisOne": "Run just this one",
+      "runThese": "Run just these",
+      "askOwner": "An owner or admin can resume them.",
+      "askManager": "Anyone who manages this workspace can resume them.",
+      "runningWhilePaused": "Runs while triggers are paused",
+      "confirmTitle": "Resume all triggers?",
+      "confirmDescription": "Triggers you paused one by one stay paused. A schedule missed while paused runs once.",
+      "resumeFailed": "Could not resume triggers. Try again.",
+      "exemptFailed": "Could not let this one run. Try again."
+    }
   },
   "files": {
     "title": "Files",
@@ -1146,6 +1162,7 @@
   "account": {
     "title": "Settings",
     "preferences": "Preferences",
+    "personalPreferences": "Personal preferences",
     "sounds": "Sounds",
     "richAnswers": "Rich answers",
     "workspace": "Workspace",
@@ -1201,13 +1218,21 @@
     "archivedView": "Archived",
     "archivedEmpty": "Sessions you archive will show up here.",
     "stoppedBy": "Stopped by {{name}}",
-    "stopNotAllowed": "Only the member who started this run, the session owner or a workspace manager can stop it."
+    "stopNotAllowed": "Only the member who started this run, the session owner or a workspace manager can stop it.",
+    "turnSources_one": "{{count}} source",
+    "turnSources_other": "{{count}} sources"
   },
   "genui": {
     "call": "Call",
     "chartTapHint": "Tap to read a value",
     "checklistReady": "{{done}}/{{total}} ready",
     "closeMap": "Close map",
+    "connectAdd": "Add",
+    "connect": "Connect",
+    "connected": "Connected",
+    "connectFix": "Fix",
+    "connectNeedsFix": "Something is wrong with this connector.",
+    "connectSetUp": "Set up",
     "directions": "Directions",
     "imageCount_one": "{{count}} image",
     "imageCount_other": "{{count}} images",
@@ -1220,6 +1245,8 @@
     "pieOfTotal": "{{value}} of {{total}}",
     "showAllPlaces": "Show all places",
     "showData": "Show data",
+    "showAll": "Show all {{count}}",
+    "showLess": "Show less",
     "showOnMap": "Show on map",
     "unavailable": "This content could not be displayed.",
     "website": "Website"
@@ -1261,6 +1288,7 @@
     "backToWorkspaces": "Back to workspaces"
   },
   "approvals": {
+    "changeRequestAsk": "Approve this change?",
     "waitingManagers": "Anyone who manages this workspace can approve or deny it.",
     "waitingTitle": "Waiting on approval",
     "waitingWho": "The person who started this session or anyone who manages this workspace can approve or deny it."
@@ -1325,18 +1353,21 @@
     "actionsNamed": "Workspace actions, {{workspace}}",
     "archive": "Archive workspace",
     "archiveConfirm": "Archive “{{workspace}}”?",
+    "archiveAction": "Archive",
     "archiveFailed": "Unable to archive. Check your connection and try again.",
     "archiving": "Archiving…",
     "archived": "Workspace archived",
     "delete": "Delete workspace",
     "deleteBody": "Removes “{{workspace}}” and everything inside it, for every member. This cannot be undone. Type the workspace name to confirm.",
     "deleteTypeName": "Type the workspace name to confirm",
-    "deleteConfirmTitle": "Delete this workspace?",
-    "deleteConfirmBody": "Removes “{{workspace}}” for every member. This cannot be undone.",
+    "deleteConfirmTitle": "Delete “{{workspace}}”?",
+    "deleteConfirmBody": "This can't be undone.",
     "deleteFailed": "Unable to delete the workspace",
     "name": "Workspace name",
     "billing": "Billing",
     "billingAndMembers": "Billing and members",
+    "access": "Workspace access",
+    "management": "Management",
     "onWeb": "On kortix.com",
     "members": "Members",
     "git": "Git",
@@ -1356,6 +1387,16 @@
       "serverTitle": "Could not open your workspace",
       "serverBody": "Try again, or open another workspace.",
       "signInAgain": "Sign in again"
+    },
+    "restoreFailed": "Couldn't restore this workspace",
+    "setUpFailed": "Couldn't set up this workspace",
+    "heardFrom": {
+      "title": "How did you hear about Kortix?",
+      "google_search": "Google search",
+      "ai_assistant": "AI assistant",
+      "friend_or_colleague": "Friend or colleague",
+      "other": "Somewhere else",
+      "skip": "Skip"
     }
   },
   "artifacts": {
@@ -1369,7 +1410,8 @@
     },
     "type": {
       "doc": "Doc",
-      "html": "HTML"
+      "html": "HTML",
+      "file": "File"
     },
     "loadError": "Could not load artifacts.",
     "retry": "Try again",
@@ -1383,7 +1425,7 @@
     "notFoundTitle": "This artifact is not available",
     "notFoundHint": "It was deleted, or its owner stopped sharing it.",
     "remove": "Stop sharing",
-    "removeTitle": "Stop sharing this artifact?",
+    "removeTitle": "Stop sharing “{{name}}”?",
     "removeHint": "It leaves Artifacts and its links stop working. Its files stay in Files.",
     "removed": "No longer shared",
     "shareLink": "Share link",
@@ -1398,6 +1440,273 @@
     "saving": "Saving…",
     "openError": "Unable to open this artifact",
     "more": "Artifact actions",
-    "unavailable": "Artifacts are not available in this workspace"
+    "unavailable": "Artifacts are not available in this workspace",
+    "moveToFolder": "Move to folder",
+    "folderRoot": "No folder",
+    "movedToFolder": "Moved to {{name}}",
+    "moveFailed": "Could not move the artifact",
+    "emptyFolder": "No artifacts in this folder",
+    "emptyUnfiled": "No unfiled artifacts",
+    "askAgent": "Ask AI",
+    "askAgentRemove": "Remove {{title}}",
+    "askAgentLoadError": "Couldn't attach “{{title}}”. Tap it to try again, or remove it.",
+    "askAgentLoading": "“{{title}}” is still attaching. Send again in a moment.",
+    "download": "Download",
+    "fileNoPreview": "Download the file to open it on this device."
+  },
+  "library": {
+    "title": "Library",
+    "search": "Search library",
+    "kindSection": "Kind",
+    "showSection": "Show",
+    "kind": {
+      "all": "All",
+      "doc": "Docs",
+      "slides": "Slides",
+      "sheet": "Sheets",
+      "page": "Pages",
+      "canvas": "Canvases",
+      "app": "Apps"
+    },
+    "empty": "Nothing in your library yet",
+    "emptyFiltered": "Nothing matches",
+    "loadError": "Could not load your library.",
+    "openAppError": "Could not open this app",
+    "clearFilter": "Shows everything again"
+  },
+  "review": {
+    "risk": {
+      "level": {
+        "none": "No risk",
+        "low": "Low risk",
+        "medium": "Medium risk",
+        "high": "High risk"
+      },
+      "reason": {
+        "governed_manifest": "Changes what an agent may do or start on its own",
+        "grant_change": "Changes what an agent is allowed to do",
+        "secret_found": "Contains a password or key",
+        "scan_incomplete": "Kortix could not finish its safety check",
+        "steers_agent": "Changes an agent's instructions",
+        "runs_code": "Changes code that runs",
+        "config": "Changes configuration",
+        "special_file": "Adds a link or a runnable file",
+        "deletes_files_one": "Deletes {{count}} file",
+        "deletes_files_other": "Deletes {{count}} files",
+        "large_one": "Large change: {{count}} file",
+        "large_other": "Large change: {{count}} files",
+        "unknown_type": "Has a file type Kortix does not rate"
+      },
+      "blocked": {
+        "conflict_one": "Edits the same file as a newer change",
+        "conflict_other": "Edits the same {{count}} files as a newer change",
+        "nothing_to_merge": "Already in the workspace",
+        "conflictNoCount": "Edits the same files as a newer change"
+      }
+    },
+    "undo": "Undo",
+    "reopenFailed": "Kortix could not reopen this change. It stays dismissed.",
+    "actionFailed": "The action did not finish. Nothing changed.",
+    "mergeError": {
+      "conflict_one": "This change and a newer one edit the same file. Nothing was merged.",
+      "conflict_other": "This change and a newer one edit the same {{count}} files. Nothing was merged.",
+      "conflictNoCount": "This change and a newer one edit the same files. Nothing was merged.",
+      "headMoved": "The workspace changed during the merge. Nothing was merged. Try again.",
+      "alreadyMerged": "This change is already merged. Nothing changed.",
+      "alreadyDismissed": "This change was dismissed. Nothing was merged.",
+      "notOpen": "This change is no longer open. Nothing was merged.",
+      "nothingToMerge": "This change is already in the workspace. Nothing changed.",
+      "headGone": "The agent's copy of this change no longer exists. Nothing was merged.",
+      "secret": "This change contains a password or key. Nothing was merged.",
+      "manifestInvalid": "This change breaks kortix.yaml. Nothing was merged.",
+      "governanceUnverified": "Kortix could not check what this change lets agents do. Nothing was merged.",
+      "selfMerge": "An agent cannot merge its own change. Nothing was merged.",
+      "repoDisconnected": "The workspace's repository is disconnected. Nothing was merged.",
+      "pushRejected": "The repository host refused the change. Nothing was merged.",
+      "gitUnavailable": "Kortix could not reach the repository. Nothing was merged. Try again.",
+      "failed": "The merge failed. Nothing was merged.",
+      "riskNotLow": "This change is no longer low risk. Nothing was merged.",
+      "forbidden": "You do not have permission to merge here. Nothing was merged.",
+      "unknown": "The merge did not finish. Refresh to see whether it landed."
+    },
+    "dismissed": "Change request #{{number}} dismissed",
+    "dismissedNoNumber": "Change request dismissed",
+    "outputs": {
+      "whatChanged": "What changed",
+      "checked": "What was checked",
+      "openPreview": "Open preview",
+      "moreFiles_one": "{{count}} more file",
+      "moreFiles_other": "{{count}} more files",
+      "previewFile": "Preview {{name}}",
+      "position": "{{index}} of {{total}}",
+      "previous": "Previous file",
+      "next": "Next file",
+      "share": "Share",
+      "download": "Download",
+      "saved": "Saved to {{folder}}",
+      "saveFailed": "The file was not saved. Try again.",
+      "noPreview": "No preview for this file type",
+      "tooLarge": "This file is too large to preview",
+      "loadFailed": "The file did not load",
+      "notFound": "This file is not in the change",
+      "tryAgain": "Try again",
+      "emptyCsv": "This file has no rows",
+      "csvTruncated_one": "Showing the first {{count}} row",
+      "csvTruncated_other": "Showing the first {{count}} rows"
+    },
+    "v2": {
+      "composer": {
+        "label": "Reply to the agent",
+        "placeholder": "What should the agent do next?",
+        "ask": "Ask",
+        "changes": "Ask for changes",
+        "sent": "Sent to the session",
+        "openSession": "Open session",
+        "noSession": "This change has no session to reply to.",
+        "notOpen": "This change is no longer open.",
+        "failed": "Could not send the reply. Try again."
+      },
+      "choices": {
+        "title": "Choose",
+        "recommended": "Recommended",
+        "cannotMerge": "You cannot merge this change.",
+        "sentFallback": "Sent your choice to the agent."
+      },
+      "risk": {
+        "title": "Risk level",
+        "setBy": "Set by {{name}}",
+        "setByPerson": "Set by a person"
+      },
+      "riskRefused": {
+        "notRated": "Kortix has not rated this change yet. Try again in a moment.",
+        "highReason": "This change touches secrets, permissions or configuration. Its risk cannot be lowered.",
+        "notContent": "Only a change to documents, tables or images can be lowered.",
+        "headMoved": "The agent updated this change. Open it again.",
+        "generic": "Could not change the risk level."
+      },
+      "dismiss": {
+        "title": "Why didn't this need you?",
+        "reason": {
+          "agent_could_merge": "The agent could have merged it",
+          "not_my_area": "Not my area",
+          "duplicate": "Duplicate",
+          "not_wanted": "Not wanted"
+        },
+        "note": "Add a note (optional)",
+        "confirm": "Dismiss"
+      },
+      "mergeConfirm": {
+        "title": "Merge #{{number}}?",
+        "titleNoNumber": "Merge this change?",
+        "high": "It is rated high risk: {{reason}}.",
+        "highNoReason": "It is rated high risk.",
+        "merge": "Merge",
+        "cancel": "Cancel",
+        "notRated": "It is not rated yet, so its risk is unknown."
+      },
+      "undoMerge": {
+        "action": "Undo merge",
+        "confirmTitle": "Undo the merge of #{{number}}?",
+        "confirmTitleNoNumber": "Undo this merge?",
+        "confirmDescription": "Undo restores the files. It cannot take back a trigger that already ran.",
+        "undone": "Merge of #{{number}} undone",
+        "undoneNoNumber": "Merge undone",
+        "alsoReverted": "Also undid {{numbers}}",
+        "failed": "The merge was not undone."
+      },
+      "askedAnchor": {
+        "page": "page {{n}}",
+        "slide": "slide {{n}}",
+        "line": "line {{n}}"
+      }
+    }
+  },
+  "versions": {
+    "title": "Versions",
+    "heldTitle": "Waiting for a person",
+    "heldAutomerge": "The agent may not apply config changes on its own.",
+    "historyTitle": "All versions",
+    "current": "Current",
+    "noMessage": "No message",
+    "showMore": "Show more",
+    "gitOnly": "This workspace keeps its config in git. Its history is the repository's commits.",
+    "loadFailed": "Could not load versions",
+    "detailFailed": "Could not load this version",
+    "filesChanged": "Files changed",
+    "status": {
+      "added": "Added",
+      "removed": "Removed",
+      "changed": "Changed"
+    },
+    "restoreVersion": "Restore version",
+    "revertVersion": "Revert version",
+    "restoreTitle": "Restore this version?",
+    "restoreDescription": "The config goes back to this version, as one new version.",
+    "restoreConfirm": "Restore",
+    "revertTitle": "Revert this version?",
+    "revertDescription": "Its changes are undone on the current config, as one new version.",
+    "revertConfirm": "Revert",
+    "restoredToast": "Version restored",
+    "revertedToast": "Version reverted",
+    "heldToast": "Waiting for a person",
+    "noopToast": "Nothing changed",
+    "restoreFailed": "Could not restore the version",
+    "revertFailed": "Could not revert the version",
+    "openReviewHint": "Opens Review"
+  },
+  "bots": {
+    "section": "Agents",
+    "needsYouLabel_one": "{{name}}, {{count}} item needs you",
+    "needsYouLabel_other": "{{name}}, {{count}} items need you",
+    "workingLabel": "{{name}}, working",
+    "askLabel": "{{title}}, needs you",
+    "openFailed": "Couldn't open {{name}}. Try again.",
+    "needsYou": {
+      "title": "Needs you",
+      "buttonLabel_one": "Needs you, {{count}} item",
+      "buttonLabel_other": "Needs you, {{count}} items",
+      "empty": "Nothing needs you",
+      "partial": "Some items did not load",
+      "resolvedToday": "Resolved today",
+      "loadFailed": "Couldn't load what needs you.",
+      "tryAgain": "Try again",
+      "rowLabel": "{{kind}}, {{title}}, {{time}}",
+      "kind": {
+        "question": "Question",
+        "permission": "Permission",
+        "approval": "Approve action",
+        "access": "Access",
+        "review": "Review",
+        "change_request": "Change request",
+        "goal": "Goal"
+      }
+    },
+    "chat": {
+      "placeholder": "Message {{name}}",
+      "empty": "Each message starts a thread. {{name}} replies in it.",
+      "reply": "Reply",
+      "replies_one": "{{count}} reply",
+      "replies_other": "{{count}} replies",
+      "replyLabel": "Reply in thread, {{replies}}",
+      "earlierReplies_one": "Show {{count}} earlier reply",
+      "earlierReplies_other": "Show {{count}} earlier replies",
+      "working": "Working",
+      "replyingTo": "Replying to “{{excerpt}}”",
+      "replyingInThread": "Replying in thread",
+      "cancelReply": "Cancel reply",
+      "threadLimit": "{{name}} is already working on 5 threads. Reply in one, or try again when one finishes.",
+      "sendFailed": "Couldn't send. Try again.",
+      "loadFailed": "Couldn't load this chat.",
+      "tryAgain": "Try again",
+      "earlierConversation": "Earlier conversation",
+      "starting": "Starting…",
+      "viewWork": "View work",
+      "notFoundTitle": "This agent is gone",
+      "notFoundDescription": "It was removed, or you cannot use it.",
+      "threadNeedsInput_one": "A thread needs your input",
+      "threadNeedsInput_other": "{{count}} threads need your input",
+      "answerInThread": "Answer",
+      "answerFailed": "Couldn't send the answer. Try again."
+    }
   }
 }

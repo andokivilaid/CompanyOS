@@ -30,7 +30,7 @@ export function PricingPlanCard({ plan, action, priceSlot, badgeOverride }: Pric
   return (
     <div
       className={cn(
-        'flex flex-col px-6 py-8 md:row-span-7 md:grid md:grid-cols-1 md:grid-rows-subgrid md:px-8',
+        'flex flex-col px-6 py-7 md:row-span-7 md:grid md:grid-cols-1 md:grid-rows-subgrid md:px-8',
         plan.highlight && 'bg-card',
       )}
     >
@@ -41,18 +41,18 @@ export function PricingPlanCard({ plan, action, priceSlot, badgeOverride }: Pric
         ) : null}
       </div>
       <p className="text-muted-foreground mt-1 text-sm text-pretty">{plan.note}</p>
-      <div className="mt-10">
+      <div className="mt-6">
         {priceSlot ?? (
           <p className="flex items-baseline gap-2">
-            <span className="text-2xl tabular-nums">{plan.price}</span>
+            <span className="text-3xl tracking-tight tabular-nums">{plan.price}</span>
             {plan.unit ? <span className="text-muted-foreground text-sm">{plan.unit}</span> : null}
           </p>
         )}
       </div>
-      <div className="mt-6 w-full">{action}</div>
-      <div aria-hidden className="mt-10 border-t border-dashed" />
-      {includedLabel ? <p className="text-muted-foreground mt-8 text-sm">{includedLabel}</p> : null}
-      <ul className="text-foreground mt-4 flex flex-col gap-3.5 text-sm">
+      <div className="mt-5 w-full">{action}</div>
+      <div aria-hidden className="mt-7 border-t border-dashed" />
+      {includedLabel ? <p className="text-muted-foreground mt-6 text-sm">{includedLabel}</p> : null}
+      <ul className="text-foreground mt-3 flex flex-col gap-3 text-sm">
         {plan.features.map((feature) => (
           <li key={feature} className="flex items-start gap-3">
             <SolidCheckIcon className="text-ring mt-0.5" />

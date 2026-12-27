@@ -46,7 +46,13 @@ const ME = 'user-1';
 type Row = {
   secret_id: string; label: string; status?: 'ok' | 'undecryptable'; created_by?: string;
   verification?: { status: 'verified' | 'invalid' | 'unknown'; message: string; checked_at: string } | null;
+  provider_id?: string;
+  usage?: ReturnType<typeof weekly>;
 };
+const weekly = (used: number) => ({
+  windows: [{ id: 'weekly', window_minutes: 10080, used_percent: used, resets_at: '2099-01-01T00:00:00.000Z' }],
+  limited: false, observed_at: '2026-12-19T14:00:00.000Z', source: 'response' as const,
+});
 let rows: Row[] = [];
 const rotations: Array<[string, string, string]> = [];
 const creates: Array<[string, Record<string, unknown>]> = [];
@@ -111,7 +117,7 @@ const { AccountSecretResourcesPanel } = await import('./account-secret-resources
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 
-function mount(canWrite = true, oauth = false) {
+function mount(canWrite = true, oauth = false, provider = { id: 'anthropic', name: 'Anthropic', env: 'ANTHROPIC_API_KEY' }) {
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -122,9 +128,9 @@ function mount(canWrite = true, oauth = false) {
           <AccountSecretResourcesPanel
             accountId="account-1"
             projectId="p1"
-            providerId="anthropic"
-            providerName="Anthropic"
-            envVar="ANTHROPIC_API_KEY"
+            providerId={provider.id}
+            providerName={provider.name}
+            envVar={provider.env}
             canWrite={canWrite}
             {...(oauth ? { oauth: { projectId: 'p1', onConnected: () => undefined } } : {})}
           />
@@ -271,5 +277,21 @@ describe('a provider key checked against its provider', () => {
     expect(bad?.textContent).toContain('Anthropic refused this key: invalid x-api-key');
     expect(maybe?.textContent).toContain('Not verified: Verification timed out');
     expect(never?.textContent).not.toMatch(/Verified|refused|Not verified/);
+  });
+});
+
+describe('a ChatGPT account OpenAI refused a model on', () => {
+  test("shows OpenAI's reason instead of its stale usage", () => {
+    const message = "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.";
+    rows = [
+      { secret_id: 'ended', label: 'Ended plan', provider_id: 'codex', verification: { status: 'invalid', message, checked_at: '2026-12-19T14:00:00.000Z' }, usage: weekly(0) },
+      { secret_id: 'fine', label: 'Fine', provider_id: 'codex', verification: null, usage: weekly(45) },
+    ];
+    mount(true, true, { id: 'codex', name: 'OpenAI', env: 'CODEX_AUTH_JSON' });
+    const [ended, fine] = [...document.querySelectorAll('section > ul > li')];
+    expect(ended?.textContent).toContain(`OpenAI refused a model on this account: ${message}`);
+    expect(ended?.textContent).not.toContain('0%');
+    expect(fine?.textContent).toContain('45%');
+    expect(fine?.textContent).not.toContain('OpenAI refused');
   });
 });

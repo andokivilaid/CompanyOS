@@ -30,7 +30,7 @@ export function ProjectPage({ projectId }: { projectId: string }) {
   return (
     <>
       <PageTitle title={project.data?.name ?? 'Project'}>
-        <Button size="sm" onClick={() => create.mutate()} disabled={create.isPending}>
+        <Button onClick={() => create.mutate()} disabled={create.isPending}>
           {create.isPending ? <Loading className="size-3.5" /> : <Plus />}
           New session
         </Button>

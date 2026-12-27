@@ -9,7 +9,6 @@ import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../../src/shared/db';
 import {
   FIXTURE_SLUG,
-  PIPEDREAM_SLUG,
   agentToken,
   api,
   check,
@@ -355,42 +354,7 @@ async function matrixConnectionsAndApprovals(): Promise<void> {
   );
 }
 
-async function matrixPipedreamGateway(): Promise<void> {
-  await expectCli('connectors apps searches Pipedream catalogue', ['connectors', 'apps', 'github', '--json'], {
-    stdout: /github/i,
-  });
-  await expectCli(
-    'connectors add --apply creates a Pipedream connector',
-    ['connectors', 'add', PIPEDREAM_SLUG, '--provider', 'pipedream', '--app', 'github', '--apply'],
-  );
-  const pipedreamConnection = await expectCli(
-    'connections add creates a Pipedream connection',
-    ['connectors', 'connections', 'add', PIPEDREAM_SLUG, 'GitHub E2E', '--owner', 'project', '--json'],
-    { stdout: /"connection_id"/ },
-  );
-  let pipedreamConnectionId = '';
-  try {
-    pipedreamConnectionId = JSON.parse(pipedreamConnection.stdout)?.connection_id ?? '';
-  } catch {
-    // The assertion below reports invalid JSON without exposing credentials.
-  }
-  check('Pipedream connection returns a reusable connection_id', !!pipedreamConnectionId);
-  if (pipedreamConnectionId) {
-    await expectCli(
-      'connections connect starts Pipedream for one connection',
-      ['connectors', 'connections', 'connect', pipedreamConnectionId, '--json'],
-      { stdout: /connectUrl|token|app/ },
-    );
-    await expectCli(
-      'connections finalize reports the Pipedream connection state',
-      ['connectors', 'connections', 'finalize', pipedreamConnectionId, '--json'],
-      { code: [0, 1], stdout: /"connected"/ },
-    );
-  }
-  await expectCli('connectors connect mints the new connection link', ['connectors', 'connect', PIPEDREAM_SLUG, '--expires', '10'], {
-    stdout: /https?:\/\//,
-  });
-
+async function matrixGatewayAndAccountScope(): Promise<void> {
   await expectCli(
     'gateway test sends a real model request with the agent token',
     [
@@ -455,13 +419,12 @@ async function matrixReadables(): Promise<void> {
     });
   }
 
-  await expectCli('connectors rm --apply removes the Pipedream fixture', ['connectors', 'rm', PIPEDREAM_SLUG, '--apply']);
   await expectCli('connectors rm --apply removes the HTTP fixture', ['connectors', 'rm', FIXTURE_SLUG, '--apply']);
 }
 export async function commandMatrix(): Promise<void> {
   await matrixSessionProbes();
   await matrixConnectorFixture();
   await matrixConnectionsAndApprovals();
-  await matrixPipedreamGateway();
+  await matrixGatewayAndAccountScope();
   await matrixReadables();
 }

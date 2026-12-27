@@ -51,6 +51,17 @@ export interface TranscriptRows {
    * transcripts, not the turn's own hand-off calls.
    */
   front?: boolean;
+  /**
+   * A message row's extra hover actions (a channel thread, flag `channels`):
+   * `lead` before the row's own buttons (the quick reactions), `trail` after
+   * them (copy the thread's link, More). `key` names the message for its
+   * reactions (`root`, `reply:<id>`, `message:<id>`); `text` is its Markdown;
+   * `confirm` marks the agent's latest reply of an idle thread, where ✅ and
+   * ❌ answer yes or no. Unset: the rows keep only their own buttons.
+   */
+  messageActions?: (message: { key: string; text: string; confirm: boolean }) => { lead?: ReactNode; trail?: ReactNode };
+  /** The reaction chips under a message, by its key. Unset: none. */
+  messageReactions?: (key: string) => ReactNode;
   /** The stuck-boot restart button in the host's terms ("Restart thread"). */
   labels?: {
     restart: string;

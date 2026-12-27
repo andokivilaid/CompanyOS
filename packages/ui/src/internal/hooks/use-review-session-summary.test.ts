@@ -1,51 +1,52 @@
 import { describe, expect, test } from 'bun:test';
 
-import { withNeedsInput } from './use-review-session-summary';
+import {
+  isCompleteReviewFeed,
+  isReviewNeed,
+  needsBySession,
+  reviewNeedsYouTotal,
+} from './use-review-session-summary';
 
-// KRTX-1739: a session whose agent waits on a question reads `needs-you` too.
-describe('withNeedsInput', () => {
-  test('adds a session that only GET needs-input lists (an open agent question)', () => {
-    expect(withNeedsInput({ s1: 2 }, { total: 1, sessions: { s2: 1 } })).toEqual({ s1: 2, s2: 1 });
+describe('needsBySession', () => {
+  test('two things in one session count as two, not as the larger of two lists', () => {
+    expect(needsBySession([{ session_id: 's1' }, { session_id: 's1' }, { session_id: 's2' }])).toEqual({ s1: 2, s2: 1 });
+    expect(needsBySession([{ session_id: 's1' }], { s1: 1 })).toEqual({ s1: 2 });
   });
 
-  test('takes the larger count: a connector approval is in both lists, a sum would count it twice', () => {
-    expect(withNeedsInput({ s1: 1, s2: 3 }, { total: 3, sessions: { s1: 2, s2: 1 } })).toEqual({ s1: 2, s2: 3 });
+  test('a helper session\'s ask marks the session the person has open, once each', () => {
+    expect(needsBySession([
+      { session_id: 'child', surface_session_id: 'parent' },
+      { session_id: 'parent', surface_session_id: 'parent' },
+    ])).toEqual({ child: 1, parent: 2 });
   });
 
-  test('no needs-input summary yet, or an empty one, keeps the review counts as they are', () => {
-    const reviews = { s1: 1 };
-    expect(withNeedsInput(reviews, undefined)).toBe(reviews);
-    expect(withNeedsInput(reviews, { total: 0, sessions: {} })).toBe(reviews);
+  test('an item with no session marks none', () => {
+    expect(needsBySession([{ session_id: null, surface_session_id: null }])).toEqual({});
   });
 });
 
-describe('useIsNeedsInputPoller: one 30 s poll per project, however many lists mount', () => {
-  test('the oldest mounted reader polls; the next one takes over when it unmounts', async () => {
-    const { createElement } = await import('react');
-    const { act, create } = await import('react-test-renderer');
-    const { useIsNeedsInputPoller } = await import('./use-review-session-summary');
-    const seen: Record<string, boolean> = {};
-    const Reader = ({ name, projectId }: { name: string; projectId: string }) => {
-      seen[name] = useIsNeedsInputPoller(projectId);
-      return null;
-    };
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    let sidebar!: ReturnType<typeof create>;
-    let page!: ReturnType<typeof create>;
-    let other!: ReturnType<typeof create>;
-    await act(async () => {
-      sidebar = create(createElement(Reader, { name: 'sidebar', projectId: 'p1' }));
-    });
-    await act(async () => {
-      page = create(createElement(Reader, { name: 'page', projectId: 'p1' }));
-      other = create(createElement(Reader, { name: 'other', projectId: 'p2' }));
-    });
-    expect(seen).toEqual({ sidebar: true, page: false, other: true });
-    await act(async () => sidebar.unmount());
-    expect(seen.page).toBe(true);
-    await act(async () => {
-      page.unmount();
-      other.unmount();
-    });
+describe('reviewNeedsYouTotal: the count without the needs-you list', () => {
+  test('adds the open asks that are not approvals to the review needs-you', () => {
+    expect(reviewNeedsYouTotal(2, [{ kind: 'question' }, { kind: 'approval' }, { kind: 'permission' }])).toBe(4);
+  });
+
+  test('no asks yet leave the review needs-you as it is', () => {
+    expect(reviewNeedsYouTotal(2, undefined)).toBe(2);
+  });
+});
+
+describe('isCompleteReviewFeed', () => {
+  const feed = { items: [], resolved_today: [], by_bot: {}, review_total: 3 };
+  test('a failed store that Review is made of makes the list partial', () => {
+    expect(isCompleteReviewFeed(feed)).toBe(true);
+    expect(isCompleteReviewFeed({ ...feed, failed_sources: ['goals'] })).toBe(true);
+    expect(isCompleteReviewFeed({ ...feed, failed_sources: ['asks'] })).toBe(false);
+    expect(isCompleteReviewFeed({ ...feed, review_total: undefined })).toBe(false);
+  });
+
+  test('goals and tasks are not Review\'s', () => {
+    expect(isReviewNeed({ kind: 'goal' })).toBe(false);
+    expect(isReviewNeed({ kind: 'task_ready' })).toBe(false);
+    expect(isReviewNeed({ kind: 'grant' })).toBe(true);
   });
 });

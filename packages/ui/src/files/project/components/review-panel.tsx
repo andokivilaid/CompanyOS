@@ -29,7 +29,7 @@ import { XIcon } from '@phosphor-icons/react';
  *     spacing and type weight.
  *   • Group labels are labels: no border, no fill, no backdrop blur, no sticky
  *     layer, no count, no collapse chevron.
- *   • Rows are soft chips (`mx-1 rounded-md`), not full-bleed bands with a
+ *   • Rows are soft chips (`mx-1 rounded-lg`), not full-bleed bands with a
  *     `border-l-2` accent rail.
  */
 
@@ -43,12 +43,18 @@ export interface DateGroup<T> {
 }
 
 /**
- * Bucket newest-first items under Today / Yesterday / This week / "Month Year".
+ * Bucket newest-first items under Today / Yesterday / This week / "Month Year",
+ * in the reader's language: `t` reads `sidebar.filter.section`.
  *
  * One generic implementation. Both panels shipped a byte-identical private
  * copy of this, differing only in how they read a timestamp off the item.
  */
-export function groupByDate<T>(items: T[], timestampOf: (item: T) => number): DateGroup<T>[] {
+export function groupByDate<T>(
+  items: T[],
+  timestampOf: (item: T) => number,
+  locale: string,
+  t: (key: 'today' | 'yesterday' | 'week') => string,
+): DateGroup<T>[] {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const yesterday = new Date(today.getTime() - 86_400_000);
@@ -59,10 +65,10 @@ export function groupByDate<T>(items: T[], timestampOf: (item: T) => number): Da
     const d = new Date(timestampOf(item));
     const day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
     let label: string;
-    if (day.getTime() >= today.getTime()) label = 'Today';
-    else if (day.getTime() >= yesterday.getTime()) label = 'Yesterday';
-    else if (day.getTime() >= thisWeekStart.getTime()) label = 'This week';
-    else label = d.toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
+    if (day.getTime() >= today.getTime()) label = t('today');
+    else if (day.getTime() >= yesterday.getTime()) label = t('yesterday');
+    else if (day.getTime() >= thisWeekStart.getTime()) label = t('week');
+    else label = d.toLocaleDateString(locale, { year: 'numeric', month: 'long' });
     if (!groups.has(label)) groups.set(label, []);
     groups.get(label)!.push(item);
   }
@@ -103,14 +109,14 @@ export function ReviewPanel({
       )}
     >
       {/* Header + filters are ONE block with ONE rule beneath it. */}
-      <div className="border-border/60 shrink-0 border-b">
+      <div className="border-border shrink-0 border-b">
         <div className="flex h-11 items-center gap-1 pr-2 pl-3">
           <h2 className="text-foreground min-w-0 flex-1 truncate text-sm font-medium">{title}</h2>
           {actions}
           <Hint label={tI18nComplete.raw('text7d9eb7acb13e')} side="bottom">
             <Button
               variant="ghost"
-              size="icon-sm"
+              size="icon"
               onClick={onClose}
               aria-label={tI18nComplete.raw('text7d9eb7acb13e')}
               className="text-muted-foreground hover:text-foreground active:scale-[0.96]"
@@ -168,7 +174,7 @@ export function ReviewRow({
       onFocus={onPrefetch}
       aria-current={isActive || undefined}
       className={cn(
-        'mx-1 flex w-[calc(100%-0.5rem)] cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 text-left',
+        'mx-1 flex w-[calc(100%-0.5rem)] cursor-pointer items-start gap-2.5 rounded-lg px-2 py-2 text-left',
         'transition-colors',
         isActive ? 'bg-primary/[0.06]' : 'hover:bg-foreground/[0.04]',
       )}

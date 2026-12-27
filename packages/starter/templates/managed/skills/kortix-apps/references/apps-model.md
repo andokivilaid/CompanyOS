@@ -148,9 +148,10 @@ display:
   does not exist stays a card. The tab label is the App's name without the
   `<parent>-` prefix (`backend-dashboard` → Dashboard).
 - An App with `preview: none` opens on its first tab.
-- `display` lives in the App's `kortix.yaml` block: a push applies it on
-  sync, no deploy needed. `--listed` / `--unlisted` on `deploy` or `set`, and
-  Settings → "Show on Apps page", write it to `apps.<slug>.display` first.
+- `display` lives in the App's `kortix.yaml` block: a `kortix config push`
+  that lands applies it on sync, no deploy needed. `--listed` / `--unlisted`
+  on `deploy` or `set`, and Settings → "Show on Apps page", write it to
+  `apps.<slug>.display` first.
   `kortix apps show` prints it on the `shown` row.
 
 ## Templates
@@ -161,8 +162,11 @@ deploys them. Templates are data: pinned images, config and files, nothing the
 platform runs specially.
 
 - **Files:** paths from the repository root (for example
-  `apps/<name>/dashboard/Dockerfile`). A file that already exists is yours:
-  `launch` keeps it.
+  `apps/<name>/dashboard/Dockerfile`). With the project folder mounted in the
+  session, `launch` writes each `apps/<name>/…` file to `Apps/<name>/…` there
+  and prints the real path (`kortix apps source <name>`); with the project
+  folder live and not mounted it stops with the reason; `kortix.yaml` keeps
+  `path: apps/<name>`. A file that already exists is yours: `launch` keeps it.
 - **Secrets:** right after the named App deploys, `launch` runs a command on
   its machine and writes the last line it prints to a workspace secret. Every
   launch rewrites it: the value belongs to the App just launched, and one left

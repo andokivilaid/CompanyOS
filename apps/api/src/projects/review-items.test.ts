@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 
+import { RISK_RULES_VERSION } from './change-request-risk';
 import { changeRequestToReviewItem } from './review-adapters';
 import {
+  changeRequestInboxItem,
   changeRequestStatusesForSegment,
   collectInboxItems,
   decodeInboxCursor,
@@ -245,5 +247,67 @@ describe('changeRequestStatusesForSegment', () => {
         );
       }
     }
+  });
+});
+
+describe('change request ratings the inbox reads', () => {
+  const head = 'a'.repeat(40);
+  const rating = (over: Record<string, unknown> = {}) => ({
+    level: 'high',
+    reasons: [],
+    files_changed: 1,
+    lines_changed: 1,
+    ready: true,
+    blocked: null,
+    head_sha: head,
+    base_sha: 'b'.repeat(40),
+    rules_version: RISK_RULES_VERSION,
+    computed_at: new Date().toISOString(),
+    ...over,
+  });
+
+  test('a change request read by id with a rating from older rules is queued for a new one', () => {
+    const asked: string[] = [];
+    const row = crRow({ crId: uuid(31), headCommitSha: head, metadata: { risk: rating({ rules_version: RISK_RULES_VERSION - 1 }) } });
+    const item = changeRequestInboxItem(row, (crId) => asked.push(crId));
+    expect(item.review_item_id).toBe(`cr:${uuid(31)}`);
+    expect(asked).toEqual([uuid(31)]);
+  });
+
+  test('a change request read by id with a current rating, or a merged one, is not queued', () => {
+    const asked: string[] = [];
+    changeRequestInboxItem(crRow({ crId: uuid(32), headCommitSha: head, metadata: { risk: rating() } }), (crId) => asked.push(crId));
+    changeRequestInboxItem(crRow({ crId: uuid(33), status: 'merged', metadata: {} }), (crId) => asked.push(crId));
+    expect(asked).toEqual([]);
+  });
+
+  test('a held config change is never queued: it has no branch to rate', () => {
+    const asked: string[] = [];
+    changeRequestInboxItem(crRow({ crId: uuid(37), headRef: 'held:synthetic', metadata: { held_change: { base: 'vc_1' } } }), (crId) => asked.push(crId));
+    expect(asked).toEqual([]);
+  });
+
+  test('the list queues the outdated ratings of open change requests past the loaded page', async () => {
+    const asked: string[] = [];
+    const sources: InboxSources = {
+      native: async () => [],
+      changeRequests: async () => [crRow({ crId: uuid(34), headCommitSha: head, metadata: { risk: rating() } })],
+      connectorApprovals: async () => [],
+      outdatedRisk: async () => [uuid(35), uuid(36)],
+    };
+    const { items } = await collectInboxItems(sources, { limit: 1, scheduleRisk: (crId) => asked.push(crId) });
+    expect(items.map((item) => item.review_item_id)).toEqual([`cr:${uuid(34)}`]);
+    expect(asked).toEqual([uuid(35), uuid(36)]);
+  });
+
+  test('a failing outdated-rating read leaves the page intact', async () => {
+    const sources: InboxSources = {
+      native: async () => [],
+      changeRequests: async () => [crRow({ crId: uuid(37), headCommitSha: head, metadata: { risk: rating() } })],
+      connectorApprovals: async () => [],
+      outdatedRisk: throwing('outdated_risk'),
+    };
+    const { items } = await collectInboxItems(sources, { scheduleRisk: () => {} });
+    expect(items.map((item) => item.review_item_id)).toEqual([`cr:${uuid(37)}`]);
   });
 });

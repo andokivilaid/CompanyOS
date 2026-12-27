@@ -80,7 +80,7 @@ import { useTranslations } from '../../../i18n';
 import { PROJECT_ACTIONS } from '../../../internal/lib/project-actions';
 import { useProjectCan } from '../../../internal/lib/use-project-can';
 
-import { connectorRunsOver, connectorTone } from './connector-status';
+import { connectorTone } from './connector-status';
 import { ProviderInfo, providerName } from './provider-info';
 import { ConnectorStatusBadge } from './status-badge';
 
@@ -90,7 +90,7 @@ import { ConnectorStatusBadge } from './status-badge';
 const SURFACE_ROW = 'flex items-center gap-3 px-4 py-3';
 
 /** One bordered group of rows, divided. Shared by both lists on the page. */
-const ROW_GROUP = 'bg-popover divide-y overflow-hidden rounded-md border';
+const ROW_GROUP = 'bg-popover divide-y overflow-hidden rounded-lg border';
 
 const surfaceLabel = (kind: string) => wayKindLabel(kind as WayKind);
 
@@ -122,7 +122,7 @@ interface ResolvedApp {
 }
 
 /**
- * `/workspaces/<id>/admin/connectors/<app>` — one catalogue app: what it is,
+ * `/workspaces/<id>/settings/connectors/<app>` — one catalogue app: what it is,
  * the one Install button, the connectors this project already has for it, and
  * the other ways to connect it.
  *
@@ -187,7 +187,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
   // user picks another under "Ways to connect".
   const [toolsWay, setToolsWay] = useState<string | null>(null);
   const [allTools, setAllTools] = useState(false);
-  const { appQuery, resolved, managed, detail, provider } = useAppData(projectId, app);
+  const { appQuery, resolved, managed, detail } = useAppData(projectId, app);
   const shownWay =
     resolved?.surfaces.find((surface) => surface.variantId !== null && surface.variantId === toolsWay) ??
     resolved?.surfaces.find((surface) => surface.variantId !== null) ??
@@ -231,10 +231,10 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
   if (redirectTo || (appQuery && (appQuery.isPending || connectorsQuery.isPending))) {
     return (
       <DetailPageShell busy>
-        <Skeleton className="h-4 w-24 rounded-sm py-0" />
+        <Skeleton className="h-4 w-24 rounded-md py-0" />
         <div className="flex items-center gap-3">
           <Skeleton className="size-10 py-0" />
-          <Skeleton className="h-6 w-48 rounded-sm py-0" />
+          <Skeleton className="h-6 w-48 rounded-md py-0" />
         </div>
         <Skeleton className="h-16 w-full py-0" />
         <Skeleton className="h-16 w-full py-0" />
@@ -257,7 +257,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
               : tI18nComplete.raw('texta0c2cc1374d9')
           }
           action={
-            <Button variant="outline" size="sm" onClick={() => void failed.refetch()}>
+            <Button variant="outline" onClick={() => void failed.refetch()}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
@@ -275,7 +275,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
           title={t('notFoundTitle')}
           description={t('notFoundDescription')}
           action={
-            <Button asChild size="sm" variant="secondary">
+            <Button asChild variant="secondary">
               <Link href={connectorsHref(projectId)}>{t('backToConnectors')}</Link>
             </Button>
           }
@@ -325,7 +325,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
     const installed = installedFor(surface);
     if (installed && !surface.setupHref) {
       const addAccount = (
-        <Button asChild size="sm" variant={variant} className="shrink-0">
+        <Button asChild variant={variant} className="shrink-0">
           <Link
             href={connectorHref(projectId, installed.slug, { app, addAccount: true })}
             aria-label={t('addAccountNamed', { name: connectorDisplayName(installed) })}
@@ -344,7 +344,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
-                size="icon-sm"
+                size="icon"
                 variant="ghost"
                 aria-label={t('wayMoreNamed', { name })}
                 disabled={installing}
@@ -362,7 +362,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
       );
     }
     return surface.setupHref ? (
-      <Button asChild size="sm" variant={variant} className="shrink-0">
+      <Button asChild variant={variant} className="shrink-0">
         <Link href={surface.setupHref} aria-label={t('setUpNamed', { name })}>
           {t('waySetUp')}
         </Link>
@@ -396,13 +396,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
   // The Provider cell follows the primary way to connect: the app itself for
   // its API/MCP server, the partner for a managed way.
   const managedBy =
-    primary?.kind === 'composio'
-      ? 'Composio'
-      : primary?.kind === 'kortix'
-        ? 'Kortix'
-        : primary?.kind === 'pipedream'
-          ? connectorRunsOver(provider)
-          : null;
+    primary?.kind === 'composio' ? 'Composio' : primary?.kind === 'kortix' ? 'Kortix' : null;
   if (primary)
     infoCells.push({
       key: 'provider',
@@ -411,8 +405,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
       value: providerName(resolved.name, managedBy),
     });
   if (managed) {
-    const signIn = managedSignIn(managed.authType);
-    if (signIn) infoCells.push({ key: 'auth', label: t('infoSignsInWith'), value: t(signIn) });
+    infoCells.push({ key: 'auth', label: t('infoSignsInWith'), value: t(managedSignIn(managed.authType)) });
     const category = managed.categories[0];
     if (category)
       infoCells.push({
@@ -420,15 +413,13 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
         label: t('infoCategory'),
         value: readableCategory(category),
       });
-    if (managed.hasTriggers)
-      infoCells.push({ key: 'events', label: t('infoAppEvents'), value: t('infoAppEventsYes') });
   }
   if (primary?.kind)
     infoCells.push({ key: 'runs', label: t('infoRunsOver'), value: wayKindLabel(primary.kind) });
 
   return (
     <DetailPageShell>
-      <Button asChild variant="text" size="sm" className="-ml-1 w-fit px-0 has-[>svg]:px-0">
+      <Button asChild variant="link" className="-ml-1 w-fit px-0 has-[>svg]:px-0">
         <Link href={connectorsHref(projectId)}>
           <CaretLeftIcon className="size-3.5 shrink-0" />
           {tI18nComplete.raw('textc3d2e79ebdd0')}
@@ -468,7 +459,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
       ) : null}
 
       {!channelPlatform && (infoCells.length > 0 || resolved.description) ? (
-        <div className="bg-popover divide-border divide-y overflow-hidden rounded-md border">
+        <div className="bg-popover divide-border divide-y overflow-hidden rounded-lg border">
           {infoCells.length > 0 ? (
             <dl className="flex flex-wrap gap-x-8 gap-y-3 px-4 py-3">
               {infoCells.map((cell) => (
@@ -575,8 +566,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
                 {surface.variantId && detail ? (
                   <Button
                     type="button"
-                    variant={shownWay?.variantId === surface.variantId ? 'secondary' : 'outline-ghost'}
-                    size="sm"
+                    variant={shownWay?.variantId === surface.variantId ? 'secondary' : 'outline'}
                     aria-pressed={shownWay?.variantId === surface.variantId}
                     onClick={() => {
                       setToolsWay(surface.variantId);
@@ -670,7 +660,7 @@ function CatalogAppPage({ projectId, appSegment }: { projectId: string; appSegme
                 </div>
               ))}
               {!allTools && toolsQuery.data.tools.length > TOOLS_PREVIEW ? (
-                <Button type="button" variant="outline" size="sm" onClick={() => setAllTools(true)}>
+                <Button type="button" variant="outline" onClick={() => setAllTools(true)}>
                   {t('toolsShowAll', { count: toolsQuery.data.tools.length })}
                 </Button>
               ) : null}
@@ -729,11 +719,8 @@ function groupAppTools<T extends { name: string; description?: string | null; ri
 }
 
 /** The managed catalogue's `authType` as a `connectorPages` key. */
-function managedSignIn(authType: string | null): 'authOAuth' | 'authApiKey' | 'authNone' | null {
-  if (authType === 'oauth') return 'authOAuth';
-  if (authType === 'keys') return 'authApiKey';
-  if (authType === 'none') return 'authNone';
-  return null;
+function managedSignIn(authType: 'oauth' | 'none'): 'authOAuth' | 'authNone' {
+  return authType === 'oauth' ? 'authOAuth' : 'authNone';
 }
 
 /** A catalogue category key as words: `images-&-design` → `Images & design`. */
@@ -744,7 +731,6 @@ function readableCategory(key: string): string {
 
 function useAppData(projectId: string, app: ReturnType<typeof appRefFromLocation>) {
   const connectStatus = useConnectProviderStatus(true);
-  const provider = connectStatus.provider ?? 'composio';
   // Same key as the install hook: one fetch.
   const discoverId = app?.id ?? null;
   const discoverQuery = useQuery({
@@ -753,15 +739,14 @@ function useAppData(projectId: string, app: ReturnType<typeof appRefFromLocation
     enabled: discoverId !== null,
     staleTime: 15 * 60_000,
   });
-  // The managed (Composio) twin found by name: it adds the sign-in, category
-  // and app-event facts, and is a way to connect when the record lists none.
+  // The managed (Composio) twin found by name: it adds the sign-in and
+  // category facts, and is a way to connect when the record lists none.
   const twinName = discoverQuery.data?.item.name ?? null;
   const managedTwinQuery = useQuery({
-    queryKey: ['easy-connect-twin', projectId, provider, twinName],
+    queryKey: ['easy-connect-twin', projectId, twinName],
     queryFn: async () => {
       const page = await listConnectCatalogPage({
         projectId,
-        provider,
         q: twinName ?? '',
         limit: 10,
       });
@@ -787,7 +772,7 @@ function useAppData(projectId: string, app: ReturnType<typeof appRefFromLocation
       ? {
           key: `managed:${managed.slug}`,
           label: managed.name,
-          kind: (provider === 'pipedream' ? 'pipedream' : 'composio') as WayKind,
+          kind: 'composio' as WayKind,
           target: easyConnectInstallTarget(managed),
           oneClick: true,
           recommended: false,
@@ -865,5 +850,5 @@ function useAppData(projectId: string, app: ReturnType<typeof appRefFromLocation
       }
     : null;
 
-  return { appQuery, resolved, managed, detail, provider };
+  return { appQuery, resolved, managed, detail };
 }

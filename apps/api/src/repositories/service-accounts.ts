@@ -10,7 +10,7 @@ import { db } from '../shared/db';
 import { errorSqlstate } from '../shared/error-cause';
 import { isUuid } from '../shared/validate';
 import { createLastUsedTracker } from '../shared/throttled-last-used';
-import { candidateSecretKeyHashesAsync, markTokenValidated } from '../shared/token-hash';
+import { candidateSecretKeyHashesAsync, markTokenValidated, previousKeyHashes } from '../shared/token-hash';
 import {
   generateServiceAccountSecret,
   hashSecretKey,
@@ -160,8 +160,8 @@ export async function createServiceAccount(args: {
   return { ...mapRow(row), secret: args.issueBearer === false ? '' : secret };
 }
 
-/** True when `serviceAccountId` is a service account of `accountId` that is active and not expired. */
-export async function isServiceAccountActive(accountId: string, serviceAccountId: string): Promise<boolean> {
+/** Active, unexpired identity; presented hashes also require its currently issued bearer. */
+export async function isServiceAccountActive(accountId: string, serviceAccountId: string, secretHashes?: readonly string[]): Promise<boolean> {
   const [row] = await db
     .select({ id: serviceAccounts.serviceAccountId })
     .from(serviceAccounts)
@@ -171,6 +171,7 @@ export async function isServiceAccountActive(accountId: string, serviceAccountId
         eq(serviceAccounts.serviceAccountId, serviceAccountId),
         eq(serviceAccounts.status, 'active'),
         or(isNull(serviceAccounts.expiresAt), gt(serviceAccounts.expiresAt, new Date())),
+        secretHashes ? and(eq(serviceAccounts.bearerIssued, true), inArray(serviceAccounts.secretHash, [...secretHashes])) : undefined,
       ),
     )
     .limit(1);
@@ -199,6 +200,22 @@ export async function listAgentServiceAccounts(
       ),
     )
     .orderBy(asc(serviceAccounts.name));
+}
+
+/**
+ * The rows of `serviceAccountIds` in `accountId`: each one's project and
+ * agent name (null for a bot). An id with no row is absent from the map.
+ */
+export async function serviceAccountsAmong(
+  accountId: string,
+  serviceAccountIds: readonly string[],
+): Promise<Map<string, { projectId: string | null; agentName: string | null }>> {
+  if (serviceAccountIds.length === 0) return new Map();
+  const rows = await db
+    .select({ id: serviceAccounts.serviceAccountId, projectId: serviceAccounts.projectId, agentName: serviceAccounts.agentName })
+    .from(serviceAccounts)
+    .where(and(eq(serviceAccounts.accountId, accountId), inArray(serviceAccounts.serviceAccountId, [...serviceAccountIds])));
+  return new Map(rows.map((r) => [r.id, { projectId: r.projectId, agentName: r.agentName }] as const));
 }
 
 function agentIdentityWhere(
@@ -380,6 +397,15 @@ export async function validateServiceAccountToken(
     }
 
     markTokenValidated(secret);
+    // A row hashed with the previous master key moves to the current one
+    // (shared/master-key.ts). Fire-and-forget: the validation already succeeded.
+    const previous = previousKeyHashes(secretHashes);
+    if (previous.length > 0) {
+      db.update(serviceAccounts)
+        .set({ secretHash: secretHashes[0]! })
+        .where(and(eq(serviceAccounts.serviceAccountId, row.serviceAccountId), inArray(serviceAccounts.secretHash, previous)))
+        .catch(() => {});
+    }
     updateLastUsedThrottled(row.serviceAccountId).catch(() => {});
 
     return {

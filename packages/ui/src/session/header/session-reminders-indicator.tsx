@@ -220,6 +220,8 @@ export function SessionRemindersIndicator({ runtimeSessionId }: { runtimeSession
     );
   }
   const shown = activeCard ? rows.find((reminder) => reminder.id === activeCard?.id) : undefined;
+  // An unnamed loop's title is its prompt's first line, so the details hold the lines after it.
+  const details = shown?.name ? shown.prompt : shown?.prompt.split('\n').slice(1).join('\n').trim();
 
   return (
     <>
@@ -249,7 +251,7 @@ export function SessionRemindersIndicator({ runtimeSessionId }: { runtimeSession
               {activeCount > 0 ? <CountBadge count={activeCount} tone="reminder" /> : null}
             </h3>
             {manageHref ? (
-              <Button asChild variant="ghost" size="xs" className="text-muted-foreground -mr-2.5">
+              <Button asChild variant="ghost" className="text-muted-foreground -mr-2.5">
                 <HoverPrefetchLink href={manageHref} onClick={() => setOpen(false)}>
                   {t('cardManage')}
                 </HoverPrefetchLink>
@@ -273,7 +275,7 @@ export function SessionRemindersIndicator({ runtimeSessionId }: { runtimeSession
                     }}
                     className={cn(
                       REMINDER_ROW_GRID,
-                      'hover:bg-hover focus-visible:ring-ring data-active:bg-hover rounded-lg px-2.5 py-1.5 outline-none focus-visible:ring-2',
+                      'hover:bg-hover focus-visible:ring-ring data-active:bg-hover rounded-xl px-2.5 py-1.5 outline-none focus-visible:ring-2',
                     )}
                   >
                     <ReminderRowCells reminder={reminder} view={v} />
@@ -281,7 +283,7 @@ export function SessionRemindersIndicator({ runtimeSessionId }: { runtimeSession
                     <span className="col-start-3 row-span-2 row-start-1 hidden items-center pointer-coarse:flex">
                       <Button
                         variant="ghost"
-                        size="icon-sm"
+                        size="icon"
                         aria-label={v.pauseLabel}
                         disabled={controls.pending}
                         onClick={() => controls.setEnabled(reminder, v.paused)}
@@ -290,7 +292,7 @@ export function SessionRemindersIndicator({ runtimeSessionId }: { runtimeSession
                       </Button>
                       <Button
                         variant="ghost"
-                        size="icon-sm"
+                        size="icon"
                         aria-label={t('remove')}
                         onClick={() => controls.requestRemove(reminder)}
                       >
@@ -325,40 +327,45 @@ export function SessionRemindersIndicator({ runtimeSessionId }: { runtimeSession
                         : 'opacity var(--duration-fast) var(--ease-out)',
                     }}
                   >
+                    {/* At most the viewport minus both edges, so the clamp above always fits it;
+                        long details scroll and the actions stay below them. */}
                     <div
                       data-testid="session-reminder-card"
-                      className={cn(FLOATING_PANEL_SURFACE, 'w-72 overflow-hidden')}
+                      className={cn(FLOATING_PANEL_SURFACE, 'flex w-72 flex-col overflow-hidden')}
+                      style={{ maxHeight: `calc(100dvh - ${2 * CARD_EDGE_PX}px)` }}
                     >
-                      <div className="flex items-center gap-3 px-4 pt-4 pb-3">
-                        <CountdownRing share={share} size={44} stroke={3} tone={tone} paused={paused}>
-                          {!paused && Number.isFinite(nextAt) ? (
-                            <span className="flex flex-col items-center leading-none tabular-nums">
-                              <span className="text-foreground text-xs font-medium">{major}</span>
-                              {minor ? (
-                                <span
-                                  className="text-muted-foreground mt-0.5 text-[10px]" // audit:allow the minor unit inside a 44px ring
-                                >
-                                  {minor}
-                                </span>
-                              ) : null}
-                            </span>
-                          ) : null}
-                        </CountdownRing>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-foreground text-sm font-medium text-pretty">
-                            {reminderTitle(shown)}
-                          </p>
-                          <p className="text-muted-foreground mt-0.5 text-xs">
-                            {next ? t('nextRun', { time: next }) : t('pausedLabel')}
-                          </p>
+                      <div data-testid="session-reminder-card-body" className="max-h-96 min-h-0 overflow-y-auto">
+                        <div className="flex items-start gap-3 px-4 pt-4 pb-3">
+                          <CountdownRing share={share} size={44} stroke={3} tone={tone} paused={paused}>
+                            {!paused && Number.isFinite(nextAt) ? (
+                              <span className="flex flex-col items-center leading-none tabular-nums">
+                                <span className="text-foreground text-xs font-medium">{major}</span>
+                                {minor ? (
+                                  <span
+                                    className="text-muted-foreground mt-0.5 text-[10px]" // audit:allow the minor unit inside a 44px ring
+                                  >
+                                    {minor}
+                                  </span>
+                                ) : null}
+                              </span>
+                            ) : null}
+                          </CountdownRing>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-foreground text-sm font-medium text-pretty wrap-break-word">
+                              {reminderTitle(shown)}
+                            </p>
+                            <p className="text-muted-foreground mt-0.5 text-xs">
+                              {next ? t('nextRun', { time: next }) : t('pausedLabel')}
+                            </p>
+                          </div>
                         </div>
+                        {details ? (
+                          <p className="text-muted-foreground px-4 pb-3 text-xs text-pretty wrap-break-word whitespace-pre-line">
+                            {details}
+                          </p>
+                        ) : null}
+                        <ReminderFacts reminder={shown} now={now} className="border-t px-4 py-3" />
                       </div>
-                      {shown.name ? (
-                        <p className="text-muted-foreground line-clamp-4 px-4 pb-3 text-xs text-pretty whitespace-pre-line">
-                          {shown.prompt}
-                        </p>
-                      ) : null}
-                      <ReminderFacts reminder={shown} now={now} className="border-t px-4 py-3" />
                       <ReminderActions
                         reminder={shown}
                         controls={controls}

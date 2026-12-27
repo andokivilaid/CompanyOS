@@ -54,7 +54,6 @@ export function RemoveSkillButton({
     <>
       <Button
         variant="outline"
-        size="sm"
         className="w-full justify-start gap-1.5"
         disabled={remove.isPending}
         onClick={() => setConfirming(true)}

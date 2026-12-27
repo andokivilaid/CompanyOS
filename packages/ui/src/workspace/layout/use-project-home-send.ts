@@ -1,10 +1,9 @@
 'use client';
 
-import type { ProjectSession } from '@kortix/sdk';
+import { isAbortError, startReplyTiming, type ProjectSession } from '@kortix/sdk';
 import {
   qk,
   removeCachedProjectSession,
-  startSessionWithPrompt,
   upsertCachedProjectSession,
   writeStartStash,
 } from '@kortix/sdk/react';
@@ -16,14 +15,11 @@ import { useTranslations } from '../../i18n';
 import { useNewProjectSession } from '../../internal/hooks/projects/use-new-project-session';
 import { type UiViewer, useUiViewer } from '../../providers/ui-provider';
 import { errorToast } from '../../primitives/toast';
-import {
-  postWhenUploaded,
-  sentFailureMessage,
-  type AttachmentSubmission,
-} from '../../session/composer/attachment-submission';
+import type { AttachmentSubmission } from '../../session/composer/attachment-submission';
 import type { AttachedFile } from '../../session/composer/session-chat-input';
 import { useFirstPromptPreviewStore } from '../../session/composer/stores/session-composer-handoff-store';
 import { promptFileParts } from '../../session/composer/uploaded-file-refs';
+import { useUploadWait } from '../../session/composer/use-upload-wait';
 import { handoffHomeComposerFocus } from '../../session/composer/draft/home-composer-focus-handoff';
 import { buildNewSessionCreateInput } from './new-session-create';
 import type { ProjectHomeSendOptions } from './project-home';
@@ -56,7 +52,6 @@ export interface UseProjectHomeSendOptions {
  */
 export function useProjectHomeSend(projectId: string, { beforeSend, space, groupId }: UseProjectHomeSendOptions = {}) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const tComposerAttachments = useTranslations('hardcodedUi.composerAttachments');
   const newSession = useNewProjectSession(projectId);
   const queryClient = useQueryClient();
   const viewer = useUiViewer();
@@ -64,6 +59,7 @@ export function useProjectHomeSend(projectId: string, { beforeSend, space, group
   // only on create failure (success navigates this page away).
   const [sending, setSending] = useState(false);
   const creatingRef = useRef(false);
+  const { whenReady, cancelSend } = useUploadWait();
   const draftHandoffScope = useRef<DraftScope | null>(null);
 
   const send = useCallback(
@@ -86,63 +82,30 @@ export function useProjectHomeSend(projectId: string, { beforeSend, space, group
       }
 
       // Identical create-first path to every other new-session entry point: the
-      // composer shows a sending spinner for the create RTT (~one round trip),
-      // then navigates into the instant shell, which auto-sends `text` once the
-      // box is ready. Bind the chosen agent at session birth so
-      // `project_sessions.agent_name` is honest from turn one (see
-      // buildNewSessionCreateInput).
+      // composer shows a sending spinner while its uploads finish and for the
+      // create RTT (~one round trip), then navigates into the instant shell.
+      // Bind the chosen agent at session birth so `project_sessions.agent_name`
+      // is honest from turn one (see buildNewSessionCreateInput).
       setSending(true);
-      // Send time, not POST time. A held POST lands after the uploads, and the
-      // server orders rows by this stamp: a message sent on the session page
-      // meanwhile must still follow this one.
+      // The prompt rides in the create, so the create waits for its uploads.
+      // Until it is accepted the draft stays in this composer, locked, and its
+      // saved copy stays stored: a reload finds the draft, and a failed upload
+      // refuses the send, so the composer gets its text and files back with the
+      // failed file's Retry. Nothing else holds the prompt before the server does.
       const sentAtMs = Date.now();
-      // Uploads still running at Send never hold the paint. The session is
-      // created and opened now, and the first-prompt preview draws the message.
-      // Only the prompt POST waits for the uploads: the create cannot carry a
-      // prompt whose upload handles do not exist yet.
-      const heldAttachments = attachments && !attachments.readyAtSend ? attachments : undefined;
       let parts: ReturnType<typeof promptFileParts> = [];
-      if (!heldAttachments) {
-        try {
-          const attachmentParts = attachments ? await attachments.whenReady() : [];
-          parts = promptFileParts(files, attachmentParts);
-        } catch (error) {
-          errorToast(error instanceof Error ? error.message : tI18nComplete.raw('texta9c0123d9962'));
-          creatingRef.current = false;
-          setSending(false);
-          throw error;
-        }
+      try {
+        parts = promptFileParts(files, await whenReady(attachments));
+      } catch (error) {
+        // Cancel is the person's own act: the draft is back, nothing went wrong.
+        if (!isAbortError(error)) errorToast(error instanceof Error ? error.message : tI18nComplete.raw('texta9c0123d9962'));
+        creatingRef.current = false;
+        setSending(false);
+        throw error;
       }
-      // This page unmounts with the navigation; the held POST does not. A
-      // failure stays on the session page as the first prompt's failed status.
-      // It starts at most once per Send.
-      let heldPostStarted = false;
-      const startHeldPost = (held: AttachmentSubmission, sessionId: string) => {
-        if (heldPostStarted) return;
-        heldPostStarted = true;
-        void postWhenUploaded(
-          sessionId,
-          held,
-          async (attachmentParts) =>
-            startSessionWithPrompt(projectId, sessionId, {
-              parts: [{ type: 'text' as const, text }, ...promptFileParts(files, attachmentParts)],
-              overrides: {
-                ...(options?.agent ? { agent: options.agent } : {}),
-                ...(options?.model ? { model: options.model } : {}),
-                ...(options?.variant ? { variant: options.variant } : {}),
-              },
-              clientSentAtMs: sentAtMs,
-            }),
-          (uploadStatus) =>
-            useFirstPromptPreviewStore
-              .getState()
-              .setFirstPromptPreview(sessionId, text, files ?? [], uploadStatus),
-          (error) => sentFailureMessage(error, tComposerAttachments),
-        );
-      };
       // The connector gate keeps this submission pending until retry or cancel.
       let optimisticId: string | null = null;
-      const sessionId = await new Promise<string>((resolve, reject) => {
+      await new Promise<string>((resolve, reject) => {
         newSession({
           deferConnectorRecovery: true,
           // A space draws the new thread the instant Enter is pressed; the
@@ -167,20 +130,15 @@ export function useProjectHomeSend(projectId: string, { beforeSend, space, group
             // No space: a regular session, filed in no space under `chat` too.
             space_id: space ? space.spaceId : null,
             ...(groupId ? { group_id: groupId } : {}),
-            ...(heldAttachments
-              ? {}
-              : {
-                  pending_prompt: {
-                    text,
-                    agent: options?.agent ?? null,
-                    model: options?.model ?? null,
-                    variant: options?.variant ?? null,
-                    attachment_names:
-                      files?.map((file) => (file.kind === 'local' ? file.file.name : file.filename)) ??
-                      [],
-                    ...(parts.length > 0 ? { parts: [{ type: 'text' as const, text }, ...parts] } : {}),
-                  },
-                }),
+            pending_prompt: {
+              text,
+              agent: options?.agent ?? null,
+              model: options?.model ?? null,
+              variant: options?.variant ?? null,
+              attachment_names:
+                files?.map((file) => (file.kind === 'local' ? file.file.name : file.filename)) ?? [],
+              ...(parts.length > 0 ? { parts: [{ type: 'text' as const, text }, ...parts] } : {}),
+            },
           },
           scope: options?.scope,
           // Create failed (already surfaced by the hook). Reject so the
@@ -205,6 +163,8 @@ export function useProjectHomeSend(projectId: string, { beforeSend, space, group
               model: options?.model ?? null,
               variant: options?.variant ?? null,
             });
+            // The prompt rode in the create: time its reply from the Enter key.
+            startReplyTiming({ projectId, sessionId, first: true, enterAtMs: sentAtMs, messages: [] });
             // RENDER-only copy for the boot shell, so the bubble is on screen
             // from the session page's first frame.
             useFirstPromptPreviewStore.getState().setFirstPromptPreview(sessionId, text, files ?? []);
@@ -221,16 +181,12 @@ export function useProjectHomeSend(projectId: string, { beforeSend, space, group
         creatingRef.current = false;
         setSending(false);
       }
-      if (!heldAttachments) {
-        attachments?.release();
-        return;
-      }
-      startHeldPost(heldAttachments, sessionId);
+      attachments?.release();
     },
-    [beforeSend, space, groupId, newSession, projectId, tI18nComplete, tComposerAttachments, queryClient, viewer],
+    [beforeSend, space, groupId, newSession, projectId, tI18nComplete, queryClient, viewer, whenReady],
   );
 
-  return { send, sending, draftHandoffScope };
+  return { send, sending, cancelSend, draftHandoffScope };
 }
 
 /**

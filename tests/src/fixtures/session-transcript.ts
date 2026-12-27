@@ -4,6 +4,7 @@ import type { V1Row } from '@kortix/api-contract/session-log';
 import { Client } from 'pg';
 import type { Env } from '../core/env';
 import { lockProjectFirst } from './token-binding-lock';
+import { dbSsl } from "./db-ssl";
 
 // Playwright loads the package as CommonJS, where its re-exported names sit on `default`;
 // Bun reads them from the namespace.
@@ -101,7 +102,7 @@ export async function seedSessionTranscript(
   const root = `ses_${input.sessionId.replaceAll('-', '')}`;
   const defaults = defaultSavedMessages(root, Date.now() - 60_000);
   const messages = input.messages?.(root, defaults) ?? defaults;
-  const db = new Client({ connectionString: env.databaseUrl });
+  const db = new Client({ connectionString: env.databaseUrl, ssl: dbSsl(env.databaseUrl) });
   // A dropped connection must fail the next query, not crash the runner.
   db.on('error', () => {});
   await db.connect();
@@ -147,7 +148,7 @@ export async function journalSessionLog(
   });
   if (minted.status !== 201) throw new Error(`POST /accounts/tokens answered ${minted.status}: ${await minted.text()}`);
   const credential = (await minted.json()) as { token_id: string; secret_key: string };
-  const db = new Client({ connectionString: env.databaseUrl! });
+  const db = new Client({ connectionString: env.databaseUrl!, ssl: dbSsl(env.databaseUrl) });
   db.on('error', () => {});
   await db.connect();
   // The credential a box holds: bound to the project and the session, live while its sandbox row is active.

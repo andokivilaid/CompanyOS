@@ -22,6 +22,9 @@ let cans: Record<string, Can> = {};
 const probes: Array<{ target: unknown; actions: readonly string[] }> = [];
 let header: any;
 const empty = { data: [], isLoading: false, isError: false, error: null, refetch: async () => {} };
+// The Done rows the list shows.
+let reviewItems: unknown[] = [];
+let rowLabels: string[] = [];
 
 const fakes: Record<string, Record<string, unknown>> = {
   'react-native': {
@@ -39,6 +42,8 @@ const fakes: Record<string, Record<string, unknown>> = {
       probes.push({ target, actions });
       return Object.fromEntries(actions.map((action) => [action, cans[action] ?? can(false, true)]));
     },
+    // `review_swipe` off: Needs you stays the list this file renders.
+    useFeatureFlag: () => ({ enabled: false }),
   },
   '@/components/kortix/page-header': {
     PageHeader: (props: any) => {
@@ -49,10 +54,26 @@ const fakes: Record<string, Record<string, unknown>> = {
   '@/components/kortix/pinned-bar': { PinnedBar: Empty, usePinnedBarInset: () => 0 },
   '@/components/kortix/toast-provider': { useToast: () => ({ error() {}, success() {} }) },
   '@/lib/projects/hooks': { useProjectBranches: () => empty, useProjectSessions: () => empty },
-  '@/lib/review/use-review': { reviewKeys: { list: () => ['review'] }, useReviewItems: () => empty },
+  '@/lib/review/use-review': {
+    reviewKeys: { list: () => ['review'] },
+    useReviewItems: () => ({ ...empty, data: reviewItems }),
+  },
+  '@/components/kortix/page-content': { PageContent: host('PageContent') },
+  '@/lib/haptics': { haptics: { tap() {}, selection() {}, success() {}, warning() {} } },
+  '@/components/ui/button': { Button: host('Button') },
+  '@/components/ui/text': { Text: host('Text') },
+  '@/components/kortix/settings-list': {
+    SettingsGroup: host('Group'),
+    // A host node, so a test reads the rows on screen: a memoized row does
+    // not render again when only its siblings change.
+    SettingsRow: (props: any) => {
+      rowLabels.push(props.label);
+      return React.createElement('Row', { label: props.label });
+    },
+  },
   '@/lib/utils/theme': { THEME: { light: { background: 'b' }, dark: { background: 'b' }, accent: { light: {}, dark: {} } } },
 };
-const real = new Set(['react', '@kortix/sdk', '@/lib/review/review-verdict', '@/lib/review/review-meta']);
+const real = new Set(['react', '@kortix/sdk', '@/lib/review/review-verdict', '@/lib/review/review-meta', '@/lib/review/review-v2']);
 const stubs: Record<string, Record<string, unknown>> = {};
 for (const [, names, name] of source.matchAll(/import\s+(?:type\s+)?(?:\w+\s*,\s*)?\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/gs)) {
   if (real.has(name)) continue;
@@ -82,6 +103,8 @@ afterEach(() => {
   act(() => tree?.unmount());
   tree = undefined;
   probes.length = 0;
+  reviewItems = [];
+  rowLabels = [];
 });
 
 const allow = (...leaves: string[]) => Object.fromEntries(leaves.map((leaf) => [leaf, can(true)]));

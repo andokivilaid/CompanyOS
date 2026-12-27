@@ -31,6 +31,7 @@ class FakeWindow extends EventEmitter {
   showInactive() {}
   show() {}
   focus() {}
+  hide() {}
   destroy() {}
 }
 const display = { bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 } };
@@ -53,6 +54,20 @@ const platform = process.platform;
 afterEach(() => {
   Object.defineProperty(process, 'platform', { value: platform });
   created.length = 0;
+});
+
+it('Close Tab on the bar hides it and keeps the typed prompt; another window is not the bar', () => {
+  const quickEntry = setupQuickEntry({ dir: '/nonexistent', openMainWindow() {}, getMainWindow: () => null });
+  quickEntry.show();
+  const [bar] = created;
+  bar.isVisible = () => true;
+  bar.webContents.send = mock(() => {});
+  bar.destroy = mock(() => {});
+  expect(quickEntry.dismissWindow(new FakeWindow({}))).toBe(false);
+  expect(bar.webContents.send).not.toHaveBeenCalled();
+  expect(quickEntry.dismissWindow(bar)).toBe(true);
+  expect(bar.webContents.send).toHaveBeenCalledWith('kortix:quick-entry:hide');
+  expect(bar.destroy).not.toHaveBeenCalled();
 });
 
 /** Open the bar on `os` and return the options of the bar and of its scrim. */

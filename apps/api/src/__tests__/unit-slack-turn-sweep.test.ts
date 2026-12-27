@@ -14,17 +14,25 @@ const rec = (fn: string) => (...args: unknown[]) => {
 };
 
 mock.module('../channels/slack-api', () => ({
+  threadMessages: async () => [],
   addReaction: rec('addReaction'),
   removeReaction: rec('removeReaction'),
   setAssistantStatus: async () => {},
   joinChannel: rec('joinChannel'),
   postMessage: rec('postMessage'),
   postBlocks: rec('postBlocks'),
+  // The answer ladder's writes, recorded under the names the assertions read.
+  postBlocksResult: async (...args: unknown[]) => {
+    const ts = await rec('postBlocks')(...args);
+    return ts ? { ok: true, ts } : { ok: false, ts: null, error: 'invalid_blocks' };
+  },
   deleteMessage: rec('deleteMessage'),
   startStream: rec('startStream'),
   appendStream: rec('appendStream'),
   stopStream: rec('stopStream'),
   updateBlocks: rec('updateBlocks'),
+  updateBlocksResult: async (...args: unknown[]) =>
+    (await rec('updateBlocks')(...args)) === true ? { ok: true, ts: args[2] } : { ok: false, ts: null, error: 'invalid_blocks' },
   // The step relay names people through the label module, which reads these.
   describeSlackConversation: async () => ({ name: null, type: null, unavailable: false }),
   getSlackUserDisplayName: async () => null,

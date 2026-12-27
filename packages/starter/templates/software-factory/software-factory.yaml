@@ -5,19 +5,22 @@
 # Remove the template: delete this file, `factory.json`, `agents/engineer.md`, `skills/software-factory/`,
 # and its line under `imports:` in kortix.yaml.
 
+# The machine this template's agent works on. Every session starts with the
+# repository cloned on its own branch; the network is open (no `network` key).
+environments:
+  engineer:
+    repos:
+      - path: /workspace
+
 agents:
   engineer:
     description: "The Software Factory: files tickets from every source, works each ticket into a verified pull request, reviews, merges and measures."
-    mode: primary
+    primary: true
     prompt_file: agents/engineer.md
     skills: [software-factory, kortix-cli, kortix-connectors]
     secrets: "*"
     connectors: "*"
     tools: "*"
-    # Every session starts with the repository cloned on its own branch.
-    workspace:
-      repos:
-        - path: /workspace
     kortix_permissions:
       - workspace.gitops.read
       - workspace.read
@@ -29,12 +32,13 @@ agents:
       - workspace.trigger.fire
       - workspace.usage.read
       - workspace.gateway.spend.read
+    environment: engineer
 
 skills:
   software-factory: skills/software-factory
 
 triggers:
-  # ── Execution: the loops that turn tickets into merged pull requests ──────────
+  # ── Execution: the triggers that turn tickets into merged pull requests ───────
 
   - slug: factory-intake
     name: "Factory intake: claim ready tickets, start one worker per ticket"

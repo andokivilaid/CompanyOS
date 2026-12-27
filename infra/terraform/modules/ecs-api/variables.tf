@@ -32,7 +32,7 @@ variable "assign_public_ip" {
 
 # ── Container ─────────────────────────────────────────────────────────────────
 variable "image" {
-  description = "Container image (e.g. ghcr.io/kortix-ai/kortix-api:TAG)."
+  description = "Container image: kortix/kortix-api:TAG on Docker Hub (staging, prod) or <account>.dkr.ecr.eu-central-1.amazonaws.com/kortix-dev/api:TAG (dev)."
   type        = string
 }
 
@@ -82,6 +82,23 @@ variable "deregistration_delay" {
     deploy, scale-in and Spot reclaim cut live turns mid-frame. The client saw a
     truncated SSE body with no error frame, which is indistinguishable from a
     model that simply stopped talking.
+  EOT
+  type        = number
+  default     = 120
+}
+
+variable "health_check_grace_period_seconds" {
+  description = <<-EOT
+    Seconds ECS ignores the load balancer's health of a new task. The load
+    balancer still sends a task no request until two checks in a row pass.
+
+    0 (the old value) let ECS replace a task that was still starting. The
+    target group checks every 15 s, so a task had about 20-30 s from its
+    registration to answer 200 on /health/ready. The API starts in up to ~40 s:
+    module load, the session-path warm (15 s budget) and the serving-path
+    read. On 2026-12-17 ECS replaced 4 of 18 new prod tasks a few seconds
+    before they were ready, and a staging deploy rolled back. 120 s covers a
+    start of up to ~85 s plus the two passing checks.
   EOT
   type        = number
   default     = 120
@@ -368,4 +385,10 @@ variable "worker" {
     )
     error_message = "worker.metric_environment must be dev, staging, prod or preview when worker.alarm_topic_arn is set: the StaleJobs alarm filters on that Environment dimension."
   }
+}
+
+variable "listener_ssl_policy" {
+  description = "ALB HTTPS listener security policy. Existing consumers retain the classical policy; qualify overrides per environment."
+  type        = string
+  default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
 }

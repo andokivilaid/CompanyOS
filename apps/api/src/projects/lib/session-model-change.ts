@@ -1,5 +1,5 @@
 /**
- * Changing the model a RUNNING session uses.
+ * Changing the model a resumable session uses.
  *
  * `model` was create-only: the sandbox read `KORTIX_MODEL`
  * when it built OpenCode's config at spawn, and nothing re-pushed it, so a live
@@ -8,18 +8,15 @@
  * a retired or account-forbidden model could be planted and would be booted by
  * the next cold provision.
  *
- * This module holds the pure parts so both paths agree on what a legal change is.
+ * This module holds the shared rules so both paths agree on what a legal change is.
  */
 import { toWireModel } from '../../llm-gateway/resolution/effective';
 import { checkClaudeAgentRef } from '../../llm-gateway/resolution/claude-agent';
-
-/** Terminal states — there is no live agent to re-point, and a cold boot would
- *  re-read the row anyway, so a change here is meaningless rather than harmful. */
-const UNCHANGEABLE_STATUSES = new Set(['failed', 'completed', 'stopped']);
+import { sessionIsTombstoned } from './session-visibility';
 
 export type ModelChangeRejection =
   | { code: 'INVALID_SESSION_MODEL'; message: string }
-  | { code: 'SESSION_NOT_RUNNING'; message: string };
+  | { code: 'SESSION_DELETED'; message: string };
 
 /**
  * Shape-check a requested model id. Deliberately NOT an allow-list — that is
@@ -48,18 +45,14 @@ export function validateModelChangeShape(requested: string): ModelChangeRejectio
 /**
  * May this session's model change right now?
  *
- * A queued/provisioning session is allowed: the row is what a cold boot reads,
- * so writing it early is correct and needs no live push. A terminal session is
- * refused — nothing would consume the value.
+ * Every lifecycle status may: a queued, stopped, completed or parked-failed
+ * session boots its next turn from this row, and a prompt resumes it. Only a
+ * deleted session is refused: `deleteSession()` stamps `metadata.deletedAt` and
+ * leaves the row 'stopped', and the prompt route refuses it the same way.
  */
-export function canChangeSessionModel(status: string): ModelChangeRejection | null {
-  if (UNCHANGEABLE_STATUSES.has(status)) {
-    return {
-      code: 'SESSION_NOT_RUNNING',
-      message: `session is ${status} — its model can no longer change`,
-    };
-  }
-  return null;
+export function canChangeSessionModel(row: { metadata: unknown }): ModelChangeRejection | null {
+  if (!sessionIsTombstoned(row)) return null;
+  return { code: 'SESSION_DELETED', message: 'session is deleted — restore it to change its model' };
 }
 
 /**

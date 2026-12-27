@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // Black-box reproduction of the dogfood report: `kortix projects info <id>
 // --json` omitted the project id from its JSON payload. The API names the id
@@ -13,8 +14,6 @@ import { join, resolve } from 'node:path';
 // exact `serializeProject` wire shape, and reads the payload the way the
 // journey did.
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 
 const PROJECT_ID = 'c1c10c0a-0000-4000-8000-000000000001';
 const ACCOUNT_ID = '5a1e0c0c-0000-4000-8000-00000000000c';
@@ -45,7 +44,7 @@ function projectRow() {
     experimental: {},
     experimental_features: [],
     default_sandbox_provider: null,
-    available_sandbox_providers: ['daytona'],
+    available_sandbox_providers: ['platinum'],
   };
 }
 
@@ -98,7 +97,7 @@ function seedWorkspace(): void {
 
 async function runCli(args: string[], envProjectId?: string) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env: {
       ...process.env,

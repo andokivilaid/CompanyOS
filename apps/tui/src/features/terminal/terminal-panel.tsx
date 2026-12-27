@@ -6,7 +6,7 @@
  *   `/start` reports ready (`switched`). Every PTY hook below then resolves
  *   that same runtime: `useRuntimePtyList` reuses the session's ambient
  *   shell, `useCreatePty` spawns one when there is none, `useUpdatePty` sends
- *   the size, and `getPtyWebSocketUrl` mints the token-bearing socket URL.
+ *   the size, and `getPtyWebSocket` mints the socket URL and its single-use ticket subprotocol.
  *   None of them is given a URL by hand.
  *
  * The parked-box probe: a refused WebSocket upgrade reaches a client as a bare
@@ -27,7 +27,7 @@
 
 import { isSandboxNotReadyError, listKortixPty } from '@kortix/sdk';
 import {
-  getPtyWebSocketUrl,
+  getPtyWebSocket,
   useCreatePty,
   useRuntimePtyList,
   useUpdatePty,
@@ -42,19 +42,21 @@ import { theme } from '../../theme.ts';
 import { Panel, type ToastKind } from '../../ui/index.ts';
 import { bootStatus } from '../session/transcript/boot-status.ts';
 import { ConnectHint, connectCommand } from './connect-hint.tsx';
-import { isReservedWhileTerminalFocused, matchesTerminalBinding } from './keys.ts';
+import { encodeTerminalKey } from './encode-key.ts';
+import { SESSION_PTY_BODY } from './full-screen.ts';
+import {
+  TERMINAL_PANEL_HINT,
+  isReservedWhileTerminalFocused,
+  matchesTerminalBinding,
+} from './keys.ts';
 import { openPtyWebSocket } from './open-socket.ts';
 import { PtySession, type PtySessionState, type PtySocket, ptyPanelTitle } from './pty-session.ts';
 import { registerEmbeddedTerminal } from './register.ts';
 
 registerEmbeddedTerminal();
 
-/** Same title + env the CLI's `sessions shell` creates, so all three surfaces
- *  reuse ONE ambient shell per session instead of spawning one each. */
-const PTY_CREATE_BODY = {
-  title: 'Session terminal',
-  env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
-} as const;
+/** One ambient shell per session, shared with the full screen and the CLI. */
+const PTY_CREATE_BODY = SESSION_PTY_BODY;
 
 /** Rows the connect hint costs: heading, install, connect, keys, blank. */
 const HINT_ROWS = 5;
@@ -112,7 +114,7 @@ export interface TerminalPanelProps {
    * dev-terminal.tsx` overrides it to hold the socket and drop it on purpose,
    * which is how the reconnect path is exercised against a live sandbox.
    */
-  openSocket?: (url: string) => PtySocket;
+  openSocket?: (url: string, protocols?: string[]) => PtySocket;
 }
 
 export function TerminalPanel({
@@ -144,6 +146,8 @@ export function TerminalPanel({
   const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null);
   /** One replacement per mount — a bad runtime must not mint terminals forever. */
   const replacedRef = useRef(false);
+  /** When the panel last started a new shell after an exit: a shell that keeps dying waits for Alt+Enter. */
+  const restartedAtRef = useRef(0);
   const createRequestedRef = useRef(false);
 
   const [state, setState] = useState<PtySessionState>(IDLE_STATE);
@@ -190,7 +194,7 @@ export function TerminalPanel({
   useEffect(() => {
     if (!ptyId) return;
     const ptySession = new PtySession({
-      resolveUrl: ({ wake }) => getPtyWebSocketUrl(ptyId, undefined, { wake }),
+      resolveUrl: ({ wake }) => getPtyWebSocket(ptyId, undefined, { wake }),
       openSocket,
       onOutput: (text) => {
         try {
@@ -242,6 +246,25 @@ export function TerminalPanel({
         setEnsureError(error instanceof Error ? error.message : String(error)),
       );
   }, [state.needsReplacement, createPty]);
+
+  // 5. The shell exited on a daemon that does not restart it in place (a
+  //    newer daemon keeps the connection and starts the new shell itself).
+  //    Start a new terminal, at most once every SHELL_RESTART_MIN_MS.
+  const startNewShell = useCallback(() => {
+    restartedAtRef.current = Date.now();
+    createRequestedRef.current = true;
+    createPty
+      .mutateAsync({ ...PTY_CREATE_BODY, env: { ...PTY_CREATE_BODY.env } })
+      .then((pty) => setPtyId(pty.id))
+      .catch((error: unknown) =>
+        setEnsureError(error instanceof Error ? error.message : String(error)),
+      );
+  }, [createPty]);
+  useEffect(() => {
+    if (!shellExited(state)) return;
+    if (Date.now() - restartedAtRef.current < SHELL_RESTART_MIN_MS) return;
+    startNewShell();
+  }, [state, startNewShell]);
 
   const sendResize = useCallback(
     (nextCols: number, nextRows: number) => {
@@ -353,14 +376,28 @@ export function TerminalPanel({
         setAttachEpoch((epoch) => epoch + 1);
         return;
       }
+      if (shellExited(state)) {
+        startNewShell();
+        return;
+      }
       ptySessionRef.current?.reconnectNow();
       return;
     }
     // The app already handled these in this same (global) phase. Prevent the
     // default so the SECOND phase — the focused emulator — never sees them and
-    // the shell is not fed a stray Tab. Everything else falls through on
-    // purpose, Ctrl+C included.
-    if (isReservedWhileTerminalFocused(key)) key.preventDefault();
+    // the shell is not fed a stray `ESC j`.
+    if (isReservedWhileTerminalFocused(key)) {
+      key.preventDefault();
+      return;
+    }
+    // F1–F12 and Alt chords: OpenTUI describes them wrongly to its emulator
+    // (`encode-key.ts`), so the panel encodes them and sends the bytes itself.
+    // Everything else falls through on purpose, Ctrl+C and Tab included.
+    const terminal = terminalRef.current;
+    const bytes = terminal ? encodeTerminalKey(key, terminal) : null;
+    if (!bytes) return;
+    key.preventDefault();
+    if (bytes.byteLength > 0) ptySessionRef.current?.send(bytes);
   });
 
   const detail =
@@ -392,7 +429,8 @@ export function TerminalPanel({
       height={height}
     >
       <box flexDirection="column" flexGrow={1} paddingLeft={1} paddingRight={1}>
-        <ConnectHint sessionId={sessionId} hint="Alt+Y copy · Alt+X close · Alt+Enter reconnect" />
+        {/* Alt+Enter is named by the status line below, when it applies. */}
+        <ConnectHint sessionId={sessionId} hint={TERMINAL_PANEL_HINT} />
         {ready && ptyId ? (
           <embedded-terminal
             ref={attachTerminal}
@@ -407,7 +445,7 @@ export function TerminalPanel({
         ) : (
           <text fg={theme.faint}>{detail}</text>
         )}
-        {ready && ptyId && detail ? <text fg={detailColor(state)}>{detail}</text> : null}
+        {ready && ptyId && detail ? <text fg={theme.faint}>{detail}</text> : null}
       </box>
     </Panel>
   );
@@ -425,6 +463,7 @@ function statusDetail(
   if (state.phase === 'reconnecting') {
     return `Reconnecting (${state.attempt})${state.reason ? ` — ${state.reason}` : ''}`;
   }
+  if (shellExited(state)) return 'Shell exited · Alt+Enter starts a new shell';
   if (state.phase === 'closed') {
     return `${state.reason ?? 'Closed'} · Alt+Enter reconnects`;
   }
@@ -432,6 +471,10 @@ function statusDetail(
   return '';
 }
 
-function detailColor(state: PtySessionState): string {
-  return state.phase === 'closed' ? theme.danger : theme.faint;
+/** A shell that keeps dying is not started again sooner than this. */
+const SHELL_RESTART_MIN_MS = 5000;
+
+/** The connection closed because the shell exited (`pty exited (<code>)`), not because the link broke. */
+export function shellExited(state: PtySessionState): boolean {
+  return state.phase === 'closed' && Boolean(state.reason?.includes('pty exited'));
 }

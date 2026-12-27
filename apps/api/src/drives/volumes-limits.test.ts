@@ -1,3 +1,4 @@
+import * as timers from 'node:timers/promises';
 // Platinum's limit refusals (#2422) reach the caller as typed refusals with
 // their numbers, never as "storage unavailable": 413 file_too_large, 422
 // sub_path_too_large (at a write and at a mount), 429 transfer_limit_exceeded
@@ -9,7 +10,10 @@ import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 type Scripted = { status: number; body: Record<string, unknown>; headers?: Record<string, string> };
 let script: Scripted[] = [];
 let calls = 0;
+// Spread the real module: a hand-listed stub loses every export added later.
+const realPlatinum = await import('../shared/platinum');
 mock.module('../shared/platinum', () => ({
+  ...realPlatinum,
   isPlatinumConfigured: () => true,
   platinumRegionControlPlane: () => null,
   platinumFetch: async () => {
@@ -19,8 +23,9 @@ mock.module('../shared/platinum', () => ({
   },
 }));
 const { DriveStorageError, writeVolumeFile, attachSandboxVolume, execInSandbox } = await import('./volumes');
+const { logger } = await import('../lib/logger');
 const VOLUME = { name: 'kd-synthetic', region: null, unfenced: true as const };
-const sleep = spyOn(Bun, 'sleep').mockResolvedValue(undefined);
+const sleep = spyOn(timers, 'setTimeout').mockResolvedValue(undefined);
 afterEach(() => {
   calls = 0;
   script = [];
@@ -68,7 +73,7 @@ test('429 transfer_limit_exceeded is re-sent after Retry-After and lands', async
   const written = await writeVolumeFile(VOLUME, '/Company/a.bin', new Uint8Array(4), { overwrite: true });
   expect(written.size).toBe(4);
   expect(calls).toBe(3);
-  expect(sleep).toHaveBeenCalledWith(1_000);
+  expect(sleep).toHaveBeenCalledWith(1_000, undefined, { signal: expect.any(AbortSignal) });
 });
 
 test('429 rate_limited on the exec is re-sent and the notes write lands', async () => {
@@ -76,7 +81,7 @@ test('429 rate_limited on the exec is re-sent and the notes write lands', async 
   script = [busy, { status: 200, body: { result: { exit_code: 0 } } }];
   await execInSandbox('sbx', 'echo hi');
   expect(calls).toBe(2);
-  expect(sleep).toHaveBeenCalledWith(1_000);
+  expect(sleep).toHaveBeenCalledWith(1_000, undefined, { signal: expect.any(AbortSignal) });
 });
 
 test('429 rate_limited that persists still answers as the typed 429 behind the exec refusal', async () => {
@@ -112,6 +117,37 @@ test('403 quota_exceeded on the volume size ⇒ 403 storage_limit_exceeded with 
   expect(err.code).toBe('storage_limit_exceeded');
   expect(err.detail).toEqual({ limit: 'volume_bytes', max: 100 * GIB, used: 99 * GIB, requested: 2 * GIB });
   expect(err.message).toBe("This project's Files are full: 99 GB of 100 GB used. Delete files you no longer need, then try again.");
+});
+
+test('403 quota_exceeded on the volume stored-bytes budget ⇒ 403 quota_exceeded: never "Files are full", never "delete files"', async () => {
+  // Platinum's assertStoredBudget body: an estimate with history, pending uploads and the writes since the last sweep.
+  script = [{ status: 403, body: { error: 'volume stores about … bytes', code: 'quota_exceeded', limit: 'stored_bytes', scope: 'volume', max: 400 * GIB, bytes: 400 * GIB, used: 400 * GIB, requested: 4096 } }];
+  const logged = spyOn(logger, 'error').mockImplementation(() => {});
+  const err = (await write()) as InstanceType<typeof DriveStorageError>;
+  expect(err.status).toBe(403);
+  expect(err.code).toBe('quota_exceeded');
+  expect(err.detail).toEqual({ limit: 'stored_bytes', max: 400 * GIB, used: 400 * GIB, requested: 4096 });
+  expect(err.message).not.toMatch(/Files are full|Delete files/);
+  expect(err.message).toMatch(/not your plan's Files limit/);
+  // The diagnostic names the limit, its scope and the counters, never the file's bytes.
+  expect(logged).toHaveBeenCalledWith(expect.stringContaining("volume's stored-bytes budget"), {
+    limit: 'stored_bytes',
+    scope: 'volume',
+    max: 400 * GIB,
+    used: 400 * GIB,
+    requested: 4096,
+  });
+  logged.mockRestore();
+});
+
+test('403 quota_exceeded on the org stored-bytes budget ⇒ 403 quota_exceeded, Kortix at capacity', async () => {
+  script = [{ status: 403, body: { error: 'org full', code: 'quota_exceeded', limit: 'stored_bytes', scope: 'org', max: 50 * 1024 * GIB, used: 50 * 1024 * GIB, requested: 4096 } }];
+  const logged = spyOn(logger, 'error').mockImplementation(() => {});
+  const err = (await write()) as InstanceType<typeof DriveStorageError>;
+  expect(err.code).toBe('quota_exceeded');
+  expect(err.detail?.limit).toBe('stored_bytes');
+  expect(err.message).toBe('Kortix file storage is at capacity right now. Try again later.');
+  logged.mockRestore();
 });
 
 test('403 quota_exceeded without numbers (an older Platinum) still answers 403, never 503', async () => {

@@ -87,7 +87,7 @@ describe('Composio connector connection metadata', () => {
   test('rejects connected-account metadata from another provider', () => {
     expect(
       composioConnectedAccountId({
-        provider: 'pipedream',
+        provider: 'mcp',
         connected_account_id: 'account_1',
       }),
     ).toBeNull();

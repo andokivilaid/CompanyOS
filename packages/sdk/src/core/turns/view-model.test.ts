@@ -157,6 +157,20 @@ describe('shellExitCode', () => {
 });
 
 describe('toolViewModel — shell (bash)', () => {
+  test('reads the exit code pi records beside the output, where no tag carries one', () => {
+    // pi's failed command, as the session-log store normalizes it: completed, its
+    // output without the "Command exited" line, the code in the metadata (KRTX-3021).
+    const tool = classifyToolPart('bash', {
+      status: 'completed',
+      input: { command: 'make test' },
+      output: '2 failing',
+      title: 'Shell',
+      metadata: { exit: 3 },
+      time: { start: 0, end: 1 },
+    });
+    expect(toolViewModel(tool)).toEqual({ kind: 'shell', command: 'make test', stdout: '2 failing', exitCode: 3 });
+  });
+
   test('strips bash_metadata/system_info/exit_code tags and extracts exitCode', () => {
     const tool = classifyToolPart('bash', {
       status: 'completed',

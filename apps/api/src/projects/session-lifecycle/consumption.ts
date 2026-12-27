@@ -79,6 +79,7 @@ export interface ForwardedPromptRow {
   sessionId: string;
   wireMessageId: string | null;
   redeliveredMessageId: string | null;
+  steeredIntoMessageId: string | null;
   updatedAt: Date;
 }
 
@@ -174,6 +175,7 @@ const liveDeps: ConsumptionDeps = {
         redeliveredMessageId: sql<
           string | null
         >`${sessionLifecycleCommands.payload}->>'redeliveredMessageId'`,
+        steeredIntoMessageId: sql<string | null>`${sessionLifecycleCommands.result}->>'steered_into_message_id'`,
         updatedAt: sessionLifecycleCommands.updatedAt,
       })
       .from(sessionLifecycleCommands)
@@ -199,6 +201,7 @@ const liveDeps: ConsumptionDeps = {
         sessionId: row.sessionId,
         wireMessageId: row.wireMessageId,
         redeliveredMessageId: row.redeliveredMessageId,
+        steeredIntoMessageId: row.steeredIntoMessageId,
         updatedAt: row.updatedAt,
       }));
   },
@@ -342,6 +345,14 @@ export async function reconcileForwardedPrompts(
     // record — and an ended record reaches one of the two branches around this
     // one on the next pass.
     if (turn?.state === 'delivering') continue;
+
+    // A steer has no ledger turn of its own. Its consumption witness is
+    // steer_read; while its parent is live, a missing witness can still arrive.
+    // Never use the parent's ending as proof that this message was read.
+    if (!turn && row.steeredIntoMessageId) {
+      const parent = await deps.readLedgerTurn(row.sessionId, [row.steeredIntoMessageId]);
+      if (parent?.state === 'active' || parent?.state === 'delivering') continue;
+    }
 
     // AN ENDING IS PROOF. A ledger row that ENDED with a never-ran reason
     // (`abandoned` / `runtime_gone`) is a settled turn: nothing is running, and

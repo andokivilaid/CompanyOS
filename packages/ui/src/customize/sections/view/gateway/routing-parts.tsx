@@ -1,25 +1,15 @@
 'use client';
 
 /**
- * The controls the Routing tab is built from: the provider-logo model chip,
- * the searchable model picker (single or ordered multi-select), the error
- * condition select and the floating save bar. `gateway-routing.tsx` owns the
- * draft; `routing-sentence-layout.tsx` renders it as sentences.
+ * The controls the Routing tab is built from: the provider logo,
+ * the searchable model picker (single or ordered multi-select) and the error
+ * condition select. `route-strip.tsx` draws one route with them.
  */
 
-import { CaretDownIcon, CheckIcon, PlusIcon, XIcon } from '@phosphor-icons/react';
-import {
-  type ComponentProps,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+import { CaretDownIcon, CheckIcon } from '@phosphor-icons/react';
+import { type ComponentProps, type ReactNode, useState } from 'react';
 
 import { useTranslations } from '../../../../i18n';
-import { ActionBar } from '../../../../primitives/action-bar';
-import { useSaveShortcut } from '../../../../internal/hooks/use-save-shortcut';
 import { Button } from '../../../../primitives/button';
 import {
   Command,
@@ -29,7 +19,6 @@ import {
   CommandList,
 } from '../../../../primitives/command';
 import { CountBadge } from '../../../../primitives/count-badge';
-import Hint from '../../../../primitives/hint';
 import { Popover, PopoverContent, PopoverTrigger } from '../../../../primitives/popover';
 import {
   Select,
@@ -42,49 +31,24 @@ import { cn } from '../../../../internal/lib/utils';
 import { ProviderLogo } from '../../../../internal/lib/provider-branding';
 import { pickerGroupId } from '../../../../session/models/model-grouping';
 import { pickerModelName } from '../../../../session/models/model-tags';
-import type {
-  GatewayFallbackChain,
-  GatewayProjectRoutingPolicy,
-  GatewayRoutingRule,
-} from '@kortix/sdk';
+import type { GatewayFallbackChain } from '@kortix/sdk';
 import { modelKeyToWire, useProjectModels } from '@kortix/sdk/react';
 
 export const MAX_FALLBACKS = 8;
 export const MAX_RULES = 20;
 
+/** One toast for every routing save, so a second pick replaces the first one's Undo. */
+export const ROUTING_TOAST = 'model-routing';
+
+/** Adds the model at the end of the chain, or takes it out. A full chain stays as it is. */
+export function toggleFallback(models: string[], wire: string): string[] {
+  if (models.includes(wire)) return models.filter((model) => model !== wire);
+  return models.length < MAX_FALLBACKS ? [...models, wire] : models;
+}
+
 export type FallbackMode = 'inherit' | 'custom' | 'disabled';
 
 export type RoutingModel = ReturnType<typeof useProjectModels>[number];
-
-/**
- * Everything the Routing layout reads and writes. The state lives in
- * `GatewayRouting`; the layout is a pure view over it.
- */
-export interface RoutingLayoutProps {
-  draft: GatewayProjectRoutingPolicy;
-  setDraft: (draft: GatewayProjectRoutingPolicy) => void;
-  setRule: (index: number, rule: GatewayRoutingRule) => void;
-  removeRule: (index: number) => void;
-  /** Adds a rule for the first runnable model without one. `null` when none is left or the cap is hit. */
-  addRule: (() => string) | null;
-  fallbackMode: FallbackMode;
-  changeFallbackMode: (mode: FallbackMode) => void;
-  /** Every model the draft can name, including ones that are no longer runnable. */
-  models: RoutingModel[];
-  /** The models a person may pick: offered by the project and runnable for the caller. */
-  selectableModels: RoutingModel[];
-  availability: Record<string, boolean>;
-  primaryModel: string;
-  /** The platform route this project inherits: primary first. */
-  inheritedRoute: string[];
-  /** The condition the inherited route switches on. */
-  inheritedFallbackOn: GatewayFallbackChain['fallbackOn'];
-  effectiveVisionModel: string | null;
-  /** Generation controls for the primary model, rendered by the host. */
-  generationControls: ReactNode;
-  controlsDisabled: boolean;
-  writable: boolean;
-}
 
 /**
  * A model the project can choose: the project offers it (`enabled`) and its
@@ -117,7 +81,7 @@ export function moveFallback(models: string[], index: number, delta: -1 | 1): st
   return next;
 }
 
-function ModelMark({ model }: { model: RoutingModel | undefined }) {
+export function ModelMark({ model }: { model: RoutingModel | undefined }) {
   if (!model) return null;
   return (
     <ProviderLogo
@@ -129,58 +93,13 @@ function ModelMark({ model }: { model: RoutingModel | undefined }) {
   );
 }
 
-/** The orange dot a model gets when its provider is not connected. */
-function UnavailableDot({ label }: { label: string }) {
-  return (
-    <Hint label={label}>
-      <span
-        role="img"
-        aria-label={label}
-        className="bg-kortix-orange size-1.5 shrink-0 rounded-full"
-      />
-    </Hint>
-  );
-}
-
-/**
- * A model in a sentence: provider logo and name, read-only or removable.
- * The same pill shape the pickers use, so a chain reads as one row of things.
- */
-export function ModelChip({
-  wire,
-  models,
-  unavailable,
-  onRemove,
-}: {
-  wire: string;
-  models: RoutingModel[];
-  unavailable?: boolean;
-  onRemove?: () => void;
-}) {
+/** Said in words, so a backup nobody can reach explains itself without a hover. */
+export function NotConnected() {
   const t = useTranslations('gatewayRouting');
-  const label = modelLabel(models, wire);
   return (
-    <span
-      className={cn(
-        'bg-secondary text-secondary-foreground inline-flex h-8 max-w-full min-w-0 items-center gap-2 rounded-lg pl-2.5 text-sm',
-        onRemove ? 'pr-1' : 'pr-3',
-      )}
-    >
-      <ModelMark model={findModel(models, wire)} />
-      <span className="min-w-0 truncate font-medium">{label}</span>
-      {unavailable ? <UnavailableDot label={t('notConnected')} /> : null}
-      {onRemove ? (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={t('removeModel', { model: label })}
-          className="text-muted-foreground hover:text-foreground shrink-0"
-          onClick={onRemove}
-        >
-          <XIcon className="size-3" />
-        </Button>
-      ) : null}
+    <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap">
+      <span aria-hidden className="bg-kortix-orange size-1.5 rounded-full" />
+      {t('notConnected')}
     </span>
   );
 }
@@ -199,6 +118,7 @@ export function ModelPicker({
   exclude = [],
   trigger,
   leading,
+  align = 'start',
   disabled,
 }: {
   models: RoutingModel[];
@@ -209,6 +129,7 @@ export function ModelPicker({
   exclude?: string[];
   trigger: ReactNode;
   leading?: { label: string; active: boolean; onSelect: () => void };
+  align?: 'start' | 'end';
   disabled?: boolean;
 }) {
   const t = useTranslations('gatewayRouting');
@@ -221,7 +142,7 @@ export function ModelPicker({
       <PopoverTrigger asChild disabled={disabled}>
         {trigger}
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[min(320px,calc(100vw-1.5rem))] p-0">
+      <PopoverContent align={align} className="w-[min(320px,calc(100vw-1.5rem))] p-0">
         <Command>
           <CommandInput compact placeholder={t('searchModels')} />
           <CommandList className="max-h-80 p-1">
@@ -252,7 +173,9 @@ export function ModelPicker({
                   }}
                 >
                   <ModelMark model={model} />
-                  <span className="min-w-0 flex-1 truncate">{pickerModelName(model)}</span>
+                  <span className="min-w-0 flex-1 truncate" title={pickerModelName(model)}>
+                    {pickerModelName(model)}
+                  </span>
                   {order < 0 ? null : multiple ? (
                     <CountBadge count={order + 1} />
                   ) : (
@@ -282,42 +205,19 @@ export function ModelPickerButton({
   placeholder: string;
   unavailable?: boolean;
 } & ComponentProps<typeof Button>) {
-  const t = useTranslations('gatewayRouting');
   return (
     <Button
       type="button"
       variant="secondary"
-      size="sm"
-      className={cn('max-w-full min-w-0 gap-2', className)}
+      className={cn('max-w-full min-w-0 shrink gap-2', className)}
       {...props}
     >
       {wire ? <ModelMark model={findModel(models, wire)} /> : null}
-      <span className="min-w-0 truncate">{wire ? modelLabel(models, wire) : placeholder}</span>
-      {unavailable ? <UnavailableDot label={t('notConnected')} /> : null}
+      <span className="min-w-0 truncate" title={wire ? modelLabel(models, wire) : undefined}>
+        {wire ? modelLabel(models, wire) : placeholder}
+      </span>
+      {unavailable ? <NotConnected /> : null}
       <CaretDownIcon className="text-muted-foreground size-3 shrink-0" />
-    </Button>
-  );
-}
-
-/** The dashed "+" that opens the multi-select backup picker. */
-export function AddModelButton({
-  label,
-  className,
-  ...props
-}: { label: string } & ComponentProps<typeof Button>) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className={cn(
-        'border-border text-muted-foreground hover:text-foreground border border-dashed',
-        className,
-      )}
-      {...props}
-    >
-      <PlusIcon className="size-3.5" />
-      {label}
     </Button>
   );
 }
@@ -340,7 +240,6 @@ export function ConditionSelect({
     >
       <SelectTrigger
         className="w-auto"
-        size="sm"
         aria-label={tI18nComplete.raw('text5970362b52d5')}
       >
         <SelectValue />
@@ -354,88 +253,5 @@ export function ConditionSelect({
         </SelectItem>
       </SelectContent>
     </Select>
-  );
-}
-
-
-/**
- * The left edge and width of the nearest scrolling ancestor, kept current on
- * resize. The save bar is `fixed` to the window bottom; this keeps it centred
- * over the content column instead of the whole window (the sidebar).
- */
-function useScrollColumnFrame(anchor: RefObject<HTMLElement | null>) {
-  const [frame, setFrame] = useState<{ left: number; width: number } | null>(null);
-  useEffect(() => {
-    let column = anchor.current?.parentElement ?? null;
-    while (column && !/(auto|scroll)/.test(getComputedStyle(column).overflowY)) {
-      column = column.parentElement;
-    }
-    const target = column ?? document.documentElement;
-    const update = () => {
-      const rect = target.getBoundingClientRect();
-      setFrame({ left: rect.left, width: rect.width });
-    };
-    // A ResizeObserver reports once on observe, so this also sets the first frame.
-    const observer = new ResizeObserver(update);
-    observer.observe(target);
-    window.addEventListener('resize', update);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', update);
-    };
-  }, [anchor]);
-  return frame;
-}
-
-/**
- * The Routing page's unsaved-edits bar: an `ActionBar` with Discard and
- * Save ⌘S. It sits `fixed` over the scroll column (`useScrollColumnFrame`),
- * because the page scrolls the window, not a positioned list column. Mod+S
- * saves while a valid edit is pending (`useSaveShortcut`).
- */
-export function RoutingSaveBar({
-  message,
-  saving,
-  canSave,
-  onDiscard,
-  onSave,
-}: {
-  message: string;
-  saving: boolean;
-  canSave: boolean;
-  onDiscard: () => void;
-  onSave: () => void;
-}) {
-  const t = useTranslations('gatewayRouting');
-  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const anchorRef = useRef<HTMLSpanElement>(null);
-  const frame = useScrollColumnFrame(anchorRef);
-  useSaveShortcut(canSave && !saving, onSave);
-  return (
-    <>
-      <span ref={anchorRef} aria-hidden className="hidden" />
-      <div
-        style={frame ? { left: frame.left, width: frame.width } : { visibility: 'hidden' }}
-        className="pointer-events-none fixed bottom-4 z-30 flex justify-center px-4"
-      >
-        <div className="pointer-events-auto w-full max-w-xl">
-          <ActionBar
-            title={message}
-            busy={saving}
-            actions={[
-              { id: 'discard', label: t('discard'), onSelect: onDiscard },
-              {
-                id: 'save',
-                label: t('save'),
-                kbd: ['mod', 'S'],
-                emphasis: 'primary',
-                disabled: !canSave,
-                onSelect: onSave,
-              },
-            ]}
-          />
-        </div>
-      </div>
-    </>
   );
 }

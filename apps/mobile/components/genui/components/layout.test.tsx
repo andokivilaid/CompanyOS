@@ -41,6 +41,7 @@ mock.module('@/components/ui/tabs', () => ({
   TabsTrigger: host('tabs-trigger'),
   TabsContent: host('tabs-content'),
 }));
+mock.module('@/components/ui/button', () => ({ Button: host('button') }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
 mock.module('@/lib/icons', () => ({ StarIcon: 'star' }));
 mock.module('@/components/genui/components/open-link', () => ({ openGenuiLink: () => {} }));

@@ -200,7 +200,7 @@ export async function runSessionsAttachments(argv: string[]): Promise<number> {
   const handle = kortixFromAuth(auth).session(projectId, session.session_id);
   let stored: StoredSessionLog | null;
   try {
-    stored = await readStoredSessionLog((query) => withKortixScope(auth, () => handle.log(query)), WHOLE_TRANSCRIPT);
+    stored = await readStoredSessionLog((query) => withKortixScope(auth, () => handle.log({ ...query, projection: 'attachments' })), WHOLE_TRANSCRIPT);
   } catch (err) {
     return surfaceApiError(err);
   }

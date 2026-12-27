@@ -7,11 +7,16 @@
  * One action, no Cancel: the app cannot work without a login. "Sign in again"
  * runs the normal sign-out (clears the per-user caches and storage) and opens
  * `/auth`. The copy is the start screen's (`startFailureCopy('session')`).
+ *
+ * iOS shows it as the native one-button alert (owner request 2026-12-08,
+ * native iOS confirms); Android keeps the `AlertDialog`.
  */
 
 import * as React from 'react';
+import { Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 
+import { usesNativeConfirm } from '@/components/kortix/confirm-dialog';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -54,6 +59,29 @@ export function SessionEndedDialog() {
   }, [router, signOut, signingOut]);
 
   const copy = startFailureCopy('session');
+  const native = usesNativeConfirm();
+
+  // iOS: the native alert, once per expiry. It has no Cancel: the app cannot
+  // work without a login.
+  const signInAgain = React.useRef(handleSignInAgain);
+  React.useEffect(() => {
+    signInAgain.current = handleSignInAgain;
+  });
+  React.useEffect(() => {
+    if (!native || !expired) return;
+    Alert.alert(copy.title, copy.body, [
+      {
+        text: 'Sign in again',
+        onPress: () => {
+          // A sign-in that landed while the alert was up cleared the expiry.
+          if (useSessionExpiryStore.getState().phase !== 'expired') return;
+          void signInAgain.current();
+        },
+      },
+    ]);
+  }, [native, expired, copy.title, copy.body]);
+
+  if (native) return null;
 
   return (
     <AlertDialog open={expired}>

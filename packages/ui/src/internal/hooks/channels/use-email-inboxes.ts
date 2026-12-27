@@ -46,6 +46,8 @@ export function useAddEmailInbox() {
     mutationFn: ({ projectId, ...input }: AddEmailInboxInput & { projectId: string }) =>
       addEmailInbox(projectId, input),
     onSuccess: (_inbox, { projectId }) => refreshInboxViews(qc, projectId),
+    // Each form shows the failure beside its field. This replaces the app's default error toast, which would say it twice.
+    onError: () => {},
   });
 }
 

@@ -89,6 +89,17 @@ describe('describePlanStatus', () => {
     expect(status.isWindingDown).toBe(true);
   });
 
+  test('a trial names its first charge and reads as live; a cancelled trial says it cancels', () => {
+    const trial = { status: 'trialing', cancel_at_period_end: false, current_period_end: 1790208000 };
+    const status = describePlanStatus(stateWith({ subscription: trial } as Partial<AccountState>));
+    expect(status.detail).toStartWith('Free trial · first charge ');
+    expect(status.isActive).toBe(true);
+    const cancelled = describePlanStatus(
+      stateWith({ subscription: { ...trial, cancel_at_period_end: true } } as Partial<AccountState>),
+    );
+    expect(cancelled.detail).toStartWith('Cancels ');
+  });
+
   test('a raw Stripe status is shown as words, not snake_case', () => {
     const status = describePlanStatus(
       stateWith({
@@ -150,6 +161,17 @@ describe('describePlanChange', () => {
         'invalid',
       );
     }
+  });
+
+  test('during a trial every valid amount, the current one too, converts to paid now (KRTX-5730)', () => {
+    for (const nextUsd of [50, 100, 500]) {
+      expect(describePlanChange({ currentUsd: 50, nextUsd, hasSubscription: true, trialing: true })).toBe(
+        'convert',
+      );
+    }
+    expect(describePlanChange({ currentUsd: 50, nextUsd: 49, hasSubscription: true, trialing: true })).toBe(
+      'invalid',
+    );
   });
 
   test('a live subscription with no known amount counts as a raise, not a new checkout', () => {
@@ -298,6 +320,12 @@ describe('recommendedPlanUsd', () => {
   });
 
   test('the top tier stays the top tier', () => {
-    expect(recommendedPlanUsd(subscriber(50_000, 80_000))).toBe(50_000);
+    expect(recommendedPlanUsd(subscriber(10_000, 80_000))).toBe(10_000);
+  });
+
+  test('a trial out of credits: its own plan, which converts now (KRTX-5730)', () => {
+    const trial = subscriber(50, 5);
+    trial.subscription = { ...trial.subscription, status: 'trialing' };
+    expect(recommendedPlanUsd(trial)).toBe(50);
   });
 });

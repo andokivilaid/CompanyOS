@@ -13,6 +13,13 @@
  * registered skills load from. There is no second process, no standby port and no
  * restart, so no turn ends. A turn in flight still defers the apply, because a
  * reconfigure mid-turn would change the model, policy and prompt under it.
+ * One release applies during a turn: under a session view (path access), a
+ * release that only takes files away and keeps the governance and the tools.
+ *
+ * A change of session view also cuts every release kept on the box to the new
+ * view (`purgeToView`): a file the session may no longer read leaves all of
+ * them, while a path it may still read keeps working through old absolute
+ * paths. A descriptor without a view changes none of this.
  *
  * A release is a checkout of the base branch with the repository's own layout.
  * pi reads everything from the compiled governance (kortix.yaml compiled by
@@ -29,6 +36,8 @@ import {
   bootConfigRoot,
   deactivateBootConfig,
   pruneBootConfigs,
+  purgeToView,
+  releasesCutTo,
   quarantineRelease,
   readBootConfigPointer,
   readQuarantine,
@@ -60,6 +69,7 @@ import {
   manifestFromDescriptor,
 } from '@/services/config-provider/release'
 import { sessionTokenPresumedDead } from '@/lib/kortix-api/session-token-health'
+import { FEATURE_FLAGS_ENV_NAME, followConfigFlags } from '@/lib/config/feature-flags'
 import { logger } from '@/lib/log/logger'
 import type { Config } from '@/lib/config/config'
 import type { ConfigReleaseReport } from '@/types/config-release'
@@ -99,6 +109,10 @@ const WORKSPACE: RunningConfig = {
 const MAX_FALLBACK_REASON = 1_000
 
 export interface PiConfigReleasesOptions {
+  /** This box lays the workspace's files out in `/workspace` now (services/workspace-tree). */
+  oneTree?: () => boolean
+  /** An answer of the API changed the config store's flags in `env` (`followConfigFlags`). */
+  onFlags?: () => void
   cfg: Config
   /** The env the runtime reads its governance from; `process.env` in production. */
   env: NodeJS.ProcessEnv
@@ -124,6 +138,8 @@ export interface PiConfigReleases {
   projectRoot(): string | null | undefined
   /** The notice text for the system prompt, or null when no release runs. */
   notice(): string | null
+  /** Write the notice of the running release again: what `oneTree` answers changed. */
+  refreshNotice(): void
   /** True once a release owns the compiled governance: a `/kortix/env` push of it is dropped. */
   governanceOwned(): boolean
   inFlight(): boolean
@@ -233,15 +249,20 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
     reason,
   })
 
-  const writeNotice = (manifest: Pick<ReleaseManifest, 'source_commit' | 'compiled_governance' | 'agent_repoint_reason'>, dir: string) => {
+  type Noticed = Pick<ReleaseManifest, 'source_commit' | 'source_version' | 'compiled_governance' | 'agent_repoint_reason'>
+  let noticed: { manifest: Noticed; dir: string } | null = null
+  const writeNotice = (manifest: Noticed, dir: string) => {
+    noticed = { manifest, dir }
     try {
       writeConfigReleaseNotice(
         {
           sourceCommit: manifest.source_commit,
+          sourceVersion: manifest.source_version ?? null,
           sourcePaths: PI_RELEASE_SOURCE_PATHS,
           releaseDir: dir,
           sessionId: env.KORTIX_SESSION_ID ?? null,
           agentRepoint: manifest.agent_repoint_reason ?? null,
+          oneTree: options.oneTree?.() === true,
           manifestIssues: manifestIssuesOf(parseCompiledAgentConfig(manifest.compiled_governance ?? undefined)),
         },
         noticePath,
@@ -251,11 +272,22 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
     }
   }
   const clearNotice = () => {
+    noticed = null
     try {
       clearConfigReleaseNotice(noticePath)
     } catch (err) {
       logger.warn('[pi-config] could not clear the session config notice', { err: String(err) })
     }
+  }
+
+  /** Ask the API for this session's release. What the answer says of the config store is followed first, also while a turn runs. */
+  const ask = async (asked: ConfigReleaseApi, opts?: Parameters<typeof fetchConfigReleaseDescriptor>[1]): Promise<ConfigReleaseDescriptor> => {
+    const descriptor = await fetchConfigReleaseDescriptor(asked, opts)
+    if (followConfigFlags(env, descriptor)) {
+      logger.info("[pi-config] the workspace's config store changed", { flags: env[FEATURE_FLAGS_ENV_NAME] })
+      options.onFlags?.()
+    }
+    return descriptor
   }
 
   /** Put a release on this box from the first source that holds it (obtain.ts). */
@@ -286,6 +318,52 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
     await pruneBootConfigs(root, previous && previous.release_id !== releaseId ? [releaseId, previous.release_id] : [releaseId])
   }
 
+  /**
+   * The session view this process last cut every kept release to; null before
+   * the first cut and after a descriptor with no view, whose releases are not
+   * cut. It only spares the scan of every kept manifest on each convergence:
+   * the stamps on disk decide what `purgeToView` cuts.
+   */
+  let cutTo: string | null = null
+
+  /**
+   * Cut the kept releases to the descriptor's view when it differs from the
+   * last one (A5.2). Called only with a descriptor that names a release: a
+   * build the API could not finish has no file list to cut to. A failed cut
+   * blocks neither the boot nor the apply; the next descriptor retries it.
+   *
+   * A governance-only descriptor (`files: null`) names no path, so it never
+   * cuts. Under the view every kept release already holds, it changes nothing.
+   * Under a changed view it is a protocol error: the API sends `files`
+   * whenever the view key changes (PR7c). Returns that error's reason; the
+   * caller keeps its running release and asks again at the next convergence.
+   */
+  async function followView(descriptor: ConfigReleaseDescriptor): Promise<string | null> {
+    const { view } = descriptor
+    if (!view || view.key === cutTo) return null
+    try {
+      if (descriptor.files === null) {
+        if (await releasesCutTo(root, view.key)) {
+          cutTo = view.key
+          return null
+        }
+        logger.warn('[pi-config] the session view changed but the descriptor lists no files; nothing is cut and the running config stays', { view: view.key.slice(0, 12) })
+        return 'the session view changed but the API sent no file list; the running config stays until a descriptor with files arrives'
+      }
+      await purgeToView({
+        root,
+        view,
+        files: descriptor.files,
+        governanceEtag: descriptor.compiled_governance_etag,
+        running: current.source === 'release' ? current.release_id : null,
+      })
+      cutTo = view.key
+    } catch (err) {
+      logger.warn('[pi-config] could not cut the kept releases to the session view; the next convergence retries', { err: String(err) })
+    }
+    return null
+  }
+
   // ── Boot ─────────────────────────────────────────────────────────────────
 
   async function chooseBootConfig(mark?: (label: string) => void): Promise<void> {
@@ -300,7 +378,7 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
     const reasons: string[] = []
     if (api && !published) {
       try {
-        descriptor = await fetchConfigReleaseDescriptor(api, { timeoutMs: options.descriptorTimeoutMs, baseSha: cfg.baseSha })
+        descriptor = await ask(api, { timeoutMs: options.descriptorTimeoutMs, baseSha: cfg.baseSha })
         mark?.('config-release-fetched')
       } catch (err) {
         if (isFeatureDisabledError(err)) disabled = 'config releases are disabled for this project'
@@ -322,9 +400,12 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
     //    this box proved, the image default (managed skills only).
     const desiredId = descriptor ? effectiveReleaseId(descriptor) : null
     if (descriptor?.reason) reasons.push(descriptor.reason)
+    // Before any candidate is chosen: the fallback below must not bring back a hidden file.
+    const viewRefused = descriptor?.view && desiredId !== null ? await followView(descriptor) : null
+    if (viewRefused) reasons.push(viewRefused)
     let failedReleaseId: string | null = null
 
-    if (descriptor && desiredId !== null) {
+    if (descriptor && desiredId !== null && !viewRefused) {
       const quarantined = (await readQuarantine(root))[desiredId]
       if (quarantined) {
         reasons.push(`release ${desiredId.slice(0, 12)} is quarantined on this box: ${quarantined.reason}`)
@@ -378,11 +459,15 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
       const intact =
         manifest !== null &&
         (await verifyRelease({ dir: pointer.dir, files: manifest.files, configDir: manifest.config_dir, managedSkillsDir: options.managedSkillsDir }))
-      if (intact && manifest && !governanceProblem(manifest.compiled_governance)) {
+      if (intact && manifest?.governance_removed) {
+        // A view cut took its governance: only a descriptor brings it back (the next convergence).
+        reasons.push(`last proven release ${pointer.release_id.slice(0, 12)} was cut to a new session view and is not reapplied`)
+      } else if (intact && manifest && !governanceProblem(manifest.compiled_governance)) {
         await useRelease(pointer.release_id, desiredId, manifest, pointer.dir, reasons, failedReleaseId)
         return
+      } else {
+        reasons.push(`last proven release ${pointer.release_id.slice(0, 12)} no longer verifies on disk`)
       }
-      reasons.push(`last proven release ${pointer.release_id.slice(0, 12)} no longer verifies on disk`)
     }
 
     // The floor. The provisioned governance stays: the agents are the project's
@@ -424,7 +509,7 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
       source_commit: manifest.source_commit,
       dir,
     })
-    logger.info('[pi-config] pi runs this release', { releaseId, desiredId, dir, sourceCommit: manifest.source_commit })
+    logger.info('[pi-config] pi runs this release', { releaseId, desiredId, dir, sourceCommit: manifest.source_commit, sourceVersion: manifest.source_version ?? null })
   }
 
   // ── Convergence ──────────────────────────────────────────────────────────
@@ -456,10 +541,14 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
     }
   }
 
-  /** The start-only files the runtime loaded: the running release's, or the working tree's. */
-  async function loadedStartOnlyFiles(): Promise<string | null> {
+  /**
+   * The start-only files the runtime loaded: the running release's, or the
+   * working tree's. `running` is the running release's manifest read before a
+   * view cut rewrote it; otherwise it is read from disk.
+   */
+  async function loadedStartOnlyFiles(running?: ReleaseManifest | null): Promise<string | null> {
     if (current.source === 'release' && current.release_id) {
-      return startOnlyFiles(await readReleaseManifest(root, current.release_id), current.dir, packageDirs)
+      return startOnlyFiles(running !== undefined ? running : await readReleaseManifest(root, current.release_id), current.dir, packageDirs)
     }
     // Off the release path the working tree's tools and `./` packages loaded: unknown, so restart.
     return current.source === 'workspace' ? null : ''
@@ -469,6 +558,22 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
   const recordKeptFailure = (releaseId: string, reason: string) => {
     if (current.failed_release_id === releaseId && current.fallback_reason) return
     setCurrent({ ...current, failed_release_id: releaseId, fallback_reason: reason })
+  }
+
+  /**
+   * The release only takes files away from the running one: the same compiled
+   * governance etag, every file byte-identical to one the running release
+   * lists, and the same start-only files. Applying it changes no model,
+   * prompt, policy or tool, so it lands during a turn: the release root moves,
+   * and `reconfigure` re-reads the skills when the turn ends. `running` is the
+   * running release's manifest as the runtime loaded it, before any view cut.
+   */
+  function narrowsRunning(running: ReleaseManifest | null | undefined, manifest: ReleaseManifest, dir: string): boolean {
+    if (current.source !== 'release' || !current.release_id) return false
+    if (!running || running.compiled_governance_etag !== manifest.compiled_governance_etag) return false
+    const runs = new Set(running.files.map((file) => file.join('\0')))
+    if (!manifest.files.every((file) => runs.has(file.join('\0')))) return false
+    return startOnlyFiles(running, current.dir, packageDirs) === startOnlyFiles(manifest, dir, packageDirs)
   }
 
   async function revert(runtime: PiReleaseRuntime, apiMessage: string): Promise<HarnessConfigConvergeResult> {
@@ -499,7 +604,7 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
 
     let descriptor: ConfigReleaseDescriptor
     try {
-      descriptor = await fetchConfigReleaseDescriptor(api)
+      descriptor = await ask(api)
     } catch (err) {
       if (isFeatureDisabledError(err)) return revert(runtime, err.message)
       return respond('failed', (err as Error).message)
@@ -509,6 +614,13 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
     if (releaseId === null) {
       return respond(descriptor.reason ? 'failed' : 'unchanged', descriptor.reason)
     }
+    // What the runtime loaded, read before a view cut rewrites the running manifest.
+    const running = descriptor.view && current.source === 'release' && current.release_id ? await readReleaseManifest(root, current.release_id) : undefined
+    // A hidden file leaves every kept release now, even when the apply below waits for idle.
+    if (descriptor.view) {
+      const refused = await followView(descriptor)
+      if (refused) return respond('failed', refused)
+    } else cutTo = null
     const met = () => {
       setCurrent({ ...current, mode: 'follow-base', fallback_reason: null, failed_release_id: null })
       return respond('unchanged')
@@ -523,7 +635,7 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
         recordKeptFailure(releaseId, problem)
         return respond('declined', problem)
       }
-      const loaded = await loadedStartOnlyFiles()
+      const loaded = await loadedStartOnlyFiles(running)
       // Asked after the last await: no prompt can be admitted between this check and the swap.
       if (!runtime.idle()) return busy()
       const refused = await swap(
@@ -564,7 +676,9 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
       recordKeptFailure(releaseId, `release ${releaseId.slice(0, 12)} is quarantined on this box: ${quarantined.reason}`)
       return respond('quarantined', current.fallback_reason)
     }
-    if (!runtime.idle()) return busy()
+    // A view that only takes files away applies during a turn (A5.2); anything else waits for idle.
+    const narrowing = descriptor.view ? narrowsRunning(running, manifest, dir) : false
+    if (!narrowing && !runtime.idle()) return busy()
 
     // Fault injection only; zero in production. See `MAX_SWAP_DELAY_MS`.
     const delay = Math.min(Math.max(delayBeforeSwapMs ?? 0, 0), MAX_SWAP_DELAY_MS)
@@ -587,10 +701,12 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
       recordKeptFailure(releaseId, problem)
       return respond('declined', problem)
     }
-    const restart = (await loadedStartOnlyFiles()) !== startOnlyFiles(manifest, dir, packageDirs)
+    const restart = (await loadedStartOnlyFiles(running)) !== startOnlyFiles(manifest, dir, packageDirs)
     // The download took time; a prompt may have arrived. Asked after the last await, right
     // before the swap starts (synchronously), so no prompt is admitted in between.
-    if (!runtime.idle()) return busy()
+    const mayLandInTurn = narrowing && !restart
+    if (!mayLandInTurn && !runtime.idle()) return busy()
+    const midTurn = mayLandInTurn && !runtime.idle()
     writeNotice(manifest, dir)
     const refused = await swap(
       runtime,
@@ -619,7 +735,7 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
       return respond('declined', refused)
     }
     await settleRelease(releaseId, manifest, dir)
-    logger.info('[pi-config] release applied', { releaseId, sourceCommit: manifest.source_commit, dir })
+    logger.info('[pi-config] release applied', { releaseId, sourceCommit: manifest.source_commit, sourceVersion: manifest.source_version ?? null, dir, ...(midTurn ? { midTurn } : {}) })
     return respond('applied')
   }
 
@@ -627,6 +743,7 @@ export function createPiConfigReleases(options: PiConfigReleasesOptions): PiConf
     report,
     sourceCommit: () => (current.source === 'release' ? current.source_commit : null),
     projectRoot: () => (current.source === 'workspace' ? undefined : current.dir),
+    refreshNotice: () => noticed && writeNotice(noticed.manifest, noticed.dir),
     notice: () => {
       if (current.source !== 'release') return null
       try {

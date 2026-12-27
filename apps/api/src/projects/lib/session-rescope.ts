@@ -69,16 +69,21 @@ export type RescopeSecretsResult =
  * and may restore anything inside it, but can never exceed it — the grant is the
  * manifest's statement about what this agent may EVER read, and a session-level
  * field must not be able to widen past it. `undefined`/`'all'` means unrestricted.
+ *
+ * `ownSecrets` (AD97) are the caller's own secrets they may add on top of a
+ * list grant in their own private session. They raise the ceiling only: `null`
+ * still means the agent's grant, so going back to it drops them.
  */
 export function rescopeSessionSecrets(input: {
   current: string[] | null;
   requested: string[] | null;
   agentGrantEnv: string[] | 'all' | undefined;
+  ownSecrets?: readonly string[];
 }): RescopeSecretsResult {
   const requested = input.requested === null ? null : normalize(input.requested);
 
   if (requested !== null && Array.isArray(input.agentGrantEnv)) {
-    const grant = new Set(input.agentGrantEnv.map((id) => id.toUpperCase()));
+    const grant = new Set([...input.agentGrantEnv, ...(input.ownSecrets ?? [])].map((id) => id.toUpperCase()));
     const offending = requested.filter((id) => !grant.has(id.toUpperCase()));
     if (offending.length > 0) {
       return {
@@ -100,16 +105,19 @@ export function rescopeSessionSecrets(input: {
     ? normalize(input.agentGrantEnv)
     : null;
   const effectiveBefore = before ?? grantList;
+  // `null` falls back to the grant: an own secret (AD97) outside it stops
+  // being delivered. Inside the grant, going back to `null` never drops one.
+  const effectiveAfter = requested ?? grantList;
+  const has = (list: readonly string[], id: string) => list.some((other) => other.toUpperCase() === id.toUpperCase());
 
   const dropped =
-    effectiveBefore !== null && requested !== null
-      ? effectiveBefore.filter(
-          (id) => !requested.some((r) => r.toUpperCase() === id.toUpperCase()),
-        )
+    effectiveBefore !== null && effectiveAfter !== null
+      ? effectiveBefore.filter((id) => !has(effectiveAfter, id))
       : [];
+  // From `null`, only an own secret can be new: the rest of a list is inside the grant.
   const added =
-    before !== null && requested !== null
-      ? requested.filter((id) => !before.some((b) => b.toUpperCase() === id.toUpperCase()))
+    effectiveBefore !== null && requested !== null
+      ? requested.filter((id) => !has(effectiveBefore, id))
       : [];
 
   // Narrowing with UNKNOWABLE names: an `'all'` (or absent) grant going from

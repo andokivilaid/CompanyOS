@@ -193,7 +193,7 @@ export function workspaceProjectsApp(projectsApp: AnyApp): AnyApp {
     include: (p, method) => !WORKSPACE_PROJECT_ROUTES_NOT_ALIASED.has(`${method} ${p}`),
     rewrite: (p) => WORKSPACE_PROJECT_ROUTE_RENAMES[p] ?? p,
     middlewarePaths: ['/*'],
-    after: { paths: ['/:workspaceId', '/:workspaceId/*'], handler: canonicalWorkspaceGate() as RouteEntry['handler'] },
+    after: { paths: ['/:workspaceId', '/:workspaceId/*'], handler: canonicalWorkspaceGate({ readsProject: true }) as RouteEntry['handler'] },
     tag: 'workspaces',
   });
 }

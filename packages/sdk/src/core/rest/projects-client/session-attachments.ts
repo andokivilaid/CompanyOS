@@ -1,5 +1,6 @@
 import { normalizeActivityToolName } from "../../turns/segments/session-activity-groups";
 import { ApiError, backendApi } from "../../http/api-client";
+import { authenticatedRequest } from "../../http/authenticated-request";
 import { authenticatedFetch } from "../../http/auth";
 import { platformConfig } from "../../http/config";
 import { unwrap } from "./shared";
@@ -73,18 +74,21 @@ export async function uploadSessionAttachment(
   return entry.promise;
 }
 
-/** Fetch private bytes through the platform API, independent of sandbox readiness. */
-export async function fetchSessionAttachment(
-  ref: string,
-  signal?: AbortSignal,
-): Promise<Blob> {
+function sessionAttachmentUrl(ref: string): string {
   const scope = parseSessionAttachmentRef(ref);
   if (!scope) throw new Error("Invalid attachment reference");
   const base = platformConfig().backendUrl.replace(/\/$/, "");
-  const response = await authenticatedFetch(
-    `${base}/workspaces/${scope.projectId}/sessions/${scope.sessionId}/attachments/${scope.attachmentId}`,
-    { signal },
-  );
+  return `${base}/workspaces/${scope.projectId}/sessions/${scope.sessionId}/attachments/${scope.attachmentId}`;
+}
+
+/** Authenticated native download of a saved attachment, not its workspace copy. */
+export function sessionAttachmentDownloadRequest(ref: string) {
+  return authenticatedRequest(sessionAttachmentUrl(ref));
+}
+
+/** Fetch private bytes through the platform API, independent of sandbox readiness. */
+export async function fetchSessionAttachment(ref: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await authenticatedFetch(sessionAttachmentUrl(ref), { signal });
   if (!response.ok)
     throw new ApiError("Could not load attachment", {
       status: response.status,

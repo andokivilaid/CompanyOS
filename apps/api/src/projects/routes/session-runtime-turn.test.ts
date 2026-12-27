@@ -82,7 +82,7 @@ function ledgerRow(overrides: {
 function render(node: unknown): string {
   if (node == null) return '';
   if (Array.isArray(node)) return node.map(render).join('');
-  if (typeof node === 'string') return node;
+  if (typeof node === 'string') return node === SESSION_ID ? `$${JSON.stringify(node)}` : node;
   if (typeof node !== 'object') return String(node);
   const n = node as Record<string, unknown>;
   if ('encoder' in n && 'value' in n) return `$${JSON.stringify(n.value)}`;
@@ -120,7 +120,7 @@ function matches(where: string, row: Record<string, unknown>): boolean {
  *  with it, so the ordering cases below fail on the behavior. */
 function compare(orderBy: string[], a: Record<string, unknown>, b: Record<string, unknown>) {
   for (const term of orderBy) {
-    const parsed = /^col:(\w+)( desc| asc)?$/.exec(term);
+    const parsed = /^col:(\w+)( desc| asc)?(?: nulls last)?$/.exec(term);
     if (!parsed) throw new Error(`mock cannot evaluate the ordering: ${term}`);
     const [left, right] = [a[parsed[1]], b[parsed[1]]];
     const rank = (value: unknown) => (value instanceof Date ? value.getTime() : null);
@@ -155,11 +155,12 @@ function execute(
   orderBy: unknown[],
   limit: number | null,
   distinctOn: unknown | null = null,
+  scopeId?: string,
 ) {
   const which = table === sessionSandboxes ? 'sandboxes' : table === sessionTurns ? 'turns' : null;
   if (!which) throw new Error('query reads a table this route has no business reading');
 
-  const where = render(predicate);
+  const where = render(predicate).replaceAll('scope.session_id', `$${JSON.stringify(scopeId)}`);
   // Scope first: a query that does not bind THIS session's id is not reading
   // this session's state, whatever else it gets right.
   if (!/col:session_id (?:=|in) \(?\$/.test(where) || !params(where).includes(SESSION_ID)) {
@@ -197,8 +198,10 @@ function stage(
 ): PromiseLike<Array<Record<string, unknown>>> & {
   orderBy: (...order: unknown[]) => ReturnType<typeof stage>;
   limit: (n: number) => ReturnType<typeof stage>;
+  as: (name: string) => Record<string, unknown> & { read: (scopeId: string) => Array<Record<string, unknown>> };
 } {
   return {
+    as: () => ({ ...projection, read: (scopeId) => execute(projection, table, predicate, orderBy, limit, distinctOn, scopeId) }),
     orderBy: (...order: unknown[]) => stage(projection, table, predicate, order, limit, distinctOn),
     limit: (n: number) => stage(projection, table, predicate, orderBy, n, distinctOn),
     // biome-ignore lint/suspicious/noThenProperty: The Drizzle query mock must be awaitable.
@@ -221,11 +224,11 @@ const databaseMock = {
   select: (projection: Record<string, unknown>) => ({
     from: (table: unknown) => ({
       where: (predicate: unknown) => stage(projection, table, predicate, [], null),
-    }),
-  }),
-  selectDistinctOn: (on: unknown[], projection: Record<string, unknown>) => ({
-    from: (table: unknown) => ({
-      where: (predicate: unknown) => stage(projection, table, predicate, [], null, on[0]),
+      innerJoinLateral: (latest: { read: (scopeId: string) => Array<Record<string, unknown>> }) => {
+        const scopeIds = params(render(table));
+        if (scopeIds.length !== 1 || scopeIds[0] !== SESSION_ID) throw new Error('unexpected lateral session scope');
+        return Promise.resolve(latest.read(SESSION_ID));
+      },
     }),
   }),
 };
@@ -416,7 +419,7 @@ describe('GET /v1/projects/:projectId/sessions/:sessionId/turn', () => {
     // THE BOOT PROMPT. `initialSandboxTurnMetadata` writes the turn straight
     // into `activeTurns` and issues no ledger INSERT at all; the first
     // `session_turns` row appears only when the daemon confirms acceptance,
-    // 18.9s (daytona) / 24.5s (platinum) later. A ledger-only read answers
+    // ~24.5 s later on Platinum. A ledger-only read answers
     // "idle" for that whole window. The same hole opens for any turn whose
     // swallowed INSERT never landed.
     sandboxTable = [

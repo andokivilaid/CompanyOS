@@ -53,7 +53,7 @@ test('the blog card renders article > link > cover, title, tag · date', () => {
   );
   expect(html).toContain('<article>');
   expect(html).toContain(
-    '<a class="group outline-ring flex flex-col rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4" href="/blog/test-post">',
+    '<a class="group outline-ring flex flex-col rounded-md focus-visible:outline-2 focus-visible:outline-offset-4" href="/blog/test-post">',
   );
   expect(html).toContain(
     '<h3 class="text-foreground mt-5 text-base font-medium text-pretty">A test post</h3>',
@@ -69,7 +69,7 @@ test('the use-case card renders article > link > cover, title, tag · date', () 
   );
   expect(html).toContain('<article>');
   expect(html).toContain(
-    '<a class="group outline-ring flex flex-col rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4" href="/blog/test-post">',
+    '<a class="group outline-ring flex flex-col rounded-md focus-visible:outline-2 focus-visible:outline-offset-4" href="/blog/test-post">',
   );
   expect(html).toContain(
     '<h3 class="text-foreground mt-5 text-base font-medium text-pretty">A test post</h3>',

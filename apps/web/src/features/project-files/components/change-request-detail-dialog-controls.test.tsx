@@ -4,11 +4,11 @@
  * whose leaves its route asserts (KRTX-1720, `changeRequestControlsFrom` in
  * `@kortix/sdk`, the mapping the Review Center reads):
  *
- * - Apply changes, and Fix with agent in its place: `POST …/merge`,
+ * - Merge, and Fix with agent in its place: `POST …/merge`,
  *   project.write + project.gitops.merge.
  * - Dismiss and Reopen: `POST …/close` and `…/reopen`, project.write.
  *
- * The dialog made no probe at all. A built-in member saw Apply changes and
+ * The dialog made no probe at all. A built-in member saw Merge and
  * Dismiss, and the API answered each with 403.
  *
  * Runs the real dialog against `happy-dom`; the data hooks are stubs.
@@ -150,23 +150,23 @@ const buttons = () =>
   );
 
 describe('an open change request', () => {
-  test('a built-in member gets no Apply changes and no Dismiss', () => {
+  test('a built-in member gets no Merge and no Dismiss', () => {
     mount(MEMBER);
     expect(document.body.textContent).toContain('Tidy the footer');
-    expect(buttons()).not.toContain('Apply changes');
+    expect(buttons()).not.toContain('Merge');
     expect(buttons()).not.toContain('Dismiss');
   });
 
   test('a reviewer without the merge leaf dismisses and does not apply', () => {
     mount(REVIEWER);
     expect(buttons()).toContain('Dismiss');
-    expect(buttons()).not.toContain('Apply changes');
+    expect(buttons()).not.toContain('Merge');
   });
 
-  test('a manager gets Dismiss and Apply changes', () => {
+  test('a manager gets Dismiss and Merge', () => {
     mount(MANAGER);
     expect(buttons()).toContain('Dismiss');
-    expect(buttons()).toContain('Apply changes');
+    expect(buttons()).toContain('Merge');
   });
 
   test('a conflicted change offers Fix with agent, in place of the apply, only to a viewer who may merge', () => {

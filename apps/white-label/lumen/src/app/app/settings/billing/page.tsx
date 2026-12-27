@@ -22,12 +22,12 @@ export default function BillingPage() {
   const firm = useFirm();
   const s = useQuery(api.billing.summary, { firmId: firm._id });
   const admin = isAdmin(firm.role);
-  if (!s) return <Skeleton className="h-40 rounded-xl" />;
+  if (!s) return <Skeleton className="h-40 rounded-2xl" />;
   const used = s.used + s.pending;
 
   return (
     <div className="max-w-2xl space-y-6">
-      <section className="grid divide-y divide-border rounded-xl border border-border bg-card sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+      <section className="grid divide-y divide-border rounded-2xl border border-border bg-card sm:grid-cols-3 sm:divide-x sm:divide-y-0">
         <div className="p-5">
           <p className="text-xs text-muted-foreground">Plan</p>
           <p className="mt-1 text-2xl font-medium tracking-tight">{PLAN_LABEL[s.plan]}</p>
@@ -80,7 +80,7 @@ function StripeControls({ hasCustomer, seats: initialSeats }: { hasCustomer: boo
   }
 
   return (
-    <section className="space-y-4 rounded-xl border border-border bg-card p-5">
+    <section className="space-y-4 rounded-2xl border border-border bg-card p-5">
       <h2 className="text-sm font-medium">Change plan</h2>
       <div className="flex flex-wrap items-end gap-2">
         <div className="space-y-1.5">

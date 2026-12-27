@@ -1,3 +1,4 @@
+import { GIT_HOSTING_DEPENDENCY_MESSAGE } from '../shared/git-hosting-dependency';
 /**
  * The status writes of a connector connection (`connector_connections.status`).
  *
@@ -20,11 +21,12 @@
  *     OAuth sessions, so their callbacks find no session to complete.
  */
 
-import { connectionOAuthSessions, connectorConnections } from '@kortix/db';
+import { connectionCredentials, connectionOAuthSessions, connectorConnections } from '@kortix/db';
 import { type SQL, and, eq, inArray, or, sql } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 
 import { db } from '../shared/db';
+import { qualifiedColumn } from '../shared/sql-qualified-column';
 import { type StatusExecutor, transitionStatus, transitionStatusAll } from '../shared/status-transition';
 
 type ConnectionRow = typeof connectorConnections.$inferSelect;
@@ -145,41 +147,68 @@ export async function failConnection(connectionId: string, exec: StatusExecutor 
 /**
  * Revoke every account `where` selects. Records the revoke time, merges
  * `metadata` (a `revokedReason`), and expires their pending OAuth sessions.
+ * `pendingOnly` skips an account whose authorization already completed.
  * Returns the revoked rows.
  */
 export async function revokeConnections(
   where: SQL | undefined,
-  options: { set?: ConnectionSet; metadata?: Record<string, unknown> } = {},
-  exec: Pick<typeof db, 'update'> = db,
+  options: { set?: ConnectionSet; metadata?: Record<string, unknown>; pendingOnly?: boolean } = {},
+  exec: Pick<typeof db, 'update' | 'select' | 'transaction'> = db,
 ): Promise<ConnectionRow[]> {
+
   const merge = { ...(options.metadata ?? {}), revokedAt: new Date().toISOString() };
-  const rows = await transitionStatusAll(
-    connectorConnections,
-    connectorConnections.status,
-    CONNECTION_TRANSITIONS.revoke,
-    {
-      where,
-      set: {
-        ...options.set,
-        metadata: sql`coalesce(${connectorConnections.metadata}, '{}'::jsonb) || ${JSON.stringify(merge)}::jsonb`,
-        updatedAt: new Date(),
+  const revoke = async (tx: Pick<typeof db, 'update' | 'select'>): Promise<ConnectionRow[]> => {
+    if (!options.pendingOnly) {
+      await tx.select({ id: connectorConnections.connectionId }).from(connectorConnections).where(where).for('update');
+      const { projectGitConnections } = await import('@kortix/db');
+      const source = tx.select({ id: sql<string>`${connectorConnections.connectionId}::text` }).from(connectorConnections).where(where);
+      const [reference] = await tx.select({ id: projectGitConnections.connectionId }).from(projectGitConnections).where(and(eq(projectGitConnections.authMethod, 'oauth'), sql`${projectGitConnections.metadata}->>'hosting_connection_id' IN (${source})`)).limit(1);
+      if (reference) {
+        const { HTTPException } = await import('hono/http-exception');
+        throw new HTTPException(409, { message: GIT_HOSTING_DEPENDENCY_MESSAGE });
+      }
+    }
+    // A completing credential write locks the row before it inserts. The
+    // guard's NOT EXISTS reads its own statement's snapshot, so take the lock
+    // first: the UPDATE then starts after that write committed and sees it.
+    if (options.pendingOnly) {
+      await tx.select({ id: connectorConnections.connectionId }).from(connectorConnections).where(where).for('update');
+    }
+    const rows = await transitionStatusAll(
+      connectorConnections,
+      connectorConnections.status,
+      CONNECTION_TRANSITIONS.revoke,
+      {
+        where,
+        ...(options.pendingOnly ? { guard: sql`
+          ${qualifiedColumn(connectorConnections.metadata)}->>'connected_account_id' IS NULL
+          AND coalesce(${qualifiedColumn(connectorConnections.metadata)}->>'is_no_auth', 'false') <> 'true'
+          AND NOT EXISTS (SELECT 1 FROM ${connectionCredentials}
+            WHERE ${connectionCredentials.connectionId} = ${qualifiedColumn(connectorConnections.connectionId)})
+        ` } : {}),
+        set: {
+          ...options.set,
+          metadata: sql`coalesce(${connectorConnections.metadata}, '{}'::jsonb) || ${JSON.stringify(merge)}::jsonb`,
+          updatedAt: new Date(),
+        },
       },
-    },
-    exec,
-  );
-  if (rows.length > 0) {
-    await exec
-      .update(connectionOAuthSessions)
-      .set({ status: 'expired', updatedAt: new Date() })
-      .where(
-        and(
-          inArray(
-            connectionOAuthSessions.connectionId,
-            rows.map((row) => row.connectionId),
+      tx,
+    );
+    if (rows.length > 0) {
+      await tx
+        .update(connectionOAuthSessions)
+        .set({ status: 'expired', updatedAt: new Date() })
+        .where(
+          and(
+            inArray(
+              connectionOAuthSessions.connectionId,
+              rows.map((row) => row.connectionId),
+            ),
+            eq(connectionOAuthSessions.status, 'pending'),
           ),
-          eq(connectionOAuthSessions.status, 'pending'),
-        ),
-      );
-  }
-  return rows;
+        );
+    }
+    return rows;
+  };
+  return exec.transaction(revoke);
 }

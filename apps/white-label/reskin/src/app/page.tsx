@@ -98,19 +98,19 @@ function Dashboard({
           </div>
           <div className="flex items-center gap-1">
             {wrapperMode ? (
-              <Button asChild variant="ghost" size="sm">
+              <Button asChild variant="ghost">
                 <Link href="/session-costs">
                   <ReceiptIcon className="size-4" /> Session costs
                 </Link>
               </Button>
             ) : (
-              <Button asChild variant="ghost" size="sm">
+              <Button asChild variant="ghost">
                 <Link href="/account">
                   <UsersIcon className="size-4" /> Account
                 </Link>
               </Button>
             )}
-            <Button variant="ghost" size="sm" onClick={onDisconnect}>
+            <Button variant="ghost" onClick={onDisconnect}>
               <SignOutIcon className="size-4" /> Disconnect
             </Button>
           </div>
@@ -135,7 +135,7 @@ function Dashboard({
         <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {projects.isLoading &&
             Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-[72px] rounded-xl" />
+              <Skeleton key={i} className="h-[72px] rounded-2xl" />
             ))}
           {projects.isError && (
             <Card className="col-span-full p-4 text-sm text-destructive">
@@ -145,7 +145,6 @@ function Dashboard({
                 {wrapperMode ? 'try signing in again' : 'check your API key'}.{' '}
                 <Button
                   variant="link"
-                  size="sm"
                   className="inline h-auto p-0 align-baseline text-destructive"
                   onClick={onDisconnect}
                 >
@@ -167,7 +166,7 @@ function Dashboard({
               label={p.name}
               className="flex-row items-center gap-3 border border-border/60 p-4"
             >
-              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted">
+              <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted">
                 <FolderIcon className="size-4 text-muted-foreground" />
               </div>
               <div className="min-w-0 flex-1">

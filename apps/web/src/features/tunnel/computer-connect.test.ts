@@ -6,6 +6,7 @@ import type { DesktopComputerStatus } from '@kortix/ui/internal/lib/desktop';
 import {
   computerDisplayName,
   computerState,
+  connectedJustNow,
   groupOwnedComputers,
   platformName,
   projectComputerAccounts,
@@ -245,5 +246,11 @@ describe('groupOwnedComputers', () => {
     ]);
     expect(computers.map((m) => m.tunnelId)).toEqual(['legacy-online']);
     expect(older.map((m) => m.tunnelId)).toEqual(['legacy-offline-2', 'legacy-offline-1']);
+  });
+});
+
+describe('connectedJustNow', () => {
+  test('false before this tab connected anything: the "Your computer" dialog opens without the confirmation', () => {
+    expect(connectedJustNow()).toBe(false);
   });
 });

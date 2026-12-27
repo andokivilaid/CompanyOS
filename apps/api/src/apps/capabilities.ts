@@ -15,6 +15,7 @@ export const APP_CAPABILITIES = [
   'exec',
   'volumes',
   'snapshots',
+  'custom_domains',
 ] as const;
 export type AppCapability = (typeof APP_CAPABILITIES)[number];
 
@@ -34,7 +35,7 @@ export function appCapabilities(
 ): AppCapability[] {
   // An external App is only a URL: Kortix frames it when the site allows that, and runs nothing.
   if (external) return external.frameable ? ['preview'] : [];
-  const out: AppCapability[] = ['deployments', 'rollback', 'preview', 'member_tokens'];
+  const out: AppCapability[] = ['deployments', 'rollback', 'preview', 'member_tokens', 'custom_domains'];
   if (hostingType === 'sandbox') out.push('sleep', 'machines', 'scale', 'exec');
   if (hostingType === 'static') out.push('static');
   if (hasVolumes) out.push('volumes', 'snapshots');

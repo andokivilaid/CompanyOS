@@ -6,9 +6,8 @@
  *
  * Mobile addition: when the output names a video (a sandbox path or a direct
  * URL), a poster card sits above the output — `Video` glyph · file name ·
- * "Open". `expo-video` is not installed, so nothing plays inline: a sandbox
- * video opens in the app's file sheet (Download), a URL opens in
- * the browser.
+ * "Open". A sandbox video opens in the app's file sheet, which plays it
+ * (`MediaPreview`); a URL opens in the browser.
  */
 
 import { useMemo } from 'react';

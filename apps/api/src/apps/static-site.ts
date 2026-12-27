@@ -1,3 +1,5 @@
+import { ByteLru } from '../shared/byte-lru';
+import { parseRange } from '../shared/byte-range';
 /**
  * Static App hosting: a `static` App is files, so it gets no runtime.
  *
@@ -37,8 +39,12 @@ import { db } from '../shared/db';
 import { qualifiedColumn } from '../shared/sql-qualified-column';
 import { mapWithConcurrency } from '../shared/map-with-concurrency';
 import { getSupabase } from '../shared/supabase';
+import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { createS3Bucket, s3StoreFor, safeObjectKey, storageBackend } from '../object-store/bucket-storage';
+import { withStorageWrite } from '../object-store/storage-drain';
 import { retryAppArtifactStorage } from './artifacts';
 import { APP_EDGE_CACHEABLE_HEADER, appPublicResponseHeaders } from './public-proxy-headers';
+import { findSiteIcon } from './site-icon';
 
 export const APP_SITE_BUCKET = 'app-sites';
 export const MAX_SITE_FILE_BYTES = 50 * 1024 * 1024;
@@ -77,6 +83,15 @@ export interface SiteStorage {
   remove(keys: string[]): Promise<void>;
 }
 
+// Project transfers use the adapter directly, outside the publish flow.
+function guardSiteWrites(storage: SiteStorage): SiteStorage {
+  return {
+    open: storage.open,
+    put: (key, body, contentType) => withStorageWrite(() => storage.put(key, body, contentType)),
+    remove: (keys) => withStorageWrite(() => storage.remove(keys)),
+  };
+}
+
 export const blobKey = (accountId: string, sha256: string) => `${accountId}/${sha256}`;
 
 let bucketReady: Promise<void> | null = null;
@@ -107,7 +122,7 @@ const storageHeaders = (extra: Record<string, string> = {}) => ({
   ...extra,
 });
 
-export const supabaseSiteStorage: SiteStorage = {
+export const supabaseSiteStorage: SiteStorage = guardSiteWrites({
   async put(key, body, contentType) {
     await ensureSiteBucket();
     await retryAppArtifactStorage(async () => {
@@ -134,7 +149,68 @@ export const supabaseSiteStorage: SiteStorage = {
     const { error } = await getSupabase().storage.from(APP_SITE_BUCKET).remove(keys);
     if (error) throw error;
   },
-};
+});
+
+function s3Status(error: unknown): number | undefined {
+  return (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+}
+
+/**
+ * `app-sites` on an S3-compatible object store (`KORTIX_STORAGE_BACKEND=s3`).
+ * Same keys, same answers: a missing object reads as null, a range read
+ * streams only the range. The bucket is infrastructure: never created here.
+ */
+export const s3SiteStorage: SiteStorage = guardSiteWrites({
+  async put(key, body, contentType) {
+    const store = s3StoreFor(APP_SITE_BUCKET);
+    await retryAppArtifactStorage(async () => {
+      // Bytes, not a stream: the API image's AWS SDK stalls on a Node stream body
+      // (object-store/s3.ts). A site file is at most MAX_SITE_FILE_BYTES.
+      const bytes = new Uint8Array(await body.arrayBuffer());
+      await store.client().send(
+        new PutObjectCommand({
+          Bucket: store.bucket,
+          Key: safeObjectKey(key),
+          Body: bytes,
+          ContentType: contentType,
+          CacheControl: 'max-age=31536000',
+        }),
+      );
+    });
+  },
+  async open(key, range) {
+    const store = s3StoreFor(APP_SITE_BUCKET);
+    try {
+      const res = await store.client().send(
+        new GetObjectCommand({
+          Bucket: store.bucket,
+          Key: safeObjectKey(key),
+          ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+        }),
+      );
+      if (!res.Body) throw new Error('app-sites read answered no body');
+      if (range && !res.ContentRange) {
+        res.Body.transformToWebStream().cancel().catch(() => undefined);
+        throw new Error('app-sites read answered the whole object to a range request');
+      }
+      return res.Body.transformToWebStream() as ReadableStream<Uint8Array>;
+    } catch (error) {
+      const name = (error as { name?: string })?.name;
+      if (name === 'NoSuchKey' || name === 'NotFound' || s3Status(error) === 404) return null;
+      throw error;
+    }
+  },
+  async remove(keys) {
+    if (keys.length === 0) return;
+    const { error } = await createS3Bucket(s3StoreFor(APP_SITE_BUCKET)).remove(keys);
+    if (error) throw error;
+  },
+});
+
+/** The `app-sites` store `KORTIX_STORAGE_BACKEND` selects. Unset: Supabase Storage. */
+export function appSiteStorage(): SiteStorage {
+  return storageBackend() === 's3' ? s3SiteStorage : supabaseSiteStorage;
+}
 
 // ── Publish ──────────────────────────────────────────────────────────────────
 
@@ -179,6 +255,8 @@ export interface PublishResult {
   reusedBlobs: number;
   /** Entries left out as unpublished names (`.git`, `.env*`, `.DS_Store`). */
   skippedFiles: number;
+  /** The site path of the icon a browser shows for the site (site-icon.ts), or null. */
+  iconPath: string | null;
 }
 
 /**
@@ -211,7 +289,7 @@ export async function publishStaticSite(input: {
   root?: string;
   storage?: SiteStorage;
 }): Promise<PublishResult> {
-  const storage = input.storage ?? supabaseSiteStorage;
+  const storage = input.storage ?? appSiteStorage();
   const root = await containedRoot(input.sourceDir, input.root ?? '.');
   // `listFiles` skips symlinks, so no file below the real root leaves it.
   const { paths, skipped } = await listFiles(root);
@@ -228,7 +306,7 @@ export async function publishStaticSite(input: {
   // `reclaimAppSiteBlobs` can no longer delete a blob this deployment names,
   // so a blob found here stays stored. A blob not found is uploaded below.
   const unique = new Map(files.map((file) => [file.sha256, file]));
-  const stored = await db.transaction(async (tx) => {
+  const stored = await withStorageWrite(() => db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`app-site-blobs:${input.accountId}`}))`);
     for (let i = 0; i < files.length; i += ROW_BATCH) {
       await tx
@@ -250,15 +328,15 @@ export async function publishStaticSite(input: {
       for (const row of rows) found.add(row.sha256);
     }
     return found;
-  });
+  }));
   const missing = [...unique.values()].filter((file) => !stored.has(file.sha256));
-  const upload = async (file: SiteFile) => {
+  const upload = (file: SiteFile) => withStorageWrite(async () => {
     await storage.put(blobKey(input.accountId, file.sha256), Bun.file(join(root, file.path)), file.contentType);
     await db
       .insert(appSiteBlobs)
       .values({ accountId: input.accountId, sha256: file.sha256, sizeBytes: file.sizeBytes })
       .onConflictDoNothing();
-  };
+  });
   await mapWithConcurrency(missing.filter((file) => file.sizeBytes <= MAX_COMPRESS_BYTES), UPLOAD_CONCURRENCY, upload);
   await mapWithConcurrency(missing.filter((file) => file.sizeBytes > MAX_COMPRESS_BYTES), LARGE_UPLOAD_CONCURRENCY, upload);
   return {
@@ -267,6 +345,7 @@ export async function publishStaticSite(input: {
     uploadedBlobs: missing.length,
     reusedBlobs: unique.size - missing.length,
     skippedFiles: skipped,
+    iconPath: await findSiteIcon(root, files),
   };
 }
 
@@ -330,58 +409,8 @@ export function siteCacheControl(path: string, publicApp: boolean): string {
   return `${scope}, max-age=0, must-revalidate`;
 }
 
-/** One `bytes=a-b` range, or null for none / one this server does not honour. */
-export function parseRange(header: string | null, size: number): { start: number; end: number } | 'invalid' | null {
-  if (!header) return null;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!match || (!match[1] && !match[2])) return null;
-  let start: number;
-  let end: number;
-  if (!match[1]) {
-    start = Math.max(0, size - Number(match[2]));
-    end = size - 1;
-  } else {
-    start = Number(match[1]);
-    end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
-  }
-  return start > end || start >= size ? 'invalid' : { start, end };
-}
-
-/** A replica-local LRU bounded by total bytes. A value over the budget is not kept. */
-export class ByteLru<V> {
-  private readonly entries = new Map<string, { value: V; size: number }>();
-  bytes = 0;
-  constructor(readonly budget: number) {}
-
-  get(key: string): V | undefined {
-    const hit = this.entries.get(key);
-    if (!hit) return undefined;
-    this.entries.delete(key);
-    this.entries.set(key, hit);
-    return hit.value;
-  }
-
-  set(key: string, value: V, size: number): void {
-    if (size > this.budget) return;
-    const old = this.entries.get(key);
-    if (old) {
-      this.entries.delete(key);
-      this.bytes -= old.size;
-    }
-    while (this.bytes + size > this.budget) {
-      const [oldest, entry] = this.entries.entries().next().value!;
-      this.entries.delete(oldest);
-      this.bytes -= entry.size;
-    }
-    this.entries.set(key, { value, size });
-    this.bytes += size;
-  }
-
-  clear(): void {
-    this.entries.clear();
-    this.bytes = 0;
-  }
-}
+export { parseRange } from '../shared/byte-range';
+export { ByteLru };
 
 const MIB = 1024 * 1024;
 /** Bodies above this are never cached or compressed in process. */
@@ -453,19 +482,43 @@ function readSmallBlob(storage: SiteStorage, key: string): Promise<Uint8Array | 
 async function forgetMissingBlob(storage: SiteStorage, accountId: string, file: SiteFile): Promise<void> {
   const { sha256, sizeBytes } = file;
   logger.warn('[apps] app_site_blob_missing', { accountId, sha256 });
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`app-site-blobs:${accountId}`}))`);
-    await tx.delete(appSiteBlobs).where(and(eq(appSiteBlobs.accountId, accountId), eq(appSiteBlobs.sha256, sha256)));
+  // A draining replica may still read the old backend. It must not use a
+  // miss there to drop a live blob's ledger row after the switch.
+  await withStorageWrite(async () => {
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`app-site-blobs:${accountId}`}))`);
+      await tx.delete(appSiteBlobs).where(and(eq(appSiteBlobs.accountId, accountId), eq(appSiteBlobs.sha256, sha256)));
+    });
+    const present = await storage.open(blobKey(accountId, sha256)).then(
+      async (stream) => {
+        if (!stream) return false;
+        await stream.cancel().catch(() => {});
+        return true;
+      },
+      () => true,
+    );
+    if (present) await db.insert(appSiteBlobs).values({ accountId, sha256, sizeBytes }).onConflictDoNothing();
   });
-  const present = await storage.open(blobKey(accountId, sha256)).then(
-    async (stream) => {
-      if (!stream) return false;
-      await stream.cancel().catch(() => {});
-      return true;
-    },
-    () => true,
-  );
-  if (present) await db.insert(appSiteBlobs).values({ accountId, sha256, sizeBytes }).onConflictDoNothing();
+}
+
+/**
+ * A published file of at most `MAX_COMPRESS_BYTES`, whole: an App's icon
+ * (icon-serve.ts). Null: storage lost the blob, and its ledger row is dropped
+ * as a static request drops it.
+ */
+export async function readSmallSiteFile(
+  accountId: string,
+  file: SiteFile,
+  storage: SiteStorage = appSiteStorage(),
+): Promise<Uint8Array | null> {
+  if (file.sizeBytes > MAX_COMPRESS_BYTES) return null;
+  const bytes = await readSmallBlob(storage, blobKey(accountId, file.sha256));
+  if (!bytes) {
+    await forgetMissingBlob(storage, accountId, file).catch((error) => {
+      logger.error('[apps] forgetting a missing static blob failed', { error: String(error) });
+    });
+  }
+  return bytes;
 }
 
 export function resetStaticSiteCaches(): void {
@@ -499,10 +552,10 @@ export async function encodeSiteBody(sha256: string, encoding: 'br' | 'gzip', by
 }
 
 /** A plain-text answer that, like every App response, no Cloudflare cache keeps. */
-function plain(status: number, body: string, extra: Record<string, string> = {}): Response {
+function plain(status: number, body: string, extra: Record<string, string> = {}, ownDomain = false): Response {
   return new Response(body, {
     status,
-    headers: appPublicResponseHeaders(new Headers({ 'content-type': 'text/plain; charset=utf-8', ...extra })),
+    headers: appPublicResponseHeaders(new Headers({ 'content-type': 'text/plain; charset=utf-8', ...extra }), { ownDomain }),
   });
 }
 
@@ -514,11 +567,14 @@ export async function serveStaticDeployment(input: {
   deploymentId: string;
   spa: boolean;
   publicApp: boolean;
+  /** Served on the owner's own domain: see appPublicResponseHeaders. */
+  ownDomain?: boolean;
   storage?: SiteStorage;
 }): Promise<Response> {
   const { request, url } = input;
+  const ownDomain = input.ownDomain === true;
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return plain(405, 'Method not allowed', { allow: 'GET, HEAD' });
+    return plain(405, 'Method not allowed', { allow: 'GET, HEAD' }, ownDomain);
   }
   const manifest = await loadSiteManifest(input.deploymentId);
   const resolved = resolveSitePath(url.pathname, (path) => manifest.has(path), {
@@ -526,13 +582,13 @@ export async function serveStaticDeployment(input: {
     navigation: isNavigation(request, url.pathname),
   });
   if (!resolved) {
-    return plain(404, 'Not found');
+    return plain(404, 'Not found', {}, ownDomain);
   }
   if ('redirect' in resolved) {
     return plain(308, '', {
       location: `${resolved.redirect}${url.search}`,
       'cache-control': `${input.publicApp ? 'public' : 'private'}, max-age=0, must-revalidate`,
-    });
+    }, ownDomain);
   }
   const file = manifest.get(resolved.path)!;
   // Weak: the identity, gzip and Brotli bodies share it (RFC 9110 §8.8.1).
@@ -545,7 +601,7 @@ export async function serveStaticDeployment(input: {
     'x-content-type-options': 'nosniff',
     // On the 304 too: a cache must not reuse one encoding for another client.
     vary: 'accept-encoding',
-  }));
+  }), { ownDomain });
   if (input.publicApp) headers.set(APP_EDGE_CACHEABLE_HEADER, 'public');
   const ifNoneMatch = (request.headers.get('if-none-match') ?? '').split(/\s*,\s*/).map((tag) => tag.replace(/^W\//, ''));
   if (resolved.status === 200 && ifNoneMatch.includes(`"${file.sha256}"`)) {
@@ -559,7 +615,7 @@ export async function serveStaticDeployment(input: {
     else headers.set('content-length', String(size));
     return new Response(null, { status: resolved.status, headers });
   }
-  const storage = input.storage ?? supabaseSiteStorage;
+  const storage = input.storage ?? appSiteStorage();
   const key = blobKey(input.accountId, file.sha256);
   const range = resolved.status === 200 ? parseRange(request.headers.get('range'), size) : null;
   if (range === 'invalid') {
@@ -570,7 +626,7 @@ export async function serveStaticDeployment(input: {
     await forgetMissingBlob(storage, input.accountId, file).catch((error) => {
       logger.error('[apps] forgetting a missing static blob failed', { error: String(error) });
     });
-    return plain(503, 'This file is temporarily unavailable', { 'retry-after': '5' });
+    return plain(503, 'This file is temporarily unavailable', { 'retry-after': '5' }, ownDomain);
   };
   let body: Uint8Array | ReadableStream<Uint8Array>;
   try {
@@ -590,7 +646,7 @@ export async function serveStaticDeployment(input: {
     }
   } catch (error) {
     logger.error('[apps] static file read failed', { deploymentId: input.deploymentId, error: String(error) });
-    return plain(503, 'This file is temporarily unavailable', { 'retry-after': '5' });
+    return plain(503, 'This file is temporarily unavailable', { 'retry-after': '5' }, ownDomain);
   }
   if (range) headers.set('content-range', `bytes ${range.start}-${range.end}/${size}`);
   headers.set('content-length', String(body instanceof Uint8Array ? body.byteLength : range ? range.end - range.start + 1 : size));
@@ -612,7 +668,7 @@ const BLOB_RECLAIM_BATCH = 500;
  * and the objects go in one transaction, so a failed object delete keeps the
  * rows, and a publish never reuses a blob that is being deleted.
  */
-export async function reclaimAppSiteBlobs(storage: SiteStorage = supabaseSiteStorage): Promise<{ reclaimed: number }> {
+export async function reclaimAppSiteBlobs(storage: SiteStorage = appSiteStorage()): Promise<{ reclaimed: number }> {
   const unreferenced = sql`${qualifiedColumn(appSiteBlobs.createdAt)} < now() - ${BLOB_GRACE}::interval
     and not exists (select 1 from ${appSiteFiles}
       where ${appSiteFiles.accountId} = ${qualifiedColumn(appSiteBlobs.accountId)}
@@ -626,7 +682,7 @@ export async function reclaimAppSiteBlobs(storage: SiteStorage = supabaseSiteSto
   for (const blob of candidates) byAccount.set(blob.accountId, [...(byAccount.get(blob.accountId) ?? []), blob.sha256]);
   let reclaimed = 0;
   for (const [accountId, shas] of byAccount) {
-    reclaimed += await db.transaction(async (tx) => {
+    reclaimed += await withStorageWrite(() => db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`app-site-blobs:${accountId}`}))`);
       const deleted = await tx
         .delete(appSiteBlobs)
@@ -634,7 +690,7 @@ export async function reclaimAppSiteBlobs(storage: SiteStorage = supabaseSiteSto
         .returning({ sha256: appSiteBlobs.sha256 });
       await storage.remove(deleted.map((blob) => blobKey(accountId, blob.sha256)));
       return deleted.length;
-    });
+    }));
   }
   return { reclaimed };
 }
@@ -645,7 +701,7 @@ export async function reclaimAppSiteBlobs(storage: SiteStorage = supabaseSiteSto
  */
 export async function deleteAccountSiteObjects(
   accountId: string,
-  storage: SiteStorage = supabaseSiteStorage,
+  storage: SiteStorage = appSiteStorage(),
 ): Promise<{ removed: number }> {
   // ponytail: ledger-driven. An object whose row never committed (the process
   // died between upload and insert) is not found here or by reclaim; list the

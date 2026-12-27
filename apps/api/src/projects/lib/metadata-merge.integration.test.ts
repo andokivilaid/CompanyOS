@@ -1,7 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { eq } from 'drizzle-orm';
 import { createDb, accounts, projects, type Database } from '@kortix/db';
-import { metadataClearSubtreeKey, metadataMerge, metadataMergeGitSeed, metadataMergeSubtree } from '../../workspaces/rows';
+import { eq, sql } from 'drizzle-orm';
+import {
+  metadataClearSubtreeKey,
+  metadataMerge,
+  metadataMergeGitSeed,
+  metadataMergeSubtree,
+  stampProjectOnboardingOnce,
+} from '../../workspaces/rows';
 import { activateWithCas } from '../provider-transition/provider-transition-activate';
 import {
   ACTIVE_EXTERNAL_ID_META_KEY, ACTIVE_SNAPSHOT_NAME_META_KEY, PIN_META_KEY, readActiveRouting,
@@ -40,7 +46,7 @@ async function readMeta(projectId: string): Promise<Record<string, unknown>> {
 async function pinProject(projectId: string, provider: string, snapshotName: string): Promise<void> {
   const res = await reserveSwitchTransition(db, {
     accountId,
-    sourceProvider: 'daytona',
+    sourceProvider: 'platinum',
     identity: { projectId, targetProvider: provider, commitSha: 'c1', baseRuntimeIdentity: 'kortix-default-r1', snapshotName },
   });
   const out = await activateWithCas(db, {
@@ -177,13 +183,13 @@ d('atomic merge preserves the routing pin (throwaway Postgres)', () => {
     const snap1 = 'kortix-ppwarm-dddd4444-000011112222';
     const first = await reserveSwitchTransition(db, {
       accountId,
-      sourceProvider: 'daytona',
+      sourceProvider: 'platinum',
       identity: { projectId, targetProvider: 'platinum', commitSha: 'c1', baseRuntimeIdentity: 'kortix-default-r1', snapshotName: snap1 },
     });
     // A newer request bumps the project generation to 2 (supersedes gen 1).
     await reserveSwitchTransition(db, {
       accountId,
-      sourceProvider: 'daytona',
+      sourceProvider: 'platinum',
       identity: { projectId, targetProvider: 'platinum', commitSha: 'c2', baseRuntimeIdentity: 'kortix-default-r1', snapshotName: 'kortix-ppwarm-dddd4444-333344445555' },
     });
 
@@ -206,7 +212,7 @@ d('atomic merge preserves the routing pin (throwaway Postgres)', () => {
     const snap = 'kortix-ppwarm-eeee5555-000011112222';
     const res = await reserveSwitchTransition(db, {
       accountId,
-      sourceProvider: 'daytona',
+      sourceProvider: 'platinum',
       identity: { projectId, targetProvider: 'platinum', commitSha: 'c1', baseRuntimeIdentity: 'kortix-default-r1', snapshotName: snap },
     });
     // A live owner acquires the lease, bumping the epoch to 1.
@@ -227,5 +233,59 @@ d('atomic merge preserves the routing pin (throwaway Postgres)', () => {
     expect(out.activated).toBe(false);
     expect(out.reason).toBe('lost_lease');
     expect((await readActiveRouting(db, projectId))?.activeProvider).toBeNull(); // pin untouched
+  });
+});
+
+/** Resolves once a backend of this database waits on a lock (bounded at 10 s). */
+async function lockWaiterAppears(): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    const rows = await db.execute<{ n: number }>(
+      sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+    );
+    if ((rows[0]?.n ?? 0) > 0) return;
+    await Bun.sleep(20);
+  }
+  throw new Error('no statement waited on the project row lock');
+}
+
+// KRTX-5732: the request that stamps onboarding complete starts the onboarding
+// chat, so exactly one request may stamp it, however many tabs finish at once.
+d('the onboarding stamp is written once (throwaway Postgres)', () => {
+  test('a second stamp waiting on the row lock finds it stamped and writes nothing', async () => {
+    const projectId = await freshProject();
+    let second: ReturnType<typeof stampProjectOnboardingOnce> | undefined;
+    const first = await db.transaction(async (tx) => {
+      const row = await stampProjectOnboardingOnce(projectId, tx);
+      // The other tab's request, on its own connection: it blocks on the row
+      // lock this transaction holds, then re-checks its WHERE on our row.
+      second = stampProjectOnboardingOnce(projectId, db);
+      await lockWaiterAppears();
+      return row;
+    });
+    const stampedAt = first?.metadata?.onboarding_completed_at;
+    expect(typeof stampedAt).toBe('string');
+    expect(await second).toBeNull();
+    expect((await readMeta(projectId)).onboarding_completed_at).toBe(stampedAt);
+  });
+
+  test('eight stamps at once: one wins, and an existing stamp is never replaced', async () => {
+    const projectId = await freshProject();
+    const rows = await Promise.all(Array.from({ length: 8 }, () => stampProjectOnboardingOnce(projectId, db)));
+    const winners = rows.filter((row) => row !== null);
+    expect(winners).toHaveLength(1);
+    const stampedAt = winners[0]!.metadata?.onboarding_completed_at;
+    expect(await stampProjectOnboardingOnce(projectId, db)).toBeNull();
+    expect((await readMeta(projectId)).onboarding_completed_at).toBe(stampedAt);
+  });
+
+  test('the stamp keeps the routing pin and every other key', async () => {
+    const projectId = await freshProject();
+    await pinProject(projectId, 'platinum', 'kortix-ppwarm-ffff6666-123412341234');
+    await db.update(projects).set({ metadata: metadataMerge({ default_agent: 'kortix' }) }).where(eq(projects.projectId, projectId));
+    const before = await readMeta(projectId);
+
+    expect(await stampProjectOnboardingOnce(projectId, db)).not.toBeNull();
+    const after = await readMeta(projectId);
+    expect(after).toEqual({ ...before, onboarding_completed_at: after.onboarding_completed_at });
   });
 });

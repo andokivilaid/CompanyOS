@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 
-# A Bun isolate worker can hold several GiB by the end of the API suite.
-# Keep 2 GiB for the agent and OS, then allow one worker per 4 GiB remaining.
+# A bounded batch (40 files per worker, scripts/test.sh) keeps one Bun isolate
+# worker under ~0.7 GiB: a 214-file batch over 6 workers peaked at 0.54 GiB
+# per worker. Keep 2 GiB for the agent and OS, then allow one worker per
+# 1280 MiB, capped at the CPU cores (the suite is CPU-bound, ~1 core per
+# worker) and at 8 workers.
 select_api_test_workers() {
-  local available_mb="${1:-0}"
+  local available_mb="${1:-0}" cpu_count="${2:-0}"
   if [[ ! "$available_mb" =~ ^[0-9]+$ ]]; then available_mb=0; fi
-  local workers=$(( (available_mb - 2048) / 4096 ))
+  if [[ ! "$cpu_count" =~ ^[0-9]+$ ]]; then cpu_count=0; fi
+  local workers=$(( (available_mb - 2048) / 1280 ))
+  if (( cpu_count > 0 && workers > cpu_count )); then workers=$cpu_count; fi
   if (( workers < 1 )); then workers=1; fi
-  if (( workers > 4 )); then workers=4; fi
+  if (( workers > 8 )); then workers=8; fi
   printf '%s\n' "$workers"
 }
 
 detect_api_test_workers() {
-  local available_mb=0 cgroup_max cgroup_current inactive_file cgroup_headroom
+  local available_mb=0 cpu_count=0 cgroup_max cgroup_current inactive_file cgroup_headroom
   if [[ -r /proc/meminfo ]]; then
     available_mb="$(awk '/^MemAvailable:/ {print int($2 / 1024); exit}' /proc/meminfo)"
   elif command -v vm_stat >/dev/null 2>&1; then
@@ -42,5 +47,10 @@ detect_api_test_workers() {
       fi
     fi
   fi
-  select_api_test_workers "$available_mb"
+  if command -v nproc >/dev/null 2>&1; then
+    cpu_count="$(nproc 2>/dev/null || echo 0)"
+  elif command -v sysctl >/dev/null 2>&1; then
+    cpu_count="$(sysctl -n hw.ncpu 2>/dev/null || echo 0)"
+  fi
+  select_api_test_workers "$available_mb" "$cpu_count"
 }

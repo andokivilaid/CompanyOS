@@ -110,7 +110,7 @@ flow(
         .has("$.estimated_monthly_usd", 39.95)
         .has("$.warnings", [])
         // One primitive: clients branch on capabilities. No labels, services or uses until set.
-        .has("$.capabilities", ["deployments", "rollback", "preview", "member_tokens"])
+        .has("$.capabilities", ["deployments", "rollback", "preview", "member_tokens", "custom_domains"])
         .has("$.labels", [])
         .has("$.services", [])
         .has("$.uses", []);
@@ -357,7 +357,7 @@ flow(
     );
 
     await ctx.step(
-      "a deployment that names the deprecated daytona provider → 400 sandbox_provider_deprecated",
+      "a deployment that names the removed daytona provider → 400 (the request schema offers platinum only)",
       async () => {
         const response = await owner.post(
           "/v1/workspaces/:projectId/apps/:appId/deployments",
@@ -373,7 +373,7 @@ flow(
           },
           { params: appParams },
         );
-        response.status(400).body().has("$.code", "sandbox_provider_deprecated");
+        response.status(400);
       },
     );
 
@@ -1015,6 +1015,17 @@ flow(
     // certificate for an App hostname. Unauthenticated by design (Caddy cannot
     // present a bearer token), so the contract that matters is: 200 ONLY for a
     // real App host, and no certificate for anything else.
+    //
+    // Each 200 for a new host spends one of the deployment's 20 new App names
+    // a week (apps/api/src/edge/certificate-names.ts). Kortix Cloud (dev,
+    // staging, prod) is a long-lived deployment that runs this flow in every
+    // release suite, and it issues no certificate through the gate: Cloudflare
+    // serves every App host from one wildcard pack. On 2026-12-11 the 21st
+    // staging run in 7 days got 404. So on Kortix Cloud the flow spends
+    // nothing: both mounts refuse a foreign host (403) and an unknown App host
+    // (404, read from the served Apps). Local and a self-host preview (a new
+    // deployment) also ask for the App's own host.
+    const kortixCloud = ["dev", "staging", "prod"].includes(ctx.env.target);
     const project = await ctx.fixtures.project({ managedGit: true });
     const owner = ctx.client.as(ctx.P.OWNER);
     const anon = ctx.client.as(ctx.P.ANON);
@@ -1039,27 +1050,31 @@ flow(
       appHost = new URL(created.url as string).hostname;
     });
 
-    await ctx.step("the App's own hostname is allowed to get a certificate", async () => {
-      const response = await anon.get("/v1/apps/edge/tls-check", {
-        query: { domain: appHost },
-      });
-      response.status(200).body().has("$.ok", true);
+    if (!kortixCloud) {
+      await ctx.step("the App's own hostname is allowed to get a certificate", async () => {
+        const response = await anon.get("/v1/apps/edge/tls-check", {
+          query: { domain: appHost },
+        });
+        response.status(200).body().has("$.ok", true);
 
-      const canonical = await anon.get("/v1/edge/tls-check", {
-        query: { domain: appHost },
+        const canonical = await anon.get("/v1/edge/tls-check", {
+          query: { domain: appHost },
+        });
+        canonical.status(200).body().has("$.ok", true);
       });
-      canonical.status(200).body().has("$.ok", true);
-    });
+    }
 
-    await ctx.step("a hostname that is not an App host is refused", async () => {
+    await ctx.step("a hostname that is not an App host is refused on both mounts", async () => {
       // Not the App base domain at all, and the bare route with no domain.
-      const foreign = await anon.get("/v1/apps/edge/tls-check", {
-        query: { domain: "totally-unrelated.example.com" },
-      });
-      foreign.status(403);
+      for (const path of ["/v1/apps/edge/tls-check", "/v1/edge/tls-check"] as const) {
+        const foreign = await anon.get(path, {
+          query: { domain: "totally-unrelated.example.com" },
+        });
+        foreign.status(403);
 
-      const missing = await anon.get("/v1/apps/edge/tls-check");
-      missing.status(403);
+        const missing = await anon.get(path);
+        missing.status(403);
+      }
     });
 
     await ctx.step("an App-shaped hostname for no such App is refused", async () => {
@@ -1073,10 +1088,12 @@ flow(
       if (unknownHost === appHost) {
         throw new Error(`could not derive an unknown App host from ${appHost}`);
       }
-      const response = await anon.get("/v1/apps/edge/tls-check", {
-        query: { domain: unknownHost },
-      });
-      response.status(local ? 200 : 404);
+      for (const path of ["/v1/apps/edge/tls-check", "/v1/edge/tls-check"] as const) {
+        const response = await anon.get(path, {
+          query: { domain: unknownHost },
+        });
+        response.status(local ? 200 : 404);
+      }
     });
 
     await ctx.step("delete the test App", async () => {
@@ -1476,6 +1493,7 @@ flow(
       "GET /v1/workspaces/:projectId/apps/:appId/deployments/:deploymentId/logs",
       "POST /v1/workspaces/:projectId/apps/:appId/rollback",
       "GET /v1/workspaces/:projectId/apps",
+      "GET /v1/apps/icons/:token",
       "POST /v1/workspaces/:projectId/apps/:appId/start",
       "POST /v1/workspaces/:projectId/apps/:appId/stop",
       "DELETE /v1/workspaces/:projectId/apps/:appId",
@@ -1500,14 +1518,18 @@ flow(
       });
       return { status: response.status, headers: response.headers, text: await response.text() };
     };
-    const writeSite = (marker: string, script: string) => {
-      cli.writeFile("dist/index.html", `<!doctype html><title>${marker}</title><script src="/${asset}"></script>`);
+    const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#16a34a"/></svg>`;
+    // `linked: false` keeps favicon.svg in the site but drops its link: the release has no icon.
+    const writeSite = (marker: string, script: string, linked = true) => {
+      const head = linked ? `<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=1">` : "";
+      cli.writeFile("dist/index.html", `<!doctype html><html><head><title>${marker}</title>${head}</head><body><script src="/${asset}"></script></body></html>`);
+      cli.writeFile("dist/favicon.svg", icon);
       cli.writeFile(`dist/${asset}`, script);
       cli.writeFile("dist/robots.txt", "User-agent: *");
       cli.writeFile("dist/docs/index.html", `<!doctype html><title>docs ${marker}</title>`);
     };
-    const deploy = async (marker: string, script = "console.log('app')") => {
-      writeSite(marker, script);
+    const deploy = async (marker: string, script = "console.log('app')", linked = true) => {
+      writeSite(marker, script, linked);
       const started = Date.now();
       const result = await cli.run([
         "apps", "deploy", "dist", "--type", "static", "--spa", "--access", "public",
@@ -1518,6 +1540,25 @@ flow(
       const out = JSON.parse(result.stdout);
       versions.push(out.deployment.deployment_id);
       return { out, ms: Date.now() - started };
+    };
+
+    const appRow = async () => {
+      const list = await owner.get("/v1/workspaces/:projectId/apps", { params: projectParams });
+      list.status(200);
+      return (list.json<any>().apps as Array<Record<string, any>>).find((app) => app.app_id === appId);
+    };
+    const iconToken = (url: unknown) => {
+      if (typeof url !== "string" || !/\/v1\/apps\/icons\/[^/]+$/.test(url)) throw new Error(`icon_url: ${url}`);
+      return url.slice(url.lastIndexOf("/") + 1);
+    };
+    // No Authorization header: an <img> in the web, desktop and mobile apps sends none.
+    const icon$ = (token: string, headers: Record<string, string> = {}) =>
+      fetch(`${ctx.env.apiUrl}/apps/icons/${token}`, { headers });
+    const deploymentLog = async (deploymentId: string) => {
+      const logs = await owner.get("/v1/workspaces/:projectId/apps/:appId/deployments/:deploymentId/logs",
+        { params: { ...projectParams, appId, deploymentId } });
+      logs.status(200);
+      return JSON.stringify(logs.json());
     };
 
     try {
@@ -1561,6 +1602,36 @@ flow(
         if (revalidated.headers.get("vary") !== "accept-encoding") throw new Error(`304 vary: ${revalidated.headers.get("vary")}`);
       });
 
+      await ctx.step("the icon index.html links is the App's icon_url: it serves the SVG with no Authorization, sandboxed, cacheable behind the edge and revalidated; a tampered token is 404; the deploy logged site_icon; kortix apps show prints it", async () => {
+        const token = iconToken((await appRow())?.icon_url);
+        const served = await icon$(token);
+        const svg = await served.text();
+        if (served.status !== 200 || served.headers.get("content-type") !== "image/svg+xml" || svg !== icon) {
+          throw new Error(`GET icon: ${served.status} ${served.headers.get("content-type")} ${svg.slice(0, 80)}`);
+        }
+        const csp = served.headers.get("content-security-policy") ?? "";
+        if (!csp.includes("default-src 'none'") || !csp.includes("sandbox")) throw new Error(`icon CSP: ${csp}`);
+        if (served.headers.get("x-content-type-options") !== "nosniff") throw new Error("icon has no nosniff");
+        if (served.headers.get("cross-origin-resource-policy") !== "cross-origin") {
+          throw new Error(`icon CORP: ${served.headers.get("cross-origin-resource-policy")}`);
+        }
+        // A forwarded client address puts the request on the edge path, as in
+        // a deployment: the public rate limiter there sets no-store first.
+        const edge = await icon$(token, { "x-real-ip": "203.0.113.7" });
+        if (edge.status !== 200 || !/^private, max-age=[1-9]\d*$/.test(edge.headers.get("cache-control") ?? "")) {
+          throw new Error(`icon behind the edge: ${edge.status} cache-control ${edge.headers.get("cache-control")}`);
+        }
+        const again = await icon$(token, { "if-none-match": served.headers.get("etag") ?? "" });
+        if (again.status !== 304) throw new Error(`icon If-None-Match: ${again.status}`);
+        const forged = await icon$(`${token.slice(0, -2)}${token.endsWith("AA") ? "BB" : "AA"}`);
+        if (forged.status !== 404) throw new Error(`a tampered icon token: ${forged.status}`);
+        if (!(await deploymentLog(versions[0]!)).includes("[site_icon] Icon: favicon.svg")) throw new Error("v1 logged no site_icon event");
+        const shown = await cli.run(["apps", "show", appId, "--project", project.id]);
+        if (shown.exitCode !== 0 || !/icon\s+yes/.test(shown.stdout)) {
+          throw new Error(`kortix apps show: exit ${shown.exitCode}, stdout ${shown.stdout}, stderr ${shown.stderr}`);
+        }
+      });
+
       await ctx.step("a directory URL without its slash redirects 308 to the slash, keeping the query; the slash URL serves its index", async () => {
         const bare = await page("/docs?tab=2");
         if (bare.status !== 308 || bare.headers.get("location") !== "/docs/?tab=2") {
@@ -1573,17 +1644,16 @@ flow(
         if (slash.status !== 200 || !slash.text.includes("<title>docs v1</title>")) throw new Error(`GET /docs/: ${slash.status}`);
       });
 
-      await ctx.step("a redeploy uploads only the changed files and switches atomically", async () => {
-        const { out } = await deploy("v2");
+      await ctx.step("a redeploy uploads only the changed files and switches atomically; v2 links no icon, so the App has none and the deploy warns site_icon_missing", async () => {
+        const { out } = await deploy("v2", undefined, false);
         if (out.deployment.status !== "ready") throw new Error(`v2 is ${out.deployment.status}`);
-        const logs = await owner.get("/v1/workspaces/:projectId/apps/:appId/deployments/:deploymentId/logs",
-          { params: { ...projectParams, appId, deploymentId: versions[1]! } });
-        logs.status(200);
-        if (!JSON.stringify(logs.json()).includes("(2 new, 2 unchanged)")) {
-          throw new Error(`expected 2 new and 2 unchanged files: ${JSON.stringify(logs.json()).slice(0, 400)}`);
-        }
+        const log = await deploymentLog(versions[1]!);
+        if (!log.includes("(2 new, 3 unchanged)")) throw new Error(`expected 2 new and 3 unchanged files: ${log.slice(0, 400)}`);
+        if (!log.includes("site_icon_missing")) throw new Error(`v2 logged no site_icon_missing: ${log.slice(0, 400)}`);
         const home = await page("/");
         if (!home.text.includes("<title>v2</title>")) throw new Error(`v2 is not served: ${home.text.slice(0, 120)}`);
+        const row = await appRow();
+        if (row?.icon_url !== null) throw new Error(`v2 has no icon link, icon_url is ${row?.icon_url}`);
       });
 
       await ctx.step("rollback to v1 is a NEW release (v3) from v1's artifact: 202, ready in seconds with no runtime, v1's files served", async () => {
@@ -1600,6 +1670,9 @@ flow(
         if (ready.status !== "ready" || ready.hosting_type !== "static") throw new Error(`rollback release: ${ready.status}/${ready.hosting_type}`);
         const home = await page("/");
         if (!home.text.includes("<title>v1</title>")) throw new Error(`v1 is not served after rollback`);
+        // The rollback publishes v1's files again, so v1's icon comes back with them.
+        const served = await icon$(iconToken((await appRow())?.icon_url));
+        if (served.status !== 200 || (await served.text()) !== icon) throw new Error(`icon after rollback: ${served.status}`);
       });
 
       await ctx.step("a static App lists as hosting_type static with no estimate; start and stop answer 409 static_app_no_runtime on the API and the CLI; it keeps serving", async () => {
@@ -1741,6 +1814,14 @@ flow(
           (await owner.post("/v1/workspaces/:projectId/apps/:appId/volumes", { name: "data", size_gb: size }, { params: app() }))
             .status(400).body().has("$.code", "volume_size_invalid");
         }
+      });
+
+      await ctx.step("volume create refuses retention 0 and 61 before provider IO", async () => {
+        for (const retention of [0, 61]) {
+          (await owner.post("/v1/workspaces/:projectId/apps/:appId/volumes", { name: "data", size_gb: 10, snapshot_retention_days: retention }, { params: app() }))
+            .status(400).body().has("$.code", "volume_retention_invalid");
+        }
+        (await owner.get("/v1/workspaces/:projectId/apps/:appId/volumes", { params: app() })).status(200).body().has("$.volumes", []);
       });
 
       await ctx.step("every volume route on an unknown volume → 404 volume_not_found", async () => {
@@ -1913,11 +1994,12 @@ flow(
         (await owner.get("/v1/workspaces/:projectId/apps", { params: projectParams })).status(200).body().has("$.apps", []);
       });
 
-      await ctx.step("create with external_url: 201, url is the site, preview only, no cost, no warning", async () => {
+      await ctx.step("create with external_url: 201, url is the site, preview only, no cost, no warning; a site the API cannot reach has no icon", async () => {
         const created = await owner.post("/v1/workspaces/:projectId/apps", { slug, name: "Ops dashboard", external_url: site }, { params: projectParams });
         created.status(201).body()
           .has("$.external_url", site)
           .has("$.url", site)
+          .has("$.icon_url", null)
           .has("$.capabilities", ["preview"])
           .has("$.estimated_monthly_usd", 0)
           .has("$.active_deployment_id", null)

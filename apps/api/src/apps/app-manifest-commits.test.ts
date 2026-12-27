@@ -17,11 +17,19 @@ mock.module('../shared/db', () => ({
 }));
 const git = { error: null as Error | null };
 mock.module('../projects/surface', () => ({
+  // Not served from a config volume: the git path, which resolves the git credential.
+  servedConfigVolumeHead: async () => null,
   withProjectGitAuth: async () => {
     if (git.error) throw git.error;
     return { row: 'project' };
   },
   withoutAppTriggers: (manifest: unknown) => ({ manifest, removed: [] }),
+  // drives/project-folder.ts, drives/routes.ts and the project folder import load these; inert in this suite.
+  loadProjectFolderImport: async () => ({}),
+  projectCapabilityAllowed: async () => false,
+  refusesSelfMerge: () => false,
+  repositoryAccessFromSessionMetadata: () => true,
+  resolveChangeRequestBase: () => ({ ok: true, baseRef: 'main' }),
 }));
 mock.module('../connectors/manifest-mutation', () => ({
   mutateManifestWithRetry: async () => {

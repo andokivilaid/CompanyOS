@@ -65,7 +65,7 @@ export function EvalCompareView({ projectId, jobIds }: { projectId: string; jobI
           size="sm"
           title={t('compareNeedsTwo')}
           action={
-            <Button asChild size="sm" variant="outline">
+            <Button asChild variant="outline">
               <Link href={evalJobsHref(projectId)}>{t('jobsTitle')}</Link>
             </Button>
           }
@@ -76,7 +76,7 @@ export function EvalCompareView({ projectId, jobIds }: { projectId: string; jobI
           title={t('loadError')}
           description={query.error instanceof Error ? query.error.message : undefined}
           action={
-            <Button size="sm" variant="outline" onClick={() => query.refetch()}>
+            <Button variant="outline" onClick={() => query.refetch()}>
               {t('retry')}
             </Button>
           }
@@ -84,8 +84,8 @@ export function EvalCompareView({ projectId, jobIds }: { projectId: string; jobI
       ) : !data ? (
         <div className="flex flex-col gap-3" aria-busy>
           <Skeleton className="h-7 w-72" />
-          <Skeleton className="h-24 w-full rounded-md" />
-          <Skeleton className="h-64 w-full rounded-md" />
+          <Skeleton className="h-24 w-full rounded-lg" />
+          <Skeleton className="h-64 w-full rounded-lg" />
         </div>
       ) : (
         <>
@@ -132,7 +132,7 @@ export function EvalCompareView({ projectId, jobIds }: { projectId: string; jobI
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Tabs value={view} onValueChange={(value) => setView(value as View)}>
-              <TabsList variant="segmented" aria-label={t('compareView')}>
+              <TabsList size="sm" aria-label={t('compareView')}>
                 {VIEWS.map((value) => (
                   <TabsTrigger key={value} value={value} data-testid={`evals-compare-view-${value}`}>
                     {t(`compareViews.${value}`)}
@@ -149,7 +149,7 @@ export function EvalCompareView({ projectId, jobIds }: { projectId: string; jobI
             </Tabs>
             {manyAgents ? (
               <Tabs value={by} onValueChange={(value) => setBy(value as typeof by)}>
-                <TabsList variant="segmented" aria-label={t('compareBy')}>
+                <TabsList size="sm" aria-label={t('compareBy')}>
                   <TabsTrigger value="task">{t('byTask')}</TabsTrigger>
                   <TabsTrigger value="task_agent_model">{t('byTaskAgent')}</TabsTrigger>
                 </TabsList>
@@ -224,7 +224,7 @@ function Cell({ cell }: { cell: WorkspaceEvalCompareCell }) {
     );
   const tint = cell.pass_rate === 1 ? 'bg-kortix-green/15' : cell.pass_rate === 0 ? 'bg-kortix-red/15' : 'bg-kortix-orange/15';
   return (
-    <span className={cn('inline-flex items-baseline gap-1.5 rounded-sm px-1.5 py-0.5 tabular-nums', tint)}>
+    <span className={cn('inline-flex items-baseline gap-1.5 rounded-md px-1.5 py-0.5 tabular-nums', tint)}>
       <span className="text-foreground text-sm font-medium">{percent(cell.pass_rate)}</span>
       {cell.n > 1 ? <span className="text-muted-foreground text-xs">{`${cell.n_passed}/${cell.n}`}</span> : null}
     </span>

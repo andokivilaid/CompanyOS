@@ -410,9 +410,15 @@ export class PlatinumApi {
  * row 10000 (`pagination_limit`, HTTP 400). `regions=local` keeps the
  * single-region contract, which has no cap. CI boxes and preview hosts are
  * created in the home region.
+ *
+ * No `paginated=true`: it makes Platinum count every row of the org for each
+ * page. The shared org holds ~18,000 live sandboxes (2026-12-07), and the
+ * whole-list walks of previews took 14-77 s a page, most of Platinum Prod's
+ * database IO. The bare array answers; a walk ends at its first short page.
+ * `state` narrows the walk to what the caller needs.
  */
-export function platinumSandboxListPath(limit: number, offset: number): string {
-  return `/v1/sandboxes?paginated=true&limit=${limit}&regions=local&offset=${offset}`;
+export function platinumSandboxListPath(limit: number, offset: number, state?: string): string {
+  return `/v1/sandboxes?limit=${limit}&regions=local&offset=${offset}${state ? `&state=${encodeURIComponent(state)}` : ''}`;
 }
 
 async function waitForTemplate(

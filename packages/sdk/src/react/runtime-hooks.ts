@@ -134,7 +134,7 @@ export {
   type SessionMessagesSource,
 } from './use-session-messages';
 // The session log (`kortix.session/2`) of a session `useSession` owns; null while it reads v1.
-export { useSessionLog, useSessionLogOlder, useSessionLogRecord, useSessionLogThread, type SessionLogThreadOptions } from './use-session-log';
+export { useRetainSessionLog, useSessionLog, useSessionLogOlder, useSessionLogRecord, useSessionLogThread, type SessionLogThreadOptions } from './use-session-log';
 // A read-only view of any session from the API (its log and its stream): no `/start`, no runtime switch.
 export {
   useSessionView,

@@ -116,9 +116,9 @@ export function getRequestSession(req: Request): SessionPayload | null {
 }
 
 /**
- * Minimal, credible demo login: any email-shaped string + (any non-empty
- * password, or an exact match against `DEMO_PASSWORD` if that env var is
- * set). There is no user directory — `userId` IS the email.
+ * Demo login: an email-shaped string + an exact match against `DEMO_PASSWORD`.
+ * Refuses every login when `DEMO_PASSWORD` is unset (fail closed). There is no
+ * user directory — `userId` IS the email.
  */
 export function checkDemoCredentials(email: string, password: string): boolean {
   // Length cap + non-overlapping character classes ([^\s@] can never match the
@@ -127,7 +127,7 @@ export function checkDemoCredentials(email: string, password: string): boolean {
   if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@.]+$/.test(email)) return false;
   if (!password) return false;
   const expected = process.env.DEMO_PASSWORD;
-  if (!expected) return true;
+  if (!expected) return false;
 
   // Constant-time compare (mirrors sign()/verifySession() above) — `===` on
   // strings short-circuits on the first mismatched byte, leaking the correct

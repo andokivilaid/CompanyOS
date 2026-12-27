@@ -36,11 +36,11 @@ its config from `kortix.yaml` and the files it names.
 
 ## Permissions
 
-`agents.<name>.permission` in `kortix.yaml` decides each call. A key names
-the permission key above, or a tool name; a tool name wins over its key.
+`agents.<name>.tool_permissions` in `kortix.yaml` decides each call. A key
+names the permission key above, or a tool name; a tool name wins over its key.
 
 ```yaml
-permission:
+tool_permissions:
   bash:
     "git push *": ask
     "rm -rf *": deny
@@ -69,8 +69,7 @@ permission:
   key, for the session) or `reject`. A `deny` still wins after `always`.
 - No rule: `allow`. `skill` and `task` are not permission keys: use the
   `skills` and `subagents` grants.
-- `agents.<name>.tools` hides tools; `permission` decides calls to visible
-  ones.
+- `tools` hides tools; `tool_permissions` decides calls to visible ones.
 
 ## Subagents
 
@@ -79,18 +78,18 @@ Arguments: `description`, `prompt`, `subagent_type` (a declared agent) or
 `agent` (an inline agent: `instructions`, optional `description`, `model`,
 `tools`), `session`, and `task_id` to continue an earlier child.
 
-- `subagent_type` is a declared, enabled agent with `mode: subagent` or
-  `all`, named in the caller's `subagents` grant. pi has no built-in
+- `subagent_type` is a declared, enabled agent other than the caller,
+  named in the caller's `subagents` grant. pi has no built-in
   `general` or `explore` subagent. An inline agent needs no grant: leave
   `agent` and `task` out of `tools` to stop an agent from delegating.
-- A subagent runs with its own prompt, model and permission. A call must pass both the subagent's rules and the caller's: a `deny` from either wins. A child never gets a tool its caller lacks.
+- A subagent runs with its own prompt, model and tool permissions. A call must pass both the subagent's rules and the caller's: a `deny` from either wins. A child never gets a tool its caller lacks.
 - An inline agent runs as the caller's own agent, with the caller's access: its grant, connectors, secrets, computer type and the channel the caller's chat came from. Its `instructions` are its whole system prompt (at most 4,096 characters in a separate session).
 - Only My Kortix may give an inline agent more: `connectors` and `secrets` in the spec. A person allows that exact list first; the call starts nothing until then and says so, and the decision arrives as a new message. After an allow, the same call starts the colleague with exactly that list.
 - `session: "separate"` (the default) runs the subagent in its own new
   session with its own sandbox and branch. The one call waits until that
   session finishes (up to 30 minutes) and returns its final message: ask the
   subagent to put the answer and the paths of its files there. A separate
-  child may delegate again, at most 2 levels deep; at most 4 run at once.
+  child may delegate again, at most 2 levels deep. There is no count cap on parallel children: launch as many as the work needs. A launch is never refused for a count; if capacity is briefly full it waits and starts by itself.
 - `run_in_background: true` (separate sessions only) returns the child's
   `task_id` at once. Keep working or end your turn: the child's final
   report arrives later as a new message in this session, one per finished
@@ -150,7 +149,10 @@ export default function (pi) {
 - `pi.registerTool` adds a tool, `pi.on('<event>', handler)` a hook
   (`tool_call`, `before_agent_start`, `input`, …), `pi.registerCommand` a
   command. pi supplies `typebox` and the `@earendil-works/pi-*` packages.
-- The agent's permission rules run before any extension `tool_call` hook.
+- A prompt `/<command> <args>` runs the command's handler, not a model turn.
+  Sent while the agent works (`kortix sessions chat --queue`, a message to
+  your own session), it runs after the running turn ends: end your turn.
+- The agent's `tool_permissions` run before any extension `tool_call` hook.
 - The session has no pi terminal UI: `ctx.ui` calls do nothing. Use the
   `question` tool.
 - An npm source needs an exact version. A version range fails
@@ -158,12 +160,11 @@ export default function (pi) {
 
 ## When a change takes effect
 
-- A session reads its config from the default branch's config release. A
-  change on your session branch takes effect after its CR merges.
-- After the merge, running sessions pick up agents, skills, `AGENTS.md`,
-  tools and commands while idle.
-- Extensions and `codemode` load when the runtime starts. Test an extension
-  in a new session after the merge: ask the agent to call its tool by name.
+- A session reads its config from the default branch's config release: a
+  change on your session branch takes effect after its CR merges. Running
+  sessions then pick up agents, skills, `AGENTS.md`, tools and commands while
+  idle. Extensions and `codemode` load when the runtime starts: test an
+  extension in a new session after the merge, by calling its tool by name.
 - Compaction runs by itself near the context limit;
   `kortix sessions compact <id>` runs it now. The transcript keeps every
   message.

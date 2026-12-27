@@ -23,6 +23,7 @@ import { resolveSessionOwnerIdentities } from '../projects/lib/access';
 import type { SessionOwnerIdentity } from '../projects/lib/session-inventory';
 import type { CostSort, CostWindow } from './cost-window';
 import { db } from './db';
+import { qualifiedColumn } from './sql-qualified-column';
 import {
   kortixBilledSpendSql,
   providerBilledSpendSql,
@@ -384,7 +385,8 @@ function computeScope(scope: CostScope): SQL {
 // page of sessions and let Postgres order by spend. Anchored on created_at,
 // which idx_gateway_logs_account_time covers. Money stays numeric through the
 // sum and is cast to float8 only for transport.
-function llmAggregateSubquery(scope: CostScope, window: CostWindow) {
+// `sessions` limits the aggregate to some sessions; the figures of each stay the same.
+function llmAggregateSubquery(scope: CostScope, window: CostWindow, sessions?: SQL) {
   return db
     .select({
       sessionId: gatewayRequestLogs.sessionId,
@@ -412,6 +414,7 @@ function llmAggregateSubquery(scope: CostScope, window: CostWindow) {
         gte(gatewayRequestLogs.createdAt, window.from),
         lt(gatewayRequestLogs.createdAt, window.to),
         sql`${gatewayRequestLogs.sessionId} is not null`,
+        sessions,
       ),
     )
     .groupBy(gatewayRequestLogs.sessionId)
@@ -421,8 +424,8 @@ function llmAggregateSubquery(scope: CostScope, window: CostWindow) {
 // Windowed compute aggregate, anchored on started_at because that is the column
 // idx_sandbox_compute_sessions_account_time covers. last_billed_at's only index
 // is partial (WHERE state = 'active') and exists for the biller, not reporting.
-function computeAggregateSubquery(scope: CostScope, window: CostWindow) {
-  return db
+function computeAggregate(scope: CostScope, window: CostWindow) {
+  return db.$with('compute_agg').as(db
     .select({
       sessionId: sandboxComputeSessions.sessionId,
       computeCost: computeAggregateFields.computeCost.as('compute_cost'),
@@ -440,8 +443,24 @@ function computeAggregateSubquery(scope: CostScope, window: CostWindow) {
         sql`${sandboxComputeSessions.sessionId} is not null`,
       ),
     )
-    .groupBy(sandboxComputeSessions.sessionId)
-    .as('compute_agg');
+    .groupBy(sandboxComputeSessions.sessionId));
+}
+
+/** Each session's LLM spend alone: what ranking needs, at a fraction of the full aggregate. */
+function llmRankSubquery(scope: CostScope, window: CostWindow) {
+  return db
+    .select({ sessionId: gatewayRequestLogs.sessionId, llmCost: llmAggregateFields.llmCost.as('llm_rank_cost') })
+    .from(gatewayRequestLogs)
+    .where(
+      and(
+        llmScope(scope),
+        gte(gatewayRequestLogs.createdAt, window.from),
+        lt(gatewayRequestLogs.createdAt, window.to),
+        sql`${gatewayRequestLogs.sessionId} is not null`,
+      ),
+    )
+    .groupBy(gatewayRequestLogs.sessionId)
+    .as('llm_rank');
 }
 
 // All-time totals for one session. The detail view is an audit surface: it must
@@ -627,27 +646,45 @@ export async function listSessionCosts(input: {
   const { window, sort } = input;
 
   const scope: CostScope = { accountId: input.accountId, projectId: input.projectId };
-  const llm = llmAggregateSubquery(scope, window);
-  const compute = computeAggregateSubquery(scope, window);
 
   const conditions: SQL[] = [eq(projectSessions.accountId, input.accountId)];
   if (input.projectId) conditions.push(eq(projectSessions.projectId, input.projectId));
   if (input.ownerId) conditions.push(eq(projectSessions.createdBy, input.ownerId));
 
-  const totalCostExpression = sql<number>`(coalesce(${llm.llmCost}, 0) + coalesce(${compute.computeCost}, 0))`;
-  const sortTargets: Record<SessionCostSortColumn, SQLWrapper> = {
-    total_cost: totalCostExpression,
-    updated_at: projectSessions.updatedAt,
-  };
+  // Pick the page first, then compute the full figures of its sessions only:
+  // an account has thousands of sessions with spend in a window and shows a page.
+  const llmRank = llmRankSubquery(scope, window);
+  const compute = computeAggregate(scope, window);
   const [sortColumn, sortDirection] = sessionCostSortKey(sort);
-  const sortTarget = sortTargets[sortColumn];
-  const orderBy = [
-    sortDirection === 'asc' ? asc(sortTarget) : desc(sortTarget),
-    asc(projectSessions.sessionId),
-  ];
+  // The page and the final rows sort by one rule; `llmCost` is the same sum in both.
+  const orderBy = (llmCost: SQL.Aliased<number>) => {
+    const sortTargets: Record<SessionCostSortColumn, SQLWrapper> = {
+      total_cost: sql<number>`(coalesce(${llmCost}, 0) + coalesce(${compute.computeCost}, 0))`,
+      updated_at: projectSessions.updatedAt,
+    };
+    const sortTarget = sortTargets[sortColumn];
+    return [sortDirection === 'asc' ? asc(sortTarget) : desc(sortTarget), asc(projectSessions.sessionId)];
+  };
+  const page = db.$with('page').as(
+    db
+      .select({ sessionId: projectSessions.sessionId })
+      .from(projectSessions)
+      .leftJoin(llmRank, eq(llmRank.sessionId, projectSessions.sessionId))
+      .leftJoin(compute, eq(compute.sessionId, projectSessions.sessionId))
+      .where(and(...conditions))
+      .orderBy(...orderBy(llmRank.llmCost))
+      .limit(input.limit)
+      .offset(input.offset),
+  );
+  const llm = llmAggregateSubquery(
+    scope,
+    window,
+    sql`${qualifiedColumn(gatewayRequestLogs.sessionId)} in (select ${page.sessionId} from ${page})`,
+  );
 
   const [sessionRows, totalRows, reconciliation] = await drainCostReadQueries([
     db
+      .with(compute, page)
       .select({
         sessionId: projectSessions.sessionId,
         projectId: projectSessions.projectId,
@@ -671,14 +708,12 @@ export async function listSessionCosts(input: {
         computeSeconds: compute.computeSeconds,
         computeLastAt: compute.lastAt,
       })
-      .from(projectSessions)
+      .from(page)
+      .innerJoin(projectSessions, eq(projectSessions.sessionId, page.sessionId))
       .innerJoin(projectsView, eq(projectsView.projectId, projectSessions.projectId))
-      .leftJoin(llm, eq(llm.sessionId, projectSessions.sessionId))
-      .leftJoin(compute, eq(compute.sessionId, projectSessions.sessionId))
-      .where(and(...conditions))
-      .orderBy(...orderBy)
-      .limit(input.limit)
-      .offset(input.offset),
+      .leftJoin(llm, eq(llm.sessionId, page.sessionId))
+      .leftJoin(compute, eq(compute.sessionId, page.sessionId))
+      .orderBy(...orderBy(llm.llmCost)),
     db
       .select({ total: count() })
       .from(projectSessions)

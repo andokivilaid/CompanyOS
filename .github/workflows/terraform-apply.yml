@@ -89,6 +89,14 @@ on:
         required: false
         default: ""
         type: string
+      refuse_older_commit:
+        description: >-
+          Refuse to apply a commit that is a strict ancestor of a commit dev
+          serves (.github/actions/refuse-older-commit). Deploy Dev sets it, so a
+          rerun of an old run cannot apply old dev Terraform.
+        required: false
+        default: false
+        type: boolean
     secrets:
       CLOUDFLARE_API_TOKEN:
         description: Cloudflare token for roots that manage DNS or ACM validation.
@@ -146,6 +154,15 @@ jobs:
           fi
           echo "${head} is reachable from origin/${TRUSTED_BRANCH}."
 
+      # Reachable is not enough for dev: on 2026-12-13 a rerun of an old Deploy
+      # Dev run applied both dev roots from a commit older than the one dev
+      # served. Runs before any credential is minted.
+      - name: Refuse a commit older than dev serves
+        if: inputs.refuse_older_commit
+        uses: ./.github/actions/refuse-older-commit
+        with:
+          commit: ${{ github.sha }}
+
       - name: Require the root to exist
         run: |
           set -euo pipefail
@@ -176,6 +193,8 @@ jobs:
         if: inputs.cloudflare
         uses: ./.aws-env/.github/actions/aws-env
         with:
+          # configure-aws-credentials above already assumed inputs.role_arn.
+          role-to-assume: ''
           keys: |
             CLOUDFLARE_API_TOKEN
 

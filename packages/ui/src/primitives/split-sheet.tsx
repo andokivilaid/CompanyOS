@@ -39,7 +39,7 @@
  *     <SplitSheetBody>{children}</SplitSheetBody>
  *     <SplitSheetFooter>
  *       <SplitSheetClose asChild>
- *         <Button variant="outline-ghost" size="sm">Cancel</Button>
+ *         <Button variant="outline">Cancel</Button>
  *       </SplitSheetClose>
  *       <Button size="sm">Save</Button>
  *     </SplitSheetFooter>
@@ -102,6 +102,7 @@ type SplitSheetContextValue = {
   open: boolean;
   instant: boolean;
   cover: boolean;
+  side: 'start' | 'end';
   contentId: string;
   titleId: string;
   requestOpen: (nextOpen: boolean, request?: OpenRequest) => void;
@@ -141,6 +142,9 @@ type SplitSheetProps = React.ComponentProps<'div'> & {
    *  second column inside it would put three surfaces on one row. The page
    *  stays mounted and keeps its scroll; closing uncovers it. */
   cover?: boolean;
+  /** Which edge the sheet column sits on when the root splits: `end` (the
+   *  right, default) or `start` (the left, a chat beside a document). */
+  side?: 'start' | 'end';
 };
 
 function SplitSheet({
@@ -149,6 +153,7 @@ function SplitSheet({
   onOpenChange,
   size = 'md',
   cover = false,
+  side = 'end',
   className,
   children,
   ...props
@@ -196,6 +201,7 @@ function SplitSheet({
       open,
       instant,
       cover,
+      side,
       contentId: `${baseId}-content`,
       titleId: `${baseId}-title`,
       requestOpen,
@@ -203,7 +209,7 @@ function SplitSheet({
       focusOnOpenRef,
       restoreFocusRef,
     }),
-    [open, instant, cover, baseId, requestOpen],
+    [open, instant, cover, side, baseId, requestOpen],
   );
 
   return (
@@ -221,7 +227,9 @@ function SplitSheet({
             'grid h-full min-h-0 grid-cols-1 grid-rows-1',
             open &&
               !cover &&
-              '@3xl/split-sheet:grid-cols-[minmax(0,1fr)_min(var(--split-sheet-width),var(--split-sheet-max,50%))]',
+              (side === 'start'
+                ? '@3xl/split-sheet:grid-cols-[min(var(--split-sheet-width),var(--split-sheet-max,50%))_minmax(0,1fr)]'
+                : '@3xl/split-sheet:grid-cols-[minmax(0,1fr)_min(var(--split-sheet-width),var(--split-sheet-max,50%))]'),
           )}
         >
           {children}
@@ -231,9 +239,9 @@ function SplitSheet({
   );
 }
 
-/** The page. Always the first column; it scrolls on its own. */
+/** The page. The first column (the second with `side="start"`); it scrolls on its own. */
 function SplitSheetMain({ className, ...props }: React.ComponentProps<'div'>) {
-  const { open, cover } = useSplitSheetContext('SplitSheetMain');
+  const { open, cover, side } = useSplitSheetContext('SplitSheetMain');
 
   return (
     <div
@@ -244,6 +252,7 @@ function SplitSheetMain({ className, ...props }: React.ComponentProps<'div'>) {
         // keeps the page mounted with its scroll position and hides it from
         // keyboard and AT.
         open && (cover ? 'invisible' : '@max-3xl/split-sheet:invisible'),
+        open && !cover && side === 'start' && '@3xl/split-sheet:col-start-2',
         className,
       )}
       {...props}
@@ -322,7 +331,7 @@ function SplitSheetPanel({
   onKeyDown,
   ...props
 }: Omit<React.ComponentProps<'aside'>, 'ref'>) {
-  const { instant, cover, contentId, titleId, requestOpen, focusOnOpenRef, restoreFocusRef } =
+  const { instant, cover, side, contentId, titleId, requestOpen, focusOnOpenRef, restoreFocusRef } =
     useSplitSheetContext('SplitSheetContent');
   const panelRef = React.useRef<HTMLElement>(null);
 
@@ -363,12 +372,16 @@ function SplitSheetPanel({
       className={cn(
         'bg-surface  col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col outline-none',
         // `cover` keeps the panel on the page's own cell at every width.
-        !cover && '@3xl/split-sheet:col-start-2 @3xl/split-sheet:border-l',
+        !cover &&
+          (side === 'start'
+            ? '@3xl/split-sheet:col-start-1 @3xl/split-sheet:border-r'
+            : '@3xl/split-sheet:col-start-2 @3xl/split-sheet:border-l'),
         // Enter only. The column itself snaps: animating grid tracks re-wraps
         // the page on every frame. Reduced motion keeps the fade, drops the slide.
         // `duration-(--duration-moderate)`, not `duration-moderate`: Tailwind 4 has
         // no `--duration-*` theme namespace, so the bare token class emits no CSS.
-        'transition-[opacity,translate] duration-(--duration-moderate) ease-out starting:opacity-0 motion-safe:starting:translate-x-2',
+        'transition-[opacity,translate] duration-(--duration-moderate) ease-out starting:opacity-0',
+        side === 'start' ? 'motion-safe:starting:-translate-x-2' : 'motion-safe:starting:translate-x-2',
         'data-instant:transition-none',
         className,
       )}
@@ -403,7 +416,7 @@ function SplitSheetHeader({
           <SplitSheetClose asChild>
             <Button
               variant="ghost"
-              size="icon-base"
+              size="icon"
               aria-label={closeLabel}
               className="-mr-1.5 shrink-0 pointer-coarse:size-11"
             >

@@ -78,8 +78,8 @@ describe('runtimeAgentRoster', () => {
       reads += 1;
       return ['build'];
     };
-    expect(await runtimeAgentRoster('sbx_1', read, 1_000)).toEqual({ names: ['build'] });
-    expect(await runtimeAgentRoster('sbx_1', read, 1_000 + RUNTIME_AGENT_ROSTER_TTL_MS - 1)).toEqual(
+    expect(await runtimeAgentRoster('sbx_1', 'build', read, 1_000)).toEqual({ names: ['build'] });
+    expect(await runtimeAgentRoster('sbx_1', 'build', read, 1_000 + RUNTIME_AGENT_ROSTER_TTL_MS - 1)).toEqual(
       { names: ['build'] },
     );
     expect(reads).toBe(1);
@@ -91,8 +91,8 @@ describe('runtimeAgentRoster', () => {
       reads += 1;
       return [`agent-${reads}`];
     };
-    await runtimeAgentRoster('sbx_2', read, 1_000);
-    expect(await runtimeAgentRoster('sbx_2', read, 1_000 + RUNTIME_AGENT_ROSTER_TTL_MS)).toEqual({
+    await runtimeAgentRoster('sbx_2', 'build', read, 1_000);
+    expect(await runtimeAgentRoster('sbx_2', 'build', read, 1_000 + RUNTIME_AGENT_ROSTER_TTL_MS)).toEqual({
       names: ['agent-2'],
     });
     expect(reads).toBe(2);
@@ -104,14 +104,29 @@ describe('runtimeAgentRoster', () => {
       reads += 1;
       throw new Error('sandbox unreachable');
     };
-    expect(await runtimeAgentRoster('sbx_3', read, 1_000)).toEqual({ names: null });
-    expect(await runtimeAgentRoster('sbx_3', read, 1_500)).toEqual({ names: null });
+    expect(await runtimeAgentRoster('sbx_3', 'build', read, 1_000)).toEqual({ names: null });
+    expect(await runtimeAgentRoster('sbx_3', 'build', read, 1_500)).toEqual({ names: null });
     expect(reads).toBe(1);
   });
 
+  test('a cached roster without the wanted agent is read again: the box may have loaded it since', async () => {
+    let names = ['build'];
+    let reads = 0;
+    const read = async () => {
+      reads += 1;
+      return names;
+    };
+    await runtimeAgentRoster('sbx_4', 'build', read, 1_000);
+    names = ['build', 'reviewer'];
+    expect(await runtimeAgentRoster('sbx_4', 'reviewer', read, 1_001)).toEqual({ names });
+    // `default` is no agent's name: a session on it never pays a read per prompt.
+    await runtimeAgentRoster('sbx_4', 'default', read, 1_002);
+    expect(reads).toBe(2);
+  });
+
   test('rosters are per sandbox', async () => {
-    await runtimeAgentRoster('sbx_a', async () => ['build'], 1_000);
-    expect(await runtimeAgentRoster('sbx_b', async () => ['plan'], 1_000)).toEqual({
+    await runtimeAgentRoster('sbx_a', 'build', async () => ['build'], 1_000);
+    expect(await runtimeAgentRoster('sbx_b', 'build', async () => ['plan'], 1_000)).toEqual({
       names: ['plan'],
     });
   });

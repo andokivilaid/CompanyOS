@@ -5,14 +5,14 @@
  * The agent mints a connect link mid-turn and stops. Before this module the
  * only way the loop learned the account landed was a human typing a message,
  * so the common outcome was the agent re-minting a second link on its next run
- * and posting it again. The finalize call is the one place that knows BOTH that
- * the credential landed AND which session asked for it, so it owns the
- * notification — the same contract the Pipedream webhook deliberately opts out
- * of (see the comment on /webhook/pipedream).
+ * and posting it again. The step that records the account knows BOTH that the
+ * credential landed AND which session asked for it, so it owns the
+ * notification.
  *
  * Two finalize surfaces share this: the hosted setup-link page
  * (setup-links/public-app.ts) and the in-session Connect button, which reaches
  * POST /connectors/projects/:projectId/connectors/:slug/connect/finalize.
+ * An MCP sign-in is told when its OAuth credential is stored (oauth2-store.ts).
  *
  * Best-effort by construction. The credential is saved before this runs; a
  * failure here must never turn a successful connect into an error.
@@ -96,7 +96,7 @@ export async function notifyConnectorSession(
   actorUserId: string | null,
   slug: string,
   app: string,
-  account?: ConnectedAccount | null,
+  { account, signInId }: { account?: ConnectedAccount | null; signInId?: string | null } = {},
 ): Promise<void> {
   try {
     const [session] = await db
@@ -120,9 +120,11 @@ export async function notifyConnectorSession(
     // `enqueueContinueSessionCommand` de-dupes on this key with
     // onConflictDoNothing, so the race is settled in the database rather than by
     // hoping only one caller wins.
-    // Per account when one is named: a second account on the same connector
-    // is a new event, not a duplicate of the first.
-    const event = account ? `${slug}:${account.connectionId}` : slug;
+    // Per sign-in when the caller knows it, whether or not it names the account:
+    // a dialog finalizes by name, then once more without it as it closes. A
+    // second account, or a second sign-in the session asked for, is a new event.
+    const about = signInId ?? account?.connectionId;
+    const event = about ? `${slug}:${about}` : slug;
     const idempotencyKey = `connector-connected:${sessionId}:${event}`;
     const text = connectorConnectedPrompt(slug, app, account);
     await enqueueContinueSessionCommand({

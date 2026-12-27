@@ -27,7 +27,6 @@ import { useTranslations } from '@/i18n/use-translations';
 import {
   CheckIcon as Check,
   EyeIcon as Eye,
-  FolderOpenIcon as FolderOpen,
   DotsThreeIcon as MoreHorizontal,
   ArrowSquareOutIcon as OpenIcon,
   PencilSimpleIcon as PencilSimple,
@@ -65,7 +64,7 @@ import {
 import { Skeleton } from '@kortix/ui/skeleton';
 import { errorToast, successToast } from '@kortix/ui/toast';
 import { UserAvatar } from '@kortix/ui/user-avatar';
-import { EmptyState } from '@kortix/ui/empty-state';
+import { SettingsEmpty } from '@kortix/ui/settings-row';
 import { HubLink } from '@kortix/ui/internal/account-hub/account-hub-location';
 import { hubTarget } from '@kortix/ui/internal/stores/account-panel-store';
 import { ErrorState } from '@kortix/ui/error-state';
@@ -315,7 +314,7 @@ export function MemberAccessPanel({
           email={memberLabel}
           name={member?.email ?? undefined}
           size="lg"
-          className="rounded-md after:rounded-md [&>*]:rounded-md"
+          className="rounded-lg after:rounded-lg [&>*]:rounded-lg"
         />
       }
       title={memberLabel}
@@ -323,7 +322,7 @@ export function MemberAccessPanel({
         member ? (
           <>
             {isSelf ? (
-              <Badge variant="secondary" size="sm" className="rounded-sm ring-0">
+              <Badge variant="secondary" size="sm" className="rounded-md">
                 {tI18nComplete.raw('text08b041935798')}
               </Badge>
             ) : null}
@@ -332,7 +331,7 @@ export function MemberAccessPanel({
               <Badge
                 variant="royal"
                 size="sm"
-                className="rounded-sm ring-0"
+                className="rounded-md"
                 title={tI18nComplete.raw('text3cafa764c6f9')}
               >
                 {tI18nComplete.raw('text8185c8ac4656')}
@@ -342,7 +341,7 @@ export function MemberAccessPanel({
               <Badge
                 variant="success"
                 size="sm"
-                className="rounded-sm normal-case ring-0"
+                className="rounded-md normal-case"
                 title={tI18nComplete.raw('textc56fc40bb882')}
               >
                 2FA
@@ -376,7 +375,7 @@ export function MemberAccessPanel({
               <Button
                 variant="ghost"
                 size="icon"
-                className="text-muted-foreground hover:text-foreground size-7 shrink-0"
+                className="text-muted-foreground hover:text-foreground shrink-0"
                 aria-label={tI18nComplete.raw('text5161cce6217e')}
                 onClick={() =>
                   sheet.open({
@@ -395,7 +394,7 @@ export function MemberAccessPanel({
               <Button
                 variant="ghost"
                 size="icon"
-                className="text-muted-foreground hover:text-foreground size-7 shrink-0"
+                className="text-muted-foreground hover:text-foreground shrink-0"
                 aria-label={tI18nComplete('text33da220b1a34', { value0: memberLabel })}
               >
                 <MoreHorizontal className="size-3.5" />
@@ -403,7 +402,7 @@ export function MemberAccessPanel({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
               {canUpdateRole && !isSelf ? (
-                <DropdownMenuItem onSelect={() => setEditOpen(true)} className="gap-2">
+                <DropdownMenuItem onSelect={() => setEditOpen(true)}>
                   <PencilSimple className="size-3.5" />
                   {tI18nComplete.raw('texta514a684676a')}
                 </DropdownMenuItem>
@@ -411,7 +410,7 @@ export function MemberAccessPanel({
               {/* Reads the same `role.read` catalog as CapabilitiesCard —
                   without the leaf the simulator has nothing to simulate. */}
               {canReadRoles ? (
-                <DropdownMenuItem onSelect={() => setViewAsOpen(true)} className="gap-2">
+                <DropdownMenuItem onSelect={() => setViewAsOpen(true)}>
                   <Eye className="size-3.5" />
                   {tI18nComplete.raw('text42bcffb92597')}
                 </DropdownMenuItem>
@@ -420,12 +419,12 @@ export function MemberAccessPanel({
                 <>
                   <DropdownMenuSeparator />
                   {member.is_super_admin ? (
-                    <DropdownMenuItem onSelect={() => setRevokeConfirmOpen(true)} className="gap-2">
+                    <DropdownMenuItem onSelect={() => setRevokeConfirmOpen(true)}>
                       <ShieldOff className="size-3.5" />
                       {tI18nComplete.raw('text79449a68e98d')}
                     </DropdownMenuItem>
                   ) : (
-                    <DropdownMenuItem onSelect={() => setGrantConfirmOpen(true)} className="gap-2">
+                    <DropdownMenuItem onSelect={() => setGrantConfirmOpen(true)}>
                       <Shield className="size-3.5" />
                       {tI18nComplete.raw('textbd59cb991302')}
                     </DropdownMenuItem>
@@ -439,7 +438,6 @@ export function MemberAccessPanel({
                     variant="destructive"
                     disabled={isLastOwner}
                     onSelect={() => setRemoveOpen(true)}
-                    className="gap-2"
                   >
                     <TrashIcon className="size-3.5" />
                     {tI18nComplete.raw('text6bfa319e3d20')}
@@ -458,7 +456,7 @@ export function MemberAccessPanel({
           title={tI18nComplete.raw('textc88462000c01')}
           description={(membersQuery.error as Error).message}
           action={
-            <Button variant="outline" size="sm" onClick={() => membersQuery.refetch()}>
+            <Button variant="outline" onClick={() => membersQuery.refetch()}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
@@ -660,31 +658,26 @@ function MemberProjectAccessSection({
   return (
     <>
       {query.isLoading ? (
-        <Skeleton className="h-[58px] w-full rounded-md" />
+        <Skeleton className="h-[58px] w-full rounded-lg" />
       ) : query.isError ? (
         <ErrorState
           size="sm"
           title={tI18nComplete.raw('text19890c7ac88a')}
           description={(query.error as Error)?.message}
           action={
-            <Button variant="outline" size="sm" onClick={() => query.refetch()}>
+            <Button variant="outline" onClick={() => query.refetch()}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
         />
       ) : sorted.length === 0 ? (
-        <EmptyState
-          icon={FolderOpen}
-          size="sm"
-          title={tI18nComplete.raw('text5b9616df2058')}
-          description={
-            isAdminLike
-              ? accountRole === 'owner'
-                ? tI18nComplete.raw('textcf42cb2f1ca3')
-                : tI18nComplete.raw('textd7e2d4bc4c80')
-              : tI18nComplete.raw('text25cc3dcfa2a5')
-          }
-        />
+        <SettingsEmpty className="sm:mx-0">
+          {isAdminLike
+            ? accountRole === 'owner'
+              ? tI18nComplete.raw('textcf42cb2f1ca3')
+              : tI18nComplete.raw('textd7e2d4bc4c80')
+            : tI18nComplete.raw('text5b9616df2058')}
+        </SettingsEmpty>
       ) : (
         <section className="space-y-1">
           <TableTitle title={tI18nComplete.raw('text04e2a9728af7')} count={sorted.length} />
@@ -824,22 +817,19 @@ export function MemberGroupsSection({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tSettings = useTranslations('workspaces.settings');
-  if (isLoading) return <Skeleton className="h-[58px] w-full rounded-md" />;
+  if (isLoading) return <Skeleton className="h-[58px] w-full rounded-lg" />;
   if (memberGroups.length === 0) {
     return (
-      <EmptyState
-        icon={Users}
-        size="sm"
-        title={tI18nComplete.raw('text9a70da1bb740')}
-        description={
-          rbacEnabled ? tI18nComplete.raw('text5c101a14dc57') : tSettings('memberGroupsEnterprise')
-        }
+      <SettingsEmpty
+        className="sm:mx-0"
         action={
-          <Button asChild variant="outline" size="sm">
+          <Button asChild variant="outline">
             <HubLink to={hubTarget(accountId, { tab: 'groups' })}>{tSettings('openGroups')}</HubLink>
           </Button>
         }
-      />
+      >
+        {rbacEnabled ? tI18nComplete.raw('text9a70da1bb740') : tSettings('memberGroupsEnterprise')}
+      </SettingsEmpty>
     );
   }
   return (
@@ -1007,7 +997,7 @@ function CapabilityRow({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const answer = isLoading ? (
-    <Skeleton className="h-4 w-16 rounded-sm" />
+    <Skeleton className="h-4 w-16 rounded-md py-0" />
   ) : allowed ? (
     <span className="text-foreground inline-flex items-center gap-1.5">
       <Check className="text-kortix-green size-3.5 shrink-0" />
@@ -1093,7 +1083,7 @@ function ViewAsUserDialog({
           {groups.map((group) => (
             <section key={group.heading} className="space-y-1.5">
               <p className="text-muted-foreground text-xs font-medium">{group.heading}</p>
-              <ul className="divide-border bg-popover divide-y rounded-md border">
+              <ul className="divide-border bg-popover divide-y rounded-lg border">
                 {group.items.map((item) => {
                   const probe = byAction.get(item.action);
                   return (

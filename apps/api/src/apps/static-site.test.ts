@@ -191,6 +191,20 @@ describe('static error responses', () => {
     expect(response.headers.get('cloudflare-cdn-cache-control')).toBe('no-store');
     expect(response.headers.get('allow')).toBe('GET, HEAD');
   });
+
+  test("on the owner's own domain a static App can be framed by its own origin only", async () => {
+    const { serveStaticDeployment } = await import('./static-site');
+    const response = await serveStaticDeployment({
+      request: new Request('https://app.shop.example/', { method: 'POST' }),
+      url: new URL('https://app.shop.example/'),
+      accountId: '00000000-0000-4000-a000-000000000001',
+      deploymentId: '00000000-0000-4000-a000-000000000002',
+      spa: false,
+      publicApp: true,
+      ownDomain: true,
+    });
+    expect(response.headers.get('content-security-policy')).toBe("frame-ancestors 'self'");
+  });
 });
 
 describe('publishStaticSite containment', () => {

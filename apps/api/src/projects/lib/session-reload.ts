@@ -38,15 +38,13 @@ import { SANDBOX_SERVICE_PORT } from './sandbox-env-transport';
 import { logger } from '../../lib/logger';
 import { TimeoutError, withTimeout } from '../../shared/with-timeout';
 import { resolveSandboxIngress } from '../../sandbox-proxy/backend';
-import { invalidateProjectMirror, type GitBackedProject } from '../git';
+import { expireProjectMirror, type GitBackedProject } from '../git';
 import { resolveCommitSha } from '../git/commits';
 import { refreshMirror } from '../git/mirror';
 import { loadedFilesChangedBetween } from '../git/loaded-files';
-import {
-  agentConfigEtag,
-  resolveCompiledAgentConfigForSession,
-  resolveSelectedAgentConfigForSession,
-} from './compile-agent-config';
+import { servedConfigVolumeHead } from './config-volume-head';
+import { agentConfigEtag } from './compile-agent-config';
+import { sessionGovernance } from './session-governance';
 import { recordDaemonConfigReport } from '../../config-releases/quarantine';
 import { pushSessionAgentConfigToSandbox } from './sandbox-env-sync';
 import {
@@ -632,6 +630,7 @@ export async function latestAgentConfigEtag(
             repoUrl: projectsView.repoUrl,
             defaultBranch: projectsView.defaultBranch,
             manifestPath: projectsView.manifestPath,
+            metadata: projectsView.metadata,
           })
           .from(projectsView)
           .where(and(eq(projectsView.projectId, input.projectId), eq(projectsView.accountId, input.accountId)))
@@ -648,19 +647,25 @@ export async function latestAgentConfigEtag(
           : Promise.resolve([]),
       ]);
       if (!project?.defaultBranch) return null;
-      const gitProject: GitBackedProject = {
+      const gitProject: GitBackedProject & { metadata: unknown } = {
         projectId: input.projectId,
         repoUrl: project.repoUrl,
         defaultBranch: project.defaultBranch,
         manifestPath: project.manifestPath ?? 'kortix.yaml',
         gitAuthToken: null,
+        // The config store decides the `config_volume` flag from it with no query.
+        metadata: project.metadata,
       };
-      return (
-        !repositoryAccessFromSessionMetadata(session?.metadata) && session?.agentName
-          ? resolveSelectedAgentConfigForSession(gitProject, session.agentName, input.baseRef, {
-              forceRefresh: true,
-            })
-          : resolveCompiledAgentConfigForSession(gitProject, input.baseRef, { forceRefresh: true })
+      // One helper with the env build and the push (gap G1): with `path_access` on, the session's view.
+      return sessionGovernance(
+        gitProject,
+        {
+          sessionId: input.sessionId ?? null,
+          agentName: session?.agentName || null,
+          repositoryAccess: repositoryAccessFromSessionMetadata(session?.metadata),
+        },
+        input.baseRef,
+        { forceRefresh: true },
       ).catch(() => null);
     })(),
     opts?.budgetMs ?? LATEST_ETAG_BUDGET_MS,
@@ -719,7 +724,8 @@ export function combineConfigStaleness(
  * committed without pushing, whose HEAD only the box has.
  */
 export async function isSessionConfigDirStale(input: {
-  project: GitBackedProject;
+  /** With the row's `metadata`: the `config_volume` flag costs no query. */
+  project: GitBackedProject & { metadata: unknown };
   baseRef: string;
   configDirSha: string | null;
   commitSha: string | null;
@@ -727,6 +733,10 @@ export async function isSessionConfigDirStale(input: {
   const boxSha = input.configDirSha ?? input.commitSha;
   if (!boxSha) return null;
   try {
+    // The box's sha is a git commit of its checkout (a daemon without config
+    // releases). A workspace served from its config volume has no git tip to
+    // compare it with: it cannot be told, and git is not read.
+    if (await servedConfigVolumeHead(input.project)) return null;
     const mirror = await refreshMirror(input.project);
     const tipSha = await resolveCommitSha(input.project, input.baseRef);
     return await loadedFilesChangedBetween(mirror, input.project, boxSha, tipSha);
@@ -743,11 +753,20 @@ export async function reloadSessionConfig(input: {
   defaultBranch: string;
   manifestPath?: string | null;
   baseRef?: string | null;
+  /** The project row's `metadata`: the config store decides the `config_volume` flag from it with no query. */
+  projectMetadata?: unknown;
   /**
    * Also fast-forward the session's own branch. Default true. It does NOT gate
    * the config convergence, which never touches the checkout and always runs.
    */
   refreshRepo?: boolean;
+  /**
+   * The caller already dropped the mirror's freshness for the change it reacts
+   * to (`notifyBaseBranchMoved`). A base move reloads every running session,
+   * one after another: each drop here cancelled the config read in flight, so
+   * no request could read the config until the last session was done.
+   */
+  mirrorInvalidated?: boolean;
   /** Reload even if a turn is running. It will be ended. */
   force?: boolean;
   /**
@@ -761,9 +780,9 @@ export async function reloadSessionConfig(input: {
   onPhase?: (phase: SessionReloadPhase) => void;
 }, deps: SessionReloadDeps = defaultReloadDeps()): Promise<SessionReloadResult> {
   // Before anything reads the mirror — the base_sha resolve, the compile inside
-  // the push, the etag compare. See `invalidateProjectMirror` above: a reload
+  // the push, the etag compare. See `expireProjectMirror`: a reload
   // served from a 60s cache can apply the pre-merge config and report success.
-  invalidateProjectMirror(input.projectId);
+  if (!input.mirrorInvalidated) expireProjectMirror(input.projectId);
 
   input.onPhase?.('checking-session');
   const before = await readSandboxConfigState(
@@ -953,6 +972,7 @@ export async function reloadSessionConfig(input: {
     defaultBranch: input.defaultBranch,
     manifestPath: input.manifestPath,
     baseRef: input.baseRef,
+    projectMetadata: input.projectMetadata,
     onPhase: input.onPhase,
   });
 
@@ -1053,9 +1073,9 @@ export function convergeToReloadResult(
  * 409 = a convergence already runs (single flight). It is over in seconds to
  * ~90 s (the proven-check budget), so it is waited out.
  */
-async function convergeSandboxConfig(
+export async function convergeSandboxConfig(
   sessionId: string,
-  deps: SessionReloadDeps,
+  deps: SessionReloadDeps = defaultReloadDeps(),
 ): Promise<DaemonConvergeResponse | null> {
   try {
     const endpoint = await deps.endpoint(sessionId);

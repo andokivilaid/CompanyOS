@@ -3,6 +3,7 @@
 import { rm } from 'node:fs/promises';
 import { Template, waitForProcess } from 'e2b';
 import { config } from '../../config';
+import { logger } from '../../lib/logger';
 import { e2bDomain } from '../../platform/providers/e2b-domain';
 import {
   DEFAULT_CPU,
@@ -59,10 +60,8 @@ async function listTemplates(): Promise<E2BTemplateView[]> {
   return response.json() as Promise<E2BTemplateView[]>;
 }
 
-const observeTemplates = shortLivedObservation(
-  listTemplates,
-  process.env.NODE_ENV === 'test' ? 0 : 2_000,
-);
+/** Exported so a test can drop the cached catalog between cases. */
+export const observeTemplates = shortLivedObservation(listTemplates, 2_000);
 
 function matchesTemplate(template: E2BTemplateView, name: string): boolean {
   return [...(template.names ?? []), ...(template.aliases ?? [])].some(
@@ -123,7 +122,7 @@ class E2BAdapter implements SandboxProviderAdapter {
           onBuildLogs: (entry) => {
             const line = entry.message.trim();
             if (!line) return;
-            console.info(`[snapshots] ${input.snapshotName} [e2b]: ${line}`);
+            logger.info(`[snapshots] ${input.snapshotName} [e2b]: ${line}`);
             tap?.onLine?.(line);
           },
         });
@@ -131,7 +130,7 @@ class E2BAdapter implements SandboxProviderAdapter {
         if (!isE2BConcurrentBuildConflict(error)) throw error;
         const line =
           'Another API replica triggered this E2B template build. Waiting for that build.';
-        console.warn(`[snapshots] ${input.snapshotName} [e2b]: ${line}`);
+        logger.warn(`[snapshots] ${input.snapshotName} [e2b]: ${line}`);
         tap?.onLine?.(line);
         await waitForConcurrentE2BBuild(() => this.getSnapshotState(input.snapshotName));
       }

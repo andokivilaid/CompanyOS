@@ -26,6 +26,7 @@ import {
   InputGroupSearchIcon,
   InputGroupSearchInput,
 } from '../../primitives/input-group';
+import { inputSurfaceClasses, inputTransitionClasses } from '../../primitives/input';
 import { Skeleton } from '../../primitives/skeleton';
 import { UserAvatar } from '../../primitives/user-avatar';
 import { useUiHostConfig, useUiViewer } from '../../providers/ui-provider';
@@ -38,9 +39,10 @@ import {
   UserPlusIcon,
   UsersIcon,
   UsersThreeIcon,
+  XIcon,
 } from '@phosphor-icons/react';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 
 import { principalLabel } from './access-shared';
 import { useProjectAgentIdentities } from './agent-principals';
@@ -179,6 +181,8 @@ export interface PrincipalPickerProps {
   excludeUserIds?: string[] | Set<string>;
   value: PrincipalSelection;
   onChange: (next: PrincipalSelection) => void;
+  /** Names the caller already knows, by principal id: a chip whose principal the roster does not list. */
+  labels?: Readonly<Record<string, string>>;
   /** Copy for "the roster itself is empty". */
   emptyLabel?: string;
   /** Copy for "the roster has people, but every one is excluded". */
@@ -203,6 +207,7 @@ export function PrincipalPicker({
   excludeUserIds,
   value,
   onChange,
+  labels,
   emptyLabel,
   allExcludedLabel,
   autoFocus = true,
@@ -217,6 +222,7 @@ export function PrincipalPicker({
   // Single mode collapses to a "selected + Change" row once something is
   // chosen; `editing` re-opens the list without clearing the value.
   const [editing, setEditing] = useState(false);
+  const inputId = useId();
   const authUser = useUiViewer();
   // Account members and groups are account routes; a host that blocks them
   // (`accountApiEnabled: false`) lists project members only.
@@ -289,7 +295,6 @@ export function PrincipalPicker({
   const groupSet = useMemo(() => new Set(value.groupIds), [value.groupIds]);
   const inviteSet = useMemo(() => new Set(value.inviteEmails), [value.inviteEmails]);
   const agentSet = useMemo(() => new Set(value.agentIds ?? []), [value.agentIds]);
-  const selectedCount = principalSelectionCount(value);
 
   const q = query.trim().toLowerCase();
   const filteredGroups = useMemo(() => {
@@ -343,6 +348,7 @@ export function PrincipalPicker({
 
   function pick(target: PrincipalTarget) {
     onChange(togglePrincipal(value, target, selection));
+    if (selection === 'multi') setQuery('');
     if (selection === 'single') {
       setQuery('');
       setEditing(false);
@@ -363,14 +369,14 @@ export function PrincipalPicker({
     return (
       <div
         className={cn(
-          'bg-popover flex items-center gap-2.5 rounded-md border px-3 py-2',
+          'bg-popover flex items-center gap-2.5 rounded-lg border px-3 py-2',
           className,
         )}
       >
         {selected.kind === 'group' ? (
           <EntityAvatar icon={UsersIcon} label={label} hint={label} size="sm" />
         ) : selected.kind === 'agent' ? (
-          <AgentMark slug={label} />
+          <AgentMark slug={agents.find((a) => a.service_account_id === selected.id)?.agent_name ?? label} />
         ) : (
           <UserAvatar email={label} hint={label} size="sm" />
         )}
@@ -387,7 +393,6 @@ export function PrincipalPicker({
         <Button
           type="button"
           variant="ghost"
-          size="sm"
           disabled={disabled}
           onClick={() => setEditing(true)}
         >
@@ -426,44 +431,8 @@ export function PrincipalPicker({
           ? 'Search or type an email'
           : 'Search members');
 
-  return (
-    <div className={cn('border-border overflow-hidden rounded-md border', className)}>
-      <InputGroupSearch className="border-b">
-        <InputGroupSearchIcon>
-          <MagnifyingGlassIcon />
-        </InputGroupSearchIcon>
-        <InputGroupSearchInput
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={placeholder}
-          variant="popover"
-          disabled={disabled}
-          // Every caller opens this as the first interactive element of a
-          // fresh dialog — typing starts the instant it is open.
-          autoFocus={autoFocus}
-        />
-        {query ? <InputGroupSearchClear onClick={() => setQuery('')} /> : null}
-      </InputGroupSearch>
-
-      {selection === 'multi' && selectedCount > 0 ? (
-        <div className="border-border flex items-center justify-between border-b px-3 py-1.5">
-          <span className="text-muted-foreground text-xs">
-            {selectedCount} {tI18nComplete.raw('textd7cbbb688b2e')}
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-xs"
-            disabled={disabled}
-            onClick={() => onChange(EMPTY_PRINCIPAL_SELECTION)}
-          >
-            {tI18nComplete.raw('text83b12c2216ef')}
-          </Button>
-        </div>
-      ) : null}
-
-      <div className="max-h-56 overflow-y-auto p-1">
+  const listBody = (
+    <>
         {loading ? (
           <div className="space-y-1 p-1">
             {[0, 1, 2].map((i) => (
@@ -578,7 +547,160 @@ export function PrincipalPicker({
             ) : null}
           </>
         )}
+    </>
+  );
+
+  if (selection === 'multi') {
+    // Who is chosen, as chips inside the field (the Spaces invite field's
+    // shape): the selection is read where it is made, not in a separate
+    // "N selected" bar under a list.
+    const chips: Array<{ key: string; label: string; leading: ReactNode; target: PrincipalTarget }> = [
+      ...(value.everyone && everyone && scope.kind === 'project'
+        ? [{
+            key: 'everyone',
+            label: everyone.label,
+            leading: <EntityAvatar icon={UsersThreeIcon} label={everyone.label} size="xs" />,
+            target: { kind: 'everyone', id: scope.projectId } as PrincipalTarget,
+          }]
+        : []),
+      ...value.inviteEmails.map((email) => ({
+        key: `invite:${email}`,
+        label: email,
+        leading: <UserAvatar email={email} size="xs" />,
+        target: { kind: 'invite', id: email } as PrincipalTarget,
+      })),
+      ...value.groupIds.map((id) => {
+        const label = groups.find((g) => g.group_id === id)?.name ?? labels?.[id] ?? tSharing('groupMeta');
+        return {
+          key: `group:${id}`,
+          label,
+          leading: <EntityAvatar icon={UsersIcon} label={label} size="xs" />,
+          target: { kind: 'group', id } as PrincipalTarget,
+        };
+      }),
+      ...value.memberIds.map((id) => {
+        const label = principalLabel(rosterMembers.find((m) => m.user_id === id)) || labels?.[id] || tSharing('memberMeta');
+        return {
+          key: `member:${id}`,
+          label,
+          leading: <UserAvatar email={label} size="xs" variant="primary" />,
+          target: { kind: 'member', id } as PrincipalTarget,
+        };
+      }),
+      ...(value.agentIds ?? []).map((id) => {
+        const label = agents.find((a) => a.service_account_id === id)?.agent_name ?? labels?.[id] ?? tSharing('agentMeta');
+        return {
+          key: `agent:${id}`,
+          label,
+          leading: <AgentMark slug={agents.find((a) => a.service_account_id === id)?.agent_name ?? label} hint={false} />,
+          target: { kind: 'agent', id } as PrincipalTarget,
+        };
+      }),
+    ];
+    // One box: the chosen people as chips on top, the list under a hairline.
+    // The list sits in the dialog's flow, not in a floating layer, so it can
+    // never run past the dialog's edge or cover its buttons, and the dialog
+    // keeps one height whether the field has focus or not.
+    return (
+      <div
+        className={cn(
+          inputSurfaceClasses,
+          inputTransitionClasses,
+          'focus-within:border-ring focus-within:ring-ring/15 overflow-hidden p-0 focus-within:ring-3',
+          disabled && 'pointer-events-none opacity-50',
+          className,
+        )}
+      >
+        <div
+          className="flex min-h-10 cursor-text flex-wrap items-center gap-1 px-1 py-1"
+          onClick={() => document.getElementById(inputId)?.focus()}
+        >
+          {chips.map((chip) => (
+            <span
+              key={chip.key}
+              className="bg-muted text-foreground flex h-7 max-w-full items-center gap-1.5 rounded-md pr-0.5 pl-1 text-sm"
+            >
+              {chip.leading}
+              <span className="min-w-0 truncate">{chip.label}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`${tI18nComplete.raw('text83b12c2216ef')} ${chip.label}`}
+                className="text-muted-foreground hover:text-foreground shrink-0"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  pick(chip.target);
+                }}
+              >
+                <XIcon className="size-3" />
+              </Button>
+            </span>
+          ))}
+          <input
+            id={inputId}
+            autoComplete="off"
+            value={query}
+            disabled={disabled}
+            placeholder={chips.length ? '' : placeholder}
+            aria-label={placeholder}
+            role="combobox"
+            aria-expanded
+            aria-controls={`${inputId}-list`}
+            // Every caller opens this as the first field of a fresh dialog.
+            autoFocus={autoFocus}
+            className="text-foreground placeholder:text-muted-foreground h-8 min-w-32 flex-1 bg-transparent px-2 text-sm outline-none"
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Backspace' && !query && chips.length) {
+                pick(chips[chips.length - 1]!.target);
+              }
+              if (event.key === 'Enter') {
+                // Enter adds, it never submits the dialog's form.
+                event.preventDefault();
+                if (inviteCandidate) {
+                  if (!inviteSet.has(inviteCandidate)) pick({ kind: 'invite', id: inviteCandidate });
+                  setQuery('');
+                } else if (filteredMembers.length === 1 && !memberSet.has(filteredMembers[0]!.user_id)) {
+                  pick({ kind: 'member', id: filteredMembers[0]!.user_id });
+                  setQuery('');
+                }
+              }
+            }}
+          />
+        </div>
+        {/* `onMouseDown` keeps focus in the field, so picking several people
+            in a row never drops the caret. */}
+        <div
+          id={`${inputId}-list`}
+          className="border-border/60 max-h-56 overflow-y-auto overscroll-contain border-t p-1"
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {listBody}
+        </div>
       </div>
+    );
+  }
+
+  return (
+    <div className={cn('border-border overflow-hidden rounded-lg border', className)}>
+      <InputGroupSearch className="border-b">
+        <InputGroupSearchIcon>
+          <MagnifyingGlassIcon />
+        </InputGroupSearchIcon>
+        <InputGroupSearchInput
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={placeholder}
+          variant="popover"
+          disabled={disabled}
+          // Every caller opens this as the first interactive element of a
+          // fresh dialog — typing starts the instant it is open.
+          autoFocus={autoFocus}
+        />
+        {query ? <InputGroupSearchClear onClick={() => setQuery('')} /> : null}
+      </InputGroupSearch>
+      <div className="max-h-56 overflow-y-auto p-1">{listBody}</div>
     </div>
   );
 }
@@ -620,7 +742,7 @@ export function PickerRow({
       disabled={disabled}
       onClick={onSelect}
       className={cn(
-        'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors',
+        'flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors',
         'disabled:cursor-not-allowed disabled:opacity-50',
         selected ? 'bg-primary/[0.06]' : highlighted ? 'bg-muted/50' : 'hover:bg-muted/50',
       )}

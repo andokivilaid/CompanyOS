@@ -22,6 +22,7 @@
 import { useContext, useMemo } from 'react';
 import { View } from 'react-native';
 import { TextShimmer } from '@/components/kortix/text-shimmer';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { TerminalIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
@@ -113,13 +114,12 @@ function CommandBlock({
             <View style={{ position: 'relative' }}>
               <ToolScroll maxHeight={BASH_PANE.outputMaxHeight} showsVerticalScrollIndicator>
                 <View style={paneInset}>
-                  <Text
-                    variant="muted"
+                  <MarkdownText
                     selectable
                     style={[TURN_TYPE.xsRelaxed, { fontFamily: monoFont, color: palette.mutedForeground }]}
                   >
                     {view.text}
-                  </Text>
+                  </MarkdownText>
                 </View>
               </ToolScroll>
               <ToolCopyButton text={view.text} />

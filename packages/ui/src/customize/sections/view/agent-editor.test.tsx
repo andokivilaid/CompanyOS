@@ -4,8 +4,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import {
-  AGENT_MODE_LABEL,
-  AGENT_MODES,
   grantSummary,
   KORTIX_PERMISSIONS_CATALOG,
   PERMISSION_ACTION_LABEL,
@@ -38,12 +36,32 @@ describe('behaviorBlock', () => {
     expect(behaviorBlock(served)).toEqual({ secrets: 'all', behavior: { mode: 'primary' } } as never);
   });
 
+  test('the draft carries the tool rules once, as `tool_permissions` (AD93), whichever name the API answered', () => {
+    const both = { behavior: { tool_permissions: { bash: 'ask' }, permission: { bash: 'ask' } } } as never;
+    expect(behaviorBlock(both)).toEqual({ behavior: { tool_permissions: { bash: 'ask' } } } as never);
+    const old = { behavior: { model: 'm', permission: { bash: 'deny' } } } as never;
+    expect(behaviorBlock(old)).toEqual({ behavior: { model: 'm', tool_permissions: { bash: 'deny' } } } as never);
+  });
+
   test('an API that answers only `opencode` still fills `behavior`', () => {
     expect(behaviorBlock({ opencode: { steps: 3 } } as never)).toEqual({ behavior: { steps: 3 } } as never);
   });
 
   test('a block without behavior stays without it', () => {
     expect(behaviorBlock({ secrets: 'all' } as never)).toEqual({ secrets: 'all' } as never);
+  });
+
+  test('the draft keeps the inline own set and the accounts the save sends back', () => {
+    const served = {
+      policy_sets: { gmail: { policies: [{ match: 'send_*', action: 'block' }] }, slack: 'read_only' },
+      accounts: { gmail: [{ account: 'Inbox', policy_set: 'own', default: true }] },
+      opencode: { mode: 'primary' },
+    } as never;
+    expect(behaviorBlock(served)).toEqual({
+      policy_sets: { gmail: { policies: [{ match: 'send_*', action: 'block' }] }, slack: 'read_only' },
+      accounts: { gmail: [{ account: 'Inbox', policy_set: 'own', default: true }] },
+      behavior: { mode: 'primary' },
+    } as never);
   });
 });
 
@@ -79,44 +97,21 @@ describe('registry grants — subagents, commands, extensions', () => {
     { name: 'off', mode: 'subagent', description: null, enabled: false },
   ];
 
-  test('options come from the manifest registries and the declared subagents', () => {
+  test('options come from the manifest registries', () => {
     const options = registryGrantOptions({ manifest_raw: manifest, agents }, 'lead');
     expect(options.commands.map((o) => [o.id, o.description])).toEqual([
       ['summarize', undefined],
       ['weekly-report', 'Write the weekly report.'],
     ]);
     expect(options.extensions.map((o) => o.id)).toEqual(['audit']);
-    // A subagent is a declared, enabled agent with mode subagent or all — never the agent itself.
-    expect(options.subagents.map((o) => [o.id, o.description])).toEqual([
-      ['helper', undefined],
-      ['researcher', 'Looks things up.'],
-    ]);
-    expect(registryGrantOptions({ manifest_raw: manifest, agents }, 'helper').subagents.map((o) => o.id)).toEqual([
-      'researcher',
-    ]);
+    // Which agents an agent calls is no grant: a rule on its Kortix page.
+    expect(Object.keys(options).sort()).toEqual(['commands', 'extensions']);
   });
 
   test('a manifest that does not parse yields empty registries, never a throw', () => {
     const options = registryGrantOptions({ manifest_raw: 'commands: [unclosed', agents: [] }, 'lead');
-    expect(options).toEqual({ subagents: [], commands: [], extensions: [] });
+    expect(options).toEqual({ commands: [], extensions: [] });
     expect(registryGrantOptions({ manifest_raw: null, agents: [] }, 'lead').commands).toEqual([]);
-  });
-});
-
-describe('agent environment editor', () => {
-  test('loads sandbox templates and exposes the Environment field', () => {
-    expect(editorSource).toContain('listProjectSandboxTemplates(projectId)');
-    // The project default is named, not just called "default": the hook hands
-    // the page `default_slug`, and the Workspace page resolves it to a name.
-    expect(editorSource).toContain('default_slug');
-    // A stale pin (a slug the project no longer declares) shows as itself
-    // instead of snapping to "Project default" and rewriting the manifest.
-    expect(accessFieldsSource).toContain('stalePin');
-    // The Environment control IS the shared sandbox menu the composer uses.
-    expect(accessFieldsSource).toContain('<SandboxTemplateMenu');
-    expect(accessFieldsSource).toContain("raw('text9e471951a1b4')");
-    expect(accessFieldsSource).toContain("set('sandbox'");
-    expect(accessFieldsSource).toContain("raw('texte8cb80e5c5cb')");
   });
 });
 
@@ -236,7 +231,7 @@ describe('mode pickers use the shared component library', () => {
   test('Tabs stay scoped to grants and enums use Select', () => {
     for (const source of sectionSources) {
       expect(source).not.toContain('@/components/ui/tabs');
-      if (source !== accessFieldsSource) expect(source).toContain("from '../../../primitives/select'");
+      if (source === basicsFieldsSource) expect(source).toContain("from '../../../primitives/select'");
     }
   });
 
@@ -245,17 +240,12 @@ describe('mode pickers use the shared component library', () => {
   test('every inherit-capable picker names its inherit option', () => {
     expect(accessFieldsSource).toContain("raw('texte8cb80e5c5cb')");
     expect(basicsFieldsSource).toContain("raw('text64f405e80a8d')");
-    expect(permissionEditorSource).toContain('inheritLabel');
-    expect(permissionEditorSource).toContain(
-      "inheritLabel={tI18nComplete.raw('text3f72f0385768')}",
-    );
   });
 });
 
 describe('display-name maps — Select renders the value verbatim', () => {
-  test('every mode and action has a non-empty capitalized label', () => {
+  test('every action has a non-empty capitalized label', () => {
     const cases: [readonly string[], Record<string, string>][] = [
-      [AGENT_MODES, AGENT_MODE_LABEL],
       [PERMISSION_ACTIONS, PERMISSION_ACTION_LABEL],
     ];
     for (const [values, labels] of cases) {
@@ -263,7 +253,9 @@ describe('display-name maps — Select renders the value verbatim', () => {
         const label = labels[value];
         expect(label).toBeString();
         expect(label!.length).toBeGreaterThan(0);
-        expect(label![0]).toBe(value[0]!.toUpperCase());
+        // Capitalized display text, never the raw value.
+        expect(label![0]).toBe(label![0]!.toUpperCase());
+        expect(label).not.toBe(value);
       }
     }
   });

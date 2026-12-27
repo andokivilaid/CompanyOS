@@ -82,10 +82,10 @@ describe('transition marker written into project metadata', () => {
 
   test('setting a pin records an activated marker without image keys, at the bumped generation', async () => {
     const writes: Array<Record<string, unknown>> = [];
-    await setPinWithGenerationBump(fakeDatabase(writes), { projectId: 'p1', pin: 'daytona', now: NOW });
+    await setPinWithGenerationBump(fakeDatabase(writes), { projectId: 'p1', pin: 'platinum', now: NOW });
     expect(markerOf(writes[0])).toEqual({
       status: 'activated',
-      target_provider: 'daytona',
+      target_provider: 'platinum',
       generation: 4,
       activated_at: NOW.toISOString(),
     });

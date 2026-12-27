@@ -632,6 +632,9 @@ describe('attachmentFailureReason', () => {
         }),
       ),
     ).toBe('tooLarge');
+    // The API's upload type policy: the same file always gets the same answer.
+    for (const code of ['upload_type_blocked', 'upload_content_mismatch', 'upload_type_not_allowed'])
+      expect(attachmentFailureReason(new ApiError('Refused', { status: 415, code }))).toBe('fileType');
     expect(
       attachmentFailureReason(
         new ApiError('Attachment expired. Attach the file again.', { code: 'attachment_expired' }),
@@ -646,7 +649,7 @@ describe('attachmentFailureReason', () => {
 
   test('only a connection failure offers Retry on the composer tile', () => {
     expect(attachmentFailureRetryable('connection')).toBe(true);
-    for (const reason of ['billing', 'budget', 'tooLarge', 'expired'] as const)
+    for (const reason of ['billing', 'budget', 'tooLarge', 'fileType', 'expired'] as const)
       expect(attachmentFailureRetryable(reason)).toBe(false);
   });
 });
@@ -673,6 +676,7 @@ describe('SENT_FAILURE_COPY', () => {
       billing: 'billingRequired',
       budget: 'budgetExceeded',
       tooLarge: 'tooLarge',
+      fileType: 'fileType',
       expired: 'expired',
       connection: 'checkConnection',
     });

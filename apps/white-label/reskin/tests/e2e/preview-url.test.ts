@@ -1,7 +1,7 @@
 /**
  * `/api/preview-url` resolves a session preview on the server.
  *
- * The route owns session readiness, proxy URL resolution, and scoped-token
+ * The route owns session readiness, proxy URL resolution, and one-shot ticket
  * minting. The browser receives one final URL. It never receives transport
  * coordinates or a standalone credential.
  */
@@ -16,7 +16,7 @@ import {
   startApp,
   uniqueEmail,
 } from './harness';
-import { createMockUpstream, type MockUpstream } from './mock-upstream';
+import { createMockUpstream, MOCK_PREVIEW_TICKET, type MockUpstream } from './mock-upstream';
 import { DEMO_PASSWORD, WRAPPER_KEY, wrapperEnv } from './env';
 
 const SESSION_ID = '10000000-0000-4000-8000-000000000001';
@@ -110,23 +110,15 @@ describe('/api/preview-url', () => {
       }),
     });
     expect(res.status).toBe(200);
-    const data = (await res.json()) as {
-      url: string;
-      tokenId: string;
-      token?: string;
-      upstream?: string;
-      sandboxId?: string;
-    };
+    const data = (await res.json()) as { url: string };
+    expect(Object.keys(data)).toEqual(['url']);
     const previewUrl = new URL(data.url);
     expect(previewUrl.hostname).toBe(`p3000-session-${SESSION_ID}.localhost`);
     expect(previewUrl.port).toBe(new URL(mock.url).port);
     expect(previewUrl.pathname).toBe('/docs');
     expect(previewUrl.searchParams.get('section')).toBe('setup');
-    expect(previewUrl.searchParams.get('token')).toContain(`kortix_pat_test_${project.project_id}`);
-    expect(typeof data.tokenId).toBe('string');
-    expect(data.token).toBeUndefined();
-    expect(data.upstream).toBeUndefined();
-    expect(data.sandboxId).toBeUndefined();
+    expect(previewUrl.searchParams.get('token')).toBeNull();
+    expect(previewUrl.searchParams.get('preview_ticket')).toBe(MOCK_PREVIEW_TICKET);
 
     const startCalls = mock.requests.filter((r) =>
       r.path.includes(`/sessions/${SESSION_ID}/start`),
@@ -134,10 +126,12 @@ describe('/api/preview-url', () => {
     expect(startCalls).toHaveLength(1);
     expect(startCalls[0]!.authorization).toBe(`Bearer ${WRAPPER_KEY}`);
 
-    const cliTokenCalls = mock.requests.filter((r) => r.path.endsWith('/cli-token'));
-    expect(cliTokenCalls).toHaveLength(1);
-    expect(cliTokenCalls[0]!.method).toBe('POST');
-    expect(cliTokenCalls[0]!.authorization).toBe(`Bearer ${WRAPPER_KEY}`);
+    expect(mock.requests.filter((r) => r.path === '/v1/p/ticket')).toMatchObject([{
+      method: 'POST',
+      authorization: `Bearer ${WRAPPER_KEY}`,
+      body: { preview_url: `${previewUrl.origin}/docs?section=setup` },
+    }]);
+    expect(mock.requests.some((r) => r.path.endsWith('/cli-token'))).toBe(false);
     expect(mock.authViolations).toHaveLength(0);
   });
 
@@ -170,17 +164,18 @@ describe('/api/preview-url', () => {
     expect(previewUrl.port).toBe(new URL(mock.url).port);
     expect(previewUrl.pathname).toBe('/demo');
     expect(previewUrl.searchParams.get('tab')).toBe('activity');
-    expect(previewUrl.searchParams.get('token')).toContain(`kortix_pat_test_${project.project_id}`);
+    expect(previewUrl.searchParams.get('token')).toBeNull();
+    expect(previewUrl.searchParams.get('preview_ticket')).toBe(MOCK_PREVIEW_TICKET);
   });
 
-  test('a malformed token response is a 502, never a URL without authentication', async () => {
+  test('a malformed preview-ticket response is a 502, never a URL without authentication', async () => {
     const email = uniqueEmail('preview-malformed');
     const token = await loginUser(app, email, DEMO_PASSWORD);
 
     const project = await createTestKortix(app, token).projects.provision({
       name: 'Preview Malformed',
     });
-    mock.malformCliTokenFor(project.project_id);
+    mock.malformNextPreviewTicket();
 
     const res = await fetch(`${app.baseUrl}/api/preview-url`, {
       method: 'POST',
@@ -196,7 +191,7 @@ describe('/api/preview-url', () => {
     });
     expect(res.status).toBe(502);
     const data = (await res.json()) as { error?: string; url?: string };
-    expect(data.error).toBeTruthy();
+    expect(data.error).toBe('Preview authorization failed');
     expect(data.url).toBeUndefined();
   });
 });
@@ -237,19 +232,18 @@ describe('/api/preview-url in direct mode', () => {
     });
 
     expect(response.status).toBe(200);
-    const data = (await response.json()) as {
-      url: string;
-      tokenId: string;
-      token?: string;
-      upstream?: string;
-    };
+    const data = (await response.json()) as { url: string };
+    expect(Object.keys(data)).toEqual(['url']);
     const previewUrl = new URL(data.url);
     expect(previewUrl.hostname).toBe(`p8080-session-${sessionId}.localhost`);
     expect(previewUrl.pathname).toBe('/health');
-    expect(previewUrl.searchParams.get('token')).toContain(`kortix_pat_test_${projectId}`);
-    expect(typeof data.tokenId).toBe('string');
-    expect(data.token).toBeUndefined();
-    expect(data.upstream).toBeUndefined();
+    expect(previewUrl.searchParams.get('token')).toBeNull();
+    expect(previewUrl.searchParams.get('preview_ticket')).toBe(MOCK_PREVIEW_TICKET);
+    expect(mock.requests.filter((r) => r.path === '/v1/p/ticket')).toMatchObject([{
+      method: 'POST',
+      authorization: `Bearer ${directKey}`,
+      body: { preview_url: `${previewUrl.origin}/health` },
+    }]);
     expect(mock.authViolations).toHaveLength(0);
   });
 });

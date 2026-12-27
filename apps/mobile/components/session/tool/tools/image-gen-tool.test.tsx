@@ -255,7 +255,7 @@ describe('ImageGenTool', () => {
     // The same slots once the images land; each image crops to its tile.
     expect(shape()).toEqual(running);
     expect(tiles()[0]!.findAll((node) => node.type === 'image').map((image) => (image.props.source as { uri: string }).uri)).toEqual([`sandbox:${FOX}`]);
-    expect(tree?.root.findAll((node) => node.type === 'image').every((image) => image.props.resizeMode === 'cover')).toBe(true);
+    expect(tree?.root.findAll((node) => node.type === 'image').every((image) => image.props.contentFit === 'cover')).toBe(true);
   });
 
   test('two and four images fill the rectangle', async () => {

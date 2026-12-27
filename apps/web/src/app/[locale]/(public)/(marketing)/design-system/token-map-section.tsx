@@ -174,25 +174,25 @@ const FAMILIES: TokenFamily[] = [
     id: 'tokens-geometry',
     name: 'Geometry',
     about:
-      'Spacing is 8% tighter than stock Tailwind, so a 16px mockup padding is p-4. rounded-md and text-xs are the defaults.',
+      'Spacing is 8% tighter than stock Tailwind, so a 16px mockup padding is p-4. rounded-lg and text-xs are the defaults.',
     rows: [
       { job: 'Panel padding', cls: 'pl-4', token: '--spacing × 4', probe: 'padding-left' },
       { job: 'Row padding', cls: 'pl-3', token: '--spacing × 3', probe: 'padding-left' },
       {
         job: 'Panel, row, button radius',
-        cls: 'rounded-md',
+        cls: 'rounded-lg',
         token: '--radius − 2px',
         probe: 'border-radius',
       },
       {
         job: 'Tile, chip, menu row radius',
-        cls: 'rounded-sm',
+        cls: 'rounded-md',
         token: '--radius − 4px',
         probe: 'border-radius',
       },
       {
         job: 'Floating panel radius',
-        cls: 'rounded-lg',
+        cls: 'rounded-xl',
         token: '--radius',
         probe: 'border-radius',
       },
@@ -211,21 +211,16 @@ const FAMILIES: TokenFamily[] = [
     id: 'tokens-elevation',
     name: 'Elevation',
     about:
-      'Shadow means floats above the page; in-flow panels stay flat. An overlay pairs its shadow with a hairline.',
+      'Shadow means floats above the page; in-flow panels stay flat. Three steps: xs, sm, md. An overlay pairs shadow-xs with a hairline.',
     rows: [
       {
-        job: 'Raised chip, slider thumb',
+        job: 'Dropdown, select, popover, hover card, raised chip',
         cls: 'shadow-xs',
         token: '--shadow-xs',
         probe: 'box-shadow',
       },
-      {
-        job: 'Dropdown, select, popover',
-        cls: 'shadow-md',
-        token: '--shadow-md',
-        probe: 'box-shadow',
-      },
-      { job: 'Modal, sheet, toast', cls: 'shadow-lg', token: '--shadow-lg', probe: 'box-shadow' },
+      { job: 'Sticky bar', cls: 'shadow-sm', token: '--shadow-sm', probe: 'box-shadow' },
+      { job: 'Modal, sheet', cls: 'shadow-md', token: '--shadow-md', probe: 'box-shadow' },
     ],
   },
 ];
@@ -254,13 +249,13 @@ function LiveValue({ cls, probe }: { cls: string; probe: Probe }) {
         className={cn(
           'shrink-0',
           cls,
-          isColor && 'size-4 rounded-sm',
+          isColor && 'size-4 rounded-md',
           probe === 'color' && 'bg-current',
           probe === 'border-color' && 'border-2',
           probe === 'border-radius' && 'bg-foreground size-5',
-          probe === 'padding-left' && 'bg-foreground inline-block h-3 rounded-sm',
+          probe === 'padding-left' && 'bg-foreground inline-block h-3 rounded-md',
           probe === 'font-size' && 'sr-only',
-          probe === 'box-shadow' && 'bg-popover border-border size-5 rounded-sm border',
+          probe === 'box-shadow' && 'bg-popover border-border size-5 rounded-md border',
         )}
       />
       {/* Hex for colors, px for lengths, layer count for a shadow. Chrome serializes oklch as lab(), which reads as noise. */}

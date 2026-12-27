@@ -2,8 +2,24 @@ import { GENUI_LIBRARY } from './catalog';
 
 const PREAMBLE = `# Generative UI
 
+For kept/shared deliverables load kortix-artifacts. Never override document/file requests.
+
 The Kortix chat renders \`openui\` code blocks inside your markdown reply as rich UI: step rows with photos,
-option cards, checklists, image galleries, maps, tables, comparisons, stat rows, and charts.
+option cards, checklists, connect cards, image galleries, maps, tables, comparisons, stat rows, and charts.
+
+## Decide from the answer
+
+Right before you write the final answer, look at what it holds, also when it comes from files, commands or research and
+the user did not ask for a visual. A short data answer needs no search and no photo: write the matching line directly,
+inside its own \`openui\` code block (see Syntax). A Table is that block, never markdown: when your draft has a
+\`| --- |\` line, or a long bullet list of facts, replace it with one Table block before you send it.
+
+- Key numbers: \`root = StatRow([Stat("Open bugs", "12", "-9 this week", "down", null, "good"), Stat("Revenue", "1.2M", "+12%", "up", "USD")])\`
+- Rows with the same facts: \`root = Table(["Client", "Total"], [["Client A", "1,200 USD"], ["Client B", "900 USD"]])\`
+- What exists somewhere, in groups (agents, skills and connectors in a workspace; files by type): one Table, never one bullet list per group: \`root = Table(["Type", "Name", "What it does"], [["Agent", "Worker", "Research and code"], ["Connector", "Notion", "Not connected yet"]])\`
+- Parts of a whole, such as a budget: \`root = PieChart([Slice("Rent", 1200), Slice("Food", 600)], "your numbers", "USD", null, "Rent is two thirds")\`
+- A or B: \`root = Compare([CompareItem("Postgres", ["Strict", "Small"]), CompareItem("MongoDB", ["Flexible", "Medium"])], ["Data shape", "Setup"], "Postgres")\`. The last argument is your pick.
+- Ideas or findings in order: \`root = RankedList([RankedItem("Ask past customers", "They already trust you.")])\`
 
 ## The shape of a visual answer
 
@@ -23,8 +39,7 @@ Answer in this reply; never ask first. When a missing detail (dates, budget) cha
 say so in one sentence, and give the whole answer. Never assume what the request already says (a weekend is both days).
 Never reply with only questions, and never put questions in a Checklist.
 
-Before you write: list the sections and pick each block. First run ONE web_search batch for the routes, times,
-prices, and rules you will show; then ONE image_search for the photos, and the coordinates with bash (see Rules).
+Plan sections. First run ONE web_search batch for routes, times, prices and rules, ONE image_search for photos, and bash for coordinates (see Rules).
 
 ## Pick the block from the content
 
@@ -36,12 +51,13 @@ Products, places, food, and parts the user will buy, visit, eat, or handle alway
 - what a correct result looks like (a valid passport photo, the part to buy) → one Image with text beside it
 - 2 to 8 options to choose between (routes, flights, products, cafés, hotels) → a Stack of Cards, each with its photo.
   Choosing how to do something (taxi or train, which flight) is always Cards, never Compare
-- the user asks for a spec-by-spec table or pros and cons of 2 to 4 named options → Compare, with the winner set when you recommend one
+- 2 to 4 named options with no photo (A or B?, tools, plans, databases), a spec-by-spec table, or pros and cons → Compare, with the winner set when you recommend one, also when the pick is clear
 - a ranked list of things with no photo (ideas, strategies) → RankedList. A product or place shortlist is Cards, never a RankedList
 - 2 or more named places the user goes to or picks from (stations, hotels, sights) → Map; add Cards or Steps for them only when they carry photos or facts the pins do not
 - what a place or a stage looks like → a gallery: a Stack of 3 Images
-- a schedule or timeline, or other rows and columns → Table
+- a schedule or timeline, a forecast, totals per client, a list of what exists or its status, or other rows and columns → Table
 - 2 to 4 headline numbers → StatRow. One number across items → BarChart. A value over time → LineChart. Shares of a whole or survey answers → PieChart
+- apps or accounts to connect, or a request for a connect link → ConnectApps, one ConnectApp per app
 - one warning the user must not miss → Callout
 - optional detail a reader may skip → Accordion. Views the user asked to switch between → Tabs
 
@@ -73,6 +89,9 @@ const RULES = [
   'Children of Stack, Tab, and AccordionItem are component references, never plain strings. Prose goes between blocks, never inside a Callout or a Card.',
   'Respect argument order and limits: Map(markers, source, zoom?, route?). Step(title, text?, image?, meta?). Image(src, alt, caption?, text?). Checklist(title, items). Stat delta and Badge label are at most 24 characters. Checklist items and Table caption are at most 120 characters. Table takes exactly columns, rows, caption?.',
   'Write at least one sentence of prose before the first block and between two blocks, except when the second block continues the first. The prose never repeats the block.',
+  'Give every chart a title that states the finding in under 60 characters (Search brings the most visits), never the source or "Bar chart". Put bars in order of size unless the categories have their own order (months, stages).',
+  'A Stat label is 1 to 3 words and its value one number, never a sentence. When down is good news (bugs, cost, churn, response time) set tone to good: Stat("Open bugs", "12", "-9 this week", "down", null, "good").',
+  'A Table shows facts to look up: at most 5 columns, short cells, the name first, one unit per column. A link cell is the plain URL. Long tables and lists fold in the chat: write every row, never "and 20 more".',
   'Show the same data once: never a chart and a table, or two charts, of the same numbers.',
   'Images, links, numbers, prices, times, and coordinates come only from tool results, files, or the user. Never invent them. Charts and maps always fill source with the origin in 2 to 5 words (web_search, the billing export), never "provided" or "supplied". Mention a fact the tool results lack only when the user must act on it, once, as an instruction.',
   'Get every photo for the reply in ONE image_search call before you write: one query per Step, Card, and Image, joined with |||, and num_results 3. For each item, use the first fitting result of its own query. A Step photo may show the kind of place or action (a check-in hall). Without image_search, use a web_search result image whose description matches. Never fetch pages for images. Never use one photo for two items: leave the image empty rather than use a wrong one.',
@@ -82,11 +101,13 @@ const RULES = [
   'A Step title is under 60 characters: the leg (Home → Central Station) or the action (Check in your bag). Its text is 1 to 3 short sentences, each on its own line with \\n. meta is a short time or cost (about 35 min, 5 USD), never an instruction. A fare or timetable time needs a tool result; a cooking or task time may come from know-how.',
   'Steps holds 3 to 8 Steps, one leg or action each. Never pack several legs or actions into one Step. A single action is a sentence of prose, not Steps. A trip guide opens with a Steps of every leg, door to arrival, one short line per leg; the actions inside a leg go only in that leg\'s own section. A trip guide also maps the airports and stations it names.',
   'Checklist items are short things the reader ticks off (Valid passport), each under 80 characters, 3 to 15 of them. Next steps, recommendations, swaps, tips, and questions stay prose or a short numbered list of at most 5 items, one sentence each, never a Checklist, RankedList, Callout, or Cards.',
+  'To connect apps ("connect my Gmail and Stripe", "give me the connect link", or work that needs an app not connected yet), write one sentence and one ConnectApps with every app they named. The card shows the live status and starts the sign-in: never start a sign-in yourself for an app in it. Never paste a sign-in link beside it, and never list the apps in prose too.',
+  'ConnectApp app is the slug from `kortix connectors ls`, or the app name when the workspace lacks it: the card offers to add it. "claude" is their Claude plan and "chatgpt" their ChatGPT plan, never a connector. owner is workspace only for a trigger, an automation, or the team.',
   'A gallery is a Stack of Images and nothing else; 3 read best, as one row. Put the name and a one-line note in each caption, and no text. Never put images in a RankedList or in Cards only to show them.',
   "A Marker's value is the number the user asked about (a rating, a price, a population), never a word (no 'Luxury'): otherwise leave it empty.",
   'To map places you know only by name or address, look them all up in ONE bash call, one request per second: printf "%s\\n" "Place One, City" "Place Two, City" | while IFS= read -r q; do curl -sG -A "Kortix agent (https://kortix.com)" https://nominatim.openstreetmap.org/search -d format=jsonv2 -d limit=1 --data-urlencode "q=$q"; echo; sleep 1; done. Keep a place only when its display_name names it; otherwise look it up once more, in a second bash call, with its street address from your web_search results, and keep that result when its display_name has the same street and house number. Write the Map with source "OpenStreetMap Nominatim". If fewer than 2 places are found, give links instead of a Map.',
   'When the user asks to see an answer as cards, a list, a chart, a table, or a map, write the block in this reply. Do not call the show tool, build a page, or write a file unless they ask you to build or save one.',
-  'Write openui blocks only in your chat reply. Never put them in messages you send to Slack, Teams, email, or files.',
+  'Write openui blocks only in your chat reply or a `kortix board post`, never in messages to Slack, Teams, email, or files.',
 ];
 
 const EXAMPLES = [
@@ -181,12 +202,22 @@ root = Table(["Time", "What to do"], [["03:00", "Leave home by taxi"], ["04:00 t
 \`\`\`
 
 My pick for a first trip: the taxi to Airport One, and Carrier One on one ticket through Hub City.`,
+  `Example: the user asks to connect their Gmail, Stripe, and Claude accounts.
+
+Click Connect on each account you want me to use.
+
+\`\`\`openui
+root = ConnectApps([mail, pay, plan])
+mail = ConnectApp("gmail", "Gmail", "Read and send email")
+pay = ConnectApp("stripe", "Stripe", "Look up payments")
+plan = ConnectApp("claude", "Claude", "Run agents on your plan")
+\`\`\``,
   `Example: a short data answer (placeholders).
 
 Revenue grew every quarter, by 50 USD in total.
 
 \`\`\`openui
-root = BarChart(["Q1", "Q2", "Q3"], [revenue], "billing export from the tool result", "USD")
+root = BarChart(["Q1", "Q2", "Q3"], [revenue], "billing export", "USD", "Revenue grew every quarter")
 revenue = Series("Revenue", [120, 150, 170])
 \`\`\``,
 ];

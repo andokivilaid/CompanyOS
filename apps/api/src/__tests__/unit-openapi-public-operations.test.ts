@@ -31,6 +31,7 @@ describe('published OpenAPI public operations', () => {
 
   test('the public set carries the documented anonymous GET routes', async () => {
     const document = await served();
+    expect(document.paths['/v1/connectors/oauth2/client-metadata.json']?.get?.security).toEqual([]);
     expect(document.paths['/v1/auth/client-config']?.get?.security).toEqual([]);
     expect(document.paths['/v1/health']?.get?.security).toEqual([]);
     expect(document.paths['/v1/projects']?.get?.security).toEqual([{ bearerAuth: [] }]);

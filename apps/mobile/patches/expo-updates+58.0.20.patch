@@ -1,0 +1,102 @@
+diff --git a/node_modules/expo-updates/android/src/main/java/expo/modules/updates/DisabledUpdatesController.kt b/node_modules/expo-updates/android/src/main/java/expo/modules/updates/DisabledUpdatesController.kt
+index 18b3342..27dab56 100644
+--- a/node_modules/expo-updates/android/src/main/java/expo/modules/updates/DisabledUpdatesController.kt
++++ b/node_modules/expo-updates/android/src/main/java/expo/modules/updates/DisabledUpdatesController.kt
+@@ -101,7 +101,7 @@ class DisabledUpdatesController(
+     weakActivity = WeakReference(reactContext.currentActivity)
+   }
+ 
+-  override fun onReactInstanceException(exception: java.lang.Exception) {}
++  override fun onReactInstanceException(exception: java.lang.Exception) = throw exception
+ 
+   override val isActiveController = false
+ 
+diff --git a/node_modules/expo-updates/android/src/main/java/expo/modules/updates/errorrecovery/ErrorRecovery.kt b/node_modules/expo-updates/android/src/main/java/expo/modules/updates/errorrecovery/ErrorRecovery.kt
+index c216e1c..f8416be 100644
+--- a/node_modules/expo-updates/android/src/main/java/expo/modules/updates/errorrecovery/ErrorRecovery.kt
++++ b/node_modules/expo-updates/android/src/main/java/expo/modules/updates/errorrecovery/ErrorRecovery.kt
+@@ -47,9 +47,12 @@ class ErrorRecovery(
+    * This is only used for bridgeless mode.
+    */
+   internal fun onReactInstanceException(exception: Exception) {
+-    if (shouldHandleReactInstanceException) {
+-      handleException(exception)
++    // React Native destroys the instance next. Rethrow as its default host does, so the process
++    // ends instead of staying on a blank screen. Expo SDK 59 fixes this: expo/expo#53499, #53500.
++    if (!shouldHandleReactInstanceException) {
++      throw exception
+     }
++    handleException(exception)
+   }
+ 
+   fun notifyNewRemoteLoadStatus(newStatus: ErrorRecoveryDelegate.RemoteLoadStatus) {
+diff --git a/node_modules/expo-updates/android/src/test/java/expo/modules/updates/errorrecovery/ErrorRecoveryTest.kt b/node_modules/expo-updates/android/src/test/java/expo/modules/updates/errorrecovery/ErrorRecoveryTest.kt
+new file mode 100644
+index 0000000..4a2f843
+--- /dev/null
++++ b/node_modules/expo-updates/android/src/test/java/expo/modules/updates/errorrecovery/ErrorRecoveryTest.kt
+@@ -0,0 +1,64 @@
++package expo.modules.updates.errorrecovery
++
++import androidx.test.core.app.ApplicationProvider
++import com.facebook.react.bridge.ReactMarker
++import com.facebook.react.bridge.ReactMarkerConstants
++import expo.modules.updates.DisabledUpdatesController
++import expo.modules.updates.UpdatesConfiguration
++import expo.modules.updates.logging.UpdatesLogger
++import io.mockk.mockk
++import org.junit.Assert.assertSame
++import org.junit.Assert.assertThrows
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.Shadows.shadowOf
++import org.robolectric.annotation.Config
++import java.io.File
++import java.time.Duration
++
++/** An exception either enters error recovery or is rethrown. Swallowed, it leaves a blank screen. */
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [35])
++class ErrorRecoveryTest {
++  private val crash = RuntimeException("synthetic")
++  private var recoveryCrashedWith: Exception? = null
++  private val delegate = object : ErrorRecoveryDelegate by mockk(relaxUnitFun = true) {
++    override fun getLaunchedUpdateSuccessfulLaunchCount() = 1
++    override fun getRemoteLoadStatus() = ErrorRecoveryDelegate.RemoteLoadStatus.IDLE
++    override fun getCheckAutomaticallyConfiguration() = UpdatesConfiguration.CheckAutomaticallyConfiguration.NEVER
++    override fun throwException(exception: Exception) {
++      recoveryCrashedWith = exception
++    }
++  }
++  private val errorRecovery = ErrorRecovery(UpdatesLogger(File(System.getProperty("java.io.tmpdir")!!))).apply {
++    initialize(delegate)
++    startMonitoring(mockk())
++  }
++
++  /** The app drew its first screen, then ran for [seconds]. */
++  private fun runFor(seconds: Long) {
++    ReactMarker.logMarker(ReactMarkerConstants.CONTENT_APPEARED)
++    shadowOf(errorRecovery.handlerThread.looper).idleFor(Duration.ofSeconds(seconds))
++  }
++
++  @Test
++  fun `within 10 s of the first screen, recovery takes the exception`() {
++    runFor(9)
++    errorRecovery.onReactInstanceException(crash)
++    shadowOf(errorRecovery.handlerThread.looper).idle()
++    assertSame(crash, recoveryCrashedWith)
++  }
++
++  @Test
++  fun `after 10 s, the exception is rethrown`() {
++    runFor(10)
++    assertSame(crash, assertThrows(RuntimeException::class.java) { errorRecovery.onReactInstanceException(crash) })
++  }
++
++  @Test
++  fun `with updates disabled, the exception is rethrown`() {
++    val controller = DisabledUpdatesController(ApplicationProvider.getApplicationContext(), null)
++    assertSame(crash, assertThrows(RuntimeException::class.java) { controller.onReactInstanceException(crash) })
++  }
++}

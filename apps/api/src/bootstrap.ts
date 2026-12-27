@@ -1,14 +1,12 @@
 import { logger as appLogger, isLoggingTransportError } from './lib/logger';
 import { config } from './config';
+import { flushConfigGitReads, setConfigGitReadsProcessRole } from './lib/config-git-reads';
 import { captureException, flushSentry } from './lib/sentry';
 import { initModelPricing, stopModelPricing } from './router/config/model-pricing';
 import { runtimeModelCatalog } from './llm-gateway/models/runtime-catalog';
-import { warmPipedreamCatalog } from './connectors/pipedream';
 import { runtimeAssetsManifest, warmRuntimeChunkIndex } from './runtime-assets/manifest';
 import { shutdownAuditEvents } from './shared/audit';
 import { primeComposioTransientClassifier } from './shared/composio-transient';
-import { primeDaytonaRateLimitClassifier } from './shared/daytona-rate-limit';
-import { primeDaytonaTransientClassifier } from './shared/daytona-transient';
 import { drainRequests } from './shared/drain';
 import {
   runsSingletonWorkers,
@@ -26,6 +24,7 @@ import { startEventLoopLagSampler, stopEventLoopLagSampler } from './replica/eve
 import { startJobWorker, stopJobWorker } from './replica/job-queue';
 import { loadManagedLineupAtBoot, startManagedLineupRefresh, stopManagedLineupRefresh } from './replica/managed-lineup';
 import { startSessionLifecycleWorker, stopSessionLifecycleWorker } from './replica/session-lifecycle';
+import { warmSessionPath } from './replica/session-path-warm';
 import { startTeamsBotTokenRefresh, stopTeamsBotTokenRefresh } from './replica/teams-bot-token-refresh';
 import { startTmpReaper, stopTmpReaper } from './replica/tmp-reaper';
 import { startTriggerEventPollWorker, stopTriggerEventPollWorker } from './replica/trigger-event-poll';
@@ -107,9 +106,21 @@ let draining = false;
 // the boot and shutdown paths that write them. index.ts's import.meta.main
 // block reports schema readiness through markSchemaReady(); the readiness
 // handler and the WS gates read the live bindings below.
-export { schemaReady, draining };
+// Boot finished (`bootServices`, its session-path warm included): the API's
+// readiness waits for it, as the worker's does, so a new task takes traffic warm.
+let servicesBooted = false;
+// One logged-in read went through on this process (replica/serving-path-check.ts):
+// a task that finished booting but cannot serve stays out of the load balancer.
+let servingPathProven = false;
+export { schemaReady, draining, servicesBooted, servingPathProven };
 export function markSchemaReady(): void {
   schemaReady = true;
+}
+export function markServicesBooted(): void {
+  servicesBooted = true;
+}
+export function markServingPathProven(): void {
+  servingPathProven = true;
 }
 
 /**
@@ -136,14 +147,10 @@ export async function prepareProcess(options: { entry: boolean }): Promise<void>
   if (options.entry && process.pid === 1) {
     appLogger.warn('[startup] Running as PID 1 without an init: orphaned git processes are never reaped. Start the image with its ENTRYPOINT (tini), or set init: true.');
   }
-  // Pre-load the provider SDK error classes, so the synchronous classifiers
-  // (`app.onError`, provider retries) have their strongest instanceof signal
-  // from the first failure on. Fire-and-forget: each classifier's name /
-  // status / message fallbacks cover a failure that throws before these
-  // resolve (shared/daytona-rate-limit.ts, daytona-transient.ts,
-  // composio-transient.ts).
-  void primeDaytonaRateLimitClassifier();
-  void primeDaytonaTransientClassifier();
+  // Pre-load the Composio SDK error classes, so its synchronous classifier
+  // has its strongest instanceof signal from the first failure on.
+  // Fire-and-forget: the classifier's name / status / message fallbacks cover
+  // a failure that throws before this resolves (shared/composio-transient.ts).
   void primeComposioTransientClassifier();
   // Local REST tests use the bundled model catalog and never contact models.dev.
   if (config.KORTIX_MODEL_PRICING_LIVE_ENABLED !== '0') {
@@ -206,6 +213,26 @@ async function startReplicaServices(kind: ProcessKind) {
   // Warm the maintenance config, so a fresh pod serves the stored config from
   // request #1, not the cold-cache default.
   await maintenanceSetting.refresh().catch(() => {});
+  // The phone channel's Telnyx account: its webhooks follow KORTIX_URL (a local tunnel moves on
+  // every start), and a self-hosted server configured with a key only sets up its own profile and app.
+  if (serving && config.TELNYX_API_KEY && config.KORTIX_URL) {
+    void import('./channels/phone/telnyx-api')
+      .then((m) => m.ensureManagedTelnyxAccount(config.KORTIX_URL!))
+      .then((changed) => {
+        if (changed.length) appLogger.info('[phone] Telnyx webhooks now point at this API', { changed });
+      })
+      .catch((err) => appLogger.warn('[phone] Telnyx webhook targets not checked', { error: err instanceof Error ? err.message : String(err) }));
+  }
+  // Workspaces' own Telnyx accounts follow the same URL (channels/phone/numbers.ts).
+  if (serving && config.KORTIX_URL) {
+    const url = `${config.KORTIX_URL.replace(/\/+$/, '')}/v1/webhooks/phone/telnyx`;
+    void import('./channels/phone/numbers')
+      .then((m) => m.pointOwnTelnyxAccounts(url))
+      .then((changed) => {
+        if (changed) appLogger.info('[phone] own Telnyx accounts now point at this API', { accounts: changed });
+      })
+      .catch((err) => appLogger.warn('[phone] own Telnyx accounts not checked', { error: err instanceof Error ? err.message : String(err) }));
+  }
   // The durable job queue (Capture ingest, held connector calls): every web process runs jobs.
   if (serving && (config.KORTIX_WORKERS_ENABLED || config.KORTIX_JOB_WORKER_ENABLED)) startJobWorker();
   if (config.KORTIX_WORKERS_ENABLED) {
@@ -259,6 +286,24 @@ async function startReplicaServices(kind: ProcessKind) {
     const { invalidateProjectMirror } = await import('./projects/git/mirror');
     m.configBaseMoveTransport().subscribe(invalidateProjectMirror);
   });
+  // Last, so its reads adopt the tip proofs wired above: the first sessions of
+  // the workspaces active in the last hour find their config mirror warm
+  // (replica/session-path-warm.ts). Readiness waits for it, at most its budget.
+  if (serving) await warmSessionPath();
+  // A pooler can drop the statement limit a pool asks for, silently. Not awaited: a report, not a gate.
+  if (config.DATABASE_URL) {
+    void Promise.all([import('./shared/db-connection-settings'), import('./shared/db'), import('./shared/audit-db')])
+      .then(([settings, { db }, { auditDb }]) => settings.reportConnectionSettings({ request: db, audit: auditDb() }))
+      .catch(() => {});
+  }
+  // Then readiness also waits for one logged-in read on this process, and keeps
+  // waiting while it fails. Not awaited: boot's other work does not wait for it.
+  // A process the load balancer does not route to has nothing to prove.
+  if (serving && config.DATABASE_URL) {
+    void import('./replica/serving-path-check').then((m) => m.proveServingPath()).then(markServingPathProven);
+  } else {
+    markServingPathProven();
+  }
 }
 
 // Boot the per-process services, then begin leader election. The lease holder
@@ -268,6 +313,8 @@ async function startReplicaServices(kind: ProcessKind) {
 // coordination).
 export async function bootServices(kind: ProcessKind = 'api') {
   processKind = kind;
+  // The worker keeps KORTIX_PROCESS_ROLE=all; its git read lines name it.
+  if (kind === 'worker') setConfigGitReadsProcessRole('worker');
   await startReplicaServices(kind);
   // Only a process that runs the scheduled jobs joins the election. One that
   // runs none but won the lease would become a dead-weight leader, holding it
@@ -293,12 +340,6 @@ export async function bootServices(kind: ProcessKind = 'api') {
     { eligible },
   );
   if (kind === 'worker') return;
-  // Build the Pipedream catalogue index in the background. Deliberately NOT
-  // awaited: the crawl is ~33 requests / ~48s, and readiness must not wait on
-  // a third party. Until it lands, the catalogue routes answer from the live
-  // paged API (`indexReady: false`), so a cold pod serves correct results the
-  // whole time — just without category facets.
-  if (config.KORTIX_WORKERS_ENABLED) warmPipedreamCatalog();
   // Hash the sandbox runtime binaries off the request path.
   //
   // `/v1/runtime-assets/manifest` sha256s the CLI (~104 MB) and the agent
@@ -400,6 +441,8 @@ async function runShutdown(signal: string): Promise<void> {
   await import('./shared/pg-broadcast')
     .then((m) => m.stopConfigBaseMoveBroadcast())
     .catch(() => {});
+  // The open window of the git read count: a deploy must not drop up to 60 s of it.
+  flushConfigGitReads();
   // Flush observability data last, after the drain: audit rows are buffered off
   // the request path, and requests that finished during the drain wrote some.
   await within(

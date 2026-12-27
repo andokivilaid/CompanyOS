@@ -79,7 +79,7 @@ describe('asking', () => {
     const again = await ask(myKortix);
     expect(again.id).toBe(first.id);
     const open = await listOpenAsks({ projectId: project.project_id, sessionIds: [myKortix] });
-    expect(open.map((a) => [a.kind, a.id, a.access])).toEqual([
+    expect(open.map((a) => [a.kind, a.id, a.kind === 'access' ? a.access : undefined])).toEqual([
       ['access', `access:${first.id}`, { colleague: 'Invoice check', connectors: ['gmail'], secrets: ['STRIPE_KEY'] }],
     ]);
   });

@@ -39,9 +39,23 @@ mock.module('../../providers/provider-connect', () => ({ ProviderLogoStatus: () 
 mock.module('../../../internal/hooks/index', () => ({ useSlashFocus: () => {} }));
 // Stateful UI-boundary stand-ins avoid portal/DOM machinery, not ModelsTab logic.
 const Open = createContext({ open: false, toggle: () => {} });
-function Surface({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return <Open.Provider value={{ open, toggle: () => setOpen(!open) }}>{children}</Open.Provider>;
+function Surface({
+  children,
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  children: ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const toggle = () => {
+    const next = !open;
+    setInternalOpen(next);
+    onOpenChange?.(next);
+  };
+  return <Open.Provider value={{ open, toggle }}>{children}</Open.Provider>;
 }
 function Trigger({ children }: { children: ReactNode }) {
   const { toggle } = useContext(Open);

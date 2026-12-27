@@ -58,6 +58,9 @@ test('a dead picker leaves every model on default limits', async () => {
   expect(models.select('myendpoint/big').model).toMatchObject({ contextWindow: 128_000, maxTokens: 32_768, input: ['text'] })
   // No session model and no catalog: nothing to run, and the error says why.
   await expect(createPiModels({ env: env(), defaultModelRef: null })).rejects.toThrow('no live model catalog')
+  // A program agent's session boots without one; only a model turn would fail.
+  const optional = await createPiModels({ env: env(), defaultModelRef: null, modelOptional: true })
+  expect(() => optional.select(null)).toThrow('no live model catalog')
 })
 
 test('the compaction reserve is the model output limit, so the answer always has room', () => {

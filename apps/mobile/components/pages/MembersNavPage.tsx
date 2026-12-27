@@ -39,7 +39,7 @@ import { Icon } from '@/components/ui/icon';
 import { PageHeader } from '@/components/kortix/page-header';
 import { PageContent } from '@/components/kortix/page-content';
 import { PageList } from '@/components/kortix/page-list';
-import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
+import { SettingsGroup, SettingsRow, SettingsSelectRow } from '@/components/kortix/settings-list';
 import { SearchPill } from '@/components/kortix/search-pill';
 import { useToast } from '@/components/kortix/toast-provider';
 import { useConfirmDialog, type ConfirmRequest } from '@/components/kortix/confirm-dialog';
@@ -130,7 +130,7 @@ function LeadingIcon({ icon }: { icon: AppIcon }) {
 /** Holds the chevron's 16pt slot on a row that does not open, so every value ends on one x. */
 const NO_CHEVRON = <View style={{ width: 16 }} />;
 
-/** A picker group of the two project roles, the selected one checked. */
+/** The project role as one row: its value opens the native dropdown (Member · Manager). */
 function RolePicker({
   title,
   value,
@@ -138,21 +138,19 @@ function RolePicker({
   disabled,
 }: {
   title: string;
-  value: ProjectRole | null;
+  value: ProjectRole;
   onChange: (role: ProjectRole) => void;
   disabled?: boolean;
 }) {
   return (
-    <SettingsGroup title={title}>
-      {ROLES.map((r) => (
-        <SettingsRow
-          key={r}
-          label={ROLE_LABEL[r]}
-          checked={value === r}
-          right={null}
-          onPress={disabled ? undefined : () => { haptics.selection(); onChange(r); }}
-        />
-      ))}
+    <SettingsGroup>
+      <SettingsSelectRow
+        label={title}
+        value={value}
+        options={ROLES.map((r) => ({ value: r, label: ROLE_LABEL[r] }))}
+        onChange={onChange}
+        disabled={disabled}
+      />
     </SettingsGroup>
   );
 }
@@ -219,16 +217,14 @@ function InviteSheet({ projectId, onClose }: { projectId: string; onClose: () =>
           }}
         />
       </View>
-      <SettingsGroup title="Role">
-        {INVITE_ROLES.map((r) => (
-          <SettingsRow
-            key={r}
-            label={INVITE_ROLE_LABEL[r]}
-            checked={role === r}
-            right={null}
-            onPress={invite.isPending ? undefined : () => { haptics.selection(); setRole(r); }}
-          />
-        ))}
+      <SettingsGroup>
+        <SettingsSelectRow
+          label="Role"
+          value={role}
+          options={INVITE_ROLES.map((r) => ({ value: r, label: INVITE_ROLE_LABEL[r] }))}
+          onChange={setRole}
+          disabled={invite.isPending}
+        />
       </SettingsGroup>
       <Button size="lg" onPress={submit} disabled={!canSubmit} className="rounded-full">
         <Text>{invite.isPending ? 'Inviting…' : 'Invite'}</Text>
@@ -320,8 +316,8 @@ function MemberSheet({
   };
   const doRevoke = () =>
     confirm({
-      title: 'Revoke access',
-      description: `${userLabel(member)} loses direct access to this workspace.`,
+      title: `Revoke access for “${userLabel(member)}”?`,
+      description: 'They lose direct access to this workspace.',
       confirmLabel: 'Revoke',
       destructive: true,
       onConfirm: () => {

@@ -4,36 +4,94 @@
  * (`lib/math/tex-to-svg.ts`, MathJax 4 with the TeX font).
  *
  * Sizes follow web's stylesheet: `.kortix-markdown .katex { font-size: 1.05em }`,
- * so one math em is 1.05 × the surrounding text size (15.75px in a paragraph).
+ * so one math em is 1.05 × the surrounding text size.
  * Invalid TeX — an unknown macro, or a formula that is still streaming —
  * renders as the raw source in the muted colour, like KaTeX's `errorColor`
  * on web.
  */
-import { memo, useMemo } from 'react';
+import { memo, useContext, useEffect, useState } from 'react';
 import { Text as RNText, View } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler';
 import { SvgXml } from 'react-native-svg';
 
-import { texToSvg, type TexSvg } from '@/lib/math/tex-to-svg';
+import type { TexSvg } from '@/lib/math/tex-to-svg';
 import { RADIUS, TYPE, web } from '@/lib/markdown/markdown-layout';
 import { FONT_FAMILY } from '@/lib/utils/fonts';
 
+import { OpenFenceContext, StreamingBlockContext } from './markdown-streaming-context';
 import { markdownPalette, MONO_FONT } from './markdown-theme';
 
 /** `.kortix-markdown .katex { font-size: 1.05em }`. */
 const MATH_EM_SCALE = 1.05;
 
-/** One math em in a paragraph: 15 × 1.05. */
+/** One math em at the mobile conversation size. */
 const BLOCK_MATH_FONT_SIZE = TYPE.body.fontSize * MATH_EM_SCALE;
 
-function useTexSvg(tex: string, display: boolean): TexSvg | null {
-  return useMemo(() => {
-    try {
-      return texToSvg(tex, display);
-    } catch {
-      return null;
+/**
+ * Component-level LRU cache storing both rendered SVGs and `null` parse-failure
+ * sentinels. Checked synchronously during render without loading MathJax; cache
+ * misses defer `require('@/lib/math/tex-to-svg')` + conversion to an async
+ * effect so opening a math-heavy thread never freezes the JS thread, and invalid
+ * TeX never retries on every streaming tick.
+ */
+const TEX_CACHE_LIMIT = 500;
+const texCache = new Map<string, TexSvg | null>();
+
+function cacheKey(tex: string, display: boolean): string {
+  return `${display ? 'D' : 'I'}${tex}`;
+}
+
+function cacheSet(key: string, value: TexSvg | null): void {
+  texCache.delete(key);
+  texCache.set(key, value);
+  if (texCache.size > TEX_CACHE_LIMIT) {
+    texCache.delete(texCache.keys().next().value as string);
+  }
+}
+
+function useTexSvg(tex: string, display: boolean, skip = false): TexSvg | null {
+  const key = skip ? '' : cacheKey(tex, display);
+  const hasCached = !skip && texCache.has(key);
+  const cached = hasCached ? (texCache.get(key) ?? null) : null;
+
+  const [resolved, setResolved] = useState<{ key: string; svg: TexSvg | null } | null>(() =>
+    hasCached ? { key, svg: cached } : null,
+  );
+
+  useEffect(() => {
+    if (skip) return;
+    if (texCache.has(key)) {
+      const hit = texCache.get(key) ?? null;
+      setResolved((prev) => (prev && prev.key === key && prev.svg === hit ? prev : { key, svg: hit }));
+      return;
     }
-  }, [tex, display]);
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      let result: TexSvg | null = null;
+      try {
+        // MathJax is large: load it on the first formula, off the render pass.
+        const { texToSvg } = require('@/lib/math/tex-to-svg') as typeof import('@/lib/math/tex-to-svg');
+        result = texToSvg(tex, display);
+      } catch {
+        result = null;
+      }
+      cacheSet(key, result);
+      if (!cancelled) {
+        setResolved({ key, svg: result });
+      }
+    }, 0);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [key, tex, display, skip]);
+
+  if (skip) return null;
+  if (hasCached) return cached;
+  return resolved && resolved.key === key ? resolved.svg : null;
 }
 
 /** viewBox units (1/1000 em) → px at `fontSize`. */
@@ -103,8 +161,11 @@ export const BlockMath = memo(function BlockMath({
   isDark,
   variant = 'display',
 }: BlockMathProps) {
+  const isOpenFence = useContext(OpenFenceContext);
+  const isStreamingBlock = useContext(StreamingBlockContext);
+  const isStreaming = isOpenFence || isStreamingBlock;
   const source = variant === 'fence' ? tex.trim() : tex;
-  const svg = useTexSvg(source, true);
+  const svg = useTexSvg(source, true, isStreaming);
   const palette = markdownPalette(isDark);
 
   if (!svg) {
@@ -135,7 +196,7 @@ export const BlockMath = memo(function BlockMath({
         </ScrollView>
       );
     }
-    // Web: KaTeX's `span.katex-error`, the raw TeX in the message's 15px text.
+    // Like KaTeX's `span.katex-error`: use the surrounding message type.
     return (
       <RNText
         selectable

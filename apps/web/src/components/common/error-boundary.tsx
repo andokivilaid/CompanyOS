@@ -39,7 +39,7 @@ function CopyErrorButton({ report, label }: { report: string; label: string }) {
       aria-label={label}
       className={cn(
         'text-muted-foreground hover:text-foreground hover:bg-muted-foreground/10',
-        'hit-area-3 inline-flex size-7 shrink-0 items-center justify-center rounded-sm',
+        'hit-area-3 inline-flex size-7 shrink-0 items-center justify-center rounded-md',
         'focus-visible:ring-kortix-base cursor-pointer outline-none focus-visible:ring-[0.6px]',
       )}
     >
@@ -106,11 +106,10 @@ export function AppErrorCard({ error, reset }: { error: Error; reset: () => void
         </div>
 
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-          <Button onClick={reset} size="sm">
+          <Button onClick={reset}>
             {tI18nHardcoded.raw('autoComponentsCommonErrorBoundaryJsxTextTryAgain9615ff3f')}
           </Button>
           <Button
-            size="sm"
             variant="secondary"
             onClick={() => {
               if (typeof window !== 'undefined') window.location.reload();
@@ -148,7 +147,7 @@ export function AppErrorCard({ error, reset }: { error: Error; reset: () => void
             <DisclosureContent variant="outline" className="overflow-hidden">
               <div className="border-border space-y-2.5 border-t px-3 py-3">
                 <div className="flex items-start gap-2">
-                  <p className="text-foreground/90 min-w-0 flex-1 text-xs leading-relaxed wrap-break-word">
+                  <p className="text-foreground min-w-0 flex-1 text-xs leading-relaxed wrap-break-word">
                     {message}
                   </p>
                   <CopyErrorButton
@@ -157,7 +156,7 @@ export function AppErrorCard({ error, reset }: { error: Error; reset: () => void
                   />
                 </div>
                 {frames ? (
-                  <pre className="bg-muted/50 text-muted-foreground max-h-40 overflow-auto rounded-sm p-2 font-mono text-xs leading-relaxed wrap-break-word whitespace-pre-wrap">
+                  <pre className="bg-muted/50 text-muted-foreground max-h-40 overflow-auto rounded-md p-2 font-mono text-xs leading-relaxed wrap-break-word whitespace-pre-wrap">
                     {frames}
                   </pre>
                 ) : null}

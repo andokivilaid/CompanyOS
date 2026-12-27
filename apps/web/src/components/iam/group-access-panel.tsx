@@ -45,7 +45,7 @@ import {
   UsersIcon,
 } from '@phosphor-icons/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 
 import {
   countOverridingMembers,
@@ -79,7 +79,6 @@ import {
 import { Skeleton } from '@kortix/ui/skeleton';
 import { errorToast, successToast } from '@kortix/ui/toast';
 import { UserAvatar } from '@kortix/ui/user-avatar';
-import { EmptyState } from '@kortix/ui/empty-state';
 import { ErrorState } from '@kortix/ui/error-state';
 import {
   AccessDetailShell,
@@ -233,7 +232,7 @@ export function GroupAccessPanel({
               <Button
                 variant="ghost"
                 size="icon"
-                className="text-muted-foreground hover:text-foreground size-7 shrink-0"
+                className="text-muted-foreground hover:text-foreground shrink-0"
                 aria-label={tI18nComplete('text33da220b1a34', { value0: group.name })}
               >
                 <MoreHorizontal className="size-3.5" />
@@ -241,7 +240,7 @@ export function GroupAccessPanel({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
               {canEditGroup ? (
-                <DropdownMenuItem onSelect={() => setRenameOpen(true)} className="gap-2">
+                <DropdownMenuItem onSelect={() => setRenameOpen(true)}>
                   <PencilSimpleIcon className="size-3.5" />
                   {tI18nComplete.raw('text98d254a311d0')}
                 </DropdownMenuItem>
@@ -252,7 +251,6 @@ export function GroupAccessPanel({
                   <DropdownMenuItem
                     variant="destructive"
                     onSelect={() => setDeleteOpen(true)}
-                    className="gap-2"
                   >
                     <TrashIcon className="size-3.5" />
                     {tI18nComplete.raw('text3f7374ac08ea')}
@@ -270,7 +268,7 @@ export function GroupAccessPanel({
           title={tI18nComplete.raw('textba81a9896972')}
           description={(groupQuery.error as Error).message}
           action={
-            <Button variant="outline" size="sm" onClick={() => groupQuery.refetch()}>
+            <Button variant="outline" onClick={() => groupQuery.refetch()}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
@@ -401,7 +399,7 @@ function RenameGroupModal({
         onOpenChange(next);
       }}
     >
-      <ModalContent className="sm:max-w-md">
+      <ModalContent className="lg:max-w-md">
         <ModalHeader>
           <ModalTitle>{tI18nComplete.raw('text98d254a311d0')}</ModalTitle>
           <ModalDescription>{tI18nComplete.raw('text68d369fd24f2')}</ModalDescription>
@@ -449,8 +447,7 @@ function RenameGroupModal({
           <ModalFooter className="sm:justify-between">
             <Button
               type="button"
-              variant="outline-ghost"
-              size="sm"
+              variant="outline"
               onClick={() => onOpenChange(false)}
               disabled={updateMutation.isPending}
             >
@@ -458,7 +455,6 @@ function RenameGroupModal({
             </Button>
             <Button
               type="submit"
-              size="sm"
               disabled={!canEdit || !dirty || !name.trim() || updateMutation.isPending}
               className="gap-1.5"
             >
@@ -473,6 +469,19 @@ function RenameGroupModal({
 }
 
 // ─── Members section ──────────────────────────────────────────────────────
+
+/**
+ * A section with nothing in it yet: one quiet line in the list card a filled
+ * section draws, under the same header and its action. The page keeps its
+ * shape, so adding the first row changes a line, not the layout.
+ */
+function EmptyListRow({ children }: { children: ReactNode }) {
+  return (
+    <li className="text-muted-foreground flex min-h-14 items-center px-4 py-3 text-sm text-pretty">
+      {children}
+    </li>
+  );
+}
 
 function GroupMembersCard({
   accountId,
@@ -598,7 +607,7 @@ function GroupMembersCard({
   const settled = !membersQuery.isLoading;
 
   const addMembersButton = canMutate ? (
-    <Button type="button" size="sm" className="gap-1.5" onClick={() => setAddOpen(true)}>
+    <Button type="button" variant="secondary" className="gap-1.5" onClick={() => setAddOpen(true)}>
       <PlusIcon className="size-3.5" />
       {tI18nComplete.raw('textd600b9239ea2')}
     </Button>
@@ -624,23 +633,9 @@ function GroupMembersCard({
       {membersQuery.isLoading ? (
         <div className="space-y-2">
           {Array.from({ length: 3 }).map((_, i) => (
-            <Skeleton key={i} className="h-[58px] w-full rounded-md" />
+            <Skeleton key={i} className="h-[58px] w-full rounded-lg" />
           ))}
         </div>
-      ) : members.length === 0 ? (
-        <EmptyState
-          icon={UsersIcon}
-          size="sm"
-          title={tI18nComplete.raw('text63f14c6ce846')}
-          description={
-            idpManaged
-              ? tI18nComplete.raw('textcca3635a7d2f')
-              : canMutate
-                ? tI18nComplete.raw('text0079b9035c1e')
-                : undefined
-          }
-          action={addMembersButton}
-        />
       ) : (
         <AccessList
           header={{
@@ -649,6 +644,13 @@ function GroupMembersCard({
             actions: addMembersButton,
           }}
         >
+          {members.length === 0 ? (
+            <EmptyListRow>
+              {idpManaged
+                ? tI18nComplete.raw('textcca3635a7d2f')
+                : tI18nComplete.raw('text63f14c6ce846')}
+            </EmptyListRow>
+          ) : null}
           {sortGroupMembersByOverride(members, accountMetaByUserId).map((m) => {
             const label = emailByUserId.get(m.user_id) ?? m.user_id;
             const meta = accountMetaByUserId.get(m.user_id);
@@ -665,7 +667,7 @@ function GroupMembersCard({
                   overrides && badgeLabel ? (
                     <Badge
                       size="sm"
-                      className="bg-kortix-orange/15 text-kortix-orange border-transparent capitalize"
+                      className="bg-kortix-orange/15 text-kortix-orange capitalize"
                       title={tI18nComplete.raw('texte7b5b15c4227')}
                     >
                       {badgeLabel}
@@ -855,7 +857,7 @@ function GroupProjectAccessCard({
   });
 
   const attachButton = canManage ? (
-    <Button type="button" size="sm" className="gap-1.5" onClick={() => setAttachOpen(true)}>
+    <Button type="button" variant="secondary" className="gap-1.5" onClick={() => setAttachOpen(true)}>
       <PlusIcon className="size-3.5" />
       {tI18nComplete.raw('textc3f348ffaf7a')}
     </Button>
@@ -864,25 +866,17 @@ function GroupProjectAccessCard({
   return (
     <>
       {grantsQuery.isLoading ? (
-        <Skeleton className="h-[58px] w-full rounded-md" />
+        <Skeleton className="h-[58px] w-full rounded-lg" />
       ) : grantsQuery.isError ? (
         <ErrorState
           size="sm"
           title={tI18nComplete.raw('text99528001baf3')}
           description={(grantsQuery.error as Error)?.message}
           action={
-            <Button variant="outline" size="sm" onClick={() => grantsQuery.refetch()}>
+            <Button variant="outline" onClick={() => grantsQuery.refetch()}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
-        />
-      ) : grants.length === 0 ? (
-        <EmptyState
-          icon={FolderOpenIcon}
-          size="sm"
-          title={tI18nComplete.raw('textd9cf36890c05')}
-          description={tI18nComplete('text0a68b98b5a7d', { value0: groupName })}
-          action={attachButton}
         />
       ) : (
         <AccessList
@@ -892,6 +886,9 @@ function GroupProjectAccessCard({
             actions: attachButton,
           }}
         >
+          {grants.length === 0 ? (
+            <EmptyListRow>{tI18nComplete.raw('textd9cf36890c05')}</EmptyListRow>
+          ) : null}
           {grants.map((g) => {
             const expiry = formatExpiry(g.expires_at, tI18nComplete);
             return (

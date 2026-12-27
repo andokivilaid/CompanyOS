@@ -1,3 +1,4 @@
+import { getSessionComputerStatus } from '../session/computer-status';
 import { getSessionHealth } from '../session/health';
 import { proxyLocalhostUrl, rewriteLocalhostUrl } from '../session/url';
 
@@ -18,6 +19,16 @@ export function bindSessionPreview(ctx: SessionBindingContext) {
      */
     health: (init?: RequestInit) =>
       getSessionHealth(ctx.tryResolveReady()?.runtimeUrl ?? null, init),
+    /**
+     * Whether THIS session has the person's own computer
+     * (`GET /kortix/computer`): linked or not, what it allows, why not.
+     * Like `.health()` it never throws `SessionNotReadyError`: `null` before
+     * the session has a runtime, and `null` when its daemon predates the
+     * computer link (404). `link: true` asks the daemon to link now; a poll
+     * never sets it.
+     */
+    computerStatus: (options?: { link?: boolean; signal?: AbortSignal }) =>
+      getSessionComputerStatus(ctx.tryResolveReady()?.runtimeUrl ?? null, options),
     /** Proxy/preview URL for a port THIS session's runtime exposes. */
     previewUrl: (port: number, path = '/') =>
       rewriteLocalhostUrl(

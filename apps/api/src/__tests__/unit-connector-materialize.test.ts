@@ -36,11 +36,11 @@ connectors:
     });
   });
 
-  test('pipedream config = app + account, no auth secret', () => {
+  test('composio config = app + account, no auth secret', () => {
     const spec = specFrom(`
 connectors:
   - slug: gmail
-    provider: pipedream
+    provider: composio
     app: gmail
     account: work
 `);

@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react';
 
 import Hint from '../../primitives/hint';
+import { useLocale } from '../../i18n';
 import { cn } from '../../lib/utils';
 
 import { type MessageTimeOptions, formatMessageDay, formatMessageExact } from '@kortix/sdk';
@@ -86,8 +87,13 @@ interface Rendered {
   iso: string;
 }
 
-function derive(timestamp: number | null | undefined, now: number | null): Rendered | null {
-  const opts = now === null ? SERVER_RENDER : undefined;
+function derive(
+  timestamp: number | null | undefined,
+  now: number | null,
+  locale: string,
+): Rendered | null {
+  // English leaves the locale to the browser: en-GB readers keep their own date order and clock.
+  const opts = now === null ? SERVER_RENDER : locale === 'en' ? undefined : { locale };
   const label = formatMessageDay(timestamp, now, opts);
   if (!label) return null;
   return {
@@ -113,7 +119,8 @@ interface MessageTimeLabelProps {
 export function MessageTimeLabel({ timestamp, className }: MessageTimeLabelProps) {
   // `null` on the server and through hydration, a real clock after.
   const now = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
-  const rendered = derive(timestamp, now);
+  const locale = useLocale();
+  const rendered = derive(timestamp, now, locale);
 
   if (!rendered) return null;
 

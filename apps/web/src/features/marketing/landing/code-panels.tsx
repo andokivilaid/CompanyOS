@@ -114,7 +114,7 @@ function CodeSurface({
         <button
           type="button"
           onClick={copy}
-          className="text-muted-foreground hover:text-foreground hover:bg-foreground/[0.05] border-border duration-fast ml-auto flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors"
+          className="text-muted-foreground hover:text-foreground hover:bg-foreground/[0.05] border-border duration-fast ml-auto flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors"
         >
           {copied ? <CheckIcon className="text-ring size-3.5" /> : <Copy className="size-3.5" />}
           {copied ? 'Copied' : 'Copy'}
@@ -156,42 +156,6 @@ function CodeSurface({
 
       {footer ? <div className="border-border bg-card border-t px-4 py-3">{footer}</div> : null}
     </div>
-  );
-}
-
-/* ── CLI ─────────────────────────────────────────────────────────────────── */
-
-const CLI_LINES = [
-  '$ curl -fsSL https://kortix.com/install | bash',
-  '  ✓ Kortix CLI installed',
-  '',
-  '$ kortix init',
-  '  ✓ wrote kortix.yaml, agents, skills',
-  '',
-  '$ kortix ship',
-  '  ✓ pushed · live in the cloud',
-  '',
-  '$ kortix sessions new --prompt "Close the month"',
-  '  → session/close-month · agent computer ready',
-  '',
-  '$ kortix cr ls',
-  '  → 1 change request awaiting your review',
-];
-
-const CLI_COPY = `curl -fsSL https://kortix.com/install | bash
-kortix init
-kortix ship`;
-
-export function CliSurface({ cta }: { cta?: React.ReactNode }) {
-  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  return (
-    <CodeSurface
-      title={tI18nComplete.raw('text64ca63c51b02')}
-      lines={CLI_LINES}
-      lang="sh"
-      copyText={CLI_COPY}
-      footer={cta}
-    />
   );
 }
 

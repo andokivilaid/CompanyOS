@@ -206,8 +206,8 @@ interface SelfHostEnv {
   FRONTEND_IMAGE: string;
   API_IMAGE: string;
   GATEWAY_IMAGE: string;
-  // KORTIX_PUBLIC_AUTH_METHODS, ALLOWED_SANDBOX_PROVIDERS, DAYTONA_SERVER_URL,
-  // DAYTONA_TARGET, KORTIX_PUBLIC_DISABLE_LANDING_PAGE, ENTERPRISE_LICENSE_AVAILABLE,
+  // KORTIX_PUBLIC_AUTH_METHODS, ALLOWED_SANDBOX_PROVIDERS,
+  // KORTIX_PUBLIC_DISABLE_LANDING_PAGE, ENTERPRISE_LICENSE_AVAILABLE,
   // KORTIX_BILLING_INTERNAL_ENABLED, KORTIX_PUBLIC_BILLING_ENABLED, and
   // KORTIX_PUBLIC_CONNECTORS_ENABLED are covered by the [key: string] index
   // signature below — their defaults come from the SHARED_SELF_HOST_DEFAULTS
@@ -230,7 +230,6 @@ interface SelfHostEnv {
   // an IdP is registered — see the compose asset comment for why.
   SAML_ENABLED: string;
   SAML_PRIVATE_KEY: string;
-  DAYTONA_API_KEY: string;
   KORTIX_GITHUB_APP_ID: string;
   KORTIX_GITHUB_APP_PRIVATE_KEY: string;
   KORTIX_GITHUB_APP_SLUG: string;
@@ -246,11 +245,6 @@ interface SelfHostEnv {
   CONNECTOR_AUTH_PROVIDER: string;
   KORTIX_SELF_HOST_CONNECTIONS_REVIEWED: string;
   COMPOSIO_API_KEY: string;
-  PIPEDREAM_CLIENT_ID: string;
-  PIPEDREAM_CLIENT_SECRET: string;
-  PIPEDREAM_PROJECT_ID: string;
-  PIPEDREAM_ENVIRONMENT: string;
-  PIPEDREAM_WEBHOOK_SECRET: string;
   [key: string]: string;
 }
 
@@ -517,14 +511,13 @@ async function selfHostStart(flags: GlobalFlags): Promise<number> {
     process.stdout.write(`${C.dim}  ports    ${C.reset}${portChanges.join(', ')}\n\n`);
   }
 
-  if (!sandboxProviderConfigured(env)) {
-    const provider = sandboxProviders(env)[0] ?? 'platinum';
-    const key = SANDBOX_PROVIDER_KEY[provider] ?? 'PLATINUM_API_KEY';
+  const sandboxProblem = sandboxRuntimeProblem(env);
+  if (sandboxProblem) {
     process.stdout.write(
-      `${C.yellow}  warning${C.reset}  ${C.dim}sandbox runtime not configured — agent sessions will fail to start.${C.reset}\n`,
+      `${C.yellow}  warning${C.reset}  ${C.dim}${sandboxProblem.label} — agent sessions will fail to start.${C.reset}\n`,
     );
     process.stdout.write(
-      `${C.dim}           run ${C.reset}${C.cyan}kortix self-host configure${C.reset}${C.dim} to set ${C.reset}${key}${C.dim}.${C.reset}\n\n`,
+      `${C.dim}           run ${C.reset}${C.cyan}kortix self-host configure${C.reset}${C.dim} or ${C.reset}${C.cyan}${sandboxProblem.hint}${C.reset}\n\n`,
     );
   }
 
@@ -2588,8 +2581,7 @@ async function promptUpdatePolicyCompact(env: SelfHostEnv, flags: GlobalFlags): 
  * the API reads at boot, no in-app settings surface exists for it) and
  * Composio's operator-level API key (also env-only — the
  * database only ever holds each user's own per-connector bindings, never the
- * platform's Composio credential). Pipedream remains available through `env set`
- * only as a rollback path. Everything else that used to live here —
+ * platform's Composio credential). Everything else that used to live here —
  * GitHub/managed-git, the LLM key — is configured in the web dashboard after
  * `start` instead (GitHub at Settings → Git, the LLM key as BYOK via the
  * model picker). "The full flow needs to be perfect, all the other bullshit
@@ -2598,29 +2590,25 @@ async function promptUpdatePolicyCompact(env: SelfHostEnv, flags: GlobalFlags): 
 async function configureConnections(env: SelfHostEnv, flags: GlobalFlags): Promise<void> {
   process.stdout.write(`\n  ${C.bold}Agent sandbox runtime${C.reset}\n`);
   // Platinum is the only provider offered. An instance whose env still names a
-  // legacy provider the API runs (a SANDBOX_PROVIDER_KEY entry) keeps it, and
-  // its old sandboxes, until the operator enters a Platinum key: a blank answer
-  // must never point a working instance at a provider with no key.
-  const current = sandboxProviders(env)[0];
-  const legacy = current && current !== 'platinum' && SANDBOX_PROVIDER_KEY[current] ? current : undefined;
-  if (!shouldPrompt(flags)) {
-    if (!legacy) env.ALLOWED_SANDBOX_PROVIDERS = 'platinum';
-  } else {
+  // removed provider (Daytona) moves to Platinum here. One on E2B keeps it, and
+  // its sandboxes, until the operator enters a Platinum key.
+  const retired = retiredSandboxProviders(env)[0];
+  const keepsE2b = !retired && sandboxProviders(env)[0] === 'e2b';
+  const hadPlatinumKey = !!env.PLATINUM_API_KEY;
+  if (!keepsE2b) env.ALLOWED_SANDBOX_PROVIDERS = 'platinum';
+  if (retired) {
+    process.stdout.write(
+      `  ${C.yellow}This instance ran on "${retired}", which Kortix no longer supports. It now uses Platinum.${C.reset}\n`,
+    );
+  }
+  if (shouldPrompt(flags)) {
     process.stdout.write(
       `  ${C.cyan}platinum${C.reset}     ${C.dim}https://www.platinum.dev — Kortix's own microVM sandbox provider; needs PLATINUM_API_KEY${C.reset}\n`,
     );
-    if (legacy) {
-      process.stdout.write(
-        `  ${C.dim}This instance runs on "${legacy}". Enter a Platinum API key to move it to Platinum, or leave it blank to keep "${legacy}".${C.reset}\n`,
-      );
-    }
-    const key = await promptSecret('Platinum API key', legacy ? '' : env.PLATINUM_API_KEY);
-    if (key || !legacy) {
-      env.ALLOWED_SANDBOX_PROVIDERS = 'platinum';
-      env.PLATINUM_API_KEY = key;
-      env.PLATINUM_API_URL = await prompt('Platinum API URL', env.PLATINUM_API_URL || 'https://api.platinum.dev');
-      env.PLATINUM_TEMPLATE = await prompt('Platinum template (optional — leave blank for the platform default)', env.PLATINUM_TEMPLATE);
-    }
+    env.PLATINUM_API_KEY = await promptSecret('Platinum API key', env.PLATINUM_API_KEY);
+    if (keepsE2b && !hadPlatinumKey && env.PLATINUM_API_KEY) env.ALLOWED_SANDBOX_PROVIDERS = 'platinum';
+    env.PLATINUM_API_URL = await prompt('Platinum API URL', env.PLATINUM_API_URL || 'https://api.platinum.dev');
+    env.PLATINUM_TEMPLATE = await prompt('Platinum template (optional — leave blank for the platform default)', env.PLATINUM_TEMPLATE);
   }
   // Kortix Apps (optional, default skip): Apps publish on a wildcard domain
   // this instance serves. When configured, the bundled Caddy proxy adds a
@@ -2690,7 +2678,6 @@ async function configureConnections(env: SelfHostEnv, flags: GlobalFlags): Promi
   // KORTIX_PUBLIC_CONNECTORS_ENABLED is re-derived from whatever ends up set
   // here on every write (see normalizeFullSupabaseEnv), so skipping
   // leaves connectors hidden in the frontend rather than half-configured.
-  // Legacy Pipedream keys remain available through `env set` for rollback.
   if (shouldPrompt(flags)) {
     const composioMode = await selectFrom(
       'Composio connectors (optional, powers the app catalog): configure/skip',
@@ -2721,12 +2708,8 @@ async function promptSecret(label: string, current: string): Promise<string> {
   return answer || current;
 }
 
-function pipedreamConfigured(env: SelfHostEnv): boolean {
-  return !!(env.PIPEDREAM_CLIENT_ID && env.PIPEDREAM_CLIENT_SECRET && env.PIPEDREAM_PROJECT_ID);
-}
-
 function connectorAuthConfigured(env: SelfHostEnv): boolean {
-  return !!env.COMPOSIO_API_KEY || pipedreamConfigured(env);
+  return !!env.COMPOSIO_API_KEY;
 }
 
 /**
@@ -2748,13 +2731,38 @@ export function sandboxProviders(env: Record<string, string>): string[] {
 /** The key each sandbox provider needs to be considered ready. */
 const SANDBOX_PROVIDER_KEY: Record<string, string> = {
   platinum: 'PLATINUM_API_KEY',
-  daytona: 'DAYTONA_API_KEY',
   e2b: 'E2B_API_KEY',
 };
+
+/** Providers named in ALLOWED_SANDBOX_PROVIDERS that Kortix no longer runs (Daytona). */
+export function retiredSandboxProviders(env: Record<string, string>): string[] {
+  return sandboxProviders(env).filter((provider) => !SANDBOX_PROVIDER_KEY[provider]);
+}
 
 /** A configured sandbox provider is selected and has its required key. */
 export function sandboxProviderConfigured(env: Record<string, string>): boolean {
   return sandboxProviders(env).some((provider) => !!env[SANDBOX_PROVIDER_KEY[provider] ?? '']);
+}
+
+/**
+ * The one sandbox-runtime problem to report, or null when a provider is selected
+ * with its key. A provider Kortix no longer runs wins over a missing key: its
+ * fix also sets the key.
+ */
+function sandboxRuntimeProblem(env: Record<string, string>): MissingSecretItem | null {
+  const retired = retiredSandboxProviders(env)[0];
+  if (retired) {
+    return {
+      label: `Agent sandbox runtime: Kortix no longer supports "${retired}". Switch this instance to Platinum`,
+      hint: 'kortix self-host env set ALLOWED_SANDBOX_PROVIDERS=platinum PLATINUM_API_KEY=<key>',
+    };
+  }
+  if (sandboxProviderConfigured(env)) return null;
+  const provider = sandboxProviders(env)[0] ?? 'platinum';
+  return {
+    label: `Agent sandbox runtime (${provider} API key)`,
+    hint: `kortix self-host env set ${SANDBOX_PROVIDER_KEY[provider]}=<key>`,
+  };
 }
 
 /** Managed git provider configured? Required to create/CRUD projects. */
@@ -2779,7 +2787,6 @@ export function gitProviderConfigured(env: Record<string, string>): boolean {
 // the one accurate item instead.
 const GIT_AND_SANDBOX_SECRET_KEYS: ReadonlySet<string> = new Set([
   'PLATINUM_API_KEY',
-  'DAYTONA_API_KEY',
   'MANAGED_GIT_GITHUB_OWNER',
   'MANAGED_GIT_GITHUB_TOKEN',
   'MANAGED_GIT_GITHUB_INSTALL_ID',
@@ -2831,17 +2838,8 @@ export interface MissingSecretItem {
 export function missingRequiredSecrets(env: Record<string, string>): MissingSecretItem[] {
   const missing: MissingSecretItem[] = [];
 
-  if (!sandboxProviderConfigured(env)) {
-    // Name whichever provider is actually configured (ALLOWED_SANDBOX_PROVIDERS),
-    // defaulting to Platinum's hint when nothing has been chosen yet (a bare
-    // `init --yes` with no prior .env) — matches the guided flow's own default.
-    const provider = sandboxProviders(env)[0] ?? 'platinum';
-    const key = SANDBOX_PROVIDER_KEY[provider] ?? 'PLATINUM_API_KEY';
-    missing.push({
-      label: `Agent sandbox runtime (${provider} API key)`,
-      hint: `kortix self-host env set ${key}=<key>`,
-    });
-  }
+  const sandboxProblem = sandboxRuntimeProblem(env);
+  if (sandboxProblem) missing.push(sandboxProblem);
 
   for (const def of SECRET_DEFS) {
     if (!def.required || GIT_AND_SANDBOX_SECRET_KEYS.has(def.key)) continue;
@@ -2907,7 +2905,7 @@ function connectionReviewNeeded(env: SelfHostEnv): boolean {
   // settings surface for it (unlike managed git/LLM, both configured in the
   // dashboard after `start`). A missing key always warrants the wizard, even
   // after a prior review.
-  if (!sandboxProviderConfigured(env)) return true;
+  if (sandboxRuntimeProblem(env)) return true;
   if (env.KORTIX_SELF_HOST_CONNECTIONS_REVIEWED === 'true') return false;
   return true;
 }
@@ -2922,12 +2920,12 @@ function renderConnectionSummary(env: SelfHostEnv): void {
   // Everything else (managed git, LLM key, connectors, EMAIL_URL) is dashboard
   // territory — see renderAfterStartNote() below, not a CLI configured/missing
   // gate that would incorrectly suggest a CLI fix is needed.
-  const provider = sandboxProviders(env)[0];
+  const sandboxProblem = sandboxRuntimeProblem(env);
   const rows = [
     {
       name: `Agent sandbox runtime (${sandboxProviders(env).join(',') || 'none'})`,
-      configured: sandboxProviderConfigured(env),
-      hint: `${SANDBOX_PROVIDER_KEY[provider ?? 'platinum'] ?? 'PLATINUM_API_KEY'} (via kortix self-host configure)`,
+      configured: sandboxProblem === null,
+      hint: sandboxProblem?.hint ?? '',
     },
   ];
 
@@ -3221,10 +3219,7 @@ function defaultEnv(flags: GlobalFlags): SelfHostEnv {
     API_KEY_SECRET: token(32),
     TUNNEL_SIGNING_SECRET: token(32),
     // Sandboxes run on Platinum, just like Kortix Cloud; `kortix self-host
-    // configure` collects its key. DAYTONA_API_KEY stays for an instance whose
-    // env still names the legacy provider (SandboxProviderName in
-    // apps/api/src/config.ts).
-    DAYTONA_API_KEY: '',
+    // configure` collects its key.
     PLATINUM_API_KEY: '',
     PLATINUM_API_URL: '',
     PLATINUM_TEMPLATE: '',
@@ -3258,11 +3253,6 @@ function defaultEnv(flags: GlobalFlags): SelfHostEnv {
     CONNECTOR_AUTH_PROVIDER: 'composio',
     KORTIX_SELF_HOST_CONNECTIONS_REVIEWED: 'false',
     COMPOSIO_API_KEY: '',
-    PIPEDREAM_CLIENT_ID: '',
-    PIPEDREAM_CLIENT_SECRET: '',
-    PIPEDREAM_PROJECT_ID: '',
-    PIPEDREAM_ENVIRONMENT: 'production',
-    PIPEDREAM_WEBHOOK_SECRET: '',
   };
 }
 
@@ -3344,8 +3334,7 @@ function normalizeFullSupabaseEnv(instance: string, env: SelfHostEnv): void {
   env.POSTGRES_DB = 'postgres';
   env.SUPABASE_POSTGRES_INTERNAL_PORT = '5432';
 
-  // Frontend connector UI mirrors configured Composio auth. Complete legacy
-  // Pipedream credentials remain accepted for rollback. Recompute on every
+  // Frontend connector UI mirrors configured Composio auth. Recompute on every
   // write so `env set` changes stay synchronized.
   env.KORTIX_PUBLIC_CONNECTORS_ENABLED = connectorAuthConfigured(env) ? 'true' : 'false';
 
@@ -3357,6 +3346,13 @@ function normalizeFullSupabaseEnv(instance: string, env: SelfHostEnv): void {
   if (env.KORTIX_CAPTURE_STORE?.trim() === 'external') {
     delete env.CAPTURE_STORE_ROOT_USER;
     delete env.CAPTURE_STORE_ROOT_PASSWORD;
+  }
+
+  // Daytona was removed (2026-12-06): no service reads a DAYTONA_* key. Drop
+  // them so an old Daytona credential neither persists in .env nor prints in
+  // `env ls`, which shows every key outside the secret registry in plain text.
+  for (const key of Object.keys(env)) {
+    if (/^(KORTIX_)?DAYTONA_/.test(key)) delete env[key];
   }
 
   // Public domain + TLS (opt-in): when KORTIX_DOMAIN is set, the bundled Caddy

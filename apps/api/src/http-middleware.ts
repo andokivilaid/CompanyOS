@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { HTTPException } from 'hono/http-exception';
 import { logger } from 'hono/logger';
@@ -31,8 +32,13 @@ import { shouldSuppressRequestLog } from './sandbox-proxy/request-log-suppressio
 import { PROXY_HOP_HEADER, PROXY_UPSTREAM_STATUS_HEADER } from './sandbox-proxy/proxy-hop';
 import { upstreamTiming } from './middleware/upstream-timing';
 import { auditApiRequest } from './middleware/audit';
+import { matchedEndpointRoute } from './middleware/endpoint-route';
 import { isUuid } from './shared/validate';
 import { aliasForHost, configuredCorsOrigins, DOMAIN_ALIAS_CONTEXT_FIELD } from './shared/domain-aliases';
+
+const HEALTH_PATHS = new Set([
+  '/health', '/health/live', '/health/ready', '/v1/health', '/v1/health/live', '/v1/health/ready',
+]);
 
 // The global middleware chain, in the registration order the request sees it.
 // The lines inside installHttpMiddleware come from the former index.ts, except
@@ -55,13 +61,21 @@ app.use('*', async (c, next) => {
   // no-referrer) and must keep it.
   if (!c.res.headers.has('Referrer-Policy')) c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
 });
+// Writes the completion line the post-request logger below prepared. Out here,
+// because compression and the 502 rewrite run after that logger and can still
+// change what the client receives: a body that fails while it is compressed
+// goes out as a 500.
+const completions = new WeakMap<object, (wireStatus: number) => void>();
+app.use('*', async (c, next) => {
+  await next();
+  completions.get(c)?.(c.res.status);
+});
 app.use('*', async (c, next) => {
   const path = c.req.path;
-  if (path === '/metrics' || path.startsWith('/health') || path.startsWith('/v1/health')) {
-    return next();
-  }
+  if (path === '/metrics') return next();
+  const probe = HEALTH_PATHS.has(path);
   const start = performance.now();
-  incInFlight();
+  if (!probe) incInFlight();
   let status = 0;
   try {
     await next();
@@ -72,11 +86,12 @@ app.use('*', async (c, next) => {
     status = err instanceof HTTPException ? err.status : 500;
     throw err;
   } finally {
-    decInFlight();
+    if (!probe) decInFlight();
     recordHttpRequest({
       method: c.req.method,
-      route: c.req.routePath || path,
+      route: matchedEndpointRoute(c) ?? '__unmatched__',
       status: status || c.res.status,
+      probe,
       durationSeconds: (performance.now() - start) / 1000,
     });
   }
@@ -119,16 +134,26 @@ const UNLIMITED_BODY_PREFIXES = ['/v1/git', '/v1/p/', '/v1/llm', '/v1/sandbox'];
 
 app.use('*', async (c, next) => {
   if (Number.isFinite(REQUEST_BODY_LIMIT_BYTES) && REQUEST_BODY_LIMIT_BYTES > 0) {
+    const start = performance.now();
     const contentLength = Number(c.req.header('content-length') ?? NaN);
     const exempt = UNLIMITED_BODY_PREFIXES.some((prefix) => c.req.path.startsWith(prefix));
     if (!exempt && Number.isFinite(contentLength) && contentLength > REQUEST_BODY_LIMIT_BYTES) {
-      return c.json(
+      // This return precedes the normal completion logger. Only use the route
+      // template; don't read the body or echo the submitted URL or its length.
+      const route = matchedEndpointRoute(c) ?? '__unmatched__';
+      const response = c.json(
         {
           error: 'payload_too_large',
           message: `Request body exceeds ${REQUEST_BODY_LIMIT_BYTES} bytes.`,
         },
         413,
       );
+      const duration = Math.round(performance.now() - start);
+      appLogger.info(`Request completed: ${c.req.method} ${route} 413 ${duration}ms`, {
+        event: 'http_request_completed', method: c.req.method, path: route,
+        http_route: route, http_status: 413, status: 413, duration,
+      });
+      return response;
     }
   }
   await next();
@@ -240,11 +265,14 @@ function parseUpstreamStatusHeader(value: string | null): number | null {
 // 52x status and gets relayed onward. No Kortix handler ever returns 52x, so
 // normalizing them is unambiguous.
 const EDGE_REWRITTEN_STATUSES = new Set([502, 504, 520, 521, 522, 523, 524]);
+function responseStatus(res: Response): number {
+  return EDGE_REWRITTEN_STATUSES.has(res.status) && !(res as { webSocket?: unknown }).webSocket
+    ? 503 : res.status;
+}
 app.use('*', async (c, next) => {
   await next();
   const res = c.res;
-  if (!res || !EDGE_REWRITTEN_STATUSES.has(res.status)) return;
-  if (res.status === 101 || (res as { webSocket?: unknown }).webSocket) return;
+  if (!res || responseStatus(res) === res.status) return;
   const headers = new Headers(res.headers);
   headers.set('x-kortix-upstream-status', String(res.status));
   if (!headers.has('retry-after')) headers.set('retry-after', '5');
@@ -258,6 +286,8 @@ app.use('*', async (c, next) => {
   const duration = Date.now() - start;
   const status = c.res.status;
   const path = c.req.path;
+  // What logs and error reports show: the path with credential segments redacted.
+  const loggedPath = redactUrlSecrets(path);
   const method = c.req.method;
 
   // Propagate userId/accountId to request context (set by auth middleware)
@@ -268,10 +298,10 @@ app.use('*', async (c, next) => {
 
   // Add breadcrumb to Sentry for request context on future errors
   addBreadcrumb(
-    `${c.req.method} ${c.req.path} ${status}`,
+    `${c.req.method} ${loggedPath} ${status}`,
     {
       method,
-      path,
+      path: loggedPath,
       status,
       duration,
       userAgent: c.req.header('user-agent')?.slice(0, 100),
@@ -283,11 +313,7 @@ app.use('*', async (c, next) => {
   // every pod — by far the highest-volume request. A healthy probe carries no
   // signal, and shipping one log line per probe is what feeds the Better Stack
   // queue toward overflow.
-  const isHealthProbe =
-    path === '/health' ||
-    path === '/v1/health' ||
-    path.endsWith('/health/live') ||
-    path.endsWith('/health/ready');
+  const isHealthProbe = HEALTH_PATHS.has(path);
   const suppressLog =
     // Expected sandbox proxy noise we intentionally suppress: the designed
     // answers of the parked/booting window — see shouldSuppressRequestLog.
@@ -303,18 +329,36 @@ app.use('*', async (c, next) => {
     // failing/degraded probe stays fully visible).
     (isHealthProbe && status < 400);
 
-  if (!suppressLog) {
+  // Match the registration, not auth middleware or a caller-controlled path.
+  const route = matchedEndpointRoute(c) ?? '__unmatched__';
+  const expectedStatus = responseStatus(c.res);
+  // On the slow or failed tail, log the per-stage wall-time breakdown the
+  // `Server-Timing` header already computes (lib/server-timing.ts), so the
+  // next p95 anomaly answers "DB stretch or app-side work" from this line
+  // instead of a post-hoc reconstruction (KRTX-468).
+  const serverTiming = requestTimingLogField(duration, status);
+  // Only on failed proxy requests: identify the failing hop without logging
+  // request bodies, response bodies, or any sandbox identity.
+  const proxyFields = status >= 500 && path.startsWith('/v1/p/')
+    ? {
+        proxy_hop: c.res.headers.get(PROXY_HOP_HEADER) ?? 'unknown',
+        upstream_status: c.res.headers.get(PROXY_UPSTREAM_STATUS_HEADER) ?? '',
+      }
+    : {};
+  const inRequestContext = AsyncLocalStorage.snapshot();
+  completions.set(c, (wireStatus) => inRequestContext(() => {
+    // A response that failed after this point is never expected noise.
+    if (suppressLog && wireStatus === expectedStatus) return;
     // WARN only for a real failure. A slow-but-successful request stays INFO —
     // paging on it fired on ordinary contention (KRTX-627: 174 WARN lines on
     // one read route, none 5xx). Latency regressions stay covered by the
     // infra-sweep's p95 detector, and the line still carries `duration`.
-    const level = requestLogLevel(status);
-    // On the slow or failed tail, log the per-stage wall-time breakdown the
-    // `Server-Timing` header already computes (lib/server-timing.ts), so the
-    // next p95 anomaly answers "DB stretch or app-side work" from this line
-    // instead of a post-hoc reconstruction (KRTX-468).
-    const serverTiming = requestTimingLogField(duration, status);
-    appLogger[level](`Request completed: ${method} ${path} ${status} ${duration}ms`, {
+    const level = requestLogLevel(wireStatus);
+    // `status` and the message keep the handler's status, for existing log filters.
+    appLogger[level](`Request completed: ${method} ${loggedPath} ${status} ${duration}ms`, {
+      event: 'http_request_completed',
+      http_route: route,
+      http_status: wireStatus,
       status,
       duration,
       // Allowlisted, non-identifying only — see getDiagnosticFields. This is what
@@ -327,28 +371,21 @@ app.use('*', async (c, next) => {
       // reads as connection-queue wait (KRTX-1571), name it on the line so a
       // saturation episode is one grep instead of a post-hoc reconstruction.
       ...(serverTiming && dbPoolWaitSuspected(serverTiming) ? { db_pool_wait_suspected: true } : {}),
-      // Only on failed proxy requests: identify the failing hop without logging
-      // request bodies, response bodies, or any sandbox identity.
-      ...(status >= 500 && path.startsWith('/v1/p/')
-        ? {
-            proxy_hop: c.res.headers.get(PROXY_HOP_HEADER) ?? 'unknown',
-            upstream_status: c.res.headers.get(PROXY_UPSTREAM_STATUS_HEADER) ?? '',
-          }
-        : {}),
+      ...proxyFields,
     });
     void emitOtelSpan({
-      name: `${method} ${path}`,
+      name: `${method} ${route}`,
       kind: 'SERVER',
       startTimeMs: start,
       endTimeMs: Date.now(),
       attributes: {
         'http.method': method,
-        'http.route': path,
-        'http.status_code': status,
+        'http.route': route,
+        'http.status_code': wireStatus,
         'http.response.duration_ms': duration,
       },
     });
-  }
+  }));
 });
 
 // Pretty JSON in dev mode for easier debugging

@@ -1,3 +1,4 @@
+import { InteractionProvider } from '@kortix/ui/interaction-provider';
 import type { Metadata } from 'next';
 import { getTranslations } from '@/i18n/get-translations';
 import type { ReactNode } from 'react';
@@ -12,5 +13,5 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default function DesignSystemLayout({ children }: { children: ReactNode }) {
-  return children;
+  return <InteractionProvider>{children}</InteractionProvider>;
 }

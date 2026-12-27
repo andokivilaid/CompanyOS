@@ -14,6 +14,7 @@ import { ArrowSquareOutIcon } from '@phosphor-icons/react';
 
 import { useEffect, useLayoutEffect, useState } from 'react';
 
+import { RequestAccess } from '../access/grant-requests/request-access';
 import { appCan } from './app-shared';
 import { claimFrame, ensureFrame, frameKey, restyleFrame, useFrameStatus, type FramePlacement } from './app-preview-pool';
 
@@ -44,18 +45,23 @@ export function scheduleSlowPreview(
 }
 
 /**
- * True once a still-pending frame has passed the threshold above.
+ * True once the CURRENT pending cycle of a frame has passed the threshold above.
  *
- * There is no reset branch because there is nothing to reset: `pending` only
- * ever goes true → false (the frame loads, or it errors), and a frame that has
- * settled is covered by `loaded` / `failed`. A remount — a new deployment — gets
- * a fresh `key` from the caller and therefore fresh state.
+ * A frame goes pending more than once on the same component: it loads, then
+ * Refresh (`reloadFrame`) sets the same key back to `'loading'` without a
+ * remount. The cleanup clears `slow` when a cycle ends, so the next cycle
+ * waits the full threshold again instead of painting the spinner at once.
+ * Exported for its own test.
  */
-function useSlowPreview(pending: boolean): boolean {
+export function useSlowPreview(pending: boolean): boolean {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (!pending) return;
-    return scheduleSlowPreview(() => setSlow(true));
+    const cancel = scheduleSlowPreview(() => setSlow(true));
+    return () => {
+      cancel();
+      setSlow(false);
+    };
   }, [pending]);
   return slow;
 }
@@ -229,12 +235,21 @@ export function AppPreview({
    * the App.
    */
   interactive,
+  workspaceId,
+  accessCause,
   className,
 }: {
   app: App;
   url: string | null;
   accessError: boolean;
   interactive: boolean;
+  /**
+   * With `interactive`, a refusal offers "Request access": the access-session
+   * error (`accessCause`) names the ask, and an App the list marks as not
+   * yours (`viewer_can_access: false`) asks for itself.
+   */
+  workspaceId?: string;
+  accessCause?: unknown;
   className?: string;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
@@ -258,7 +273,7 @@ export function AppPreview({
       >
         <span>{tI18nComplete.raw('text6241684827b2')}</span>
         {interactive ? (
-          <Button asChild size="sm" variant="secondary" className="gap-1.5">
+          <Button asChild variant="secondary" className="gap-1.5">
             <a href={app.external_url} target="_blank" rel="noopener noreferrer">
               <ArrowSquareOutIcon className="size-3.5 shrink-0" />
               {tI18nComplete.raw('text306ef19c8ac3')}
@@ -288,12 +303,21 @@ export function AppPreview({
       <div
         className={cn(
           frame,
-          'text-muted-foreground flex items-center justify-center px-6 text-center text-xs text-pretty',
+          'text-muted-foreground flex flex-col items-center justify-center gap-3 px-6 text-center text-xs text-pretty',
         )}
         data-testid={accessError ? 'app-preview-access-denied' : 'app-preview-loading'}
       >
         {accessError ? (
-          tI18nComplete.raw('texteccce15347a4')
+          <>
+            <span>{tI18nComplete.raw('texteccce15347a4')}</span>
+            {interactive && workspaceId ? (
+              <RequestAccess
+                workspaceId={workspaceId}
+                error={accessCause}
+                request={app.viewer_can_access === false ? { resourceType: 'app', resourceId: app.slug, level: 'use' } : null}
+              />
+            ) : null}
+          </>
         ) : (
           <span className="flex items-center gap-2">
             <Loading className="size-4 shrink-0" />

@@ -25,7 +25,7 @@ type ToolSlug =
 /** A tool's official mark: the same tiles the connector screens use (`public/connector-icons/`). */
 function ToolIcon({ slug }: { slug: ToolSlug }) {
   // eslint-disable-next-line @next/next/no-img-element -- a 20px static SVG tile; next/image adds nothing here
-  return <img src={`/connector-icons/${slug}.svg`} alt="" width={20} height={20} loading="lazy" decoding="async" className="size-5 rounded-sm" />;
+  return <img src={`/connector-icons/${slug}.svg`} alt="" width={20} height={20} loading="lazy" decoding="async" className="size-5 rounded-md" />;
 }
 
 /** An agent's pixel mark in its tile, without the hover hint: art carries no tooltip. */
@@ -35,7 +35,7 @@ export function AgentTile({ slug, size = 14 }: { slug: string; size?: 14 | 21 })
     <span
       aria-hidden
       style={{ ...agentMarkVars(slug), width: tile, height: tile }}
-      className={cn('inline-flex shrink-0 items-center justify-center bg-(--mark-tile)', size === 21 ? 'rounded-md' : 'rounded-sm', agentMarkTileClass(slug))}
+      className={cn('inline-flex shrink-0 items-center justify-center bg-(--mark-tile)', size === 21 ? 'rounded-lg' : 'rounded-md', agentMarkTileClass(slug))}
     >
       <AgentMarkGlyph slug={slug} size={size} />
     </span>
@@ -106,7 +106,7 @@ const RUN_BEAT_MS = 900;
 /** Step 1: the scan as it runs in your terminal: the file, the match, the tool it means. Then a question. */
 export function FindArt() {
   return (
-    <div className="border-border bg-background w-full max-w-sm min-w-0 overflow-hidden rounded-xl border font-mono text-xs shadow-xl shadow-black/15">
+    <div className="border-border bg-background w-full max-w-sm min-w-0 overflow-hidden rounded-2xl border font-mono text-xs shadow-md shadow-black/15">
       <div className="border-border text-muted-foreground flex items-center gap-2 border-b px-3 py-2">
         <Claude className="size-3.5 shrink-0" />
         <span className="truncate">Scanning your-org/your-repo</span>
@@ -133,7 +133,7 @@ export function FindArt() {
 /** Step 2: the apps in two rows that move past each other, and what the setup stored. */
 export function ConnectArt() {
   const tile = (slug: ToolSlug) => (
-    <span key={slug} className="border-border bg-card mr-3 flex size-12 shrink-0 items-center justify-center rounded-xl border">
+    <span key={slug} className="border-border bg-card mr-3 flex size-12 shrink-0 items-center justify-center rounded-2xl border">
       <ToolIcon slug={slug} />
     </span>
   );
@@ -143,7 +143,7 @@ export function ConnectArt() {
         <Loop axis="x" seconds={34}>{APPS_TOP.map(tile)}</Loop>
         <Loop axis="x" seconds={40} reverse className="mt-3">{APPS_BOTTOM.map(tile)}</Loop>
       </div>
-      <div className="border-border bg-card flex items-center gap-3 rounded-full border px-4 py-2 text-xs shadow-xl shadow-black/15">
+      <div className="border-border bg-card flex items-center gap-3 rounded-full border px-4 py-2 text-xs shadow-md shadow-black/15">
         <span className="text-foreground">3,000+ apps</span>
         <span className="bg-border h-3 w-px" />
         <span className="text-muted-foreground font-mono">SENTRY_DSN ••••••</span>
@@ -205,7 +205,7 @@ export function ProveArt() {
   const done = at > run.steps.length;
   return (
     <div className="flex w-full max-w-sm min-w-0 flex-col gap-3">
-      <div key={run.loop} className="border-border bg-card animate-in fade-in duration-slow rounded-xl border p-3 shadow-xl shadow-black/15">
+      <div key={run.loop} className="border-border bg-card animate-in fade-in duration-slow rounded-2xl border p-3 shadow-md shadow-black/15">
         <div className="flex items-center gap-2.5">
           <AgentTile slug={run.agent} />
           <span className="text-foreground min-w-0 flex-1 truncate font-mono text-sm">{run.loop}</span>
@@ -223,7 +223,7 @@ export function ProveArt() {
           <span className="text-foreground">{run.result}</span>
         </div>
       </div>
-      <div className="border-border bg-card text-muted-foreground ml-8 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs">
+      <div className="border-border bg-card text-muted-foreground ml-8 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs">
         <Claude className="size-3.5 shrink-0" />
         <span className="truncate">Kortix MCP server added to Claude Code</span>
       </div>
@@ -254,17 +254,17 @@ export function ChatComposer({
   return (
     <div
       className={cn(
-        'flex w-full min-w-0 flex-col gap-3 rounded-xl border p-2.5',
+        'flex w-full min-w-0 flex-col gap-3 rounded-2xl border p-2.5',
         light ? 'border-background/10 bg-background/5 text-background' : 'border-border bg-card text-foreground',
         className,
       )}
     >
       <span className={cn('min-h-10 px-1 pt-0.5 text-sm', !text && (light ? 'text-background/50' : 'text-muted-foreground'))}>{text || 'Reply…'}</span>
       <div className={cn('flex items-center gap-1', light ? 'text-background/60' : 'text-muted-foreground')}>
-        <span className="inline-flex size-7 items-center justify-center rounded-md">
+        <span className="inline-flex size-7 items-center justify-center rounded-lg">
           <PaperclipIcon className="size-4" />
         </span>
-        <span className={cn('inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs', light ? 'bg-background/5' : 'bg-muted/60')}>
+        <span className={cn('inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs', light ? 'bg-background/5' : 'bg-muted/60')}>
           <AgentTile slug={agent} />
           <span className={light ? 'text-background' : 'text-foreground'}>{agent}</span>
           <CaretDownIcon className="size-3" />
@@ -284,12 +284,12 @@ export function ChatComposer({
 
 /** A card-sized composer with a message in it. */
 export function ComposerArt({ text, agent, tone = 'dark' }: { text: string; agent: string; tone?: 'dark' | 'light' }) {
-  return <ChatComposer text={text} agent={agent} tone={tone} className={cn('max-w-sm', tone === 'dark' && 'shadow-xl shadow-black/15')} />;
+  return <ChatComposer text={text} agent={agent} tone={tone} className={cn('max-w-sm', tone === 'dark' && 'shadow-md shadow-black/15')} />;
 }
 
 function Approval({ slug, title, status, time, className }: { slug: string; title: string; status: string; time: string; className?: string }) {
   return (
-    <div className={cn('border-border bg-card flex items-center gap-3 rounded-xl border p-3 shadow-xl shadow-black/15', className)}>
+    <div className={cn('border-border bg-card flex items-center gap-3 rounded-2xl border p-3 shadow-md shadow-black/15', className)}>
       <AgentTile slug={slug} size={21} />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="text-foreground truncate text-sm font-medium">{title}</span>

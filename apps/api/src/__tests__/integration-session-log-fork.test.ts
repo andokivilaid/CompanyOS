@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, mock, test } from 'bun:test';
 import { projectSessions, sessionLogs, sessionLogThreads, sessionLogMessages, sessionLogBlobs, sessionSandboxes, accountMembers, projectMembers } from '@kortix/db';
 import { insertIntoView } from './helpers/compat-views';
+import { allowOnKortixConnector } from './helpers/agent-boundary-rule';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../shared/db';
 import { fakeSessionStorage } from './helpers/fake-session-storage';
@@ -9,7 +10,7 @@ localTestDatabaseUrl();
 const bucket = fakeSessionStorage();
 const real = await import('../shared/supabase');
 mock.module('../shared/supabase', () => ({ ...real, getSupabase: () => ({ storage: bucket.storage }) }));
-const { copySessionLog } = await import('../projects/session-log-fork');
+const { copySessionLog, withForkAttachmentCleanup } = await import('../projects/session-log-fork');
 let project: SeededProject;
 let sourceId: string;
 let destination: string;
@@ -97,7 +98,6 @@ test('stopped partial history without a completed capture is refused too', async
 });
 
 test('failed fork transaction removes destination uploads but leaves source bytes', async () => {
-  const { withForkAttachmentCleanup } = await import('../projects/session-log-fork');
   const target = crypto.randomUUID();
   const key = `${project.project_id}/${destination}/${attachment}`;
   const copiedKey = `${project.project_id}/${target}/${attachment}`;
@@ -113,6 +113,61 @@ test('failed fork transaction removes destination uploads but leaves source byte
   expect(await db.select().from(sessionLogs).where(eq(sessionLogs.sessionId, target))).toHaveLength(0);
 });
 
+async function forkAttachmentSource(attachmentIds: string[]) {
+  const id = await seedSession(project, crypto.randomUUID());
+  const prefix = `${project.project_id}/${id}/`;
+  await db.insert(sessionLogs).values({ sessionId: id, projectId: project.project_id, accountId: project.account_id, v: 1, harnessCurrent: 'pi', restoreGrade: 'native', journalSeenAt: new Date(), record: { session_id: id, title: 'Synthetic fork source' } });
+  await db.insert(sessionLogThreads).values({ sessionId: id, threadId: root, v: 1, record: { thread_id: root, parent_thread_id: null } });
+  await db.insert(sessionLogMessages).values({ sessionId: id, messageId: 'attachment-message', threadId: root, seq: 1, role: 'user', kind: 'turn', inContext: true, createdAt: new Date(), v: 1, producer: {}, generation: 1, rev: 1, contentHash: 'synthetic', record: {
+    blocks: attachmentIds.map((attachmentId) => ({ ref: `kortix-attachment://${prefix}${attachmentId}` })),
+  } });
+  return { id, prefix };
+}
+
+test('a fork uploads an attachment once when two blocks of one message refer to it', async () => {
+  const { id, prefix } = await forkAttachmentSource([attachment, attachment]);
+  const bytes = new Blob(['one copy'], { type: 'text/plain' });
+  bucket.objects.set(prefix + attachment, bytes);
+  const target = await seedSession(project, crypto.randomUUID());
+  await db.transaction((tx) => copySessionLog(tx, { sourceId: id, sessionId: target, projectId: project.project_id, accountId: project.account_id }));
+  const key = `${project.project_id}/${target}/${attachment}`;
+  const [copied] = await db.select({ record: sessionLogMessages.record }).from(sessionLogMessages).where(eq(sessionLogMessages.sessionId, target));
+  expect(copied?.record).toEqual({ blocks: Array.from({ length: 2 }, () => ({ ref: `kortix-attachment://${key}` })) });
+  expect(await bucket.objects.get(key)?.text()).toBe('one copy');
+  expect(bucket.objects.get(key)?.type.split(';')[0]).toBe('text/plain');
+  expect(bucket.uploads.filter((uploaded) => uploaded === key)).toEqual([key]);
+});
+
+test('failed fork waits for a started upload before removing destination attachments', async () => {
+  const missing = crypto.randomUUID();
+  const { id, prefix } = await forkAttachmentSource([attachment, missing]);
+  bucket.objects.set(prefix + attachment, new Blob(['keep source'], { type: 'text/plain' }));
+  const target = crypto.randomUUID();
+  const key = `${project.project_id}/${target}/${attachment}`;
+  const upload = Promise.withResolvers<void>();
+  bucket.heldUploads.until = upload.promise;
+  const fork = withForkAttachmentCleanup(project.project_id, target, () => db.transaction(async (tx) => {
+    await tx.insert(projectSessions).values({ sessionId: target, accountId: project.account_id, projectId: project.project_id, branchName: target });
+    await copySessionLog(tx, { sourceId: id, sessionId: target, projectId: project.project_id, accountId: project.account_id });
+  })).then(() => null, (error: unknown) => error);
+  let settledBeforeRelease: boolean;
+  try {
+    for (let attempt = 0; attempt < 200 && !bucket.uploads.includes(key); attempt++) await Bun.sleep(5);
+    expect(bucket.uploads).toContain(key);
+    settledBeforeRelease = await Promise.race([fork.then(() => true), Bun.sleep(200).then(() => false)]);
+  } finally {
+    bucket.heldUploads.until = undefined;
+    upload.resolve();
+    await fork;
+  }
+  expect(await fork).toMatchObject({ status: 409, message: 'Source attachment is unavailable' });
+  expect(await db.select().from(projectSessions).where(eq(projectSessions.sessionId, target))).toEqual([]);
+  expect(await db.select().from(sessionLogs).where(eq(sessionLogs.sessionId, target))).toEqual([]);
+  expect(await bucket.objects.get(prefix + attachment)?.text()).toBe('keep source');
+  expect(settledBeforeRelease).toBe(false);
+  expect(bucket.objects.has(key)).toBe(false);
+});
+
 test('HTTP fork requires the session read leaf in addition to start', async () => {
   const { app } = await import('../index');
   const { createAccountToken } = await import('../repositories/account-tokens');
@@ -121,6 +176,9 @@ test('HTTP fork requires the session read leaf in addition to start', async () =
   await insertIntoView(db, projectMembers, { userId: member, accountId: project.account_id, projectId: project.project_id, projectRole: 'member' });
   const missingSource = crypto.randomUUID();
   const permissions = ['project.session.start', 'project.agent.read'];
+  // The token has no session, so no person is behind it: a person lets it call
+  // other agents (`@call`), so the fork reaches the read leaf this test checks.
+  await allowOnKortixConnector(project.project_id, project.account_id, '@call');
   try {
     for (const canRead of [false, true]) {
       const token = await createAccountToken({

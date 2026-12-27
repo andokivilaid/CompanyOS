@@ -15,7 +15,7 @@ describe('menu row geometry', () => {
       const cls = menuRow(size, 'default');
       expect(cls).toContain('px-2');
       expect(cls).toContain('text-sm');
-      expect(cls).toContain('rounded-sm');
+      expect(cls).toContain('rounded-md');
       expect(cls).not.toMatch(/\[\d+px\]/);
     }
   });

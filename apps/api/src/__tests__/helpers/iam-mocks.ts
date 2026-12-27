@@ -48,9 +48,11 @@ export interface AssignmentMockHooks {
 }
 
 export function mockIamAssignments(hooks: AssignmentMockHooks = {}): void {
+  const realAssignments: typeof import('../../iam/assignments') = require('../../iam/assignments');
   const SYSTEM_ACTOR = Symbol.for('kortix.iam.system-actor');
   let seq = 0;
   mock.module('../../iam/assignments', () => ({
+    ...realAssignments,
     SYSTEM_ACTOR,
     FOLDER_ROLE_KEYS: new Set(['folder-reader', 'folder-writer', 'folder-manager']),
     assignRole: async (_writer: unknown, accountId: string, input: any) => {
@@ -123,11 +125,11 @@ export function mockIamEngineAllowAll(
   // the suites whose db mock does not model that table, so bypassing the engine
   // has to mean bypassing the whole IAM read path — otherwise the actor build
   // throws and the route 500s before the allow-all engine is ever consulted.
-  // Every export of `iam/actor` is redeclared, not spread: `mock.module`
-  // replaces the module WHOLESALE, so a missing name is a SyntaxError in every
-  // other importer — and a top-level `await import` of the real module races the
-  // suites that call this at module scope (TDZ on the awaited binding).
+  // Load synchronously when called: suites set config before installing mocks,
+  // and a top-level await would leave a binding in the TDZ during their imports.
+  const realActor: typeof import('../../iam/actor') = require('../../iam/actor');
   mock.module('../../iam/actor', () => ({
+    ...realActor,
     KORTIX_PENDING_PRINCIPAL_NAMESPACE: 'b8d1f9c6-0a7e-4a2f-9d3b-5e6c7a8b9c01',
     pendingPrincipalId: (email: string) => email,
     actingPrincipal: (a: { userId: string }) => ({ type: 'user', id: a.userId }),
@@ -161,7 +163,9 @@ export function mockIamEngineAllowAll(
       ctx: {},
     }),
   }));
+  const realAuthorize: typeof import('../../iam/authorize') = require('../../iam/authorize');
   mock.module('../../iam/authorize', () => ({
+    ...realAuthorize,
     authorize: async () => ({ allowed: true, reason: 'role' }),
     assertAuthorized: async (_actor: unknown, action: string) => {
       await onAssertAuthorized?.(action);
@@ -175,6 +179,8 @@ export function mockIamEngineAllowAll(
       _type: string,
       ids: readonly string[],
     ) => [...ids],
+    // Allow-all: no object is reserved to a person or group, so every id passes.
+    filterUnreservedObjects: async (_projectId: string, _type: string, ids: readonly string[]) => [...ids],
     // The object-grant memo. `projects/lib/agent-access` reads it to build the
     // AGENT CANDIDATE list, so it has to be declared here — `mock.module`
     // replaces the module wholesale, and a missing name is a SyntaxError in
@@ -189,11 +195,16 @@ export function mockIamEngineAllowAll(
     clearAuthorizeCaches: () => {},
     agentEffectiveAllows: async () => false,
     agentEffectiveVerdict: async () => ({ allowed: false, reason: 'agent_scope_insufficient' }),
+    agentPrincipalMay: async () => () => false,
     // The account MFA gate is a pure rule; chat identity linking reads it.
     mfaGateBlocks: (rec: { accountMfaRequired: boolean }, tokenId: string | null | undefined, mfaAal: string | undefined) =>
       rec.accountMfaRequired && !tokenId && mfaAal !== 'aal2',
     // Allow-all: every caller holds the top workspace role.
     workspaceRoleFor: async () => 'owner',
+    // Allow-all: the actor may use every agent and skill, every grant reaches, no SSO is required.
+    objectRuleFor: async () => ({ usable: () => true, everyUsable: true }),
+    objectGrantReaches: () => true,
+    ssoRequiredFor: async () => false,
   }));
 }
 

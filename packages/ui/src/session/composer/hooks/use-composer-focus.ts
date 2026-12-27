@@ -67,6 +67,8 @@ export interface UseComposerFocusOptions {
   /** Default: true on viewports >= 640px. */
   autoFocus?: boolean;
   disabled?: boolean;
+  /** False beside other work: a key pressed on the page is that page's shortcut, not a message. Default true. */
+  typeAhead?: boolean;
   /**
    * Called when a printable character is typed while the composer is
    * unfocused and visible, after the hook has focused it. The hook never
@@ -90,6 +92,7 @@ export function useComposerFocus({
   ref,
   autoFocus,
   disabled = false,
+  typeAhead = true,
   onTypeAhead,
 }: UseComposerFocusOptions) {
   const shouldAutoFocus = autoFocus ?? (typeof window !== 'undefined' && window.innerWidth >= 640);
@@ -174,7 +177,7 @@ export function useComposerFocus({
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (typeof e.key !== 'string' || e.key.length !== 1) return;
+      if (!typeAhead || typeof e.key !== 'string' || e.key.length !== 1) return;
       // Space is `length === 1` but it is not type-ahead — it is the activate
       // key for every focused control on the page. Redirecting it stole the
       // press AND typed a leading space into an empty draft. A real word starts
@@ -199,5 +202,5 @@ export function useComposerFocus({
       window.removeEventListener('focus-session-textarea', onFocusRequest);
       window.removeEventListener('keydown', onGlobalKeyDown);
     };
-  }, [onTypeAheadRef, ref, disabled]);
+  }, [onTypeAheadRef, ref, disabled, typeAhead]);
 }

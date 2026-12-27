@@ -6,7 +6,7 @@ import { MarkdownFrontmatterCard, parseFrontmatter } from '../../../markdown/mar
 import { UnifiedMarkdown } from '../../../markdown/unified-markdown';
 import { DiffStat, STATUS_TEXT } from '../../../primitives/status';
 import { WarningIcon as AlertTriangle, WarningCircleIcon as CircleAlert } from '@phosphor-icons/react';
-import { useFilePreviewStore } from '../../../internal/stores/file-preview-store';
+import { useFilePreview } from '../../../internal/stores/file-preview-store';
 import { type LspDiagnostic, parseDiagnosticsFromToolOutput } from '../../../internal/stores/diagnostics-store';
 import { type Diagnostic, getDiagnostics } from '../../../internal/session-types';
 import { cn } from '../../../lib/utils';
@@ -182,13 +182,14 @@ export function DiagnosticsDisplay({
   filePath?: string;
 }) {
   const { enabled: navigationEnabled } = useToolNavigation();
+  const { openPreview } = useFilePreview();
 
   if (diagnostics.length === 0) return null;
 
   const handleClick = (d: Diagnostic) => {
     if (!filePath || !navigationEnabled) return;
     const targetLine = d.range.start.line + 1;
-    useFilePreviewStore.getState().openPreview(filePath, targetLine);
+    openPreview(filePath, targetLine);
   };
 
   return (

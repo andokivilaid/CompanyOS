@@ -1,3 +1,5 @@
+import { type EnvironmentNetwork, parseResidentialProxy } from '@kortix/shared/sandbox';
+import { PlatinumHttpError } from '../../shared/platinum';
 /**
  * session-sandbox.ts
  *
@@ -14,7 +16,7 @@
 
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { projectSessions, sessionSandboxes } from '@kortix/db';
-import { isMyKortixAgentName, isMyKortixSandboxSlug, MY_KORTIX_SANDBOX_SLUG } from '@kortix/shared';
+import { isMyKortixAgentName, isMyKortixSandboxSlug, MY_KORTIX_AGENT_NAME, MY_KORTIX_SANDBOX_SLUG } from '@kortix/shared';
 import type { SessionDriveMounts } from '../../drives/service';
 import { db } from '../../shared/db';
 import {
@@ -23,7 +25,8 @@ import {
   transitionSession,
 } from '../../projects/session-lifecycle/status-transitions';
 import { signalSessionRuntimeActive } from '../../projects/session-lifecycle/runtime-active-signal';
-import { nextFailoverProvider } from '../../projects/lib/provider-precedence';
+import { euBoundarySandboxRefusal, nextFailoverProvider } from '../../projects/lib/provider-precedence';
+import { accountDataBoundary, DataBoundaryError } from '../../accounts/data-boundary';
 import { notifySessionProvisioningFailed } from '../../shared/session-failure-notifier';
 import { createAccountToken } from '../../repositories/account-tokens';
 import { ensureAgentServiceAccount } from '../../repositories/service-accounts';
@@ -44,6 +47,7 @@ import {
   buildSandboxInitFailureMetadata,
   buildSandboxInitSuccessMetadata,
   isSnapshotStillBuilding,
+  isStaleCreateKey,
   retrySandboxProvisionCreate,
   SANDBOX_INIT_MAX_ATTEMPTS,
   sandboxInitMetadataPatch,
@@ -51,6 +55,7 @@ import {
 import {
   ensureSessionImage,
   ensureMyKortixSandboxImage,
+  forgetReadyMyKortixImages,
   deleteSandboxImage,
   resolveTemplate,
   DEFAULT_SANDBOX_SLUG,
@@ -58,7 +63,8 @@ import {
   type ImageStep,
   type SandboxImageSpec,
 } from '../../snapshots/builder';
-import { templateResidentialProxy } from '../../snapshots/templates';
+import { defaultEnvironmentSize, templateResidentialProxy } from '../../snapshots/templates';
+import { sessionBoxSize, sessionSizeOf, type SessionBoxSize } from './session-box-size';
 import { config } from '../../config';
 import { providerFallbackSetting } from './runtime-settings';
 import { selectProvider } from './provider-balancer';
@@ -71,8 +77,8 @@ import { resolveLlmGatewayBaseUrl } from '../../llm-gateway/sandbox-base-url';
 import { RuntimeIdentityConflictError } from '../../projects/runtime-identity-error';
 import { instanceStampMetadata } from '../../projects/instance-scope';
 import { withTimeout, configuredTimeoutMs } from '../../shared/with-timeout';
-import { classifySandboxProvisioningFailure } from './sandbox-provisioning-error';
-import { myKortixSessionGrant } from '../../projects/surface';
+import { classifySandboxProvisioningFailure, classifySessionSetupFailure } from './sandbox-provisioning-error';
+import { myKortixSessionGrant, recordProvisionTiming } from '../../projects/surface';
 import { devTunnelStamp } from '../dev-tunnel-stamp';
 import { resolveSessionOnBehalfOf } from '../../projects/lib/on-behalf-of';
 import { agentPrincipalModeFor } from '../../iam/agent-principal';
@@ -83,6 +89,7 @@ import {
 } from '../../projects/session-turn-ledger';
 import { resolveSessionPlacement } from './sandbox-region';
 import { resolveSessionResidentialProxy } from './residential-proxy';
+import { recordSessionNetworkPolicy, resolveSessionNetwork } from './session-network';
 import type { WorkspaceVolume } from './workspace-volume';
 import { logger } from '../../lib/logger';
 
@@ -146,11 +153,15 @@ export interface ProvisionSessionSandboxResult {
 }
 
 /**
- * Daytona occasionally drops an image between when we resolved it and when we
+ * A provider can drop an image between when we resolved it and when we
  * tried to boot from it — `snapshot.get` says active, then `sandbox.create`
  * says missing. Detect that one specific race so we can rebuild and retry once.
  */
 function isSnapshotMissingOnProvider(error: unknown): boolean {
+  if (error instanceof SandboxTemplateNotFoundError) return true;
+  if (error instanceof PlatinumHttpError && error.status === 404 && error.code === 'template_not_found') {
+    return true;
+  }
   const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
   if (!message.includes('snapshot')) return false;
   return message.includes('not found') || message.includes('does not exist');
@@ -196,29 +207,32 @@ export async function mintSessionToken(opts: {
   projectId: string;
   sandboxId: string;
   agentName: string;
-  gitProject: GitBackedProject;
+  gitProject: GitBackedProject & { metadata?: unknown };
 }): Promise<string> {
   const platformMetaAgent = isMyKortixAgentName(opts.agentName);
+  // Who asked: the person driving the session, or null for an unattended run.
+  const onBehalfOfPromise = resolveSessionOnBehalfOf({ accountId: opts.accountId, sessionId: opts.sandboxId, userId: opts.userId });
   // The reserved coordinator uses a platform-owned full project grant. It acts
-  // as the launching user and never resolves through a project-declared agent
-  // or standing service account.
+  // as its person while that person drives it, and has no service account
+  // then. A run nobody drives acts as My Kortix's own service account.
   // A My Kortix colleague also holds the connectors and secrets a person allowed it.
   const [agentGrant, serviceAccountId] = platformMetaAgent
-    ? [
-        await myKortixSessionGrant(opts.sandboxId, {
+    ? await Promise.all([
+        myKortixSessionGrant(opts.sandboxId, {
           projectId: opts.projectId,
           repoUrl: opts.gitProject.repoUrl,
           defaultBranch: opts.gitProject.defaultBranch,
           manifestPath: opts.gitProject.manifestPath,
+          // The row's `metadata` when the caller put it on the git project: no flag query.
+          ...(opts.gitProject.metadata === undefined ? {} : { metadata: opts.gitProject.metadata }),
         }),
-        null,
-      ]
+        onBehalfOfPromise.then((person) => (person ? null : myKortixServiceAccount(opts))),
+      ])
     : await Promise.all([
         // Resolve the per-session grant AND the agent's standing-identity
         // service account in parallel. Grant resolution must throw on failure.
-        // The SA resolution is FAIL-SAFE: on error
-        // we mint without a service_account_id, which is the legacy behavior
-        // (authorize as the user ∩ grant). It never widens authority.
+        // A failed ensure mints without a service account; `sessionTokenUserId`
+        // then refuses a run nobody drives, and a governed grant refuses below.
         resolveAgentGrant(opts.agentName, opts.gitProject),
         ensureAgentServiceAccount({
           accountId: opts.accountId,
@@ -232,13 +246,13 @@ export async function mintSessionToken(opts: {
           return null;
         }),
       ]);
-  // Agents as principals (spec 2026-09-22 §2.1): with the project flag on, a
-  // governed agent authorizes AS its service account. A token without one would
-  // fall back to the launcher — for an unattended run, the account OWNER — so
-  // under the flag a missing service account stops provisioning instead.
+  // Agents as principals (spec 2026-09-22 §2.1): a governed agent authorizes
+  // AS its service account. A token without one would fall back to the
+  // launcher — for an unattended run, the account OWNER — so a missing
+  // service account stops provisioning instead.
   const [agentPrincipal, onBehalfOfUserId] = await Promise.all([
     agentPrincipalModeFor(opts.projectId, agentGrant),
-    resolveSessionOnBehalfOf({ accountId: opts.accountId, sessionId: opts.sandboxId, userId: opts.userId }),
+    onBehalfOfPromise,
   ]);
   if (agentPrincipal && !serviceAccountId) {
     throw new Error(
@@ -248,7 +262,7 @@ export async function mintSessionToken(opts: {
   }
   const tok = await createAccountToken({
     accountId: opts.accountId,
-    userId: opts.userId,
+    userId: sessionTokenUserId({ onBehalfOfUserId, serviceAccountId, agentName: opts.agentName }),
     projectId: opts.projectId,
     // session_id == sandbox_id by construction. This is the sandbox's one
     // Kortix credential. Every API surface derives its narrower authority from
@@ -260,6 +274,46 @@ export async function mintSessionToken(opts: {
     onBehalfOfUserId,
   });
   return tok.secretKey;
+}
+
+/** My Kortix's own service account in the project, for a run nobody drives. Null when it cannot be ensured. */
+function myKortixServiceAccount(opts: { accountId: string; projectId: string }): Promise<string | null> {
+  return ensureAgentServiceAccount({
+    accountId: opts.accountId,
+    projectId: opts.projectId,
+    agentName: MY_KORTIX_AGENT_NAME,
+    displayName: 'My Kortix',
+  }).catch((err: unknown) => {
+    logger.warn('[session-sandbox] failed to ensure the My Kortix service account', {
+      projectId: opts.projectId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  });
+}
+
+/**
+ * The user a session token names. Every principal acts as itself: when a
+ * person drives the session (`on_behalf_of`) the token names them, and when
+ * nobody does (a trigger, a schedule, a channel sender who is not a Kortix
+ * person, a private session another person prompted) it names the agent's
+ * own service account. The launcher is never a fallback: on an unattended run
+ * it is only the workspace owner standing in, and every check that reads the
+ * token's user (authorization, artifacts, session reach, personal accounts)
+ * would see the owner. A run nobody drives whose agent has no service account
+ * is refused.
+ */
+export function sessionTokenUserId(input: {
+  onBehalfOfUserId: string | null;
+  serviceAccountId: string | null;
+  agentName: string;
+}): string {
+  if (input.onBehalfOfUserId) return input.onBehalfOfUserId;
+  if (input.serviceAccountId) return input.serviceAccountId;
+  throw new Error(
+    `agent "${input.agentName}" has no service account and no person drives the session; ` +
+      'refusing to mint a session credential that would act as the launcher',
+  );
 }
 
 /**
@@ -284,10 +338,9 @@ export function sessionBootByTemplateIdEnabled(): boolean {
  *   - the activation records an image name that exactly matches the resolved
  *     image name, AND
  *   - MANDATORY provider-match: the pin belongs to the provider it was activated
- *     for — `routing.activeProvider === providerName`. This is what makes a
- *     rollback safe: a project reverted to Daytona with a leftover Platinum id
- *     pin (activeProvider='daytona') booting a Daytona session must use the NAME,
- *     never the stale Platinum id.
+  *     for — `routing.activeProvider === providerName`. This is what makes a
+ *     rollback safe: a project reverted to another provider with a leftover
+ *     Platinum id pin must boot by NAME, never by the stale Platinum id.
  * `disabledForSession` lets the caller drop to name-boot after a 404 fallback.
  */
 export function decideSessionBoot(input: {
@@ -367,13 +420,15 @@ type FirstImage = EnsureSandboxImageResult & { gitProject: GitBackedProject };
 
 /** Mutable state of one provisionSessionSandbox() call, shared by its detached loop. */
 interface SessionProvisionState {
+  /** The size the box is created at when it differs from its image's (`sessionBoxSize`). */
+  boxSize?: SessionBoxSize | null;
   // Provider failover (one-shot, admin-gated) reassigns these two in the
   // provision loop's catch when the primary fails at birth.
   providerName: ProviderName;
   provider: SessionSandboxProvider;
   firstImagePromise: Promise<FirstImage> | null;
   bgExternalId: string | null;
-  // Single retry hook: if Daytona's sandbox.create races a snapshot deletion
+  // Single retry hook: if the provider's create races a snapshot deletion
   // and reports "not found", we rebuild and retry once. More than once means
   // something is genuinely broken — surface the error.
   healedStaleSnapshot: boolean;
@@ -382,6 +437,8 @@ interface SessionProvisionState {
   fallbackAttempted: boolean;
   /** The template asks for a residential IP: Platinum only, no failover. */
   residentialProxyRequested: boolean;
+  /** The environment restricts the network: Platinum only, no failover. */
+  networkRestricted: boolean;
   imageInfo: {
     snapshotName: string;
     slug: string;
@@ -395,6 +452,8 @@ interface SessionProvisionState {
   lastProvisionAttempt: number;
   lastProvisionMaxAttempts: number;
   platinumCreateAttempt: number;
+  /** Attempts advanced past a key Platinum had used for another create body. */
+  staleCreateKeySkips: number;
   // Drives mount on Platinum only: resolved on the first Platinum attempt and
   // reused by every later one, so a retry keeps the same create body. The
   // provider drops them itself when Platinum refuses the create over them.
@@ -416,12 +475,16 @@ interface SessionProvisionContext {
   providerCreateInput: CreateSandboxOpts;
   tl: ProvisionTimeline;
   providerWasExplicitlySelected: boolean;
+  /** EU data boundary: the provider never changes, so no failover leaves the EU. */
+  euDataBoundary: boolean;
   resolveGitProject: () => Promise<GitBackedProject>;
-  resolveImage: (gitProject: GitBackedProject, targetProvider: string) => Promise<EnsureSandboxImageResult>;
+  resolveImage: (gitProject: GitBackedProject, targetProvider: string, verifyProvider?: boolean) => Promise<EnsureSandboxImageResult>;
   /** Record the image step this session waits on (`imageStepReporter`). */
   reportImageStep: (step: ImageStep) => void;
   /** The template slug this session boots. */
   slug: string;
+  /** The size asked for this session's box (`session-box-size.ts`); null: the image's size. */
+  requestedSize: Partial<SessionBoxSize> | null;
   // Kortix Drive: a project with drives boots its sessions on Platinum only,
   // and never without their drives (see drives/service.ts sessionVolumeMounts).
   drivesRequirePlatinum: boolean;
@@ -523,7 +586,7 @@ export async function provisionSessionSandbox(opts: {
   allowProjectImage?: boolean;
   /**
    * Extra env vars injected into the sandbox at provider create-time. These
-   * land in the Daytona snapshot's environment so its boot script can read
+   * land in the sandbox image's environment so its boot script can read
    * them (e.g. `KORTIX_PROJECT_REPO_URL`, `KORTIX_PROJECT_BRANCH`).
    *
    * A promise is awaited only where the provider input is built, so the env
@@ -534,24 +597,31 @@ export async function provisionSessionSandbox(opts: {
   /**
    * Project + ref the session boots against. The boot path resolves the
    * commit SHA for `baseRef` and asks the snapshot builder for the matching
-   * Daytona image — building inline if it doesn't exist yet. When `baseRef`
-   * is omitted, defaults to `gitProject.defaultBranch`.
+   * image — building inline if it doesn't exist yet. When `baseRef`
+   * is omitted, defaults to `gitProject.defaultBranch`. `metadata` (the
+   * project row's) lets the agent grant's config read decide the
+   * `config_volume` flag with no query.
    */
-  gitProject: GitBackedProject;
+  gitProject: GitBackedProject & { metadata?: unknown };
   resolveGitProject?: () => Promise<GitBackedProject>;
   baseRef?: string;
   /**
-   * Slug of the sandbox template to boot from. Resolves against the project's
-   * `[[sandbox.templates]]` entries. Empty/undefined → platform default.
+   * Slug of the sandbox template to boot from: an image-building `environments`
+   * name of the project. Empty/undefined → platform default.
    */
   sandboxSlug?: string;
+  /** The agent environment's `network` (session-network.ts). Null/undefined: open internet. */
+  network?: EnvironmentNetwork | null;
 }): Promise<ProvisionSessionSandboxResult> {
   const { sandboxId, accountId, projectId, userId, serverType } = opts;
   // An explicit caller location wins; otherwise where the project's Files
   // live, else its `us_region` flag (sandbox-region.ts). Only Platinum reads it.
-  const placement = opts.location !== undefined
-    ? { location: opts.location, required: false }
-    : await resolveSessionPlacement(projectId, opts.projectMetadata);
+  const [placement, dataBoundary] = await Promise.all([
+    opts.location !== undefined
+      ? { location: opts.location, required: false }
+      : resolveSessionPlacement(projectId, opts.projectMetadata),
+    accountDataBoundary(accountId),
+  ]);
   const providerWasExplicitlySelected = opts.providerLocked ?? opts.provider !== undefined;
   // Resolution order:
   //   1. Explicit per-request `opts.provider` (set by callers that need a
@@ -565,6 +635,11 @@ export async function provisionSessionSandbox(opts: {
   const extraEnvRead = Promise.resolve(opts.extraEnvVars ?? {});
   extraEnvRead.catch(() => undefined);
   const providerName = opts.provider || (await selectProvider());
+  // Backstop for the create gate (session-create.ts): a box of an EU-boundary
+  // account runs only on Platinum in its home region. Thrown before the row
+  // exists, so the caller marks the session failed with this message.
+  const boundaryRefusal = dataBoundary ? euBoundarySandboxRefusal({ provider: providerName, location: placement.location }) : null;
+  if (boundaryRefusal) throw new DataBoundaryError(boundaryRefusal);
   const state: SessionProvisionState = {
     providerName,
     provider: getProvider(providerName),
@@ -573,12 +648,14 @@ export async function provisionSessionSandbox(opts: {
     healedStaleSnapshot: false,
     fallbackAttempted: false,
     residentialProxyRequested: false,
+    networkRestricted: false,
     imageInfo: null,
     activeRouting: null,
     idBootDisabled: false,
     lastProvisionAttempt: SANDBOX_INIT_MAX_ATTEMPTS,
     lastProvisionMaxAttempts: SANDBOX_INIT_MAX_ATTEMPTS,
     platinumCreateAttempt: 0,
+    staleCreateKeySkips: 0,
     driveMounts: undefined,
     driveMountsResolved: false,
     workspaceVolume: undefined,
@@ -609,6 +686,7 @@ export async function provisionSessionSandbox(opts: {
   const resolveImage = (
     gitProject: GitBackedProject,
     targetProvider: string,
+    verifyProvider = false,
   ): Promise<EnsureSandboxImageResult> =>
     isMyKortixSandboxSlug(slug)
       ? ensureMyKortixSandboxImage({ source: 'session-start', provider: targetProvider, projectId })
@@ -618,6 +696,7 @@ export async function provisionSessionSandbox(opts: {
           source: 'session-start',
           provider: targetProvider,
           allowProjectImage: opts.allowProjectImage,
+          verifyProvider,
           onStep: reportImageStep,
           onTiming: (step) => tl.note(`image-step:${step}`),
         });
@@ -630,9 +709,11 @@ export async function provisionSessionSandbox(opts: {
   // with the ~100-300ms cache-check, taking the smaller off the critical path.
   // Cold-only: every session boots from its Dockerfile snapshot (the shared
   // default or a per-project template), resolved by ensureSandboxImage. No warm
-  // / stateful-snapshot fast path — Platinum and Daytona take the identical cold
-  // path.
-  state.firstImagePromise = (async () => {
+  // / stateful-snapshot fast path.
+  // A Managed PI session has no image and no box of its own here: Platinum
+  // runs its sandbox (managedPiAttempt).
+  const managedPi = state.providerName === 'managed_pi';
+  state.firstImagePromise = managedPi ? null : (async () => {
     const gitProject = await resolveGitProject();
     // Parallel branch: note() keeps the main path's deltas truthful. These two
     // marks split what used to show up as one opaque `image-cached` wait.
@@ -648,10 +729,12 @@ export async function provisionSessionSandbox(opts: {
   // The /workspace volume opens in parallel with row+tokens and the env build:
   // it needs only the session row, which exists before provisioning starts.
   // The first attempt awaits it (prepareAttemptVolumes).
-  state.workspaceVolumePromise = import('./workspace-volume').then(({ resolveWorkspaceVolume }) =>
-    resolveWorkspaceVolume(sandboxId),
-  );
-  state.workspaceVolumePromise.catch(() => {});
+  if (!managedPi) {
+    state.workspaceVolumePromise = import('./workspace-volume').then(({ resolveWorkspaceVolume }) =>
+      resolveWorkspaceVolume(sandboxId),
+    );
+    state.workspaceVolumePromise.catch(() => {});
+  }
 
   // Sandbox-row insert + tokens + credit lookup all run in parallel. None of
   // them depend on the others — `sandboxId` is known up front, so even the
@@ -693,6 +776,15 @@ export async function provisionSessionSandbox(opts: {
   }
   const sandboxRows = rowResult.value;
   const sessionToken = tokenResult.value;
+  // Fetch cold memory indexes while the box boots, not on the first prompt's deadline.
+  void import('../../memory/turn-body').then(async ({ memoryV2Metadata }) => {
+    const metadata = await memoryV2Metadata(projectId);
+    if (metadata !== undefined) {
+      const { prewarmMemoryTurn } = await import('../../memory/store-turn');
+      await prewarmMemoryTurn({ projectId, accountId, metadata }, opts.agentName, userId);
+    }
+  }).catch((error: unknown) => logger.warn('[memory] prewarm failed', { error: String(error) }));
+
   const [sandbox] = sandboxRows;
   if (!sandbox) throw new RuntimeIdentityConflictError(sandboxId);
   tl.mark('row+tokens');
@@ -715,8 +807,20 @@ export async function provisionSessionSandbox(opts: {
   // (principal.freeModelsOnly, resolve-candidates.ts).
 
   const extraEnvVars = await extraEnvRead.catch(async (error) => {
-    // The row exists and no box ever will: close it. The caller fails the session.
-    await transitionSandbox('failProvisioning', sandbox.sandboxId).catch(() => null);
+    // The row exists and no box ever will: close it, with the real cause. A row
+    // closed without one reads as "The sandbox provider could not start this
+    // session", which blames the provider for a Kortix-side failure.
+    const raw = error instanceof Error ? error.message : String(error);
+    const failure = classifySessionSetupFailure(error);
+    await transitionSandbox('failProvisioning', sandbox.sandboxId, {
+      metadata: sandboxInitMetadataPatch(sandbox.metadata as Record<string, unknown> | null, {
+        initStatus: 'failed',
+        errorMessage: failure.userMessage,
+        lastProvisioningError: raw.slice(0, 500),
+        failureCategory: failure.category,
+        failureTransient: failure.transient,
+      }),
+    }).catch(() => null);
     throw error;
   });
 
@@ -744,8 +848,7 @@ export async function provisionSessionSandbox(opts: {
     },
     // Idle lifecycle: we pass NO explicit autoStopInterval for a normal session,
     // so each provider gets its native idle timer set from
-    // providerAutoStopBackstopMinutes() (Daytona → daytonaLifecycle(); Platinum →
-    // auto_stop_minutes). That timer is a LAST-RESORT backstop for a box this API
+    // providerAutoStopBackstopMinutes() (Platinum → auto_stop_minutes). That timer is a LAST-RESORT backstop for a box this API
     // can no longer reach — 12h, deliberately far above any real turn, because it
     // sees only inbound traffic and nothing resets it during a local tool run.
     // The primary stop is `deadline_at` (projects/sandbox-deadline.ts), enforced
@@ -753,6 +856,12 @@ export async function provisionSessionSandbox(opts: {
     // that required autoStop=0 is FIXED (verified ~2.3s stop→resume), so it
     // idle-stops + CoW-resumes natively too.
   };
+
+  // The box's size: one saved for this session, else (My Kortix) the
+  // workspace's default environment's. A failed read boots the image's size.
+  const requestedSize =
+    sessionSizeOf(sandbox.metadata) ??
+    (isMyKortixSandboxSlug(slug) ? await defaultEnvironmentSize(projectId, opts.projectMetadata).catch(() => null) : null);
 
   // Detach the actual provisioning — the API caller navigates immediately
   // and the dashboard's ConnectingScreen handles the long tail.
@@ -764,10 +873,12 @@ export async function provisionSessionSandbox(opts: {
       providerCreateInput,
       tl,
       providerWasExplicitlySelected,
+      euDataBoundary: dataBoundary !== null,
       resolveGitProject,
       resolveImage,
       reportImageStep,
       slug,
+      requestedSize,
       drivesRequirePlatinum,
       drivesSyncAllowed,
       myKortixSpaceDrives,
@@ -785,7 +896,7 @@ async function resolveAttemptImage(
   branch: string,
 ): Promise<EnsureSandboxImageResult> {
   const { sandbox, providerCreateInput, tl } = ctx;
-  // Stateless image resolution: ask Daytona if it has the image; build if not.
+  // Stateless image resolution: ask the provider if it has the image; build if not.
   // No DB lookup, no degraded fallback — the snapshot is either there or we
   // build it inline. The build log captures the attempt for the dashboard;
   // it is never read on this path. The first attempt consumes the promise we
@@ -797,7 +908,7 @@ async function resolveAttemptImage(
     state.firstImagePromise = null;
   } else {
     const gitProject = await ctx.resolveGitProject();
-    image = await ctx.resolveImage(gitProject, state.providerName);
+    image = await ctx.resolveImage(gitProject, state.providerName, state.healedStaleSnapshot);
   }
   state.imageInfo = {
     snapshotName: image.snapshotName,
@@ -809,6 +920,12 @@ async function resolveAttemptImage(
   };
   tl.mark(image.built ? 'image-built' : 'image-cached');
   providerCreateInput.snapshot = image.snapshotName;
+  // A size apart from the image's: Platinum creates the box at it (a cold
+  // boot from the template's disk). The image's own size keeps the warm restore.
+  state.boxSize = sessionBoxSize(image.spec, ctx.requestedSize);
+  providerCreateInput.resourceSpec = state.boxSize
+    ? { cpuCores: state.boxSize.cpu, memoryGb: state.boxSize.memoryGb, diskGb: state.boxSize.diskGb }
+    : undefined;
   console.log(
     `[session-sandbox] Booting ${sandbox.sandboxId} from ${image.snapshotName} ` +
     `(template "${image.slug}"${image.isDefault ? ' [platform default]' : ''}, ` +
@@ -852,7 +969,9 @@ async function prepareAttemptVolumes(ctx: SessionProvisionContext, state: Sessio
       state.driveMounts = await planDrives();
       state.driveMountsResolved = true;
     }
-    if (state.driveMounts?.mounts.length) {
+    // A synced box gets no person's folder (drives/service.ts `syncedBoxMayHold`): `recordAttemptBoot` leaves them out.
+    const { syncedBoxMayHold } = await import('../../drives/service');
+    if (state.driveMounts?.mounts.some(syncedBoxMayHold)) {
       const { DRIVE_SYNC_ENV } = await import('../../drives/sync');
       providerCreateInput.envVars = { ...(providerCreateInput.envVars ?? {}), [DRIVE_SYNC_ENV]: '1' };
     }
@@ -872,11 +991,11 @@ async function prepareAttemptVolumes(ctx: SessionProvisionContext, state: Sessio
     state.workspaceVolume = await (early ?? resolveWorkspaceVolume(sandbox.sandboxId));
     if (state.workspaceVolume) ctx.tl.mark('workspace-volume');
   }
-  if (state.workspaceVolume && (providerName !== 'platinum' || isMyKortixSandboxSlug(slug))) {
+  if (state.workspaceVolume && providerName !== 'platinum') {
     // A box anywhere else would boot without the session's files.
     throw new Error('[workspace] This session’s files are on a Platinum volume, and this box would not mount it, so the session did not start.');
   }
-  if (providerName !== 'platinum' || (isMyKortixSandboxSlug(slug) && !myKortixSpaceDrives)) {
+  if (providerName !== 'platinum' || (isMyKortixSandboxSlug(slug) && !myKortixSpaceDrives && !state.workspaceVolume)) {
     providerCreateInput.volumes = undefined;
     return;
   }
@@ -911,11 +1030,23 @@ async function prepareAttemptVolumes(ctx: SessionProvisionContext, state: Sessio
     }
   }
   providerCreateInput.volumes = state.driveMounts?.volumes;
+  // The person's picked single files arrive as copies, which the box's daemon syncs (drives/own-files.ts).
+  if (state.driveMounts?.copies) {
+    const { DRIVE_COPIES_ENV, DRIVE_SYNC_ENV } = await import('../../drives/sync');
+    providerCreateInput.envVars = { ...(providerCreateInput.envVars ?? {}), [DRIVE_SYNC_ENV]: '1', [DRIVE_COPIES_ENV]: '1' };
+  }
   // The Files folders are optional: a box Platinum refuses one of them for
   // boots without it and attaches it later. /workspace stays required.
   const folders = Object.keys(state.driveMounts?.volumes ?? {});
   providerCreateInput.optionalVolumes = folders.length ? folders : undefined;
   if (state.workspaceVolume) applyWorkspaceVolume(providerCreateInput, state.workspaceVolume);
+  // EU data boundary: the Files plan and a /workspace volume recorded before
+  // the switch can move the box to another region after the gate in
+  // provisionSessionSandbox. Check the region the provider receives.
+  if (ctx.euDataBoundary) {
+    const refusal = euBoundarySandboxRefusal({ provider: state.providerName, location: providerCreateInput.location });
+    if (refusal) throw new DataBoundaryError(refusal);
+  }
 }
 
 /** What the box mounted (its drives), for its row. */
@@ -937,10 +1068,16 @@ async function recordAttemptBoot(
   const dropped = droppedFolderMounts(state.driveMounts, result);
   const driveMounts = dropped.length ? withoutDroppedFolders(state.driveMounts!, dropped) : state.driveMounts;
   // What this sandbox really mounted: the session's drive chip reads it back.
+  // A synced box syncs what its record names, and never a person's folder
+  // (drives/service.ts `syncedBoxMayHold`): nothing confirms its copy leaves.
+  const synced = providerName !== 'platinum' && drivesSyncAllowed;
+  const { syncedBoxMayHold } = await import('../../drives/service');
   const mountedDrives =
-    driveMounts && (providerCreateInput.volumes || (providerName !== 'platinum' && drivesSyncAllowed))
+    driveMounts && providerCreateInput.volumes
       ? driveMounts.mounts
-      : [];
+      : driveMounts && synced
+        ? driveMounts.mounts.filter(syncedBoxMayHold)
+        : [];
   // And the folders it does not mount (past its mount slots, Files in another
   // region or moving, refused by storage), which the chip and the agent's notes name.
   const unmounted = driveMounts?.skipped.some((d) => d.reason) ? driveMounts.skipped : [];
@@ -950,6 +1087,8 @@ async function recordAttemptBoot(
       : { driveMountsSkipped: providerName === 'platinum' ? unmounted : [] };
   // A synced box: its daemon copies the drives in and keeps them in sync.
   const driveSyncMeta = providerName !== 'platinum' && mountedDrives.length ? { driveSync: true } : {};
+  // A Platinum box holds the person's picked single files as copies (drives/own-files.ts). A synced box never does (`syncedBoxMayHold`).
+  const copies = providerName === 'platinum' && driveMounts?.copies ? { driveCopies: driveMounts.copies } : {};
   return {
     mountedDrives,
     droppedFolders: dropped.length,
@@ -957,6 +1096,7 @@ async function recordAttemptBoot(
       driveMounts: mountedDrives,
       ...driveAdmission,
       ...driveSyncMeta,
+      ...copies,
     },
   };
 }
@@ -1026,8 +1166,8 @@ async function createAttemptSandbox(
   const createFn = bootDecision.bootByTemplateId
     ? (o: CreateSandboxOpts) => provider.createFromExternalId!(bootDecision.bootByTemplateId!, o)
     : undefined;
-  // No provider edge is armed at create: one mechanism serves platinum
-  // and daytona alike. The guest holds a handle; the broker route substitutes server-side.
+  // No provider edge is armed at create: one mechanism serves every
+  // provider. The guest holds a handle; the broker route substitutes server-side.
   let result: ProvisionResult;
   let attempts: number;
   try {
@@ -1093,6 +1233,16 @@ async function createAttemptSandbox(
       // different template id is about to be booted) — advance so the
       // next create gets a fresh Idempotency-Key/name instead of reusing
       // the pinned-template attempt's.
+      state.platinumCreateAttempt += 1;
+      providerCreateInput.createAttempt = state.platinumCreateAttempt;
+      return null;
+    }
+    // S1: Platinum already used this attempt's key for another create body: an
+    // earlier box of this session (a row inserted fresh after a recover counts
+    // from 1 again). That create is not this one, so the next attempt gets a
+    // fresh key. Bounded: a session has few earlier creates.
+    if (isStaleCreateKey(createErr) && state.staleCreateKeySkips < 5) {
+      state.staleCreateKeySkips += 1;
       state.platinumCreateAttempt += 1;
       providerCreateInput.createAttempt = state.platinumCreateAttempt;
       return null;
@@ -1165,24 +1315,33 @@ async function settleSandboxStoppedDuringCreate(
       );
     });
     const snapshot = sandbox.metadata as Record<string, unknown> | null;
-    await transitionSandbox('stop', sandbox.sandboxId, {
-      columns: { externalId: result.externalId, baseUrl: result.baseUrl || null },
-      metadata: sandboxInitMetadataPatch(snapshot, {
-        ...buildSandboxInitSuccessMetadata(
-          snapshot,
-          {
-            ...result.metadata,
-            provisionTimeline: timeline,
-            providerExternalId: result.externalId,
-            ...boot.box,
-          },
-          attempts,
-          state.lastProvisionMaxAttempts,
-        ),
-        stoppedDuringProvisioning: true,
-        stoppedAt: new Date().toISOString(),
+    const stopMetadata = {
+      ...buildSandboxInitSuccessMetadata(
+        snapshot,
+        {
+          ...result.metadata,
+          provisionTimeline: timeline,
+          providerExternalId: result.externalId,
+          ...boot.box,
+        },
+        attempts,
+        state.lastProvisionMaxAttempts,
+      ),
+      stoppedDuringProvisioning: true,
+      stoppedAt: new Date().toISOString(),
+    };
+    // The stopped box keeps only what its session may use now, as a box that
+    // goes live does (drives/service.ts `recordBootedBox`): a share during the
+    // create takes the person's folders out before this write, and a lowered
+    // `/Project` level is followed after it. A folder that does not leave the
+    // box throws, and the failure path removes the box.
+    const { recordBootedBox } = await import('../../drives/service');
+    await recordBootedBox(sandbox.sandboxId, { provider: providerName, externalId: result.externalId, oneTree: state.driveMounts?.oneTree === true }, boot.mountedDrives, (kept) =>
+      transitionSandbox('stop', sandbox.sandboxId, {
+        columns: { externalId: result.externalId, baseUrl: result.baseUrl || null },
+        metadata: sandboxInitMetadataPatch(snapshot, kept === boot.mountedDrives ? stopMetadata : { ...stopMetadata, driveMounts: kept }),
       }),
-    });
+    );
     tl.mark('row-stopped-during-provision');
     tl.log({ provider: providerName, attempts, stoppedDuringProvisioning: true });
     const stoppedTl = tl.summary();
@@ -1228,7 +1387,7 @@ async function activateProvisionedSandbox(
         providerExternalId: result.externalId,
         ...boot.box,
         runtimeArtifact: {
-          artifactType: providerName === 'daytona' ? 'daytona_snapshot' : `${providerName}_template`,
+          artifactType: `${providerName}_template`,
           providerArtifactRef: state.imageInfo!.snapshotName,
           contentHash: state.imageInfo!.contentHash,
           sandboxSlug: state.imageInfo!.slug,
@@ -1257,16 +1416,29 @@ async function activateProvisionedSandbox(
   // provisioning status does not gate this table, and the frontend's own
   // readiness poller validates port 8000. `activate` never leaves
   // `archived`.
-  const finished = await transitionSandbox('activate', sandbox.sandboxId, {
-    columns: {
-      externalId: result.externalId,
-      baseUrl: result.baseUrl || null,
-      // On a quick-tunnel dev stack, the tunnel this box calls back to (platform/dev-tunnel-stamp.ts).
-      config: { serviceKey: sessionToken, ...devTunnelStamp() },
-      lastUsedAt: new Date(),
-    },
-    metadata: sandboxInitMetadataPatch(snapshot, finishMetadata),
-  });
+  //
+  // The box goes live with what its session may use now, and the session
+  // reads as running only after it (drives/service.ts `recordBootedBox`): a
+  // share during the create takes the person's folders out first, and a
+  // lowered `/Project` level is followed. A folder that does not leave the box
+  // throws, and the failure path removes the box.
+  const { recordBootedBox } = await import('../../drives/service');
+  const finished = await recordBootedBox(
+    sandbox.sandboxId,
+    { provider: providerName, externalId: result.externalId, oneTree: state.driveMounts?.oneTree === true },
+    boot.mountedDrives,
+    (kept) =>
+      transitionSandbox('activate', sandbox.sandboxId, {
+        columns: {
+          externalId: result.externalId,
+          baseUrl: result.baseUrl || null,
+          // On a quick-tunnel dev stack, the tunnel this box calls back to (platform/dev-tunnel-stamp.ts).
+          config: { serviceKey: sessionToken, ...devTunnelStamp() },
+          lastUsedAt: new Date(),
+        },
+        metadata: sandboxInitMetadataPatch(snapshot, kept === boot.mountedDrives ? finishMetadata : { ...finishMetadata, driveMounts: kept }),
+      }),
+  );
 
   if (!finished) {
     console.warn(
@@ -1318,6 +1490,15 @@ async function activateProvisionedSandbox(
     totalMs: okTl.totalMs, marks: okTl.marks, attempts,
     sessionId: sandbox.sandboxId, accountId,
   });
+  void recordProvisionTiming({
+    sandboxId: sandbox.sandboxId,
+    projectId: opts.projectId,
+    initSucceededAt: finishMetadata.initSucceededAt,
+    timeline: okTl,
+    providerTiming: result.timing,
+    provider: providerName,
+    attempts,
+  });
   // The agent's map of its drives (/drives/README.md). Detached, best effort.
   if (boot.mountedDrives.length || boot.droppedFolders) {
     void import('../../drives/service').then(({ refreshDriveNotes }) => refreshDriveNotes(sandbox.sandboxId));
@@ -1331,7 +1512,8 @@ async function activateProvisionedSandbox(
   }
 
   // Billing v2 — open a compute metering row. No-op for legacy accounts.
-  // Billed at the size of the image that booted (computeMeteringSpec).
+  // Billed at the size the box was created at: its own size, else its image's
+  // (computeMeteringSpec).
   void openComputeSessionForSandbox(
     sandbox.sandboxId,
     accountId,
@@ -1339,7 +1521,7 @@ async function activateProvisionedSandbox(
     userId,
     state.imageInfo?.slug,
     providerName,
-    state.imageInfo?.spec,
+    state.boxSize ?? state.imageInfo?.spec,
   ).catch(
     (err) =>
       console.warn(
@@ -1357,22 +1539,37 @@ async function runProvisionAttempt(
   ctx: SessionProvisionContext,
   state: SessionProvisionState,
 ): Promise<'done' | 'retry'> {
+  if (state.providerName === 'managed_pi') return managedPiAttempt(ctx, state);
   const { opts, sandbox, tl } = ctx;
   const branch = opts.baseRef || opts.gitProject.defaultBranch;
   // The template's `residential_proxy` (residential-proxy.ts), read before the
   // image so a deployment that cannot serve it fails fast. Fails closed: it
   // throws instead of booting on the sandbox's own address, and once asked,
   // the session never fails over to another provider.
-  const residentialProxyRequest = await templateResidentialProxy(opts.projectId, ctx.slug);
+  // The environment's `network.residential_proxy` first; a dashboard-made template row may carry it too.
+  const residentialProxyRequest =
+    parseResidentialProxy(opts.network?.residential_proxy, ctx.slug) ?? (await templateResidentialProxy(opts.projectId, ctx.slug));
   if (residentialProxyRequest) state.residentialProxyRequested = true;
   const residentialProxy = await resolveSessionResidentialProxy(residentialProxyRequest, state.providerName);
   if (residentialProxy) ctx.providerCreateInput.residentialProxy = residentialProxy;
   else delete ctx.providerCreateInput.residentialProxy;
+  // The environment's `network` (session-network.ts). Fails closed like the residential IP:
+  // a restricted environment off Platinum throws, and the session never fails over.
+  const network = await resolveSessionNetwork(opts.network, state.providerName);
+  if (network) {
+    state.networkRestricted = true;
+    ctx.providerCreateInput.network = network;
+  } else delete ctx.providerCreateInput.network;
+  // What this box enforces, so a later kortix.yaml change knows whether to update it
+  // (session-network-apply.ts). Off the create path: a lost record costs one idempotent re-apply.
+  void recordSessionNetworkPolicy(sandbox.sandboxId, network ?? null, residentialProxy ?? null).catch((err: unknown) =>
+    logger.warn('[session-network] could not record the policy', { sandboxId: sandbox.sandboxId, error: err instanceof Error ? err.message : String(err) }),
+  );
   // Resolved for its VALIDATION only: it re-reads the agent grant and
   // throws on a policy no session could serve, which is what turns a broken
   // secret config into `invalid-secret-boundary-policy` instead of a
   // generic provider fault. There is nothing to register with a provider —
-  // one mechanism serves platinum and daytona alike: the guest gets a HANDLE
+  // one mechanism serves every provider: the guest gets a HANDLE
   // and the broker route substitutes the real value server-side.
   //
   // It runs beside the image, the volumes and the provider create, and is
@@ -1404,6 +1601,39 @@ async function runProvisionAttempt(
 }
 
 /**
+ * One attempt of a Managed PI session (flag `managed_pi`): no image, no
+ * volumes, no network policy — Platinum builds and runs the session's sandbox.
+ * The provider creates the Managed PI session; activation is the same as a box's.
+ */
+async function managedPiAttempt(ctx: SessionProvisionContext, state: SessionProvisionState): Promise<'done' | 'retry'> {
+  const { opts, tl } = ctx;
+  // Managed PI enforces no network policy: a restricted environment or a residential IP
+  // is refused here (fail closed), as on any provider that cannot serve it.
+  await resolveSessionNetwork(opts.network, state.providerName);
+  await resolveSessionResidentialProxy(parseResidentialProxy(opts.network?.residential_proxy, ctx.slug), state.providerName);
+  const branch = opts.baseRef || opts.gitProject.defaultBranch;
+  const image: EnsureSandboxImageResult = {
+    snapshotName: 'managed-pi',
+    slug: ctx.slug,
+    contentHash: 'managed-pi',
+    built: false,
+    isDefault: true,
+  };
+  state.imageInfo = { snapshotName: image.snapshotName, slug: image.slug, contentHash: image.contentHash, isDefault: true };
+  const firstStage = state.provider.provisioning.stages[0];
+  const created = await createAttemptSandbox(ctx, state, image, firstStage);
+  if (!created) return 'retry';
+  const { result, attempts } = created;
+  state.bgExternalId = result.externalId;
+  tl.mark(`provider-create:${attempts}x`);
+  const boot = await recordAttemptBoot(ctx, state, result);
+  const timeline = tl.summary();
+  if (await settleSandboxStoppedDuringCreate(ctx, state, result, attempts, timeline, boot)) return 'done';
+  await activateProvisionedSandbox(ctx, state, { result, attempts, timeline, firstStage, branch, boot });
+  return 'done';
+}
+
+/**
  * The provider dropped the image between resolve and create: rebuild it and
  * retry once. Returns true when the loop must run again.
  */
@@ -1413,25 +1643,26 @@ async function healMissingSnapshot(
   bgErr: unknown,
 ): Promise<boolean> {
   const { opts, sandbox, providerCreateInput } = ctx;
-  // The selected provider dropped the image between resolve and create. Force a rebuild
-  // (delete the snapshot so the next ensureSandboxImage call rebuilds it)
-  // and retry once. Capped at one heal per session start.
+  // Re-resolve once per provider when create cannot use the selected image.
   if (isSnapshotMissingOnProvider(bgErr) && state.imageInfo && !state.healedStaleSnapshot) {
     state.healedStaleSnapshot = true;
-    // Delete the EXACT snapshot name the session booted — never re-derive it
-    // from the slug (a project template named `default-warm` that disappears
-    // mid-provision would re-resolve to the shared platform default and make
-    // this heal delete the image every tenant's next session boots from;
-    // KRTX-4465, Strix CWE-367).
-    await deleteSandboxImage(opts.gitProject, {
-      snapshotName: state.imageInfo.snapshotName,
-      provider: state.providerName,
-    }).catch((err: unknown) =>
-      console.warn(
-        `[session-sandbox] force-rebuild failed for ${state.imageInfo!.snapshotName}:`,
-        err,
-      ),
-    );
+    forgetReadyMyKortixImages(state.imageInfo.snapshotName);
+    // A Platinum create can be routed to a different region from template
+    // deletion. Recheck readiness instead of deleting a potentially healthy copy.
+    if (
+      !(bgErr instanceof SandboxTemplateNotFoundError) &&
+      !(bgErr instanceof PlatinumHttpError && bgErr.status === 404 && bgErr.code === 'template_not_found')
+    ) {
+      await deleteSandboxImage(opts.gitProject, {
+        snapshotName: state.imageInfo.snapshotName,
+        provider: state.providerName,
+      }).catch((err: unknown) =>
+        console.warn(
+          `[session-sandbox] force-rebuild failed for ${state.imageInfo!.snapshotName}:`,
+          err,
+        ),
+      );
+    }
     console.warn(
       `[session-sandbox] healing missing image ${state.imageInfo.snapshotName} for ${sandbox.sandboxId} — retrying`,
     );
@@ -1461,7 +1692,7 @@ async function failOverToNextProvider(
   state: SessionProvisionState,
   bgMessage: string,
 ): Promise<boolean> {
-  const { opts, sandbox, providerCreateInput, tl, providerWasExplicitlySelected, drivesRequirePlatinum, drivesSyncAllowed } =
+  const { opts, sandbox, providerCreateInput, tl, providerWasExplicitlySelected, euDataBoundary, drivesRequirePlatinum, drivesSyncAllowed } =
     ctx;
   const { accountId } = opts;
   const { providerName, provider } = state;
@@ -1479,9 +1710,11 @@ async function failOverToNextProvider(
     // So does a session whose web traffic leaves through a residential IP.
     providerLocked:
       providerWasExplicitlySelected ||
+      euDataBoundary ||
       (drivesRequirePlatinum && !drivesSyncAllowed) ||
       !!state.workspaceVolume ||
-      state.residentialProxyRequested,
+      state.residentialProxyRequested ||
+      state.networkRestricted,
     fallbackAttempted: state.fallbackAttempted,
     fallbackEnabled: providerFallbackSetting().enabled,
     current: providerName,
@@ -1558,7 +1791,7 @@ async function failSessionSandboxProvisioning(
   const { accountId } = opts;
   const { providerName, provider, bgExternalId } = state;
   // Keep provider SDK text in diagnostic metadata. Show one stable contract
-  // for Platinum, Daytona, and future providers.
+  // for Platinum and future providers.
   // A project with drives runs on Platinum only: when Platinum cannot be
   // reached at all, say that, instead of a generic provider failure.
   const platinumUnreachable =

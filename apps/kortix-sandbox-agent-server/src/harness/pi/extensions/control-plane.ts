@@ -35,7 +35,7 @@ export interface ApiAnswer {
 const CONTROL_PLANE_CALL_TIMEOUT_MS = 10_000
 
 /** One JSON call. A network failure or the timeout throws; any HTTP status is an answer. */
-export async function callApi(plane: ControlPlane, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<ApiAnswer> {
+export async function callApi(plane: ControlPlane, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<ApiAnswer> {
   const origin = plane.apiUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '')
   const timeout = AbortSignal.timeout(CONTROL_PLANE_CALL_TIMEOUT_MS)
   const res = await kortixApiFetch(`${origin}/v1${path}`, {
@@ -60,7 +60,7 @@ export function sessionPath(projectId: string, sessionId: string, suffix = ''): 
 }
 
 /** The tools whose result is a card (`KortixToolResult` with one of these names). */
-type MultiAgentToolName = 'send_message' | 'list_agents' | 'task_create' | 'task_list' | 'task_get' | 'task_update' | 'task_stop'
+type MultiAgentToolName = 'send_message' | 'list_agents' | 'task_create' | 'task_list' | 'task_get' | 'task_update' | 'task_stop' | 'update_plan' | 'schedule'
 
 /**
  * `KortixToolResult` (`@kortix/api-contract/kortix-tool-card`) for a

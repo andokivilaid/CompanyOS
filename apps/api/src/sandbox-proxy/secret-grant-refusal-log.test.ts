@@ -129,7 +129,7 @@ describe('logSecretGrantRefusal — one warn per minute, aggregate the rest', ()
           sessionId: 'sess-1',
           externalId: 'ext-1',
           agentName: 'kortix',
-          provider: 'daytona',
+          provider: 'platinum',
         },
         sandboxId: 'sb-1',
         port: 8000,
