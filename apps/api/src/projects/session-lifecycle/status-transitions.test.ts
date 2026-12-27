@@ -13,6 +13,8 @@ describe('the transition table', () => {
     }
     // A restored session's archived row becomes a stopped row with no box, never a live one.
     expect(SANDBOX_TRANSITIONS.restore).toEqual({ from: ['archived'], to: 'stopped' });
+    // A legacy errored row with its box still exists reopens as stopped so the wake resumes it.
+    expect(SANDBOX_TRANSITIONS.reopenErrored).toEqual({ from: ['error'], to: 'stopped' });
   });
 
   test('a deleted session only ever moves toward stopped', () => {

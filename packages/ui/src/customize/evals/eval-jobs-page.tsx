@@ -79,7 +79,6 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
       action={
         selected.length >= 2 ? (
           <Button
-            size="sm"
             className="gap-1.5"
             onClick={() => router.push(evalCompareHref(projectId, oldestFirst(selected, list)))}
             data-testid="evals-compare"
@@ -88,7 +87,7 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
             {t('compareN', { count: selected.length })}
           </Button>
         ) : (
-          <Button size="sm" className="gap-1.5" onClick={() => setRunning(true)} data-testid="evals-run">
+          <Button className="gap-1.5" onClick={() => setRunning(true)} data-testid="evals-run">
             <PlayIcon weight="fill" className="size-3.5 shrink-0" aria-hidden />
             {t('newJob')}
           </Button>
@@ -105,7 +104,7 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2" data-testid="evals-job-filters">
           <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger size="sm" className="w-36" aria-label={t('colStatus')}>
+            <SelectTrigger className="w-36" aria-label={t('colStatus')}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -118,7 +117,7 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
             </SelectContent>
           </Select>
           <Select value={dataset} onValueChange={setDataset}>
-            <SelectTrigger size="sm" className="w-48" aria-label={t('colDataset')}>
+            <SelectTrigger className="w-48" aria-label={t('colDataset')}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -131,7 +130,7 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
             </SelectContent>
           </Select>
           <Select value={agent} onValueChange={setAgent}>
-            <SelectTrigger size="sm" className="w-40" aria-label={t('colAgent')}>
+            <SelectTrigger className="w-40" aria-label={t('colAgent')}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -145,7 +144,6 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
           </Select>
           {filtered || search ? (
             <Button
-              size="sm"
               variant="ghost"
               onClick={() => {
                 setSearch('');
@@ -160,7 +158,7 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
           {selected.length ? (
             <span className="text-muted-foreground ml-auto text-xs">
               {selected.length === 1 ? t('selectOneMore') : t('selectedN', { count: selected.length })}
-              <Button size="xs" variant="ghost" className="ml-1" onClick={() => setSelected([])}>
+              <Button variant="ghost" className="ml-1" onClick={() => setSelected([])}>
                 {t('clearSelection')}
               </Button>
             </span>
@@ -171,7 +169,7 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
             size="sm"
             title={t('loadError')}
             action={
-              <Button size="sm" variant="outline" onClick={() => jobs.refetch()}>
+              <Button variant="outline" onClick={() => jobs.refetch()}>
                 {t('retry')}
               </Button>
             }
@@ -179,7 +177,7 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
         ) : jobs.isLoading ? (
           <div className="flex flex-col gap-2" aria-busy>
             {[0, 1, 2, 3, 4].map((i) => (
-              <Skeleton key={i} className="h-12 w-full rounded-md" />
+              <Skeleton key={i} className="h-12 w-full rounded-lg" />
             ))}
           </div>
         ) : list.length === 0 ? (
@@ -189,7 +187,7 @@ export function EvalJobsPage({ projectId }: { projectId: string }) {
             title={filtered ? t('noJobMatch') : t('noJobs')}
             action={
               filtered ? undefined : (
-                <Button size="sm" onClick={() => setRunning(true)}>
+                <Button onClick={() => setRunning(true)}>
                   {t('newJob')}
                 </Button>
               )

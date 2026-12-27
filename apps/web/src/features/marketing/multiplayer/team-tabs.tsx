@@ -31,7 +31,7 @@ function SharePanel() {
   const { shareOptions } = localizeModel(tMarketing);
 
   return (
-    <div className="bg-background flex flex-col rounded-lg border">
+    <div className="bg-background flex flex-col rounded-xl border">
       <ul className="flex flex-col divide-y">
         {shareOptions.map((option) => {
           const on = option.id === 'restricted';
@@ -54,7 +54,7 @@ function SharePanel() {
                     {[tMarketing('text682761f025aa'), 'Finance'].map((who) => (
                       <li
                         key={who}
-                        className="bg-muted text-foreground rounded-md px-2.5 py-1 text-sm"
+                        className="bg-muted text-foreground rounded-lg px-2.5 py-1 text-sm"
                       >
                         {who}
                       </li>
@@ -78,7 +78,7 @@ function TogetherPanel() {
   const tMarketing = useTranslations('hardcodedUi.i18nComplete');
 
   return (
-    <div className="bg-background flex flex-col gap-4 rounded-lg border p-4">
+    <div className="bg-background flex flex-col gap-4 rounded-xl border p-4">
       <Prompt author="Member 1">{tMarketing('text5c33e31b8f6e')}</Prompt>
       <Chain>
         <StepRow icon={PresentationIcon} verb="Building" object="q3-board-pack.pptx" running />
@@ -101,7 +101,7 @@ function ChannelsPanel() {
   ];
   return (
     <div className="flex flex-col gap-4">
-      <div className="bg-background flex flex-col rounded-lg border">
+      <div className="bg-background flex flex-col rounded-xl border">
         <p className="text-foreground flex items-center gap-1.5 border-b px-4 py-3 text-sm font-medium">
           <HashIcon className="size-4" aria-hidden />
           {tMarketing('texteab762a03fd9')}
@@ -114,7 +114,7 @@ function ChannelsPanel() {
             <li key={i} className="flex items-start gap-2.5">
               <Initials
                 label={r.who}
-                className={cn('mt-0.5 rounded-md ring-0', r.app && 'bg-muted text-foreground')}
+                className={cn('mt-0.5 rounded-lg ring-0', r.app && 'bg-muted text-foreground')}
               />
               <div className="flex min-w-0 flex-col">
                 <span className="text-foreground text-sm font-medium">
@@ -133,7 +133,7 @@ function ChannelsPanel() {
       </div>
       <div className="flex flex-col gap-2">
         <span className={caption}>{tMarketing('textb1ca871c6696')}</span>
-        <ul className="bg-background flex flex-col divide-y rounded-lg border">
+        <ul className="bg-background flex flex-col divide-y rounded-xl border">
           {joinPolicies.map((p) => (
             <li key={p.k} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-2.5">
               <span className="text-foreground text-sm font-medium">{p.k}</span>
@@ -153,7 +153,7 @@ function Ladder({ title, rungs }: { title: string; rungs: readonly string[] }) {
       <ol className="flex flex-wrap items-center gap-1.5">
         {rungs.map((rung, i) => (
           <li key={rung} className="flex items-center gap-1.5">
-            <span className="bg-background text-foreground rounded-md border px-3 py-1.5 text-sm">
+            <span className="bg-background text-foreground rounded-lg border px-3 py-1.5 text-sm">
               {rung}
             </span>
             {i < rungs.length - 1 ? (
@@ -176,7 +176,7 @@ function AccessPanel() {
         <Ladder title={tMarketing('textad8cbd037148')} rungs={roles.account} />
         <Ladder title={tMarketing('text93cdb5341490')} rungs={roles.project} />
       </div>
-      <div className="bg-background flex flex-col rounded-lg border">
+      <div className="bg-background flex flex-col rounded-xl border">
         <div className="flex items-center gap-2.5 border-b p-4">
           <Initials label="M2" />
           <div className="flex min-w-0 flex-col">
@@ -197,7 +197,7 @@ function AccessPanel() {
                 <span
                   aria-hidden
                   className={cn(
-                    'flex size-4 items-center justify-center rounded-sm border',
+                    'flex size-4 items-center justify-center rounded-md border',
                     a.on && 'bg-foreground text-background border-foreground',
                   )}
                 >
@@ -258,7 +258,7 @@ function ReachList({
   const tMarketing = useTranslations('hardcodedUi.i18nComplete');
 
   return (
-    <div className="bg-background flex flex-col gap-3 rounded-lg border p-4">
+    <div className="bg-background flex flex-col gap-3 rounded-xl border p-4">
       <span className="text-foreground text-base font-medium">{title}</span>
       <ul className="flex flex-col gap-2">
         {items.map((item) => (

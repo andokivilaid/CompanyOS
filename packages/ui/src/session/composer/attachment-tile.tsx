@@ -14,7 +14,7 @@
  * message a ragged right edge.
  *
  * Every value is a token (`kortix-brand`): `size-24` on the 0.23rem
- * scale (~88px), `rounded-md`, the one `border-border` hairline, `bg-popover`
+ * scale (~88px), `rounded-lg`, the one `border-border` hairline, `bg-popover`
  * as the lifted-surface fill, `text-xs` for the name. The badge is the design
  * system's `Badge` at `size="xs"`, uppercase — the note at the badge says why.
  */
@@ -24,6 +24,7 @@ import { Fragment, type ReactNode } from 'react';
 import { Badge } from '../../primitives/badge';
 import { Close } from '../../icons/close';
 import { cn } from '../../lib/utils';
+import { formatFileSize } from '@kortix/shared/constants';
 import {
   attachmentExtension,
   filenameBreakSegments,
@@ -34,7 +35,7 @@ import {
 /** The square every attachment is. `size-28` (~103px on the 0.23rem scale) —
  *  Jay's call, 2026-09-06: the 88px square read as cramped beside the name. */
 export const TILE_SURFACE =
-  'border-border bg-popover relative block size-28 shrink-0 overflow-hidden rounded-md border text-left';
+  'border-border bg-popover relative block size-28 shrink-0 overflow-hidden rounded-lg border text-left';
 
 /**
  * The press/hover feel a tile gets ONLY when pressing it does something (opens
@@ -53,14 +54,46 @@ export {
   splitFilenameForTile,
 } from '@kortix/shared/session/attachment-tile';
 
-/** A tile previews the head of the paste only: the clamp shows four lines, and the DOM need not hold 100 kB. */
-export const PASTE_PREVIEW_CHARS = 400;
-
 /**
- * A paste is a page, not a file (Jay, 2026-10-08, Paper P4): the file tile's
- * size (`w-28`, Jay 2026-10-10), with a folded top-right corner.
+ * Pasted text is a document card (Jay, 2026-12-24): a blue page, its name, its
+ * size. It keeps the tiles' place in the row, not their square. Its text opens
+ * on press; it is never drawn on the card.
  */
-const PASTE_SURFACE = `${TILE_SURFACE} rounded-tr-xl group/paste`;
+export const PASTE_SURFACE =
+  'bg-muted/60 relative flex h-12 w-60 max-w-full shrink-0 items-center gap-2 overflow-hidden rounded-xl p-1.5 text-left';
+
+/** The name a paste shows: `pasted-<id>.txt`. */
+export function pastedTextName(id: string): string {
+  return `pasted-${id}.txt`;
+}
+
+/** A paste too large to send inline goes out as this file (`nextPastedTextFileName`): the same card. */
+export const PASTED_FILE = /^pasted-text-\d+\.txt$/;
+
+/** A blue clipboard: text that was pasted, not a file someone picked. */
+function PastedPage() {
+  return (
+    <svg aria-hidden viewBox="0 0 36 36" className="size-9 shrink-0">
+      <rect x="6" y="5" width="24" height="28" rx="5" className="fill-kortix-blue" />
+      <rect
+        x="12"
+        y="2.25"
+        width="12"
+        height="6.5"
+        rx="3.25"
+        className="fill-kortix-blue"
+        stroke="var(--destructive-foreground)"
+        strokeWidth="1.75"
+      />
+      <path
+        d="M11.5 15.5h13M11.5 20.5h13M11.5 25.5h7"
+        stroke="var(--destructive-foreground)"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 export interface AttachmentTileProps {
   filename: string;
@@ -76,9 +109,12 @@ export interface AttachmentTileProps {
   onOpen?: () => void;
   className?: string;
   title?: string;
-  /** Pasted text. When set, the tile shows its first lines in place of the
-   *  name, and the badge reads `pasted` in place of the extension. */
-  preview?: string;
+  /** Pasted text: the document card, with the name it shows. */
+  pastedName?: string;
+  /** The card's second line. Without it the line reads `TXT`. */
+  bytes?: number;
+  /** What the card's second line says instead of its size: its text could not be loaded. */
+  note?: string;
 }
 
 export function AttachmentTile({
@@ -90,9 +126,12 @@ export function AttachmentTile({
   onOpen,
   className,
   title,
-  preview,
+  pastedName,
+  bytes,
+  note,
 }: AttachmentTileProps) {
-  const ext = preview !== undefined ? 'pasted' : attachmentExtension(filename, mime);
+  const cardName = pastedName ?? (PASTED_FILE.test(filename) ? filename : undefined);
+  const ext = attachmentExtension(filename, mime);
   const split = splitFilenameForTile(filename);
   // Uppercase, and that is what centres it. The badge centres the font's
   // content area — Roobert Mono ascends 1.016em and descends 0.234em, so that
@@ -104,27 +143,15 @@ export function AttachmentTile({
   // +1.5px, "svg" +2.7px. The `secondary` variant is `normal-case`; the
   // `uppercase` here wins in `cn`. The text stays lowercase in the DOM.
   const badge = ext ? (
-    // A paste tile hovers to `bg-muted`, the `secondary` fill in light (#ededed): its badge takes the
-    // tile's resting fill instead, so it stays visible on hover in both themes.
-    <Badge
-      variant="secondary"
-      size="xs"
-      className={cn('font-medium uppercase', preview !== undefined && 'bg-popover')}
-    >
+    <Badge variant="secondary" size="xs" className="font-medium uppercase">
       {ext}
     </Badge>
   ) : null;
-  const surface = cn(
-    preview !== undefined ? PASTE_SURFACE : TILE_SURFACE,
-    onOpen && TILE_INTERACTIVE,
-    // `bg-accent` equals `bg-popover` in dark (#141414), so the shared hover
-    // is invisible there and the fold's swap below would vanish. `bg-muted`
-    // differs from the resting fill in both themes (#ededed / #1c1c1c).
-    onOpen && preview !== undefined && 'hover:bg-muted',
-    // A paste tile does not shrink on press (Jay, 2026-10-08).
-    onOpen && preview !== undefined && 'active:scale-100',
-    className,
-  );
+  const surface =
+    cardName !== undefined
+      ? // No press shrink on a paste (Jay, 2026-10-08).
+        cn(PASTE_SURFACE, onOpen && 'hover:bg-muted cursor-pointer transition-colors duration-fast', className)
+      : cn(TILE_SURFACE, onOpen && TILE_INTERACTIVE, className);
   const tileTitle = title ?? filename;
 
   // A picture is the whole tile: no badge over it. The image says what it is
@@ -136,34 +163,21 @@ export function AttachmentTile({
       <img src={picture} alt={filename} className="size-full object-cover" draggable={false} />
       {corner && <span className="absolute right-2 bottom-2 flex">{corner}</span>}
     </>
-  ) : preview !== undefined ? (
+  ) : cardName !== undefined ? (
     <>
-      <span className="flex size-full flex-col justify-between gap-1 px-2.5 pt-2 pb-2.5">
-        {/* A glimpse of the text itself, fading out at the bottom instead of
-            ending on an ellipsis. The fade is fully transparent by the top of
-            the line the box clips, so no half glyph shows. The first line reads
-            as the page's title; no count here, the side panel carries it. */}
-        {/* The `before:` float is the fold's footprint inside this box, so a long
-            first line wraps short of the dog-ear instead of running under it. */}
-        <span className="text-muted-foreground first-line:text-foreground min-h-0 min-w-0 flex-1 overflow-hidden mask-b-from-60% mask-b-to-88% text-[11px] leading-tight break-words whitespace-pre-wrap first-line:font-medium before:float-right before:h-3 before:w-3.5">
-          {preview}
-        </span>
-        <span className="flex items-end justify-between gap-1">
-          {badge}
-          {corner && <span className="flex shrink-0">{corner}</span>}
+      <PastedPage />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 pr-1">
+        <span className="text-foreground truncate text-sm leading-tight font-medium">{cardName}</span>
+        <span
+          className={cn(
+            'truncate text-xs leading-tight tabular-nums',
+            note === undefined ? 'text-muted-foreground' : 'text-destructive',
+          )}
+        >
+          {note ?? (bytes === undefined ? 'TXT' : formatFileSize(bytes))}
         </span>
       </span>
-      {/* The folded corner, painted last so it sits over the text like a real
-          dog-ear. A hovered tile goes `bg-muted`, the fold's own resting
-          fill; the fold then takes the tile's resting fill (`bg-popover`), so
-          the corner still reads as turned, in light and dark. */}
-      <span
-        aria-hidden
-        className={cn(
-          'bg-muted border-border absolute -top-px -right-px size-5 rounded-bl-sm border-b border-l',
-          onOpen && 'group-hover/paste:bg-popover duration-fast transition-colors',
-        )}
-      />
+      {corner && <span className="flex shrink-0 pr-1">{corner}</span>}
     </>
   ) : (
     <>
@@ -200,8 +214,7 @@ export function AttachmentTile({
       <button
         type="button"
         title={tileTitle}
-        // A paste tile's content is its preview text: name it, or the preview is its accessible name.
-        aria-label={preview !== undefined ? tileTitle : undefined}
+        aria-label={cardName !== undefined ? tileTitle : undefined}
         onClick={(event) => {
           event.stopPropagation();
           onOpen();
@@ -239,8 +252,8 @@ export function AttachmentRemoveButton({
       onClick={onRemove}
       aria-label={`Remove ${filename}`}
       className={cn(
-        'border-card absolute -top-1.5 -right-1.5 z-10 flex size-5 items-center justify-center',
-        'bg-foreground text-background rounded-full border-2',
+        'absolute -top-1.5 -right-1.5 z-10 flex size-5 items-center justify-center',
+        'bg-foreground text-background rounded-full',
         'hit-area-1',
         // Hidden at rest, revealed by hovering the tile (Jay, 2026-09-06). It
         // stays reachable where hover does not exist: keyboard focus, and

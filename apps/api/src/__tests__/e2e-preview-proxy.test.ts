@@ -3,7 +3,7 @@
  * WebSocket upgrade, through the mounted Hono app and a fake network.
  *
  * Tests: port validation, ownership, session gates, forwarding and header
- *        hygiene, provider credential recovery, CORS, auto-wake, retries,
+ *        hygiene, upstream redirects and 400s, CORS, auto-wake, retries,
  *        hop attribution, the SSE stall bypass, and the PTY live-port lookup.
  *
  * Strategy:
@@ -25,6 +25,7 @@ import { HTTPException } from 'hono/http-exception';
 import { logger } from '../lib/logger';
 import { runWithContext } from '../lib/request-context';
 import { isPtyWebSocketPath } from '../platform/providers/pty-ingress';
+import { isOpencodePort } from '../shared/opencode-ports';
 import * as realProviders from '../platform/providers';
 import * as realPreviewOwnership from '../shared/preview-ownership';
 import { resetLogWindowsForTests } from '../shared/log-window';
@@ -52,12 +53,12 @@ let mockDbSandbox: any = {
   agentName: 'default',
   status: 'active',
   config: { serviceKey: TEST_SERVICE_KEY },
-  provider: 'daytona',
+  provider: 'platinum',
   baseUrl: null,
 };
 let mockDbMembership: any = { accountRole: 'member' };
-let mockPreviewUrl = 'https://preview.daytona.io/proxy-url';
-let mockPreviewToken: string | null = 'daytona-preview-token-123';
+let mockPreviewUrl = 'https://preview.platinum.test/proxy-url';
+let mockPreviewToken: string | null = 'preview-token-123';
 let mockWakeCalls: string[] = [];
 let mockFetchResponses: Array<{
   status: number;
@@ -281,28 +282,6 @@ mock.module('../sandbox-proxy/preview-auth', () => ({
     token === 'ws-token' ? { userId: TEST_USER_ID, sessionId: null } : null,
 }));
 
-// Daytona SDK mock
-mock.module('../shared/daytona', () => ({
-  isDaytonaConfigured: () => true,
-  archiveDaytonaSandboxById: async () => ({ ok: true }),
-  isDaytonaDiskQuotaError: () => false,
-  listStoppedDaytonaSandboxesOldestFirst: async function* () {},
-  listDaytonaSnapshots: async () => [],
-  deleteDaytonaSnapshotById: async () => true,
-  getDaytona: () => ({
-    get: async (sandboxId: string) => {
-      return {
-        getPreviewLink: async (port: number) => {
-          return { url: mockPreviewUrl, token: mockPreviewToken };
-        },
-        start: async () => {
-          mockWakeCalls.push(sandboxId);
-        },
-      };
-    },
-  }),
-}));
-
 // Spread the real module: `mock.module` replaces it WHOLESALE, so a stub that
 // lists exports by hand deletes every export it omits — the failure surfaces in
 // whatever unrelated file imports the missing name next, attributed to no test.
@@ -318,21 +297,16 @@ mock.module('../platform/providers', () => ({
       this.name = 'WarmRuntimeUnavailableError';
     }
   },
+  // Platinum is the only provider: an unknown name throws, as the real registry does.
   getProvider: (name: string) => {
+    if (name !== 'platinum') throw new Error(`Unknown sandbox provider: ${name}`);
     const routeIngress = (request: { port: number; path?: string; transport?: string }) => {
-      const ptyWebsocket =
-        name === 'platinum' &&
-        request.transport === 'websocket' &&
-        isPtyWebSocketPath(request.path);
+      const ptyWebsocket = request.transport === 'websocket' && isPtyWebSocketPath(request.path);
       return {
-        effectivePort:
-          name === 'platinum' && (request.port === 4096 || ptyWebsocket) ? 8000 : request.port,
-        websocket: ptyWebsocket
-          ? {
-              userContextQueryParam: '__kortix_user_context',
-              queryDefaults: { cursor: '0' },
-            }
-          : undefined,
+        // Platinum's rule: either half of the opencode pair, and a PTY socket,
+        // dial the daemon on 8000.
+        effectivePort: isOpencodePort(request.port) || ptyWebsocket ? 8000 : request.port,
+        websocket: ptyWebsocket ? { queryDefaults: { cursor: '0' } } : undefined,
       };
     };
     return {
@@ -347,16 +321,7 @@ mock.module('../platform/providers', () => ({
         mockResolvedPreviewPorts.push(route.effectivePort);
         return {
           url: mockPreviewUrl,
-          headers:
-            name === 'daytona'
-              ? {
-                  'X-Daytona-Skip-Preview-Warning': 'true',
-                  'X-Daytona-Disable-CORS': 'true',
-                  ...(mockPreviewToken ? { 'X-Daytona-Preview-Token': mockPreviewToken } : {}),
-                }
-              : name === 'platinum' && mockPreviewToken
-                ? { 'x-provider-traffic-token': mockPreviewToken }
-                : {},
+          headers: mockPreviewToken ? { 'x-provider-traffic-token': mockPreviewToken } : {},
           effectivePort: route.effectivePort,
           websocket: route.websocket,
         };
@@ -371,7 +336,6 @@ mock.module('../platform/providers', () => ({
 mock.module('../config', () => ({
   SANDBOX_VERSION: 'test-version',
   config: {
-    isDaytonaEnabled: () => true,
     // The preview CORS allowlist reads this. Set to the SAME value as the real
     // config default, because this file's collaborators resolve a mix of the
     // mocked and the real module — a disagreement here reads as a CORS bug.
@@ -600,7 +564,7 @@ beforeEach(() => {
   resetLogWindowsForTests();
   invalidateSandbox(TEST_SANDBOX_ID);
   invalidateSandbox('platinum-oc-http');
-  invalidateSandbox('daytona-oc-http');
+  invalidateSandbox('platinum-app-http');
   mockDbSandbox = {
     sandboxId: TEST_SESSION_SANDBOX_ID,
     externalId: TEST_SANDBOX_ID,
@@ -609,12 +573,12 @@ beforeEach(() => {
     accountId: 'account-001',
     status: 'active',
     config: { serviceKey: TEST_SERVICE_KEY },
-    provider: 'daytona',
+    provider: 'platinum',
     baseUrl: null,
   };
   mockDbMembership = { accountRole: 'member' };
-  mockPreviewUrl = 'https://preview.daytona.io/proxy-url';
-  mockPreviewToken = 'daytona-preview-token-123';
+  mockPreviewUrl = 'https://preview.platinum.test/proxy-url';
+  mockPreviewToken = 'preview-token-123';
   mockWakeCalls = [];
   mockDaemonRepairRequests = [];
   mockFetchResponses = [{ status: 200, body: 'Hello from upstream' }];
@@ -641,8 +605,8 @@ afterEach(() => {
 
 describe('Preview proxy: websocket upstream resolution', () => {
   // The proxy composes the upstream URL from whatever ingress the provider
-  // resolves, applies the provider's query defaults, and, where the provider
-  // asks for it, signs the user context into the URL as well as the header.
+  // resolves and applies the provider's query defaults. The signed user
+  // context rides the header only, never the URL (CASA ADA 2.1.1).
   test.each([
     {
       name: 'a Platinum Kortix-native PTY',
@@ -651,7 +615,6 @@ describe('Preview proxy: websocket upstream resolution', () => {
       port: 8000,
       path: '/kortix/pty/kpty_test/connect',
       expected: 'wss://8000-platinum.sbx.example/kortix/pty/kpty_test/connect',
-      signedInUrl: true,
     },
   ])('$name: the upstream URL and its signed context', async (row) => {
     mockDbSandbox = { ...mockDbSandbox, provider: row.provider };
@@ -672,15 +635,11 @@ describe('Preview proxy: websocket upstream resolution', () => {
     if (!upstream.ok) return;
     const url = new URL(upstream.url);
     expect(`${url.origin}${url.pathname}`).toBe(row.expected);
-    const queryContext = url.searchParams.get('__kortix_user_context');
-    if (row.signedInUrl) {
-      expect(verifyKortixUserContext(queryContext!, TEST_SERVICE_KEY).ok).toBe(true);
-      expect(upstream.headers[KORTIX_USER_CONTEXT_HEADER]).toBe(queryContext!);
-      // The provider's query defaults ride along.
-      expect(url.searchParams.get('cursor')).toBe('0');
-    } else {
-      expect(queryContext).toBeNull();
-    }
+    expect(verifyKortixUserContext(upstream.headers[KORTIX_USER_CONTEXT_HEADER]!, TEST_SERVICE_KEY).ok).toBe(true);
+    expect(url.searchParams.get('__kortix_user_context')).toBeNull();
+    expect(upstream.url).not.toContain(upstream.headers[KORTIX_USER_CONTEXT_HEADER]!);
+    // The provider's query defaults ride along.
+    expect([...url.searchParams.keys()]).toEqual(['cursor']);
   });
 
   test('a sandbox token may open the PTY of its OWN session', async () => {
@@ -720,8 +679,9 @@ describe('Preview proxy: websocket upstream resolution', () => {
 
 // The upgrade entry point.
 describe('Preview proxy: websocket upgrade (path form)', () => {
-  const upgradeUrl = (sandboxId: string, port: number, path: string, query = '?token=ws-token') =>
+  const upgradeUrl = (sandboxId: string, port: number, path: string, query = '') =>
     new URL(`http://api.test/v1/p/${sandboxId}/${port}${path}${query}`);
+  const bearer = new Headers({ Authorization: 'Bearer ws-token' });
   const healthReads = () => mockFetchCalls.filter((call) => call.url.endsWith('/kortix/health'));
 
   test('an upgrade with no token is refused', async () => {
@@ -734,25 +694,21 @@ describe('Preview proxy: websocket upgrade (path form)', () => {
   test('a Kortix-native PTY keeps the port the client addressed and asks nothing', async () => {
     const res = await preparePreviewWsUpgrade(
       upgradeUrl('ws-kortix-pty', 8000, '/kortix/pty/kpty_1/connect'),
+      bearer,
     );
     expect(res.ok).toBe(true);
     if (res.ok) expect(res.data.ingress?.port).toBe(8000);
     expect(healthReads()).toEqual([]);
   });
 
-  test('our own credentials and wake signal never reach the upstream', async () => {
+  test('our own share and wake signals never reach the upstream', async () => {
     const res = await preparePreviewWsUpgrade(
-      upgradeUrl(
-        'ws-query-strip',
-        8000,
-        '/kortix/pty/kpty_1/connect',
-        '?token=ws-token&public_share=kps_x&wake=1&cursor=5',
-      ),
+      upgradeUrl('ws-query-strip', 8000, '/kortix/pty/kpty_1/connect', '?public_share=kps_x&wake=1&cursor=5'),
+      bearer,
     );
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     const upstream = new URL(res.data.url);
-    expect(upstream.searchParams.get('token')).toBeNull();
     expect(upstream.searchParams.get('public_share')).toBeNull();
     expect(upstream.searchParams.get('wake')).toBeNull();
     expect(upstream.searchParams.get('cursor')).toBe('5');
@@ -845,7 +801,7 @@ describe('Preview proxy: forwarding', () => {
     const text = await res.text();
     expect(text).toBe('<html>Hello</html>');
     // The path after the sandbox/port prefix is forwarded as is.
-    expect(mockFetchCalls[0]?.url).toBe('https://preview.daytona.io/proxy-url/api/v2/page');
+    expect(mockFetchCalls[0]?.url).toBe('https://preview.platinum.test/proxy-url/api/v2/page');
   });
 
   // An upstream answer the proxy does not pass through is released, not left to
@@ -1065,16 +1021,15 @@ describe('Preview proxy: forwarding', () => {
   // The route classifies a request by the port it DIALS (the route's
   // `effectivePort`), never by the port the client addressed. Platinum serves
   // opencode's 4096 through the daemon on 8000, so a `/file/import` addressed
-  // to 4096 there IS the daemon's import: an ambiguous failure is never
-  // replayed, or the box downloads the file twice. Daytona dials 4096 itself,
-  // where `/file/import` is an ordinary route and the same failure is retried.
+  // to 4096 IS the daemon's import: an ambiguous failure is never replayed, or
+  // the box downloads the file twice. On an app port the route dials that port
+  // itself, `/file/import` is an ordinary route, and the same failure is retried.
   test.each([
-    ['platinum', 'platinum-oc-http', [8000], 1],
-    ['daytona', 'daytona-oc-http', [4096, 4096, 4096, 4096], 4],
+    ['the daemon (4096 → 8000)', 'platinum-oc-http', 4096, [8000], 1],
+    ['an app port', 'platinum-app-http', TEST_PORT, [TEST_PORT, TEST_PORT, TEST_PORT, TEST_PORT], 4],
   ] as const)(
-    '%s: a /file/import addressed to 4096 is classified by the port the route dials',
-    async (provider, sandbox, dialledPorts, dials) => {
-      mockDbSandbox = { ...mockDbSandbox, provider };
+    '%s: a /file/import is classified by the port the route dials',
+    async (_label, sandbox, port, dialledPorts, dials) => {
       const savedFetch = globalThis.fetch;
       let calls = 0;
       globalThis.fetch = (() => {
@@ -1084,7 +1039,7 @@ describe('Preview proxy: forwarding', () => {
       const origSetTimeout = globalThis.setTimeout;
       globalThis.setTimeout = ((fn: any) => fn()) as any;
       try {
-        const res = await createProxyTestApp().request(`/v1/p/${sandbox}/4096/file/import`, {
+        const res = await createProxyTestApp().request(`/v1/p/${sandbox}/${port}/file/import`, {
           method: 'POST',
           headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: 'https://files.test/a.pdf' }),
@@ -1119,11 +1074,11 @@ describe('Preview proxy: forwarding', () => {
 
     expect(res.status).toBe(204);
     expect(mockFetchCalls).toHaveLength(2);
-    expect(mockFetchCalls[0].url).toBe('https://preview.daytona.io/proxy-url/kortix/env');
+    expect(mockFetchCalls[0].url).toBe('https://preview.platinum.test/proxy-url/kortix/env');
     expect(mockFetchCalls[0].method).toBe('POST');
     expect(mockFetchCalls[0].headers['authorization']).toBe(`Bearer ${TEST_SERVICE_KEY}`);
     expect(mockFetchCalls[0].headers['content-type']).toBe('application/json');
-    expect(mockFetchCalls[0].headers['x-daytona-preview-token']).toBe('daytona-preview-token-123');
+    expect(mockFetchCalls[0].headers['x-provider-traffic-token']).toBe('preview-token-123');
     expect(JSON.parse(mockFetchCalls[0].body ?? '{}')).toEqual({
       env: {
         OPENROUTER_API_KEY: 'sk-live',
@@ -1139,7 +1094,7 @@ describe('Preview proxy: forwarding', () => {
       revision: 'rev-OPENROUTER_API_KEY-SENTRY_DSN',
     });
     expect(mockFetchCalls[1].url).toBe(
-      'https://preview.daytona.io/proxy-url/session/ses_123/prompt_async?directory=%2Fworkspace',
+      'https://preview.platinum.test/proxy-url/session/ses_123/prompt_async?directory=%2Fworkspace',
     );
   });
 
@@ -1274,8 +1229,8 @@ describe('Preview proxy: forwarding', () => {
 
     expect(res.status).toBe(204);
     expect(mockFetchCalls.map((call) => call.url)).toEqual([
-      'https://preview.daytona.io/proxy-url/kortix/env',
-      'https://preview.daytona.io/proxy-url/session/ses_123/prompt_async',
+      'https://preview.platinum.test/proxy-url/kortix/env',
+      'https://preview.platinum.test/proxy-url/session/ses_123/prompt_async',
     ]);
     expect(JSON.parse(mockFetchCalls[1]?.body ?? '{}')).toEqual({
       agent: requested,
@@ -1298,8 +1253,8 @@ describe('Preview proxy: forwarding', () => {
 
     expect(res.status).toBe(204);
     expect(mockFetchCalls.map((call) => call.url)).toEqual([
-      'https://preview.daytona.io/proxy-url/kortix/env',
-      'https://preview.daytona.io/proxy-url/session/ses_123/prompt_async',
+      'https://preview.platinum.test/proxy-url/kortix/env',
+      'https://preview.platinum.test/proxy-url/session/ses_123/prompt_async',
     ]);
     expect(JSON.parse(mockFetchCalls[1]?.body ?? '{}')).toEqual({
       agent: 'researcher',
@@ -1324,7 +1279,7 @@ describe('Preview proxy: forwarding', () => {
     // The 502 body is stable and termless: the upstream status stays server-side.
     expect(body.error).toContain('Project env sync failed. Retry the request or check the sandbox logs.');
     expect(mockFetchCalls).toHaveLength(1);
-    expect(mockFetchCalls[0].url).toBe('https://preview.daytona.io/proxy-url/kortix/env');
+    expect(mockFetchCalls[0].url).toBe('https://preview.platinum.test/proxy-url/kortix/env');
   });
 
   test('does not retry non-transient project env sync HTTP errors that mention network failures', async () => {
@@ -1346,8 +1301,14 @@ describe('Preview proxy: forwarding', () => {
     expect(body.error).toContain('Project env sync failed. Retry the request or check the sandbox logs.');
     expect(mockWakeCalls).toEqual([]);
     expect(mockFetchCalls).toHaveLength(1);
-    expect(mockFetchCalls[0].url).toBe('https://preview.daytona.io/proxy-url/kortix/env');
+    expect(mockFetchCalls[0].url).toBe('https://preview.platinum.test/proxy-url/kortix/env');
   });
+
+  // The turn start also fires a detached `/kortix/health` read (asset
+  // convergence, `scheduleAssetConvergence`). It lands before, between or after
+  // these calls depending on module-load timing, so the retry contract leaves it out.
+  const envSyncAndForwardCalls = () =>
+    mockFetchCalls.map((call) => call.url).filter((url) => !url.endsWith('/kortix/health'));
 
   test('retries transient project env sync failures before forwarding prompt_async', async () => {
     mockFetchResponses = [
@@ -1367,11 +1328,10 @@ describe('Preview proxy: forwarding', () => {
 
     expect(res.status).toBe(204);
     expect(mockWakeCalls).toEqual([TEST_SANDBOX_ID]);
-    expect(mockFetchCalls.map((call) => call.url)).toEqual([
-      'https://preview.daytona.io/proxy-url/kortix/env',
-      'https://preview.daytona.io/proxy-url/kortix/health',
-      'https://preview.daytona.io/proxy-url/kortix/env',
-      'https://preview.daytona.io/proxy-url/session/ses_123/prompt_async',
+    expect(envSyncAndForwardCalls()).toEqual([
+      'https://preview.platinum.test/proxy-url/kortix/env',
+      'https://preview.platinum.test/proxy-url/kortix/env',
+      'https://preview.platinum.test/proxy-url/session/ses_123/prompt_async',
     ]);
   });
 
@@ -1400,11 +1360,10 @@ describe('Preview proxy: forwarding', () => {
 
     expect(res.status).toBe(204);
     expect(mockWakeCalls).toEqual([TEST_SANDBOX_ID]);
-    expect(mockFetchCalls.map((call) => call.url)).toEqual([
-      'https://preview.daytona.io/proxy-url/kortix/env',
-      'https://preview.daytona.io/proxy-url/kortix/health',
-      'https://preview.daytona.io/proxy-url/kortix/env',
-      'https://preview.daytona.io/proxy-url/session/ses_123/prompt_async',
+    expect(envSyncAndForwardCalls()).toEqual([
+      'https://preview.platinum.test/proxy-url/kortix/env',
+      'https://preview.platinum.test/proxy-url/kortix/env',
+      'https://preview.platinum.test/proxy-url/session/ses_123/prompt_async',
     ]);
   });
 
@@ -1444,31 +1403,25 @@ describe('Preview proxy: forwarding', () => {
   // has no provider-specific branch.
   test.each([
     {
-      provider: 'daytona',
-      previewUrl: 'https://preview.daytona.io/proxy-url',
-      token: 'daytona-preview-token-123',
-      present: {
-        'x-daytona-skip-preview-warning': 'true',
-        'x-daytona-disable-cors': 'true',
-        'x-daytona-preview-token': 'daytona-preview-token-123',
-      },
-      absent: ['x-provider-traffic-token'],
-    },
-    {
-      provider: 'platinum',
-      previewUrl: 'https://preview.platinum.test/proxy-url',
+      name: 'a resolved traffic token',
+      sandbox: 'provider-headers-token',
       token: 'platinum-traffic-token',
       present: { 'x-provider-traffic-token': 'platinum-traffic-token' },
-      absent: ['x-daytona-preview-token'],
+      absent: [] as string[],
     },
-  ])('$provider ingress headers are forwarded as the provider resolved them', async (row) => {
-    mockDbSandbox = { ...mockDbSandbox, provider: row.provider };
-    mockPreviewUrl = row.previewUrl;
+    {
+      name: 'no resolved token',
+      sandbox: 'provider-headers-none',
+      token: null,
+      present: {},
+      absent: ['x-provider-traffic-token'],
+    },
+  ])('$name: ingress headers are forwarded as the provider resolved them', async (row) => {
     mockPreviewToken = row.token;
     mockFetchResponses = [{ status: 200, body: 'OK' }];
     const app = createProxyTestApp();
 
-    await app.request(`/v1/p/provider-headers-${row.provider}/${TEST_PORT}/`, {
+    await app.request(`/v1/p/${row.sandbox}/${TEST_PORT}/`, {
       headers: { Authorization: 'Bearer test' },
     });
 
@@ -1531,54 +1484,9 @@ describe('Preview proxy: forwarding', () => {
 
 });
 
-describe('Preview proxy: provider credential recovery', () => {
-  const providerRejection = JSON.stringify({
-    statusCode: 401,
-    code: 'UNAUTHORIZED',
-    message: 'unauthorized: authentication failed: Invalid or expired token',
-  });
-
-  const providerRefusals: typeof mockFetchResponses = [
-    { status: 401, body: providerRejection, headers: { 'content-type': 'application/json' } },
-    { status: 307, body: '', headers: { location: 'https://api.auth.daytona.io/user_management/authorize?state=opaque' } },
-  ];
-  for (const rejected of providerRefusals) {
-    test(`refreshes rejected Daytona ingress credentials after ${rejected.status}`, async () => {
-      mockFetchResponses = [rejected, { status: 200, body: '[]' }];
-      const response = await createProxyTestApp().request(`/v1/p/${TEST_SANDBOX_ID}/8000/kortix/pty`, {
-        headers: { Authorization: 'Bearer test' },
-      });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual([]);
-      expect(mockResolvedPreviewPorts).toEqual([8000, 8000]);
-      expect(mockFetchCallCount).toBe(2);
-      expect(mockWakeCalls).toEqual([]);
-    });
-  }
-
-  test('stops after one credential refresh and does not expose provider login redirects', async () => {
-    mockFetchResponses = Array.from({ length: 5 }, () => ({ status: 401, body: providerRejection }));
-    const response = await createProxyTestApp().request(`/v1/p/${TEST_SANDBOX_ID}/8000/kortix/pty`, {
-      headers: { Authorization: 'Bearer test' },
-    });
-    expect(response.status).toBe(503);
-    expect((await response.json()).code).toBe('sandbox_provider_auth_unavailable');
-    expect(mockFetchCallCount).toBe(2);
-  });
-
-  test('invalidates provider credentials without replaying a PTY creation', async () => {
-    mockFetchResponses = [{ status: 401, body: providerRejection }];
-    const app = createProxyTestApp();
-    const response = await app.request(`/v1/p/${TEST_SANDBOX_ID}/8000/kortix/pty`, {
-      method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' }, body: '{}',
-    });
-    expect(response.status).toBe(503);
-    expect(mockFetchCallCount).toBe(1);
-    mockFetchResponses = [{ status: 200, body: '[]' }];
-    await app.request(`/v1/p/${TEST_SANDBOX_ID}/8000/kortix/pty`, { headers: { Authorization: 'Bearer test' } });
-    expect(mockResolvedPreviewPorts).toEqual([8000, 8000]);
-  });
-
+// A provider never answers for the box with a login redirect any more: an
+// upstream redirect is the app's own, and it reaches the client unchanged.
+describe('Preview proxy: upstream redirects', () => {
   test('preserves application OAuth redirects', async () => {
     mockFetchResponses = [{ status: 307, body: '', headers: { location: 'https://accounts.example.com/login' } }];
     const response = await createProxyTestApp().request(`/v1/p/${TEST_SANDBOX_ID}/${TEST_PORT}/`, {
@@ -1632,36 +1540,16 @@ describe('Preview proxy: CORS', () => {
 
 });
 
-// Daytona answers 400 with one of these bodies before it reaches the box at
-// all: the box is stopped or archived. The proxy wakes it once and retries.
-describe('Preview proxy: auto-wake on a sandbox-down 400', () => {
-  test.each(['no IP address found for sandbox', 'failed to get runner info: 404 Not Found'])(
-    'triggers wake and retries when upstream answers 400 "%s"',
-    async (downBody) => {
-      mockFetchResponses = [
-        { status: 400, body: downBody },
-        { status: 200, body: 'Sandbox is back!' },
-      ];
-      const app = createProxyTestApp();
-      const origSetTimeout = globalThis.setTimeout;
-      globalThis.setTimeout = ((fn: any) => fn()) as any;
-      try {
-        const res = await app.request(`/v1/p/${TEST_SANDBOX_ID}/${TEST_PORT}/`, {
-          headers: { Authorization: 'Bearer test' },
-        });
-        expect(res.status).toBe(200);
-        expect(await res.text()).toBe('Sandbox is back!');
-      } finally {
-        globalThis.setTimeout = origSetTimeout;
-      }
-      expect(mockWakeCalls).toEqual([TEST_SANDBOX_ID]);
-    },
-  );
-});
-
-describe('Preview proxy: non-sandbox-down 400', () => {
-  test('passes through 400 that is NOT sandbox-down', async () => {
-    mockFetchResponses = [{ status: 400, body: 'Bad request: invalid input' }];
+// Every upstream 400 is the box's own answer: it passes through once and never
+// wakes the box. The last two bodies were a provider's sandbox-down signal
+// (Daytona, since removed); they are an ordinary 400 now.
+describe('Preview proxy: upstream 400', () => {
+  test.each([
+    'Bad request: invalid input',
+    'no IP address found for sandbox',
+    'failed to get runner info: 404 Not Found',
+  ])('passes through a 400 "%s" without a wake or a retry', async (body) => {
+    mockFetchResponses = [{ status: 400, body }];
     const app = createProxyTestApp();
     const res = await app.request(`/v1/p/${TEST_SANDBOX_ID}/${TEST_PORT}/api`, {
       method: 'POST',
@@ -1669,8 +1557,9 @@ describe('Preview proxy: non-sandbox-down 400', () => {
       body: JSON.stringify({ bad: 'data' }),
     });
     expect(res.status).toBe(400);
-    const text = await res.text();
-    expect(text).toBe('Bad request: invalid input');
+    expect(await res.text()).toBe(body);
+    expect(mockFetchCallCount).toBe(1);
+    expect(mockWakeCalls).toEqual([]);
   });
 });
 
@@ -1736,8 +1625,9 @@ describe('Preview proxy: retry exhaustion', () => {
     expect(await res.json()).toMatchObject({ hop: 'daemon' });
   });
 
-  // Literal ports, on Daytona (no 4096 → 8000 reroute). Both halves of the
-  // opencode pair carry the conversation, so a dead one is the runtime. 3211
+  // Both halves of the opencode pair carry the conversation (Platinum dials
+  // them on the daemon), so a dead one is the runtime, reported under the port
+  // the client addressed. 3211
   // needs the session gate, but it serves static files only: a dead file
   // listener is not "the sandbox is gone", and the SDK probe must not count it.
   test.each([
@@ -2231,7 +2121,7 @@ describe('Preview proxy: no-trailing-slash', () => {
       headers: { Authorization: 'Bearer test' },
     });
     expect(res.status).toBe(200);
-    expect(mockFetchCalls[0]?.url).toBe('https://preview.daytona.io/proxy-url/');
+    expect(mockFetchCalls[0]?.url).toBe('https://preview.platinum.test/proxy-url/');
   });
 });
 
@@ -2309,7 +2199,7 @@ describe('Preview proxy: hop attribution when the provider never resolves', () =
 
 // A session-bound caller (a sandbox token) may reach only its OWN session's
 // conversation. Every port that carries it is gated: the daemon (8000), both
-// halves of opencode's port pair (4096/4097, reached directly on Daytona), and
+// halves of opencode's port pair (4096/4097), and
 // the static-file listener (3211), which reads that session's workspace.
 // Ownership alone cannot separate end-users when every session of a wrapper
 // shares one created_by.

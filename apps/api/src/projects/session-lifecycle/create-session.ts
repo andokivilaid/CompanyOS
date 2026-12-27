@@ -5,8 +5,9 @@
 
 import { isRepositoryDisconnectedError, repositoryDisconnectedBody } from '../../shared/repository-health';
 import { projectSessions, serviceAccounts, sessionLifecycleCommands } from '@kortix/db';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { adoptChatThreads, bindChatThread, releaseCreateClaims } from '../../channels/core/threads';
+import { recordChannelCommandOutcome } from '../../channels/core/delivery-health';
 import { logger } from '../../lib/logger';
 import { mayRequeueFailedCreate } from './requeue-policy';
 import { db } from '../../shared/db';
@@ -36,9 +37,11 @@ import type {
   SessionLifecycleResult,
 } from './types';
 import { deliverThroughQueue } from './follow-up-delivery';
+import { deleteSession } from './actions';
 import { drainSessionLifecycleQueue } from './drain';
 import { projectsView } from '../../workspaces/rows';
 import { adoptGoalSuccessor } from '../goals/admission';
+import { scopeCreateSessionCommand } from './file-scope';
 
 /**
  * The status of the `create_session` command under this key in this project, or
@@ -67,9 +70,104 @@ function failedCreate(fields: Omit<SessionLifecycleResult, 'status'>): SessionLi
   return { status: 'failed', ...fields };
 }
 
+/** `last_error` of a create_session row cancelled by its caller. */
+export const CANCELLED_CREATE_ERROR = 'cancelled by caller';
+
+/** True when this create command was cancelled while it was running. */
+export async function createCommandCancelled(commandId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ status: sessionLifecycleCommands.status, lastError: sessionLifecycleCommands.lastError })
+    .from(sessionLifecycleCommands)
+    .where(eq(sessionLifecycleCommands.commandId, commandId))
+    .limit(1);
+  return row?.status === 'dead_lettered' && row.lastError === CANCELLED_CREATE_ERROR;
+}
+
+/**
+ * Cancel a keyed `create_session` command: queued rows are dead-lettered so the
+ * drain never starts them; a running row loses its lease and is marked
+ * cancelled, and the creator deletes any session it commits afterwards. If the
+ * session row already exists, returns its id for the caller to stop.
+ */
+export async function cancelCreateSessionCommand(input: {
+  accountId: string;
+  projectId: string;
+  idempotencyKey: string;
+  /** The requesting principal: only the command's actor may cancel it. */
+  userId: string;
+  /** Project managers (`callerHasManagerStanding`) may cancel another actor's create. */
+  allowForeign?: boolean;
+}): Promise<{ cancelled: boolean; sessionId: string | null }> {
+  const [row] = await db
+    .select()
+    .from(sessionLifecycleCommands)
+    .where(
+      and(
+        eq(sessionLifecycleCommands.accountId, input.accountId),
+        eq(sessionLifecycleCommands.projectId, input.projectId),
+        eq(sessionLifecycleCommands.idempotencyKey, input.idempotencyKey),
+        eq(sessionLifecycleCommands.commandType, 'create_session'),
+      ),
+    )
+    .limit(1);
+  if (!row) return { cancelled: false, sessionId: null };
+  if (row.actorUserId !== input.userId && !input.allowForeign) {
+    return { cancelled: false, sessionId: null };
+  }
+  if (row.sessionId) return { cancelled: false, sessionId: row.sessionId };
+  if (row.status === 'queued' || row.status === 'running') {
+    const [updated] = await db
+      .update(sessionLifecycleCommands)
+      .set({
+        status: 'dead_lettered',
+        lockedBy: null,
+        lockedUntil: null,
+        lastError: CANCELLED_CREATE_ERROR,
+        result: { status: 'cancelled' },
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(sessionLifecycleCommands.commandId, row.commandId),
+          eq(sessionLifecycleCommands.accountId, input.accountId),
+          eq(sessionLifecycleCommands.projectId, input.projectId),
+          inArray(sessionLifecycleCommands.status, ['queued', 'running']),
+          isNull(sessionLifecycleCommands.sessionId),
+        ),
+      )
+      .returning({ sessionId: sessionLifecycleCommands.sessionId });
+    if (updated) {
+      const payload = (row.payload ?? {}) as Record<string, unknown>;
+      if (Array.isArray(payload.postCreate)) {
+        await releaseCreateClaims(payload.postCreate).catch((err) =>
+          logger.warn('[session-lifecycle] failed to release a cancelled create claim', {
+            commandId: row.commandId,
+            error: err instanceof Error ? err.message : String(err),
+          }));
+      }
+      return { cancelled: true, sessionId: null };
+    }
+    const [current] = await db
+      .select({ status: sessionLifecycleCommands.status, sessionId: sessionLifecycleCommands.sessionId })
+      .from(sessionLifecycleCommands)
+      .where(eq(sessionLifecycleCommands.commandId, row.commandId))
+      .limit(1);
+    return {
+      cancelled: current?.status === 'dead_lettered' || current?.status === 'failed',
+      sessionId: current?.sessionId ?? null,
+    };
+  }
+  return { cancelled: row.status === 'dead_lettered' || row.status === 'failed', sessionId: null };
+}
+
 export async function createSession(
-  command: CreateSessionCommand,
+  requested: CreateSessionCommand,
 ): Promise<SessionLifecycleResult> {
+  // Which of its person's files the session sees: one rule for every creator,
+  // decided before the command is queued or run (file-scope.ts).
+  const scoped = await scopeCreateSessionCommand(requested);
+  if ('error' in scoped) return failedCreate({ retryable: false, error: scoped.error });
+  const { command } = scoped;
   const queuePolicy = command.queuePolicy ?? 'never';
   const backpressure =
     queuePolicy === 'never'
@@ -205,6 +303,8 @@ export async function finalizeCreatedSession(input: {
           input.sessionId,
         )
       : false;
+    // The channel that asked for this session delivered its message.
+    if (applied && input.row) await recordChannelCommandOutcome(input.row, { ok: true });
     return { ok: true, applied };
   }
   const outcome = input.row
@@ -312,6 +412,26 @@ async function createThenFinalize(
     throw err;
   }
   if (result.status === 'created' && result.sessionId) {
+    const sessionId = result.sessionId;
+    const discardCancelled = async (activeRow: SessionLifecycleCommandRow) => {
+      await deleteSession({
+        projectId: command.project.projectId,
+        sessionId,
+        accountId: command.project.accountId,
+        userId: command.userId,
+      }).catch((err) =>
+        logger.warn('[session-lifecycle] failed to delete a cancelled create session', {
+          commandId: activeRow.commandId,
+          sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        }));
+      return failedCreate({
+        commandId: activeRow.commandId,
+        retryable: false,
+        error: { status: 409, body: { error: 'Session create was cancelled', code: 'CREATE_CANCELLED' } },
+      });
+    };
+    if (row && (await createCommandCancelled(row.commandId))) return discardCancelled(row);
     const postCreate = await finalizeCreatedSession({
       row,
       projectId: command.project.projectId,
@@ -330,6 +450,13 @@ async function createThenFinalize(
         error: { status: 500, body: { error: postCreate.error } },
       });
     }
+    // A cancel that landed during the post-create actions dead-letters the row
+    // and clears its lease, so markCommandSucceeded no-ops (`applied: false`):
+    // delete the session it already committed instead of leaving it live
+    // behind a cancelled key.
+    if (row && !postCreate.applied && (await createCommandCancelled(row.commandId))) {
+      return discardCancelled(row);
+    }
     return row ? { ...result, commandId: row.commandId } : result;
   }
 
@@ -338,8 +465,10 @@ async function createThenFinalize(
   // This is the INLINE path — the queued branch returned above — so `result` is
   // about to be handed to a waiting caller. Marking it retryable would leave the
   // command row queued for the drainer as well, and the caller (told by the
-  // guide that a 429/503 is worth retrying) retries with a fresh key: two billed
-  // sandboxes for one intent, both running initial_prompt.
+  // guide that a 429/503 is worth retrying) retries too: two billed sandboxes
+  // for one intent, both running initial_prompt. A same-key retry after this
+  // dead-letter reclaims the row in claimCreateSessionCommand when no session
+  // was made, so the caller can retry with the key it already holds.
   await markCommandFailed(row, message, {
     retryable: mayRequeueFailedCreate({
       answeredSynchronously: true,
@@ -384,6 +513,7 @@ export async function executeQueuedCreate(
     createCommandId: row.commandId,
     idempotencyKey: row.idempotencyKey,
     source: row.source as CreateSessionCommand['source'],
+    analyticsSource: payload.analyticsSource,
     project,
     userId,
     requestingPrincipalType,
@@ -401,6 +531,9 @@ export async function executeQueuedCreate(
     inSession: payload.inSession,
     callerSessionId: payload.callerSessionId,
     parentActor: payload.parentActor,
+    botChatId: payload.botChatId,
+    botTaskId: payload.botTaskId,
+    agentChatThreadRootId: payload.agentChatThreadRootId,
   });
 }
 
@@ -458,6 +591,10 @@ async function executeCreateSession(
     callerSessionId,
     parentActor,
     mayManageSystemConnections: command.mayManageSystemConnections,
+    analyticsSource: command.analyticsSource,
+    botChatId: command.botChatId,
+    botTaskId: command.botTaskId,
+    agentChatThreadRootId: command.agentChatThreadRootId,
   });
 
   if (result.error) {

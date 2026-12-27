@@ -239,7 +239,6 @@ function SecretRotateBlock({
         />
         <Button
           variant="outline"
-          size="sm"
           disabled={!rotated || rotate.isPending}
           onClick={() => rotate.mutate()}
         >
@@ -307,7 +306,6 @@ function SecretPersonalOverride({
         />
         <Button
           variant="outline"
-          size="sm"
           disabled={!personal || setPersonalMut.isPending}
           onClick={() => setPersonalMut.mutate({ value: personal, active: true })}
         >
@@ -341,7 +339,6 @@ function PersonalMineActions({
     <>
       <Button
         variant="outline"
-        size="sm"
         disabled={setPersonalMut.isPending}
         onClick={() => setPersonalMut.mutate({ active: !mine.active })}
       >
@@ -349,7 +346,6 @@ function PersonalMineActions({
       </Button>
       <Button
         variant="ghost"
-        size="sm"
         className="text-muted-foreground hover:text-destructive"
         disabled={removePersonalMut.isPending}
         onClick={() => removePersonalMut.mutate()}
@@ -381,7 +377,7 @@ function DeleteSecretDialog({
       <Button
         variant="ghost"
         size="icon"
-        className="size-8 text-muted-foreground hover:text-destructive"
+        className="text-muted-foreground hover:text-destructive"
         disabled={pending}
         aria-label={`Remove ${identifier}`}
         onClick={() => setOpen(true)}

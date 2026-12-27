@@ -1,3 +1,4 @@
+export { MAX_FALLBACK_MODELS } from './pipeline/dispatch';
 export { createGateway } from './create-gateway';
 export { createClaudeCodePassthrough } from './claude-code/passthrough';
 export type { ClaudeCodeCredential, ClaudeCodeCredentials, ClaudeCodeHooks, ClaudeCodeRequest } from './claude-code/passthrough';
@@ -25,6 +26,7 @@ export { DEFAULT_IMAGE_WINDOW, applyImageWindow } from './pipeline/image-window'
 export { MAX_HOLD_SECONDS, SETUP_HOLD_SECONDS } from './pipeline/route-memory';
 export { CircuitBreakers, upstreamBreakers } from './pipeline/circuit-breaker';
 export { withFailureDetail } from './pipeline/trace';
+export { refundHold } from './pipeline/chat-shared';
 export { readRequestOrigin, REQUEST_ORIGIN_HEADERS, type RequestOrigin } from './pipeline/request-origin';
 export type { ImageWindowOptions, ImageWindowResult } from './pipeline/image-window';
 export type { AudioRequest, ChatCompletionRequest, GatewayDeps, VoicesRequest } from './pipeline';
@@ -55,6 +57,7 @@ export {
   TimeoutError,
   UpstreamHttpError,
   looksLikeTerminalAuthFailure,
+  resolutionErrorStatus,
 } from './errors';
 export type { NoUpstreamReasonCode, UpstreamErrorKind } from './errors';
 

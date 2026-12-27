@@ -7,7 +7,7 @@
 import type { SessionStartResult } from '@kortix/api-contract';
 import { sessionSandboxes } from '@kortix/db';
 import { eq } from 'drizzle-orm';
-import { type SandboxStatus, getProvider } from '../../platform/providers';
+import type { SandboxProvider, SandboxStatus } from '../../platform/providers';
 import { db } from '../../shared/db';
 import { recoverRemovedParkedRuntime } from '../reaping/parked-runtime-verification';
 import { runStoppedObservationFollowUp } from '../session-lifecycle/stopped-observation-followup';
@@ -127,7 +127,8 @@ export async function openNotRunningBox(
   args: OpenSessionArgs,
   log: StartCallLog,
   row: OpenSessionRowWithExternalId,
-  provider: ReturnType<typeof getProvider>,
+  /** Null when this deployment cannot construct the row's provider. */
+  provider: SandboxProvider | null,
   providerStatus: SandboxStatus,
 ): Promise<SessionStartResult | null> {
   const { loaded, visible, projectId, sessionId } = args;
@@ -168,8 +169,8 @@ export async function openNotRunningBox(
       //
       // ONE read is not that truth while the row holds turn authority. This
       // endpoint is an UNSOLICITED OBSERVATION — it has stopped nothing itself —
-      // and it is polled every second, while Daytona folds `stopping` and
-      // `pending_stop` into `stopped` (platform/providers/daytona-state.ts). On
+      // and it is polled every second, while a provider may fold `stopping`
+      // into `stopped` (Daytona, since removed, did). On
       // 2026-08-17T20:40:03Z one such read parked a prod session mid-turn,
       // settled its ledger `runtime_gone` and returned the client to the wake
       // flow with the turn's work lost. So it takes the same confirmation gate
@@ -214,7 +215,8 @@ export async function openNotRunningBox(
         void runStoppedObservationFollowUp({
           externalId: activeExternalId,
           sandboxId: row.sandboxId,
-          getStatus: () => provider.getStatus(activeExternalId).catch(() => 'unknown'),
+          getStatus: () =>
+            provider ? provider.getStatus(activeExternalId).catch(() => 'unknown') : Promise.resolve('unknown'),
           reconcile: (at) =>
             stateSync.reconcileSandboxStoppedByExternalId(activeExternalId, at, {
               confirmMidTurnStop: true,

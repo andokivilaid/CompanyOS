@@ -114,13 +114,54 @@ describe('the terminal keeps every key that is not reserved', () => {
   const focus: Focus = 'terminal';
 
   test('reserved chords stay with the app', () => {
-    expect(globalKeyAction(key('tab'), state({ focus }))).toEqual({ kind: 'focus', step: 1 });
-    expect(globalKeyAction(key('tab', { shift: true }), state({ focus }))).toEqual({
-      kind: 'focus',
-      step: -1,
-    });
     expect(globalKeyAction(key('t', { meta: true }), state({ focus }))).toEqual({
       kind: 'toggle-terminal',
+    });
+    expect(globalKeyAction(key('p', { meta: true }), state({ focus }))).toEqual({
+      kind: 'overlay',
+      overlay: 'ports',
+    });
+  });
+
+  // Deliberate change: Tab used to cycle focus out of the panel. A shell needs
+  // it for completion, and a coding agent needs Shift+Tab to switch modes.
+  test('Tab and Shift+Tab go to the shell, never to the focus ring', () => {
+    expect(globalKeyAction(key('tab'), state({ focus }))).toBeNull();
+    expect(globalKeyAction(key('tab', { shift: true }), state({ focus }))).toBeNull();
+  });
+
+  test('Alt+J moves focus to the chat input and leaves the panel open', () => {
+    const leave = { kind: 'focus-composer' } as const;
+    expect(globalKeyAction(key('j', { meta: true }), state({ focus }))).toEqual(leave);
+    const kitty = key('j', { meta: true, option: true });
+    expect(globalKeyAction(kitty, state({ focus }))).toEqual(leave);
+    // A stock macOS terminal sends Option+J as the character.
+    expect(globalKeyAction(key('∆', { sequence: '∆' }), state({ focus }))).toEqual(leave);
+  });
+
+  test('Alt+K opens the full-screen terminal from the panel and from every other region', () => {
+    const full = { kind: 'full-terminal' } as const;
+    for (const from of ['terminal', 'composer', 'transcript', 'sidebar', 'screen'] as Focus[]) {
+      expect(globalKeyAction(key('k', { meta: true }), state({ focus: from }))).toEqual(full);
+    }
+    expect(globalKeyAction(key('k', { meta: true, option: true }), state({ focus }))).toEqual(full);
+    // A stock macOS terminal sends Option+K as the character.
+    expect(globalKeyAction(key('˚', { sequence: '˚' }), state({ focus }))).toEqual(full);
+    // A plain k is a letter: the shell's, and the composer's.
+    expect(globalKeyAction(key('k'), state({ focus }))).toBeNull();
+    expect(globalKeyAction(key('k'), state({ focus: 'composer' }))).toBeNull();
+  });
+
+  test('Alt+J is a terminal chord only: elsewhere the app leaves it alone', () => {
+    for (const other of ['sidebar', 'transcript', 'composer', 'screen'] as Focus[]) {
+      expect(globalKeyAction(key('j', { meta: true }), state({ focus: other }))).toBeNull();
+    }
+  });
+
+  test('Tab still enters the terminal from the chat input', () => {
+    expect(globalKeyAction(key('tab'), state({ focus: 'composer' }))).toEqual({
+      kind: 'focus',
+      step: 1,
     });
   });
 
@@ -132,6 +173,9 @@ describe('the terminal keeps every key that is not reserved', () => {
       key('n', { ctrl: true }),
       key('f', { meta: true }),
       key('o', { meta: true }),
+      key('f1'),
+      key('f5', { shift: true }),
+      key('f12', { ctrl: true }),
     ]) {
       expect(globalKeyAction(event, state({ focus }))).toBeNull();
     }
@@ -218,17 +262,19 @@ describe('Esc', () => {
   });
 });
 
-describe('sidebar toggle and the Links panel', () => {
-  test('Alt+B toggles the sidebar from a list region and from the composer', () => {
+describe('the layout and the Links panel', () => {
+  test('no key opens the sidebar or the info panel: the layout changes only through /ui', () => {
     for (const focus of ['sidebar', 'transcript', 'composer', 'screen'] as Focus[]) {
-      expect(globalKeyAction(key('b', { meta: true }), state({ focus }))).toEqual({
-        kind: 'toggle-sidebar',
-      });
+      expect(globalKeyAction(key('b', { meta: true }), state({ focus }))).toBeNull();
+      expect(globalKeyAction(key('i', { meta: true }), state({ focus }))).toBeNull();
     }
   });
 
-  test('Alt+B inside the terminal is readline backward-word, not ours', () => {
-    expect(globalKeyAction(key('b', { meta: true }), state({ focus: 'terminal' }))).toBeNull();
+  test('Option+←/→ (ESC b / ESC f) in the composer move by word, never a screen', () => {
+    const composer = state({ focus: 'composer' });
+    expect(globalKeyAction(key('b', { meta: true, sequence: '\x1bb' }), composer)).toBeNull();
+    expect(globalKeyAction(key('f', { meta: true, sequence: '\x1bf' }), composer)).toBeNull();
+    expect(globalKeyAction(key('b', { option: true, meta: true }), composer)).toBeNull();
   });
 
   test('Alt+L opens the Links panel everywhere, the terminal included', () => {
@@ -240,16 +286,21 @@ describe('sidebar toggle and the Links panel', () => {
     }
   });
 
-  test('an open overlay keeps both keys', () => {
-    expect(globalKeyAction(key('b', { meta: true }), state({ overlay: 'links' }))).toBeNull();
+  test('an open overlay keeps the key', () => {
     expect(globalKeyAction(key('l', { meta: true }), state({ overlay: 'help' }))).toBeNull();
   });
 });
 
 describe('macOS Option keys (no "Option as Meta" setting)', () => {
-  test('Option+B, Option+T, Option+P, Option+[ and Option+] reach their Alt bindings', () => {
-    const base = state({ focus: 'composer' });
-    expect(globalKeyAction(key('∫'), base)).toEqual({ kind: 'toggle-sidebar' });
+  test('in the composer an Option character is typed, never a chord', () => {
+    const composer = state({ focus: 'composer' });
+    for (const typed of ['∫', '†', 'π', '“', '‘', 'ƒ', 'µ']) {
+      expect(globalKeyAction(key(typed), composer)).toBeNull();
+    }
+  });
+
+  test('outside the input Option+T, Option+P, Option+[ and Option+] reach their Alt bindings', () => {
+    const base = state({ focus: 'transcript' });
     expect(globalKeyAction(key('†'), base)).toEqual({ kind: 'toggle-terminal' });
     expect(globalKeyAction(key('π'), base)).toEqual({ kind: 'overlay', overlay: 'ports' });
     expect(globalKeyAction(key('“'), base)).toEqual({ kind: 'tab', step: -1 });
@@ -268,5 +319,16 @@ describe('macOS Option keys (no "Option as Meta" setting)', () => {
       kind: 'tab',
       step: 1,
     });
+  });
+});
+
+describe('Ctrl+Z', () => {
+  test('suspends kortixt from the input, as any terminal program does', () => {
+    if (process.platform === 'win32') return;
+    expect(globalKeyAction(key('z', { ctrl: true }), state({ focus: 'composer' }))).toEqual({ kind: 'suspend' });
+  });
+
+  test('inside the terminal panel it belongs to the shell', () => {
+    expect(globalKeyAction(key('z', { ctrl: true }), state({ focus: 'terminal' }))).toBeNull();
   });
 });

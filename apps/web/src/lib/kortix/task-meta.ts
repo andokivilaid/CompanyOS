@@ -86,8 +86,6 @@ export const STATUS_META: Record<KortixTaskStatus, StatusMeta> = {
   },
 };
 
-export { relativeTime } from '@kortix/ui/internal/lib/relative-time';
-
 export function fullDate(t?: string | null): string {
   if (!t) return '';
   return new Date(t).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });

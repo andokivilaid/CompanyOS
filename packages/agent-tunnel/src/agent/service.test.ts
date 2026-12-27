@@ -13,6 +13,7 @@ import {
   installedAppRunner,
   runnerPartsFor,
   serviceLabelFor,
+  useEmbeddedRunner,
   isEphemeralRunnerPath,
   renderLaunchdPlist,
   renderSystemdUnit,
@@ -55,6 +56,21 @@ describe('agent tunnel service definitions', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('an agent embedded in another binary (the kortix CLI) installs that binary as the service', () => {
+    try {
+      useEmbeddedRunner({ command: '/home/synthetic/.kortix/kortix', args: ['__computer-agent'] });
+      const command = buildServiceShellCommand();
+      // On a Mac with the Kortix app installed the app's runtime still wins (test above).
+      if (process.platform !== 'darwin') {
+        expect(command).toContain("command -v '/home/synthetic/.kortix/kortix'");
+        expect(command).toContain("'__computer-agent' 'run' '--service'");
+      }
+    } finally {
+      useEmbeddedRunner(null);
+    }
+    expect(buildServiceShellCommand()).not.toContain('__computer-agent');
   });
 
   test('launchd plist restarts and runs at login', () => {

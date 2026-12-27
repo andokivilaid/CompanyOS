@@ -100,6 +100,7 @@ function harness(
             sessionId: r.sessionId,
             wireMessageId: (r.payload.wireMessageId as string) ?? null,
             redeliveredMessageId: (r.payload.redeliveredMessageId as string) ?? null,
+            steeredIntoMessageId: typeof r.result.steered_into_message_id === 'string' ? r.result.steered_into_message_id : null,
             updatedAt: r.updatedAt,
           }),
         ),
@@ -248,6 +249,42 @@ describe('reconcileForwardedPrompts', () => {
       expect(confirmed).toEqual(['cmd-1']);
       expect(errors[0].context).toMatchObject({ ledger_end_reason: endReason });
     }
+  });
+
+  test('a steer waiting on a live parent turn is not force-closed at the prompt ceiling', async () => {
+    for (const state of ['active', 'delivering']) {
+      const { deps, confirmed, errors } = harness([
+        forwardedRow({
+          updatedAt: aged(INBOX_FORWARD_CONFIRM_MAX_MS + 60_000),
+          result: { status: 'forwarded', forwarded_message_id: 'msg_a', steered_into_message_id: 'msg_parent' },
+        }),
+      ], { msg_parent: { state, endReason: null } });
+      expect(await reconcileForwardedPrompts(now, deps)).toEqual({ scanned: 1, confirmed: 0, forceClosed: 0 });
+      expect(confirmed).toEqual([]);
+      expect(errors).toEqual([]);
+    }
+  });
+
+  test('a steer with a missing parent retains the force-close bound', async () => {
+    const { deps, errors } = harness([
+      forwardedRow({
+        updatedAt: aged(INBOX_FORWARD_CONFIRM_MAX_MS + 60_000),
+        result: { status: 'forwarded', steered_into_message_id: 'msg_missing' },
+      }),
+    ]);
+    expect(await reconcileForwardedPrompts(now, deps)).toEqual({ scanned: 1, confirmed: 0, forceClosed: 1 });
+    expect(errors).toHaveLength(1);
+  });
+
+  test('a parent ending is not proof that its steer was read', async () => {
+    const { deps, errors } = harness([
+      forwardedRow({
+        updatedAt: aged(INBOX_FORWARD_CONFIRM_MAX_MS + 60_000),
+        result: { status: 'forwarded', forwarded_message_id: 'msg_a', steered_into_message_id: 'msg_parent' },
+      }),
+    ], { msg_parent: { state: 'ended', endReason: 'completed' } });
+    expect(await reconcileForwardedPrompts(now, deps)).toEqual({ scanned: 1, confirmed: 0, forceClosed: 1 });
+    expect(errors).toHaveLength(1);
   });
 
   test('NO ledger row at all is force-closed past the ceiling, and logged', async () => {

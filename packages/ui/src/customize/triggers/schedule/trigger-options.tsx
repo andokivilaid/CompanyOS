@@ -6,8 +6,9 @@ import { Label } from '../../../primitives/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../primitives/select';
 import { Switch } from '../../../primitives/switch';
 import { SharingPicker } from '../../../access/sharing-picker';
+import { TriggerReadersNote } from '../../../access/trigger-readers-note';
 import { useTranslations as useI18nTranslations } from '../../../i18n';
-import { PROJECT_SESSION_NAME_LOOKUP_LIMIT, listProjectSessions } from '@kortix/sdk';
+import { PROJECT_SESSION_NAME_LOOKUP_LIMIT, listProjectSessions, type ProjectTrigger } from '@kortix/sdk';
 import { contract, qk } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 
@@ -46,6 +47,7 @@ export function TriggerOptions({
   onOpenChange,
   error,
   edit = false,
+  sessionReaders,
 }: {
   projectId: string;
   draft: ComposerDraft;
@@ -56,6 +58,8 @@ export function TriggerOptions({
   error?: string;
   /** A saved trigger: its ID is fixed, it is paused or resumed from the header, and a webhook's secret sits in the When block. */
   edit?: boolean;
+  /** A saved trigger's `session_readers`: who reads its runs on top of the access picked here. */
+  sessionReaders?: ProjectTrigger['session_readers'];
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   const tComposer = useI18nTranslations('triggerComposer');
@@ -105,6 +109,7 @@ export function TriggerOptions({
               showHeading={false}
               copy={triggerSessionAccessCopy(tI18nComplete)}
             />
+            <TriggerReadersNote readers={sessionReaders} />
           </OptionField>
 
           <OptionField label={tComposer('runLimits')} hint={tComposer('runLimitsHint')}>
@@ -218,7 +223,7 @@ export function TriggerOptions({
                 label={tI18nComplete.raw('textd90c143bf007')}
                 hint={tI18nComplete.raw('textbed03adbb73f')}
               >
-                <div className="bg-card flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
+                <div className="bg-card flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                   <Label htmlFor="trigger-start-active" className="text-sm font-normal">
                     {draft.startActive ? 'Active' : 'Paused'}
                   </Label>

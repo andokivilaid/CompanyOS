@@ -1,18 +1,21 @@
 import { describe, expect, it } from 'bun:test';
 import {
   APP_DEPLOYMENT_PREFIX,
-  DAYTONA_ORG_SNAPSHOT_LIMIT,
+  type OrgImageBudget,
   PPWARM_PREFIX,
   QUOTA_GC_KEEP_FRESHEST_DEFAULTS,
   QUOTA_GC_MAX_PER_PASS,
   QUOTA_GC_MIN_IDLE_MS,
-  QUOTA_GC_ORG_HIGH_WATER,
   SCOPED_PPWARM_PREFIX,
   type SnapshotLike,
   selectSnapshotsToReap,
 } from '../snapshots/quota-gc-select';
 
 const NOW = Date.parse('2026-07-08T00:00:00Z');
+
+/** A 100-image org cap: reclaim from 80, plan for 85. Every number below is against it. */
+const BUDGET: OrgImageBudget = { limit: 100, highWater: 80, target: 85 };
+const QUOTA_GC_ORG_HIGH_WATER = BUDGET.highWater;
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(NOW - days * DAY).toISOString();
 
@@ -29,12 +32,12 @@ function snap(name: string, opts: Partial<SnapshotLike> = {}): SnapshotLike {
 /** Pad the org up to `n` snapshots with untouchable stock images. */
 function padToOrgSize(items: SnapshotLike[], n: number): SnapshotLike[] {
   const pad: SnapshotLike[] = [];
-  for (let i = items.length; i < n; i++) pad.push(snap(`daytonaio/sandbox:${i}`));
+  for (let i = items.length; i < n; i++) pad.push(snap(`stock/sandbox:${i}`));
   return [...items, ...pad];
 }
 
 const run = (all: SnapshotLike[], referenced: string[] = []) =>
-  selectSnapshotsToReap({ all, referenced: new Set(referenced), now: NOW });
+  selectSnapshotsToReap({ all, referenced: new Set(referenced), now: NOW, budget: BUDGET });
 
 const names = (r: ReturnType<typeof run>) => r.doomed.map((d) => d.snapshot.name);
 
@@ -55,7 +58,7 @@ describe('selectSnapshotsToReap — pressure gate', () => {
       ...Array.from({ length: 13 }, (_, i) => snap(`kortix-default-${i}`, { lastUsedAt: ago(i) })),
       snap('kortix-tpl-a'),
     ];
-    const stock = Array.from({ length: 70 }, (_, i) => snap(`daytonaio/sandbox:${i}`));
+    const stock = Array.from({ length: 70 }, (_, i) => snap(`stock/sandbox:${i}`));
     const res = run([...managed, ...stock]);
 
     expect(res.orgTotal).toBe(84);
@@ -66,7 +69,7 @@ describe('selectSnapshotsToReap — pressure gate', () => {
   });
 
   it('high-water leaves headroom below the hard org limit', () => {
-    expect(QUOTA_GC_ORG_HIGH_WATER).toBeLessThan(DAYTONA_ORG_SNAPSHOT_LIMIT);
+    expect(QUOTA_GC_ORG_HIGH_WATER).toBeLessThan(BUDGET.limit);
   });
 });
 
@@ -104,7 +107,7 @@ describe('selectSnapshotsToReap — safety invariants', () => {
       [
         snap('kortix-tpl-user', { lastUsedAt: ago(30) }),
         snap('kortix-ppwarm-aaaaaaaa-111111111111', { lastUsedAt: ago(1) }),
-        snap('daytona-small', { lastUsedAt: ago(400) }),
+        snap('stock-small', { lastUsedAt: ago(400) }),
         snap('bench-container-ubuntu2204', { lastUsedAt: ago(400) }),
       ],
       90,
@@ -112,7 +115,7 @@ describe('selectSnapshotsToReap — safety invariants', () => {
 
   it('never touches non-kortix stock/bench images, however stale', () => {
     const reaped = names(run(base()));
-    expect(reaped).not.toContain('daytona-small');
+    expect(reaped).not.toContain('stock-small');
     expect(reaped).not.toContain('bench-container-ubuntu2204');
   });
 
@@ -249,7 +252,7 @@ describe('selectSnapshotsToReap — budget shortfall reporting', () => {
  * rule at all — 39 of a 99-snapshot org, 25 of them 38+ days idle — because
  * `isManaged` never matched the prefix. Now managed and reaped by the SAME
  * rule 5 idle gate as `kortix-tpl-` / `kortix-wproj-`, deliberately NOT a
- * dedicated DB-status rule: dev/staging/prod share the Daytona org but not a
+ * dedicated DB-status rule: dev/staging/prod share the provider org but not a
  * database, so a snapshot unreferenced in THIS environment's `app_deployments`
  * may still be another environment's live, `ready` rollback target — only the
  * idle floor (a provider-visible, environment-agnostic fact) is safe to act
@@ -317,7 +320,7 @@ describe('selectSnapshotsToReap — pinned-image guard', () => {
     const sibling = ppw('c0111abe', 'bbbbbbbbbbbb', 3);
     const all = padToOrgSize([pinned, sibling], 84);
 
-    const unguarded = selectSnapshotsToReap({ all, referenced: new Set(), now: NOW });
+    const unguarded = selectSnapshotsToReap({ all, referenced: new Set(), now: NOW, budget: BUDGET });
     expect(unguarded.doomed.map((d) => d.snapshot.name)).toContain(pinned.name);
 
     const guarded = selectSnapshotsToReap({
@@ -325,6 +328,7 @@ describe('selectSnapshotsToReap — pinned-image guard', () => {
       referenced: new Set(),
       pinnedImages: new Set([pinned.name]),
       now: NOW,
+      budget: BUDGET,
     });
     const doomed = guarded.doomed.map((d) => d.snapshot.name);
     expect(doomed).not.toContain(pinned.name);
@@ -340,6 +344,7 @@ describe('selectSnapshotsToReap — pinned-image guard', () => {
       referenced: new Set(),
       pinnedImages: new Set(['ext-tpl-123']),
       now: NOW,
+      budget: BUDGET,
     });
     expect(guarded.doomed.map((d) => d.snapshot.name)).not.toContain(pinnedById.name);
   });

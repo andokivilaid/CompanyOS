@@ -320,16 +320,33 @@ const noCallback: CliCallbackResult = { status: null, body: '', attempts: 0, err
  * Phase 1 of the login ceremony: read `kortix login`'s stdout incrementally
  * until the authorize URL appears (or the 20s deadline passes / the stream
  * ends). Returns everything read so far plus the parsed URL, state and
- * loopback port.
+ * loopback port. The deadline bounds each read: a CLI that never prints the
+ * URL (the device-code path) is stopped at 20 s, and its output is kept, not
+ * left to hang until the flow's own timer.
  */
 async function readAuthorizeUrl(
   reader: ReadableStreamDefaultReader<Uint8Array>,
+  stop: () => void,
 ): Promise<{ stdoutBuf: string; found: AuthorizeUrl | null }> {
   const decoder = new TextDecoder();
   let stdoutBuf = '';
   const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    const { value, done } = await reader.read();
+  for (;;) {
+    const read = reader.read();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => resolve('late'), Math.max(0, deadline - Date.now()));
+    });
+    let next = await Promise.race([read, late]);
+    clearTimeout(timer);
+    if (next === 'late') {
+      // Stopping the CLI closes stdout, so the pending read settles with what was left.
+      stop();
+      next = await read.catch(() => ({ value: undefined, done: true as const }));
+      if (next.value) stdoutBuf += decoder.decode(next.value, { stream: true });
+      return { stdoutBuf, found: null };
+    }
+    const { value, done } = next;
     if (value) stdoutBuf += decoder.decode(value, { stream: true });
     const m = stdoutBuf.match(/callback=([^&\s]+)&state=([0-9a-f]+)/i);
     if (m) {
@@ -341,6 +358,10 @@ async function readAuthorizeUrl(
       };
     }
     if (done) break;
+    if (Date.now() >= deadline) {
+      stop();
+      break;
+    }
   }
   return { stdoutBuf, found: null };
 }
@@ -392,15 +413,27 @@ export async function browserLogin(
 ): Promise<CliResult> {
   const proc = Bun.spawn(['bun', 'run', CLI_ENTRY, 'login'], {
     cwd: sb.cwd,
-    env: { ...sb.baseEnv() },
+    // A desktop: over SSH and on Linux with no display `kortix login` signs in
+    // with a device code (`remoteShell()` in apps/cli/src/commands/login.ts),
+    // which prints no callback URL. LOGIN-2's contract is the desktop's
+    // localhost callback, so the CLI sees a display on every runner (a GitHub
+    // runner has none). `CI=1` still keeps it from opening a browser.
+    env: { ...sb.baseEnv(), DISPLAY: ':0' },
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
   });
+  const stop = () => {
+    try {
+      proc.kill();
+    } catch {
+      /* already gone */
+    }
+  };
 
   // Read stdout incrementally until we see the authorize URL (or the stream ends).
   const reader = proc.stdout.getReader();
-  const { stdoutBuf, found } = await readAuthorizeUrl(reader);
+  const { stdoutBuf, found } = await readAuthorizeUrl(reader, stop);
 
   // Simulate the dashboard POSTing the minted token to the loopback callback.
   const callback = found && found.port

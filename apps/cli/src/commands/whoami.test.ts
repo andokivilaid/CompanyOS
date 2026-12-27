@@ -8,9 +8,8 @@ const membership = (i: number): AccountMembership => ({ account_id: `acct-${i}`,
 const AUTH: Auth = { api_base: 'http://api.test/v1', token: 't', user_id: 'u', user_email: 'e@x', account_id: 'acct-1', logged_in_at: '2026-01-01T00:00:00.000Z' };
 const ME = (accounts: AccountMembership[]): MeResponse => ({ user_id: 'u', email: 'e@x', accounts });
 
-// The MCP tool captures stdout at 45 000 bytes (`STDOUT_CAP` in apps/api/src/mcp/cli.ts)
-// and a cut capture is not valid JSON at all, so `--json` output must stay whole
-// inside it (the ke2e MCP-6 flow, 2026-11-09 release gate). Names are UTF-8
+// Agent tools cap captured stdout (45 000 bytes is common) and a cut capture is
+// not valid JSON at all, so `--json` output must stay whole inside that cap. Names are UTF-8
 // multi-byte and up to 255 chars (the server's varchar(255)), so the accounts
 // list is bounded twice over: entry count first, then serialized bytes.
 test('whoami --json: bytes, not entries, are the real ceiling', () => {

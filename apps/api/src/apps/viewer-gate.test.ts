@@ -34,7 +34,13 @@ mock.module('../repositories/account-tokens', () => ({
   validateAccountToken: async (t: string) =>
     t === 'kortix_pat_member'
       ? { isValid: true, userId: OTHER_USER, accountId: ACCOUNT_ID, projectId: null, tokenId: 'tok-1' }
-      : { isValid: false, error: 'Invalid PAT' },
+      : t === 'kortix_pat_agent'
+        ? {
+            isValid: true, userId: USER_ID, accountId: ACCOUNT_ID, projectId: '66666666-6666-4666-8666-666666666666',
+            tokenId: 'tok-agent', sessionId: '77777777-7777-4777-8777-777777777777',
+            agentGrant: { agent: 'worker', permissions: [], connectors: [], env: [], apps: ['other-app'] },
+          }
+        : { isValid: false, error: 'Invalid PAT' },
 }));
 mock.module('../repositories/service-accounts', () => ({
   validateServiceAccountToken: async () => ({ isValid: false, error: 'Invalid service account' }),
@@ -44,6 +50,9 @@ mock.module('./access', () => ({
   ...realAccess,
   // The bearer path's policy check — the real one needs the IAM engine + DB.
   appAccessibleToUser: async (_app: unknown, userId: string) => userId === OTHER_USER,
+  // The agent path's role check needs the IAM engine + DB: the role allows, the grant decides.
+  appAccessibleToAgentSession: async (app: { slug?: string | null; accessMode: string }, principal: { agentGrant: { apps?: unknown } }) =>
+    realAccess.agentAppAccessDecision({ mode: app.accessMode as never, slug: app.slug, grant: principal.agentGrant as never, appReadAllowed: true }),
 }));
 
 mock.module('./viewer', () => ({
@@ -77,6 +86,9 @@ const {
   appViewerEndpointResponse,
   resolveAppViewerUserId,
 } = await import('./public-proxy');
+// No database here: nobody in this suite changed their password.
+const { __setPasswordChangeLoaderForTests } = await import('../shared/password-change');
+__setPasswordChangeLoaderForTests(async () => null);
 const { createAppAccessToken, appAccessSecret } = realAccess;
 const { APP_VIEWER_HEADER, APP_VIEWER_TOKEN_HEADER, appViewerSecret, verifyAppViewerContext } = realViewer;
 
@@ -345,12 +357,15 @@ describe('GET /_kortix/viewer', () => {
       account_id: ACCOUNT_ID,
       project_id: '66666666-6666-4666-8666-666666666666',
       user_id: USER_ID,
+      session_kind: null,
+      auth_time: null,
       email: `${USER_ID}@example.test`,
       name: 'Viewer Name',
       picture: null,
       group_ids: [GROUP_ID],
       groups: ['Finance'],
       role: 'member',
+      agent: null,
       scopes: ['profile', 'email'],
       access_token: 'kortix_oat_minted',
       expires_at: expect.any(String),
@@ -394,5 +409,37 @@ describe('GET /_kortix/viewer', () => {
       appRow(),
     );
     expect(refused.status).toBe(401);
+  });
+
+  test('an agent session whose grant leaves the App out gets 403 agent_app_not_granted with the ask, not 401', async () => {
+    const res = await appViewerEndpointResponse(
+      req({ headers: { authorization: 'Bearer kortix_pat_agent' } }, '/_kortix/viewer'),
+      URL_HTTPS,
+      appRow({ agentPrincipal: true, slug: 'dashboards' }),
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      code: 'agent_app_not_granted',
+      request_access: { resource_type: 'app', resource_id: 'dashboards', level: 'use' },
+      ask: 'kortix access ask app dashboards --reason "<why>"',
+    });
+  });
+});
+
+
+describe('App viewer session provenance', () => {
+  test('viewer exposes signed cookie provenance and original authentication time', async () => {
+    for (const sessionKind of ['browser', 'access_link'] as const) {
+      const token = createAppAccessToken({
+        appId: APP_ID, kind: 'kortix', userId: USER_ID, revision: 3,
+        sessionKind, authTime: 900, expiresAt: new Date(Date.now() + 3600_000),
+      });
+      const response = await appViewerEndpointResponse(
+        req({ headers: { cookie: `__Host-kortix_app_access=${token}` } }, '/_kortix/viewer'),
+        URL_HTTPS, appRow(),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ session_kind: sessionKind, auth_time: 900 });
+    }
   });
 });

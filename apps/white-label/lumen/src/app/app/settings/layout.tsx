@@ -31,7 +31,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
               href={t.href}
               aria-current={path === t.href ? 'page' : undefined}
               className={cn(
-                'shrink-0 rounded-md px-2.5 py-1.5 text-sm transition-colors',
+                'shrink-0 rounded-lg px-2.5 py-1.5 text-sm transition-colors',
                 path === t.href ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
               )}
             >

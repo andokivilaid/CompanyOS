@@ -144,3 +144,38 @@ describe('save', () => {
     expect(fs.existsSync(path.join(dir, SETUP_PENDING_FILE))).toBe(true);
   });
 });
+
+describe('in-memory caching and single-instance lock entries', () => {
+  it('caches override and origin in memory, updates on save(), and refreshes on resetCache()', () => {
+    const dir = profile();
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, OVERRIDE_FILE), CUSTOM_URL);
+    const s = store(dir);
+
+    expect(s.override()).toBe(CUSTOM_URL);
+    expect(s.appOrigin()).toBe('https://kortix.acme.com');
+
+    // Direct disk edit is not re-read on hot path until resetCache().
+    fs.writeFileSync(path.join(dir, OVERRIDE_FILE), 'https://other.example.com/workspaces');
+    expect(s.override()).toBe(CUSTOM_URL);
+    expect(s.appOrigin()).toBe('https://kortix.acme.com');
+
+    // resetCache() forces the next read to hit disk.
+    s.resetCache();
+    expect(s.override()).toBe('https://other.example.com/workspaces');
+    expect(s.appOrigin()).toBe('https://other.example.com');
+
+    // save() updates the cache immediately.
+    expect(s.save({ kind: 'default' })).toBeNull();
+    expect(s.override()).toBeNull();
+    expect(s.appOrigin()).toBe('https://kortix.com');
+  });
+
+  it('marks a brand-new profile even after requestSingleInstanceLock writes lock files', () => {
+    const dir = profile('locked');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'SingletonLock'), '');
+    fs.writeFileSync(path.join(dir, 'SingletonSocket'), '');
+    expect(store(dir).markIfNewProfile()).toBe(true);
+  });
+});

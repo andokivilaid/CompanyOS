@@ -28,7 +28,6 @@ mock.module('@/lib/icons', () => ({
   ChatIcon: host('chat-icon'),
   LightningIcon: host('lightning-icon'),
 }));
-mock.module('@/lib/utils/icon-mapping', () => ({ getIconFromName: () => null }));
 
 let Avatar: typeof import('./avatar').Avatar;
 beforeAll(async () => {

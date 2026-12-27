@@ -23,16 +23,18 @@ import { useTranslations } from '../../i18n';
  */
 
 import { HighlightedCode } from '../../markdown/code';
+import { MarkdownDoc } from '../../markdown/doc-editor/markdown-doc';
 import { MarkdownWithFrontmatter } from '../../markdown/markdown-frontmatter';
-import { ButtonGroup } from '../../primitives/button-group';
 import { ImageRenderer } from '../renderers/image-renderer';
 import { MermaidDiagram } from '../renderers/mermaid/mermaid-diagram';
 import { isMermaidFile } from '../renderers/mermaid/mermaid-utils';
-import { HtmlPreview } from './html-preview';
+import { HtmlDocumentFrame, HtmlPreview } from './html-preview';
 import { SaveAsPdfButton } from './save-as-pdf-button';
 import { getFileCategory, getLanguageFromExt } from './preview-policy';
+import { isSvg } from './file-shape';
 import { getFileIcon } from '../project/components/file-icon';
 import { useIsMobile } from '../../internal/hooks';
+import { useSessionIds } from '../../providers/session-ids';
 import { cn } from '../../lib/utils';
 import { CodeSimpleIcon as Code2, EyeIcon as Eye } from '@phosphor-icons/react';
 import { type ReactNode, useEffect, useState } from 'react';
@@ -75,18 +77,7 @@ export function isHtml(fileName: string): boolean {
   return getFileCategory(fileName) === 'html';
 }
 
-/**
- * SVG is the other one. It classifies as an *image* everywhere else in the app
- * (`getFileCategory`), which is true of how it looks and wrong about what it
- * is: the daemon deliberately keeps `.svg` out of its binary-extension set
- * ("svg is XML text", `file-mime.ts`), so the bytes that arrive here are
- * readable markup. `FilePreview` uses this to route SVG down the text path
- * instead of the image one, which is the only reason a source view is possible
- * at all.
- */
-export function isSvg(fileName: string): boolean {
-  return extensionOf(fileName) === 'svg';
-}
+export { isSvg };
 
 export function FileViewer({
   content,
@@ -97,6 +88,8 @@ export function FileViewer({
   refresh,
   reloadKey,
   className,
+  bytesOnly = false,
+  docMarkdown = false,
 }: {
   content: string;
   fileName: string;
@@ -114,6 +107,15 @@ export function FileViewer({
   /** Reloads the HTML preview in place when it changes. See `HtmlPreview`. */
   reloadKey?: string | number;
   className?: string;
+  /**
+   * No session runtime serves the file (the open session's Workspace Volume
+   * while its computer does not run): an HTML page renders from `content`, with
+   * its relative assets read from that volume, never from the computer's
+   * preview server.
+   */
+  bytesOnly?: boolean;
+  /** A Markdown file reads as a doc (`MarkdownDoc`), read-only here: the artifact editors' flag. */
+  docMarkdown?: boolean;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   // Previewable only WITH a path. The preview is the file served by the
@@ -135,7 +137,7 @@ export function FileViewer({
   return (
     <div className={cn('flex h-full min-h-0 min-w-0 flex-col', className)}>
       <div className={cn(SESSION_BAR_CLASS, 'gap-1 px-2.5')}>
-        <DetailSidebarToggle className="size-7" />
+        <DetailSidebarToggle className="ml-1" />
         {/* Same actions in the same place for every file — they never move.
             Text is the one kind whose content a clipboard can hold, so `Copy`
             here copies the file itself. */}
@@ -182,23 +184,21 @@ export function FileViewer({
           />
         </ViewerPathPill>
 
-        {/* `*:size-8`: every member matches the `h-8` path pill beside it. The
-            shared buttons default to `size-7` for the shorter app and detail
-            headers. */}
-        <ButtonGroup className="shrink-0 *:size-8">
+        {/* Plain ghost `icon` buttons, as in the artifact header: one 29px row with the pill. */}
+        <div className="flex shrink-0 items-center gap-0.5">
           {/* Download stays the raw `.md`; Save as PDF is the rendered page. */}
           {markdown && (
             <SaveAsPdfButton
-              variant="secondary"
+              variant="ghost"
               fileName={fileName}
               content={content}
               iconClassName="size-3.5"
             />
           )}
-          <ViewerDownloadAction download={path ? { path, fileName } : undefined} />
-          <PanelWidthButton isMobile={isMobile} />
-          {onClose && <CloseButton onClose={onClose} />}
-        </ButtonGroup>
+          <ViewerDownloadAction variant="ghost" download={path ? { path, fileName } : undefined} />
+          <PanelWidthButton variant="ghost" isMobile={isMobile} />
+          {onClose && <CloseButton variant="ghost" onClose={onClose} />}
+        </div>
       </div>
 
       {/* Only scrolling and sizing live here. Padding belongs to each view (see
@@ -220,8 +220,10 @@ export function FileViewer({
           svg={svg}
           mermaid={mermaid}
           markdown={markdown}
+          docMarkdown={docMarkdown}
           view={view}
           reloadKey={reloadKey}
+          bytesOnly={bytesOnly}
           onShowSource={() => setView('source')}
         />
       </div>
@@ -264,8 +266,10 @@ function FileBody({
   svg,
   mermaid,
   markdown,
+  docMarkdown,
   view,
   reloadKey,
+  bytesOnly,
   onShowSource,
 }: {
   content: string;
@@ -275,11 +279,14 @@ function FileBody({
   svg: boolean;
   mermaid: boolean;
   markdown: boolean;
+  docMarkdown: boolean;
   view: View;
   reloadKey?: string | number;
+  bytesOnly: boolean;
   onShowSource: () => void;
 }) {
   const svgUrl = useSvgObjectUrl(content, svg && view === 'preview');
+  const { projectId, sessionId } = useSessionIds();
 
   // The rendered page IS the document: it owns the pane edge to edge, and its
   // own <body> sets whatever margin it wants. Padding it would frame someone
@@ -292,6 +299,10 @@ function FileBody({
   // `HtmlPreview` owns the whole exchange, and is the same component the files
   // viewer uses — one answer to "what does an HTML file look like".
   if (html && path && view === 'preview') {
+    if (bytesOnly) {
+      const assets = projectId && sessionId ? { owner: { projectId, sessionId }, path } : undefined;
+      return <HtmlDocumentFrame key={`html-document-${path}-${reloadKey ?? ''}`} html={content} fileName={fileName} assets={assets} />;
+    }
     return <HtmlPreview path={path} fileName={fileName} reloadKey={reloadKey} />;
   }
 
@@ -317,6 +328,10 @@ function FileBody({
   if (mermaid && view === 'preview') {
     return <MermaidDiagram source={content} fileName={fileName} onShowSource={onShowSource} />;
   }
+
+  // Read as a doc: the doc artifacts' viewer, with a leading frontmatter block
+  // as a card above it. This viewer saves nothing, so the file reads only.
+  if (markdown && docMarkdown) return <MarkdownDoc value={content} documentPath={path} />;
 
   if (markdown) {
     // Frontmatter has to come off BEFORE the markdown parser sees it. Handed
@@ -380,7 +395,7 @@ function ViewSwitchButton({
       aria-label={label}
       onClick={onSelect}
       className={cn(
-        'flex size-6 items-center justify-center rounded-sm transition-colors',
+        'flex size-6 items-center justify-center rounded-md transition-colors',
         'focus-visible:ring-ring outline-none focus-visible:ring-2',
         active
           ? 'bg-background text-foreground shadow-xs'

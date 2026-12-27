@@ -46,6 +46,17 @@ export async function postQuestion(
   const fallback = questions[0]?.question?.slice(0, 200) ?? 'A question for you';
   const persona = await slackAgentPersona(handle).catch(() => null);
   const messageTs = await postBlocks(handle.token, handle.channel, fallback, blocks, handle.triggerTs, persona);
+  if (messageTs && pendingId) {
+    // A reaction names only the message: it finds the question by this ref (`${channel}:${ts}`).
+    const origin = handle.originatingEvent;
+    const threadId = origin?.thread_ts ?? origin?.ts ?? handle.triggerTs;
+    const { rememberQuestionMessage } = await import('../core/questions');
+    await rememberQuestionMessage(
+      { platform: 'slack', projectId: handle.projectId, workspaceId: handle.teamId, threadId },
+      `${handle.channel}:${messageTs}`,
+      pendingId,
+    );
+  }
   if (!messageTs) {
     // The Block Kit render was rejected (e.g. invalid_blocks). We've already
     // closed the plan and the agent is about to end its turn, so losing the

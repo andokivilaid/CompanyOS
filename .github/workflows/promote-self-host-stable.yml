@@ -88,12 +88,24 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+          # Docker Hub can answer 429 to a logged-in runner: retry every call
+          # 4 times, 30/60/120 s apart.
+          hub() {
+            local pause
+            for pause in 30 60 120 0; do
+              "$@" && return 0
+              [ "$pause" -gt 0 ] || return 1
+              echo "::warning::$* failed; retrying in ${pause} s" >&2
+              sleep "$pause"
+            done
+          }
+
           # Every image must already be published at this exact version, or a
           # partial promote would ship a mismatched fleet. Verify all three
           # BEFORE moving any tag.
           for IMAGE in kortix/kortix-api kortix/kortix-gateway kortix/kortix-frontend; do
-            if ! docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
-              echo "::error::$IMAGE:$VERSION does not exist on Docker Hub — was v$VERSION released by deploy-prod?"
+            if ! hub docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null; then
+              echo "::error::$IMAGE:$VERSION is not readable on Docker Hub after 4 tries — was v$VERSION released by deploy-prod?"
               exit 1
             fi
             echo "✓ found $IMAGE:$VERSION"
@@ -104,12 +116,22 @@ jobs:
           VERSION: ${{ steps.prep.outputs.version }}
         run: |
           set -euo pipefail
+          # A 429 between two images would leave :stable on two versions.
+          hub() {
+            local pause
+            for pause in 30 60 120 0; do
+              "$@" && return 0
+              [ "$pause" -gt 0 ] || return 1
+              echo "::warning::$* failed; retrying in ${pause} s" >&2
+              sleep "$pause"
+            done
+          }
           for IMAGE in kortix/kortix-api kortix/kortix-gateway kortix/kortix-frontend; do
             # Manifest re-tag: :stable now points at the SAME digest as :$VERSION.
             # Zero rebuild, multi-arch preserved.
             echo "Promoting $IMAGE:$VERSION → $IMAGE:stable"
-            docker buildx imagetools create --tag "$IMAGE:stable" "$IMAGE:$VERSION"
-            DIGEST="$(docker buildx imagetools inspect "$IMAGE:stable" --format '{{json .Manifest}}' 2>/dev/null | jq -r '.digest // "?"')"
+            hub docker buildx imagetools create --tag "$IMAGE:stable" "$IMAGE:$VERSION"
+            DIGEST="$(hub docker buildx imagetools inspect "$IMAGE:stable" --format '{{json .Manifest}}' | jq -r '.digest // "?"')"
             echo "✓ $IMAGE:stable → $VERSION ($DIGEST)"
           done
 

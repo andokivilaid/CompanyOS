@@ -66,7 +66,7 @@ export function EvalsPage({ projectId }: { projectId: string }) {
       titleAddon={<InfoHint text={t('titleInfo')} />}
       action={
         loading ? undefined : (
-          <Button size="sm" className="gap-1.5" onClick={() => setRunning(null)} data-testid="evals-run">
+          <Button className="gap-1.5" onClick={() => setRunning(null)} data-testid="evals-run">
             <PlayIcon weight="fill" className="size-3.5 shrink-0" aria-hidden />
             {t('newJob')}
           </Button>
@@ -86,7 +86,6 @@ export function EvalsPage({ projectId }: { projectId: string }) {
           title={t('loadError')}
           action={
             <Button
-              size="sm"
               variant="outline"
               onClick={() => void Promise.all([suites.refetch(), jobs.refetch()])}
             >
@@ -97,7 +96,7 @@ export function EvalsPage({ projectId }: { projectId: string }) {
       ) : loading ? (
         <div className="flex flex-col gap-2" aria-busy>
           {[0, 1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-12 w-full rounded-md" />
+            <Skeleton key={i} className="h-12 w-full rounded-lg" />
           ))}
         </div>
       ) : list.length === 0 ? (
@@ -129,7 +128,7 @@ export function EvalsPage({ projectId }: { projectId: string }) {
             <SectionTitle
               title={t('recentJobs')}
               action={
-                <Button asChild size="xs" variant="ghost">
+                <Button asChild variant="ghost">
                   <Link href={evalJobsHref(projectId)}>{t('allJobs', { count: jobs.total })}</Link>
                 </Button>
               }
@@ -199,10 +198,10 @@ function GetStarted({
         description={t('noJobsDescription')}
         action={
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button size="sm" onClick={onRun}>
+            <Button onClick={onRun}>
               {hasSuites ? t('runFirstSuite') : t('runBuiltin')}
             </Button>
-            <Button asChild size="sm" variant="outline">
+            <Button asChild variant="outline">
               <Link href={evalDatasetsHref(projectId)}>{t('browseDatasets')}</Link>
             </Button>
           </div>

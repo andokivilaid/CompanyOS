@@ -36,7 +36,11 @@ mock.module('../shared/crypto', () => ({
   isApiKeySecretConfigured: () => true,
 }));
 
+// Spread the real module: `mock.module` replaces it wholesale, and the auth
+// middleware's import graph (the agent gate, the in-process caller) reads other exports.
+import * as realAccountTokens from '../repositories/account-tokens';
 mock.module('../repositories/account-tokens', () => ({
+  ...realAccountTokens,
   validateAccountToken: async (t: string) => {
     if (t === 'kortix_pat_project_a') {
       return {

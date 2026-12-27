@@ -31,7 +31,8 @@ import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { useCans } from '@kortix/sdk/react';
+import { useCans, useFeatureFlag } from '@kortix/sdk/react';
+import { isSuggestionReviewStale, reviewVerdictAllowed, type ReviewVerdict } from '@kortix/sdk';
 import { useColorScheme } from 'nativewind';
 import {
   REVIEW_CONTROL_ACTIONS,
@@ -55,23 +56,37 @@ import {
 import { useToast } from '@/components/kortix/toast-provider';
 import { OpenCRSheet } from '@/components/review/OpenCRSheet';
 import { shortRef } from '@/lib/review/review-detail';
-import { ReviewDetailSheet } from '@/components/review/ReviewDetailSheet';
+import { ReviewDetailSheet, type ReviewDetailSheetRef } from '@/components/review/ReviewDetailSheet';
+import { ReviewSwipeDeck } from '@/components/review/ReviewSwipeDeck';
 import { REVIEW_KIND_ICONS } from '@/components/review/review-icons';
+import { RiskSignal } from '@/components/review/RiskSignal';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { haptics } from '@/lib/haptics';
-import { BellIcon, CheckCircleIcon, ClockCounterClockwiseIcon, ClockIcon } from '@/lib/icons';
+import {
+  BellIcon,
+  CardsThreeIcon,
+  CheckCircleIcon,
+  ClockCounterClockwiseIcon,
+  ClockIcon,
+  ListIcon,
+} from '@/lib/icons';
 import { useProjectBranches, useProjectSessions } from '@/lib/projects/hooks';
 import { relativeTime } from '@/lib/projects/triggers-format';
 import {
   REVIEW_SEGMENTS,
   formatReviewAge,
   reviewItemTone,
+  reviewVerdictError,
+  reviewVerdictToast,
   type ReviewTone,
 } from '@/lib/review/review-meta';
-import { reviewKeys, useReviewItems } from '@/lib/review/use-review';
+import { planReviewVerdict, type ReviewedAccept } from '@/lib/review/review-verdict';
+import { reviewVerdictErrorText } from '@/lib/review/merge-error';
+import { riskLevelKey, riskReasonLine } from '@/lib/review/review-risk';
+import { reviewKeys, useReviewItems, useReviewVerdict } from '@/lib/review/use-review';
 import { THEME } from '@/lib/utils/theme';
 import { sessionDisplayTitle } from '@/lib/session/session-list';
 import type { PageTab } from '@/stores/tab-store';
@@ -102,6 +117,44 @@ const EMPTY_TITLE: Record<ReviewSegment, string> = {
   done: 'Nothing reviewed yet',
 };
 
+const ReviewListRow = React.memo(function ReviewListRow({
+  item,
+  toneColor,
+  onOpen,
+}: {
+  item: ReviewItem;
+  toneColor: (tone: ReviewTone) => string;
+  onOpen: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  const handlePress = React.useCallback(() => onOpen(item.id), [onOpen, item.id]);
+  const meta = [item.agent, formatReviewAge(item.createdAt)].filter(Boolean).join(' · ');
+  // A change leads with its risk (signal bars) and says why it is not low
+  // risk, in place of its summary.
+  const reason = riskReasonLine(item);
+  const lead = reason ? t(reason.key, reason.values) : item.summary;
+  const color = toneColor(reviewItemTone(item.kind, item.status));
+  const { risk } = item;
+  const pending = item.status === 'needs_you';
+  const leading = React.useMemo(
+    () =>
+      item.kind === 'change' ? (
+        <RiskSignal risk={risk} pending={pending} accessibilityLabel={t(riskLevelKey(risk))} />
+      ) : (
+        <Icon as={REVIEW_KIND_ICONS[item.kind]} size={20} color={color} />
+      ),
+    [item.kind, risk, pending, color, t],
+  );
+  return (
+    <SettingsRow
+      leading={leading}
+      label={item.title}
+      description={lead ? `${lead} · ${meta}` : meta}
+      onPress={handlePress}
+    />
+  );
+});
+
 export function ReviewPage({
   page,
   projectId,
@@ -110,7 +163,7 @@ export function ReviewPage({
 }: ReviewPageProps) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
-  const sheetRef = React.useRef<SheetRef>(null);
+  const sheetRef = React.useRef<ReviewDetailSheetRef>(null);
   const createSheetRef = React.useRef<BottomSheetModal>(null);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -125,9 +178,50 @@ export function ReviewPage({
   const [versionsOpened, setVersionsOpened] = React.useState(false);
   const branchesQuery = useProjectBranches(projectId, versionsOpened);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
-  const canOpenChange = changeRequestControlsFrom(
-    useCans({ projectId }, REVIEW_CONTROL_ACTIONS),
-  ).canOpen;
+  const cans = useCans({ projectId }, REVIEW_CONTROL_ACTIONS);
+  const canOpenChange = changeRequestControlsFrom(cans).canOpen;
+  // Behind `review_swipe`: Needs you opens on the swipe deck (one card at a
+  // time) and the header button switches to the list. Off, it is the list.
+  // Waiting and Done hold nothing to decide.
+  const deckEnabled = useFeatureFlag(projectId, 'review_swipe').enabled;
+  const [choice, setView] = React.useState<'cards' | 'list' | null>(null);
+  const view = choice ?? (deckEnabled ? 'cards' : 'list');
+  const cards = deckEnabled && view === 'cards' && segment === 'needs_you';
+  const verdictMutation = useReviewVerdict(projectId, {
+    onSuccess: (input) => {
+      haptics.success();
+      toast.success(reviewVerdictToast(input.kind, input.verdict, input.number));
+    },
+    onError: (failure, input) => {
+      haptics.warning();
+      // A stale suggestion asks for a second look; a merge says why in one
+      // sentence, and that nothing was merged.
+      toast.error(
+        isSuggestionReviewStale(failure)
+          ? reviewVerdictError(failure)
+          : reviewVerdictErrorText(t, failure, input.plan.call),
+      );
+    },
+  });
+  const sendVerdict = React.useCallback(
+    // `reviewed`: what the swipe captured (the revision of the diff the card
+    // showed). The deck sends it after the Undo window, unchanged.
+    (item: ReviewItem, verdict: ReviewVerdict, text?: string, reviewed?: ReviewedAccept) => {
+      const plan = planReviewVerdict(item.id, verdict, text, reviewed);
+      if (!plan) return Promise.resolve();
+      // Settles once the list holds the result (useReviewVerdict's onSuccess
+      // writes it); the deck keeps the card hidden until then. Errors toast
+      // through the hook's onError.
+      return verdictMutation.mutateAsync({
+        itemId: item.id,
+        verdict,
+        plan,
+        kind: item.kind,
+        number: item.kind === 'change' ? item.detail.number : undefined,
+      }).catch(() => undefined);
+    },
+    [verdictMutation],
+  );
 
   // Session titles name the thread a connector approval came from.
   const sessionsQuery = useProjectSessions(projectId, { poll: false });
@@ -162,9 +256,14 @@ export function ReviewPage({
 
   // A verdict made here moves its item out of the segment at the tap.
   const visible = React.useMemo(
-    () => items.filter((item) => reviewSegmentForStatus(item.status) === segment),
+    () =>
+      items.filter((item) => reviewSegmentForStatus(item.status) === segment),
     [items, segment],
   );
+  // The deck reads one page at a time: as it runs low, the next page loads.
+  React.useEffect(() => {
+    if (cards && visible.length < 3 && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [cards, visible.length, hasNextPage, isFetchingNextPage, fetchNextPage]);
   const toneColor = React.useCallback(
     (tone: ReviewTone) =>
       tone === 'muted'
@@ -191,44 +290,103 @@ export function ReviewPage({
     sheetRef.current?.open();
   }, []);
 
+  const handleOpenAdd = React.useCallback(() => {
+    haptics.tap();
+    createSheetRef.current?.present();
+  }, []);
+
+  const handleOpenVersions = React.useCallback(() => {
+    haptics.tap();
+    setVersionsOpened(true);
+    versionsSheetRef.current?.present();
+  }, []);
+
+  const handleSelectSegment = React.useCallback(
+    (index: number) => {
+      const next = REVIEW_SEGMENTS[index].key;
+      if (next === segment) return;
+      haptics.selection();
+      setSegment(next);
+    },
+    [segment],
+  );
+
+  const scrollContentStyle = React.useMemo(() => ({ paddingBottom: contentInset }), [contentInset]);
+  const refreshControl = React.useMemo(
+    () => <RefreshControl refreshing={pulling} onRefresh={handlePull} />,
+    [pulling, handlePull],
+  );
+
   return (
     <View className="flex-1 bg-background">
       <PageHeader
         title={page.label}
         onOpenDrawer={onOpenDrawer}
-        onAdd={
-          canOpenChange
-            ? () => {
-                haptics.tap();
-                createSheetRef.current?.present();
-              }
-            : undefined
-        }
+        onAdd={canOpenChange ? handleOpenAdd : undefined}
         addLabel="Open a change request"
         rightActions={
+          <>
+          {deckEnabled && segment === 'needs_you' ? (
+            <Button
+              variant="ghost"
+              size={HEADER_BUTTON_SIZE}
+              className="rounded-full"
+              onPress={() => {
+                haptics.selection();
+                setView(cards ? 'list' : 'cards');
+              }}
+              accessibilityLabel={cards ? 'Show as list' : 'Show as cards'}>
+              <Icon as={cards ? ListIcon : CardsThreeIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size={HEADER_BUTTON_SIZE}
             className="rounded-full"
-            onPress={() => {
-              haptics.tap();
-              setVersionsOpened(true);
-              versionsSheetRef.current?.present();
-            }}
+            onPress={handleOpenVersions}
             accessibilityLabel="Versions"
             accessibilityHint="Opens the workspace's versions">
             <Icon as={ClockCounterClockwiseIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
           </Button>
+          </>
         }
       />
 
-      <PageContent>
+      {/* Above the header (zIndex 1) while cards show: a card dragged up and
+          tilted draws over it instead of being cut by it. */}
+      <PageContent style={cards ? { zIndex: 2 } : undefined}>
         <View className="flex-1">
+          {cards && !isLoading && !(isError && !data) ? (
+            <ReviewSwipeDeck
+              projectId={projectId}
+              items={visible}
+              allows={(item, verdict) => reviewVerdictAllowed(item, verdict, cans)}
+              onDecide={sendVerdict}
+              onOpen={(item) => openItem(item.id)}
+              onConfirmMerge={(item) => {
+                haptics.tap();
+                setSelectedId(item.id);
+                sheetRef.current?.confirmMerge(item);
+              }}
+              onSendBack={(item) => {
+                haptics.tap();
+                setSelectedId(item.id);
+                sheetRef.current?.openSendBack();
+              }}
+              // No segment bar under the deck: only the home indicator.
+              bottomInset={Math.max(insets.bottom, 12)}
+              onShowDone={() => {
+                // Off Needs you the page is the list, with its segment bar.
+                haptics.selection();
+                setSegment('done');
+              }}
+            />
+          ) : (
           <ScrollView
             className="flex-1"
-            contentContainerStyle={{ paddingBottom: contentInset }}
+            contentContainerStyle={scrollContentStyle}
             showsVerticalScrollIndicator={false}
-            refreshControl={<RefreshControl refreshing={pulling} onRefresh={handlePull} />}>
+            refreshControl={refreshControl}>
             {/* A failed background refetch keeps the list: the error shows only with no data. */}
             {isLoading ? (
               <View className="gap-3 px-4 pt-3">
@@ -255,24 +413,9 @@ export function ReviewPage({
               <View className="px-4 pt-1">
                 {visible.length > 0 ? (
                   <SettingsGroup>
-                    {visible.map((item) => {
-                      const meta = [item.agent, formatReviewAge(item.createdAt)].filter(Boolean).join(' · ');
-                      return (
-                        <SettingsRow
-                          key={item.id}
-                          leading={
-                            <Icon
-                              as={REVIEW_KIND_ICONS[item.kind]}
-                              size={20}
-                              color={toneColor(reviewItemTone(item.kind, item.status))}
-                            />
-                          }
-                          label={item.title}
-                          description={item.summary ? `${item.summary} · ${meta}` : meta}
-                          onPress={() => openItem(item.id)}
-                        />
-                      );
-                    })}
+                    {visible.map((item) => (
+                      <ReviewListRow key={item.id} item={item} toneColor={toneColor} onOpen={openItem} />
+                    ))}
                   </SettingsGroup>
                 ) : null}
                 {hasNextPage ? (
@@ -288,22 +431,20 @@ export function ReviewPage({
               </View>
             )}
           </ScrollView>
+          )}
 
           {/* Pinned bottom bar: the floating capsule, over a fade of
               the page — the same bar as the switcher sheet's. */}
+          {cards ? null : (
           <PinnedBar controlHeight={FLOATING_BAR_HEIGHT} background={pageBackground} className="justify-center px-4">
             <FloatingTabCapsule
               glass
               items={SEGMENT_TABS}
               activeIndex={REVIEW_SEGMENTS.findIndex(({ key }) => key === segment)}
-              onSelect={(index) => {
-                const next = REVIEW_SEGMENTS[index].key;
-                if (next === segment) return;
-                haptics.selection();
-                setSegment(next);
-              }}
+              onSelect={handleSelectSegment}
             />
           </PinnedBar>
+          )}
         </View>
       </PageContent>
 

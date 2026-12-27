@@ -32,3 +32,12 @@ export function accountHasAppAccess(accountState: AccountStateLike): boolean {
   if (planKey && planKey !== 'none') return true;
   return accountState.credits?.can_run === true;
 }
+
+/**
+ * True for a person with no workspace yet. The API then answers with no plan,
+ * tier or credits (`buildWorkspacelessAccountState`), and there is nothing to
+ * bill: the next step is the create-or-join chooser.
+ */
+export function accountHasNoWorkspace(accountState: AccountStateLike): boolean {
+  return Boolean(accountState && !accountState.plan && !accountState.tier && !accountState.credits);
+}

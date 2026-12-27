@@ -19,6 +19,8 @@ import type { PortRow } from './ports-state.ts';
 
 export interface PortsOverlayProps {
   rows: PortRow[];
+  /** The computer link forwards every port of this session to localhost. */
+  linkForwards?: boolean;
   onToggle(port: number): void;
   onAdd(port: number): void;
   onClose(): void;
@@ -63,6 +65,7 @@ export function formatPortRow(row: PortRow, width: number): string {
 
 export function PortsOverlay({
   rows,
+  linkForwards = false,
   onToggle,
   onAdd,
   onClose,
@@ -170,8 +173,13 @@ export function PortsOverlay({
       }
       onClose={onClose}
       width={56}
-      height={Math.min(rows.length + 4, 20)}
+      height={Math.min(rows.length + 4 + (linkForwards ? 1 : 0), 20)}
     >
+      {linkForwards ? (
+        <text fg={theme.dim} wrapMode="none">
+          Your computer is linked: every port is on localhost already.
+        </text>
+      ) : null}
       {rows.length === 0 && !adding ? (
         <text fg={theme.faint}>No ports noticed yet. Press "a" to add one.</text>
       ) : null}

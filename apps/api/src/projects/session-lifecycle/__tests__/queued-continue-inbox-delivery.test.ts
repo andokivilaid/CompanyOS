@@ -20,6 +20,7 @@
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { projectSessions, projects, sessionLifecycleCommands, sessionSandboxes } from '@kortix/db';
 import type { SessionLifecycleCommandRow } from '../store';
+import type { SessionDeliveryOutcome } from '../types';
 import { isWireIdAheadOf, mintWireMessageId, wireIdTime } from '../../wire-message-id';
 
 // The delivery waits are real `Bun.sleep` calls (deliver.ts' 1.5 s retry, the
@@ -61,6 +62,8 @@ let unverifiedRequeues: Array<{ commandId: string; availableAt: Date }> = [];
 let unlandedRequeues: Array<{ commandId: string; reason: string }> = [];
 let unlandedBudgetLeft = 2;
 let sessionRow: Record<string, unknown> | null = null;
+let staleBox = false;
+mock.module('../stale-tunnel-box', () => ({ settleStaleTunnelBox: async () => staleBox ? 'stale' : 'fresh' }));
 /** The session's one box, as the turn-authority read sees it. Null = no box. */
 let boxRow: { status: string; metadata: Record<string, unknown> | null; externalId?: string } | null = null;
 /** What the box's `/kortix/health` lists in `capabilities`; null = the read fails (503). */
@@ -81,7 +84,7 @@ let forwardedCalls: Array<{ commandId: string; sessionId: string; wireMessageId:
 let failedCalls: Array<{
   commandId: string;
   message: string;
-  options?: { retryable?: boolean };
+  options?: { retryable?: boolean; deliveryOutcome?: SessionDeliveryOutcome };
 }> = [];
 let parkedCalls: Array<{ commandId: string; reason: string }> = [];
 let parkBudgetLeft = true;
@@ -126,12 +129,21 @@ let postDelayMs = 0;
 const simulatedInFlightCommands = new Set<string>();
 
 let pauseAfterPosts: number | null = null;
+// The reach mark and the drop of the creator's folders read and write the
+// session row (integration-session-turn-reach covers them on a real
+// database); this file's `db` fake serves the drain only.
+const realOnBehalfOf = await import('../../lib/on-behalf-of');
+mock.module('../../lib/on-behalf-of', () => ({
+  ...realOnBehalfOf,
+  markSessionReachedByTurn: async () => false,
+  dropCreatorFoldersOfMarkedSession: async () => undefined,
+}));
 const realConfig = await import('../../../config');
 mock.module('../../../config', () => ({
   ...realConfig,
   config: { KORTIX_URL: 'https://api.test' },
   SANDBOX_VERSION: 'test',
-  KNOWN_PROVIDERS: ['platinum', 'daytona'],
+  KNOWN_PROVIDERS: ['platinum'],
 }));
 
 mock.module('../../../shared/db', () => ({
@@ -205,7 +217,7 @@ mock.module('../../session-open', () => ({
     if (delay) await delay;
     return {
       stage: 'ready',
-      sandbox: { external_id: EXTERNAL_ID, provider: 'daytona' },
+      sandbox: { external_id: EXTERNAL_ID, provider: 'platinum' },
       runtime_session_id: OC_SESSION_ID,
     };
   },
@@ -501,6 +513,7 @@ function baseRow(overrides: Partial<SessionLifecycleCommandRow> = {}): SessionLi
 }
 
 beforeEach(() => {
+  staleBox = false;
   serviceKeyAvailable = true;
   envSyncCalls = 0;
   pauseAfterPosts = null;
@@ -516,7 +529,7 @@ beforeEach(() => {
     projectId: PROJECT_ID,
     status: 'running',
     metadata: {},
-    sandboxProvider: 'daytona',
+    sandboxProvider: 'platinum',
     baseRef: 'main',
     agentName: 'agent',
     runtimeSessionId: OC_SESSION_ID,
@@ -622,7 +635,7 @@ describe('executeQueuedContinue — what actually goes on the wire', () => {
       { delivery: 'delivered', setup: () => {}, result: 'succeeded', write: 'succeeded', reason: null, retryable: null },
       { delivery: 'unreachable', setup: () => { sessionRow!.status = 'failed'; }, result: 'queued', write: 'parked', reason: "the session's machine could not be reached", retryable: null },
       { delivery: 'not-landed', setup: () => { runtimeDropsFirstDelivery = true; }, result: 'queued', write: 'requeued', reason: 'prompt accepted by the runtime but never became a message', retryable: null },
-      { delivery: 'no-session', setup: () => { sessionRow = null; }, result: 'failed', write: 'failed', reason: 'that session no longer exists', retryable: false },
+      { delivery: 'target-gone', setup: () => { sessionRow = null; }, result: 'failed', write: 'failed', reason: 'that session no longer exists', retryable: false },
       { delivery: 'failed', setup: () => { promptResponsePlan = ['permanent-refusal']; }, result: 'failed', write: 'failed', reason: 'The runtime rejected this prompt.', retryable: false },
     ] as const;
     for (const scenario of cases) {
@@ -641,6 +654,7 @@ describe('executeQueuedContinue — what actually goes on the wire', () => {
       if (scenario.write === 'parked') expect(parkedCalls[0]).toEqual({ commandId: 'cmd-1', reason: scenario.reason });
       if (scenario.write === 'requeued') expect(unlandedRequeues[0]).toEqual({ commandId: 'cmd-1', reason: scenario.reason });
       if (scenario.write === 'failed') expect(failedCalls[0]).toMatchObject({ message: scenario.reason, options: { retryable: scenario.retryable } });
+      if (scenario.delivery === 'target-gone') expect(failedCalls[0]).toMatchObject({ options: { deliveryOutcome: 'target-gone' } });
       succeededCalls = [];
       parkedCalls = [];
       unlandedRequeues = [];
@@ -650,6 +664,27 @@ describe('executeQueuedContinue — what actually goes on the wire', () => {
       runtimeDropsFirstDelivery = false;
       capturedBodies = [];
       seenKeys.clear();
+    }
+  });
+  test('only absent or deleted targets demote the real delivery failure', async () => {
+    const cases = [
+      { state: null, outcome: 'target-gone', cause: 'customer_state' },
+      { state: { projectStatus: 'archived' }, outcome: 'target-gone', cause: 'customer_state' },
+      { state: { metadata: { deletedAt: new Date().toISOString() } }, outcome: 'target-gone', cause: 'customer_state' },
+      { state: { projectId: 'another-project' }, outcome: 'no-session', cause: 'platform' },
+      { state: {}, stale: true, outcome: 'no-session', cause: 'platform' },
+    ] as const;
+    const { deadLetterCause } = await import('../dead-letter-cause');
+    for (const scenario of cases) {
+      staleBox = 'stale' in scenario;
+      sessionRow = scenario.state === null ? null : {
+        accountId: ACCOUNT_ID, projectId: PROJECT_ID, status: 'running', metadata: {}, ...scenario.state,
+      };
+      expect(await executeQueuedContinue(baseRow({ source: 'trigger:reminder' }))).toBe('failed');
+      const failure = failedCalls.at(-1);
+      expect(failure?.options).toMatchObject({ retryable: false, deliveryOutcome: scenario.outcome });
+      expect(deadLetterCause(failure?.message, failure?.options?.deliveryOutcome)).toBe(scenario.cause);
+      expect(capturedBodies).toHaveLength(0);
     }
   });
   test("the prompt POST asks the proxy to record the row's source on the turn it starts", async () => {

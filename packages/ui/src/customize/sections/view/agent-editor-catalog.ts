@@ -5,19 +5,6 @@
 
 import type { FeatureFlagKey } from '@kortix/sdk';
 
-export const AGENT_MODES = ['primary', 'subagent', 'all'] as const;
-/** Display names — the raw values are lowercase manifest keys, and a Select
- *  trigger renders the value verbatim (no `capitalize` reaches it). */
-export const AGENT_MODE_LABEL: Record<(typeof AGENT_MODES)[number], string> = {
-  primary: 'Primary',
-  subagent: 'Subagent',
-  all: 'All',
-};
-export const AGENT_MODE_HELP: Record<(typeof AGENT_MODES)[number], string> = {
-  primary: 'People pick it to start a session. Other agents cannot call it.',
-  subagent: 'Other agents call it. It never shows in the session picker.',
-  all: 'People can start it, and other agents can call it.',
-};
 export const THEME_COLORS = [
   'primary',
   'secondary',
@@ -43,17 +30,19 @@ export const THEME_COLOR_SWATCH: Record<(typeof THEME_COLORS)[number], string> =
   info: 'bg-kortix-blue',
 };
 export const PERMISSION_ACTIONS = ['allow', 'ask', 'deny'] as const;
-/** Display names — see AGENT_MODE_LABEL. */
+/** Display names: the raw values are lowercase manifest keys, and a Select
+ *  trigger renders the value verbatim. */
 export const PERMISSION_ACTION_LABEL: Record<(typeof PERMISSION_ACTIONS)[number], string> = {
   allow: 'Allow',
   ask: 'Ask',
-  deny: 'Deny',
+  // The stored value stays `deny`; the one Allow / Ask / Block control says Block (AD94).
+  deny: 'Block',
 };
 
 // Permission keys that accept the full rule form (bare action OR glob-map).
-// `skill` is intentionally EXCLUDED — the Skills governance control below owns
-// `permission.skill` (the compiler maps `skills:` onto it), so exposing it here
-// too would give two controls fighting over one key.
+// `skill` and `task` are not offered: the manifest refuses both in
+// `tool_permissions` (`skills:` owns which skills load; which agents an agent
+// calls is a rule on its Kortix page), so a row for them only made the save fail.
 // The keys pi enforces (`harness/pi/interactions.ts`, `runtime.ts`): every new
 // session runs pi. `list`, `lsp`, `todowrite` and `doom_loop` only ever meant
 // something to OpenCode and are not offered; a manifest that sets one keeps it.
@@ -63,8 +52,6 @@ export const PERMISSION_RULE_KEYS = [
   'glob',
   'grep',
   'bash',
-  'task',
-  'skill',
   'external_directory',
 ] as const;
 // Permission keys that only ever take a bare action (no glob-map form upstream).
@@ -75,7 +62,7 @@ export const PERMISSION_RULE_GROUPS: {
   keys: (typeof PERMISSION_RULE_KEYS)[number][];
 }[] = [
   { label: 'Files and search', keys: ['read', 'edit', 'glob', 'grep'] },
-  { label: 'Commands and tools', keys: ['bash', 'task', 'skill', 'external_directory'] },
+  { label: 'Commands and tools', keys: ['bash', 'external_directory'] },
 ];
 
 /** The heading over the keys that take a bare action and never a path rule. */
@@ -149,6 +136,7 @@ export const KORTIX_PERMISSIONS_CATALOG: { group: string; actions: string[]; fea
   {
     group: 'Sessions',
     actions: [
+      'project.session.list',
       'project.session.read',
       'project.session.start',
       'project.session.stop',
@@ -234,10 +222,12 @@ export const KORTIX_PERMISSIONS_CATALOG: { group: string; actions: string[]; fea
       'project.gitops.read',
       'project.gitops.push',
       'project.gitops.merge',
+      'project.config.automerge',
       'project.gitops.ref.any',
       'project.gitops.ref.delete',
     ],
   },
+  { group: 'Memory', actions: ['project.memory.read', 'project.memory.write'], featureFlag: 'memory_v2' },
   { group: 'Secrets', actions: ['project.secret.read', 'project.secret.write'] },
   {
     group: 'Connectors',

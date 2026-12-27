@@ -19,7 +19,7 @@ import { SkillTool } from './skill-tool';
  * `aria-expanded` is the discriminator — only the disclosure has an open
  * state to report. The harness renders to static markup (this app has no DOM
  * in tests), so a click cannot be dispatched here. The subtitle's click
- * affordance is the `hover:underline` class `onSubtitleClick` adds; when
+ * affordance is the `hover:decoration-foreground/60` class `onSubtitleClick` adds; when
  * there is no document to open, that class is absent.
  */
 
@@ -89,7 +89,7 @@ describe('SkillTool', () => {
     expect(markup).not.toContain('Skill •');
     // Purpose lives in the expanded frontmatter card, not on the closed row.
     expect(markup).not.toContain('Build and ship a web app.');
-    expect(markup).toContain('hover:underline');
+    expect(markup).toContain('hover:decoration-foreground/60');
   });
 
   test('expanding shows the document in a markdown card and the files in a result card', () => {
@@ -111,7 +111,7 @@ describe('SkillTool', () => {
 
   test('a named skill with no directory in the payload still offers the subtitle click', () => {
     const markup = render(part({ name: 'webapp' }, OUTPUT_NO_DIR), true);
-    expect(markup).toContain('hover:underline');
+    expect(markup).toContain('hover:decoration-foreground/60');
     expect(markup).toContain('webapp');
   });
 
@@ -137,7 +137,7 @@ describe('SkillTool', () => {
     expect(markup).toContain('Build a web app.');
     expect(markup).toContain('reference.md');
     expect(markup).toContain('templates/page.tsx');
-    expect(markup).not.toContain('hover:underline');
+    expect(markup).not.toContain('hover:decoration-foreground/60');
     expect(markup).not.toContain('Open skill doc');
   });
 });

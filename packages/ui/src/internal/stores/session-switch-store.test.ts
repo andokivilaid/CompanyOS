@@ -4,6 +4,7 @@ import {
   shouldBeginSessionSwitch,
   shouldShowSessionSwitchLoading,
   useSessionSwitchStore,
+  useSessionSwitchTarget,
 } from './session-switch-store';
 
 describe('shouldBeginSessionSwitch', () => {
@@ -67,5 +68,31 @@ describe('shouldShowSessionSwitchLoading', () => {
 
   test('does not affect ordinary session boot when no click switch is pending', () => {
     expect(shouldShowSessionSwitchLoading(null, 'session-b', false)).toBe(false);
+  });
+});
+
+describe('useSessionSwitchTarget', () => {
+  beforeEach(() => useSessionSwitchStore.setState({ targetSessionId: null }));
+
+  test('the page being left does not re-render for a switch to another session (KRTX-5779)', async () => {
+    const { createElement, Fragment } = await import('react');
+    const { act, create } = await import('react-test-renderer');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const seen: Record<string, (string | null)[]> = { 'session-a': [], 'session-b': [] };
+    function SessionPage({ id }: { id: string }) {
+      seen[id]!.push(useSessionSwitchTarget(id));
+      return null;
+    }
+    let tree: ReturnType<typeof create> | undefined;
+    await act(async () => {
+      tree = create(
+        createElement(Fragment, null, createElement(SessionPage, { id: 'session-a' }), createElement(SessionPage, { id: 'session-b' })),
+      );
+    });
+    await act(async () => useSessionSwitchStore.getState().beginSwitch('session-b'));
+    await act(async () => useSessionSwitchStore.getState().completeSwitch('session-b'));
+    expect(seen['session-a']).toEqual([null]);
+    expect(seen['session-b']).toEqual([null, 'session-b', null]);
+    await act(async () => tree?.unmount());
   });
 });

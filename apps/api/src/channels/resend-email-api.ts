@@ -11,6 +11,10 @@ const RESEND_REQUEST_TIMEOUT_MS = 15_000;
 
 /** The webhook event a received inbox email arrives as. */
 export const RESEND_INBOX_EMAIL_RECEIVED = 'inbox.email.received';
+/** The webhook event for an email an inbox sent (a reply, a draft, the dashboard): what a managed inbox is charged on. */
+export const RESEND_INBOX_EMAIL_SENT = 'inbox.email.sent';
+/** What the email webhook subscribes to. */
+export const RESEND_INBOX_WEBHOOK_EVENTS = [RESEND_INBOX_EMAIL_RECEIVED, RESEND_INBOX_EMAIL_SENT] as const;
 
 export class ResendEmailApiError extends Error {
   readonly status: number | null;
@@ -153,6 +157,7 @@ export interface ResendThreadEmail {
   from?: string | null;
   to?: string[];
   cc?: string[];
+  bcc?: string[];
   reply_to?: string[];
   subject?: string | null;
   message_id?: string | null;
@@ -173,6 +178,48 @@ export async function getResendThreadEmail(input: {
     input.apiKey,
     `/inboxes/${encodeURIComponent(input.inboxId)}/threads/${encodeURIComponent(input.threadId)}/emails/${encodeURIComponent(input.emailId)}`,
   );
+}
+
+/** One thread of an inbox, as List Threads returns it (most recently active first). */
+export interface ResendInboxThread {
+  id: string;
+  email_count?: number;
+  /** When the thread was last active (ISO 8601). */
+  received_at?: string;
+}
+
+/** Every folder a thread can be in: List Threads reads only `inbox` unless told. */
+const ALL_THREAD_FOLDERS = 'inbox,archive,spam,sent,trash';
+
+/** One page of an inbox's threads, most recently active first; `after` is the last thread id of the previous page. */
+export async function listResendInboxThreads(
+  apiKey: string,
+  inboxId: string,
+  after?: string,
+): Promise<{ data: ResendInboxThread[]; has_more: boolean }> {
+  const query = new URLSearchParams({ folders: ALL_THREAD_FOLDERS, limit: '100' });
+  if (after) query.set('after', after);
+  const page = await resendRequest<{ data?: ResendInboxThread[]; has_more?: boolean }>(
+    apiKey,
+    `/inboxes/${encodeURIComponent(inboxId)}/threads?${query}`,
+  );
+  return { data: page.data ?? [], has_more: page.has_more === true };
+}
+
+/** One page of a thread's emails, oldest first; `after` is the last email id of the previous page. */
+export async function listResendThreadEmails(
+  apiKey: string,
+  inboxId: string,
+  threadId: string,
+  after?: string,
+): Promise<{ data: ResendThreadEmail[]; has_more: boolean }> {
+  const query = new URLSearchParams({ limit: '100' });
+  if (after) query.set('after', after);
+  const page = await resendRequest<{ data?: ResendThreadEmail[]; has_more?: boolean }>(
+    apiKey,
+    `/inboxes/${encodeURIComponent(inboxId)}/threads/${encodeURIComponent(threadId)}/emails?${query}`,
+  );
+  return { data: page.data ?? [], has_more: page.has_more === true };
 }
 
 /** Reply in the thread, from the inbox address. */
@@ -269,6 +316,14 @@ export async function ensureResendInboxWebhook(apiKey: string, endpoint: string)
     (hook) => hook.endpoint === endpoint && (hook.events ?? []).includes(RESEND_INBOX_EMAIL_RECEIVED),
   );
   if (existing) {
+    // A webhook made before sent mail was charged gets the sent event added, in place: its secret stays.
+    const events = existing.events ?? [];
+    if (!RESEND_INBOX_WEBHOOK_EVENTS.every((event) => events.includes(event))) {
+      await resendRequest(apiKey, `/webhooks/${encodeURIComponent(existing.id)}`, {
+        method: 'PATCH',
+        body: { events: [...new Set([...events, ...RESEND_INBOX_WEBHOOK_EVENTS])] },
+      });
+    }
     const full =
       existing.signing_secret
         ? existing
@@ -277,7 +332,7 @@ export async function ensureResendInboxWebhook(apiKey: string, endpoint: string)
   }
   const created = await resendRequest<ResendWebhookRow>(apiKey, '/webhooks', {
     method: 'POST',
-    body: { endpoint, events: [RESEND_INBOX_EMAIL_RECEIVED] },
+    body: { endpoint, events: [...RESEND_INBOX_WEBHOOK_EVENTS] },
   });
   if (!created.signing_secret) {
     throw new ResendEmailApiError({ message: 'Resend returned no webhook signing secret', status: 502, body: null, path: '/webhooks' });

@@ -18,7 +18,7 @@ export function bindSessionActionsSecurity(ctx: SessionBindingContext) {
     /** Re-scope a running session — set semantics; see setProjectSessionScope. */
     rescope: (scope: P.SessionScopeInput) =>
       P.setWorkspaceSessionScope(ctx.projectId, ctx.sessionId, scope),
-    /** Pick the agent `send` will use for subsequent prompts (until changed). */
+    /** The agent `send` names from now on; an agent other than the session's switches the session to it (as `switchAgent`). */
     setAgent: (agent: string | undefined) => {
       ctx.agent = agent;
     },
@@ -27,16 +27,18 @@ export function bindSessionActionsSecurity(ctx: SessionBindingContext) {
      * durable inbox (`POST .../prompts`), the path every other producer
      * uses. Resolves when the prompt is durable, not when the turn ends: the
      * reply arrives on `stream()` and in the transcript. A per-call
-     * `{ model, agent }` overrides the sticky setModel/setAgent choices for
-     * this message only.
+     * `model` overrides the sticky setModel choice for this message only. An
+     * agent other than the session's switches the session first (the server's
+     * one switch, KRTX-5912): every later prompt runs it, and a refused switch
+     * (`409 SESSION_BUSY`) queues nothing.
      */
     send: async (text: string, opts?: { model?: SessionModel; agent?: string }) => {
       await ctx.ensureReady();
-      const selectedModel = opts?.model ?? ctx.model;
-      const selectedAgent = opts?.agent ?? ctx.agent;
-      const persisted = selectedModel && selectedAgent ? {} : await ctx.persistedPromptDefaults();
-      const model = selectedModel ?? persisted.model;
-      const agent = selectedAgent ?? persisted.agent;
+      const model = opts?.model ?? ctx.model ?? (await ctx.persistedPromptDefaults()).model;
+      // Named only when this call or `setAgent` picks one. Otherwise the
+      // server runs the session's saved agent: naming a cached copy of it
+      // would switch back a session another client switched.
+      const agent = opts?.agent ?? ctx.agent;
       // Minted with no transcript to place it against, so the server places
       // it at delivery (`remintOnDelivery`), as the CLI does.
       const messageId = mintWireMessageId();

@@ -6,6 +6,11 @@
  *
  * `null` on Android and on a binary built before this module (an OTA update
  * can reach one): the caller keeps its React Native menu there.
+ *
+ * An action can be red, dimmed or checked, and `section` splits the menu into
+ * inline groups with a divider between them (`UIMenu` `.displayInline`).
+ * A binary built before those fields ignores them: the menu still opens,
+ * flat and unstyled.
  */
 import type * as React from 'react';
 import { Platform, type ViewProps } from 'react-native';
@@ -17,6 +22,19 @@ export interface NativeContextMenuAction {
   title: string;
   /** An SF Symbol name, e.g. `doc.on.doc`. */
   systemImage?: string;
+  /** A second line under the title, e.g. why the action is disabled. */
+  subtitle?: string;
+  /** Red title and glyph (Delete). */
+  destructive?: boolean;
+  /** Dimmed; a tap does nothing. */
+  disabled?: boolean;
+  /** A checkmark beside the title. */
+  checked?: boolean;
+  /**
+   * Consecutive actions with the same `section` form one inline group, and a
+   * divider separates two groups (Delete alone at the bottom). Default `0`.
+   */
+  section?: number;
 }
 
 interface NativeContextMenuProps extends ViewProps {

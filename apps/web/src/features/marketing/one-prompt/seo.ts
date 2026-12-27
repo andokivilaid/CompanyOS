@@ -80,7 +80,7 @@ export function loopmaxxingJsonLd() {
           'Agents start on triggers: schedules, webhooks, Slack messages, issues, errors and merges.',
           'One isolated cloud sandbox per agent session.',
           'Pull requests, posts and outbound messages wait for a person until you allow more.',
-          'Everything it adds is files in your repository, kortix.yaml first.',
+          'Everything it adds is files in the workspace\'s own repository, kortix.yaml first.',
           'Runs on your Claude or ChatGPT subscription or any API key.',
         ],
         sameAs: [REFERENCE_REPOS[FACTORY.id], 'https://github.com/kortix-ai/CompanyOS'],

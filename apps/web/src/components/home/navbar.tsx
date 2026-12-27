@@ -3,10 +3,14 @@
 import { MEGA_MENUS, type MegaMenu, MegaMenuPanel } from '@/components/home/product-menu';
 import { KortixLogo } from '@/components/sidebar/kortix-logo';
 import Link from '@/components/site-link';
-import { useRequestDemo } from '@/features/contact/request-demo-provider';
+import {
+  isWorkingSessionPath,
+  useWorkingSessionCopy,
+  useWorkingSessionHref,
+  WORKING_SESSION_PATH,
+} from '@/features/contact/working-session-copy';
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
 import { MARKETING_CONTAINER } from '@/features/marketing/kit/section';
-import { SiteSwitcher } from '@/features/marketing/kit/site-switcher';
 import { useAuth } from '@/features/providers/auth-provider';
 import { useGitHubStars } from '@/hooks/use-github-stars';
 import { SITE_CONFIG_TRANSLATION_KEYS } from '@/i18n/site-config-translation-keys.generated';
@@ -14,34 +18,24 @@ import { useTranslations } from '@/i18n/use-translations';
 import { trackCtaSignup } from '@/lib/analytics/gtm';
 import { showsMarketingLink } from '@/lib/config';
 import { cn } from '@kortix/ui';
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from '@kortix/ui/context-menu';
 import { localizeUiCatalog } from '@kortix/ui/i18n';
-import { Download } from '@kortix/ui/internal/icons/download';
 import { Github } from '@kortix/ui/internal/icons/github';
 import { PROJECT_LANDING_PATH } from '@kortix/ui/internal/lib/onboarding/landing-destination';
 import { latestProjectPath } from '@kortix/ui/internal/lib/onboarding/last-project-cookie';
 import Loading from '@kortix/ui/loading';
-import { errorToast, successToast } from '@kortix/ui/toast';
 import {
   CaretDownIcon,
   CaretUpIcon,
-  StackIcon as Layers,
   ListIcon as Menu,
-  TextTIcon as Type,
   XIcon as X,
 } from '@phosphor-icons/react';
-import { m, useReducedMotion } from 'motion/react';
+import dynamic from 'next/dynamic';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type TouchEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -49,7 +43,14 @@ import {
   useState,
 } from 'react';
 
+// Loaded on the first right-click: the menu primitives are the bar's one use of them.
+const BrandMenu = dynamic(() => import('@/components/home/brand-menu').then((mod) => mod.BrandMenu), {
+  ssr: false,
+});
+
 const CTA_LINK = '/auth';
+/** "Get started" opens the explanation before the account; "Sign in" goes straight to /auth. */
+const GET_STARTED_LINK = '/signup';
 
 /** The bar turns solid once the page has scrolled this far. */
 const SOLID_AFTER_PX = 20;
@@ -61,10 +62,12 @@ const HOVER_INTENT_MS = 80;
 const LEAVE_GRACE_MS = 150;
 /** A click this soon after hover opened the menu keeps it open instead of toggling. */
 const HOVER_CLICK_GRACE_MS = 400;
+/** iOS sends no `contextmenu`: this long a press on the logo opens the brand menu. */
+const LONG_PRESS_MS = 500;
+/** A resting finger drifts this far; past it, the touch is a scroll. */
+const LONG_PRESS_DRIFT_PX = 10;
 /** The mega menu is a desktop surface; below this width the drawer takes over. */
 const DESKTOP_QUERY = '(min-width: 1024px)';
-
-const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 
 type MenuId = MegaMenu['id'];
 
@@ -75,15 +78,15 @@ const USE_CASES_ENABLED = process.env.NEXT_PUBLIC_USE_CASES_ENABLED !== 'false';
 
 /** Bar text link: ink at rest, muted on hover (Buio). */
 const BAR_LINK =
-  'text-foreground hover:text-muted-foreground outline-ring flex h-full items-center rounded-sm text-sm transition-colors duration-moderate focus-visible:outline-2';
+  'text-foreground hover:text-muted-foreground outline-ring flex h-full items-center rounded-md text-sm transition-colors duration-moderate focus-visible:outline-2';
 
 /** Nav trigger or link: a quiet row that turns into a muted pill while its menu is open. */
 const NAV_ITEM =
-  'text-foreground hover:text-muted-foreground outline-ring flex h-8 items-center rounded-md px-3 text-sm transition-colors duration-moderate focus-visible:outline-2';
+  'text-foreground hover:text-muted-foreground outline-ring flex h-8 items-center rounded-lg px-3 text-sm transition-colors duration-moderate focus-visible:outline-2';
 
 /** Drawer row: one link per line, the full width, 44px tall to tap. */
 const DRAWER_ROW =
-  'text-foreground hover:text-muted-foreground outline-ring flex min-h-11 w-full items-center gap-2 rounded-sm text-left text-base transition-colors duration-moderate focus-visible:outline-2';
+  'text-foreground hover:text-muted-foreground outline-ring flex min-h-11 w-full items-center gap-2 rounded-md text-left text-base transition-colors duration-moderate focus-visible:outline-2';
 
 const firstLink = (panel: HTMLElement | null | undefined) =>
   panel?.querySelector<HTMLElement>('a[href]') ?? null;
@@ -98,8 +101,9 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
   const { user } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
-  const reduceMotion = useReducedMotion();
-  const openDemo = useRequestDemo();
+  const working = useWorkingSessionCopy();
+  const workingSessionHref = useWorkingSessionHref();
+  const onWorkingSessionPage = isWorkingSessionPath(pathname);
   const { stars, formattedStars, loading: starsLoading } = useGitHubStars('kortix-ai', 'kortix');
 
   const [scrolled, setScrolled] = useState(false);
@@ -110,6 +114,7 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
   // never animated (animations-dev).
   const [instant, setInstant] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [brandMenuAt, setBrandMenuAt] = useState<{ x: number; y: number } | null>(null);
   // Drawer navigation closes the drawer when it commits, not on tap
   // (KRTX-1591): an instant close left the old page frozen for ~2 s at mobile
   // width with no feedback. `pendingHref` is the pathname the tapped link is
@@ -124,6 +129,7 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
   const triggerRefs = useRef<Partial<Record<MenuId, HTMLButtonElement | null>>>({});
   const panelRefs = useRef<Partial<Record<MenuId, HTMLDivElement | null>>>({});
   const timerRef = useRef<number | undefined>(undefined);
+  const longPressRef = useRef({ timer: 0, x: 0, y: 0 });
   const hoverOpenedAtRef = useRef(0);
   const focusPanelRef = useRef(false);
 
@@ -143,24 +149,29 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
   const menus = localizeUiCatalog(MEGA_MENUS, tI18nComplete, SITE_CONFIG_TRANSLATION_KEYS).map(
     (menu) => ({
       ...menu,
-      groups: menu.groups.map((group) => ({
-        ...group,
-        links: group.links.filter(
-          (link) =>
-            (USE_CASES_ENABLED || link.href !== '/use-cases') && showsMarketingLink(link.href),
-        ),
-      })),
+      label: menu.id === 'solutions' ? working('solutions') : menu.label,
+      groups: menu.groups
+        .map((group) => ({
+          ...group,
+          links: group.links
+            .map((link) =>
+              link.href === WORKING_SESSION_PATH ? { ...link, href: workingSessionHref, label: working('cta') } : link,
+            )
+            .filter(
+              (link) =>
+                (USE_CASES_ENABLED || !link.href.startsWith('/use-cases')) &&
+                showsMarketingLink(link.href),
+            ),
+        }))
+        .filter((group) => group.links.length > 0),
     }),
   );
-  const plainLinks = localizeUiCatalog(
-    PLAIN_LINKS,
-    tI18nComplete,
-    SITE_CONFIG_TRANSLATION_KEYS,
-  ).filter((link) => USE_CASES_ENABLED || link.href !== '/use-cases');
+  const plainLinks = localizeUiCatalog(PLAIN_LINKS, tI18nComplete, SITE_CONFIG_TRANSLATION_KEYS);
 
   const solid = solidAtTop || scrolled || openMenu !== null || isDrawerOpen;
 
   const clearTimer = () => window.clearTimeout(timerRef.current);
+  const cancelLongPress = () => window.clearTimeout(longPressRef.current.timer);
 
   const setMenu = useCallback((id: MenuId | null, opts?: { instant?: boolean }) => {
     window.clearTimeout(timerRef.current);
@@ -218,7 +229,13 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
     setIsDrawerOpen(false);
   }
 
-  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timerRef.current);
+      window.clearTimeout(longPressRef.current.timer);
+    },
+    [],
+  );
 
   // The reveal height follows the open panel, so a short menu is not padded
   // to the tallest one. Measured, so switching menus animates the height.
@@ -399,34 +416,28 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
   // A row is pending when its target is the navigation in flight.
   const isPending = (href: string) => href.split('#')[0] === pendingHref;
 
-  // "Brandmark" is the symbol, "Logomark" is the wordmark (the brandkit's own
-  // naming). The copied color follows the active theme.
-  const copyBrandSvg = async (kind: 'symbol' | 'wordmark') => {
-    const color = document.documentElement.classList.contains('dark') ? 'White' : 'Black';
-    const path =
-      kind === 'symbol'
-        ? `/brandkit/Logo/Brandmark/SVG/Brandmark ${color}.svg`
-        : `/brandkit/Logo/Logomark/SVG/Logomark ${color}.svg`;
-    try {
-      const response = await fetch(path);
-      if (!response.ok) throw new Error(`Brand SVG fetch failed: ${response.status}`);
-      const svg = await response.text();
-      await navigator.clipboard.writeText(svg);
-      successToast(tHardcodedUi.raw('i18nComplete.textc46a054cc5d2'));
-    } catch {
-      errorToast(tHardcodedUi.raw('i18nComplete.text5d9940f7d30f'));
-    }
+  // ---- Brand menu ------------------------------------------------------------
+
+  const onLogoTouchStart = (event: TouchEvent) => {
+    const { clientX: x, clientY: y } = event.touches[0];
+    cancelLongPress();
+    if (event.touches.length > 1) return;
+    longPressRef.current = {
+      timer: window.setTimeout(() => setBrandMenuAt({ x, y }), LONG_PRESS_MS),
+      x,
+      y,
+    };
+  };
+  const onLogoTouchMove = (event: TouchEvent) => {
+    const { clientX, clientY } = event.touches[0];
+    const { x, y } = longPressRef.current;
+    if (Math.max(Math.abs(clientX - x), Math.abs(clientY - y)) > LONG_PRESS_DRIFT_PX) cancelLongPress();
   };
 
   const signInLabel = tHardcodedUi.raw('componentsHomeNavbar.logIn');
   const getStartedLabel = tHardcodedUi.raw('componentsHomeNavbar.line312JsxTextGetStarted');
   const projectsLabel = tHardcodedUi.raw('i18nComplete.text04e2a9728af7');
   const homeLabel = tHardcodedUi.raw('i18nComplete.text7ecec93ed268');
-
-  const panelTransition = {
-    duration: instant || reduceMotion ? 0 : openMenu ? 0.24 : 0.18,
-    ease: EASE_OUT,
-  };
 
   return (
     <>
@@ -464,64 +475,35 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
             // Below `lg` the bar is always in its scrolled state (background,
             // blur, hairline): the compact bar has no menus to separate it from
             // the page, so it needs its own surface and edge from the start.
-            'max-lg:border-border max-lg:bg-background/90 duration-slow relative w-full border-b border-transparent transition-[background-color,backdrop-filter,border-color] ease-out max-lg:backdrop-blur-md',
+            'max-lg:border-border max-lg:bg-background/90 duration-slow relative w-full border-b border-transparent transition-[background-color,border-color] ease-out max-lg:backdrop-blur-md',
             solid && 'bg-background/90 backdrop-blur-md',
             (scrolled || solidAtTop) && 'border-border',
             overBand && 'dark',
           )}
         >
-          <div className={cn(MARKETING_CONTAINER, 'relative flex h-16 items-center justify-between')}>
-            <ContextMenu>
-              <ContextMenuTrigger asChild className="group/kortix-logo">
-                <Link
-                  href="/"
-                  aria-label={homeLabel}
-                  onPointerEnter={closeOnEnter}
-                  className="text-foreground outline-ring flex h-16 w-fit shrink-0 items-center rounded-sm focus-visible:outline-2"
-                >
-                  <KortixLogo size={15} variant="logomark" />
-                </Link>
-              </ContextMenuTrigger>
-              {/* Brand menu: copy the theme-matching SVG, download the brandkit, open the design system. */}
-              <ContextMenuContent className="w-56">
-                <ContextMenuItem onClick={() => copyBrandSvg('symbol')} className="gap-2 text-sm">
-                  <KortixLogo size={14} variant="symbol" className="text-foreground" />
-                  {tHardcodedUi.raw('componentsHomeNavbar.copySymbolSvg')}
-                </ContextMenuItem>
-                <ContextMenuItem onClick={() => copyBrandSvg('wordmark')} className="gap-2 text-sm">
-                  <Type className="size-3.5 shrink-0" />
-                  {tHardcodedUi.raw('componentsHomeNavbar.copyWordmarkSvg')}
-                </ContextMenuItem>
-                <ContextMenuItem
-                  onClick={() => {
-                    const a = document.createElement('a');
-                    a.href = '/brandkit/kortix-brand-assets.zip';
-                    a.download = 'kortix-brand-assets.zip';
-                    a.click();
-                  }}
-                  className="gap-2 text-sm"
-                >
-                  <Download className="size-3.5 shrink-0" />
-                  {tHardcodedUi.raw('componentsHomeNavbar.downloadBrandAssets')}
-                </ContextMenuItem>
-                <ContextMenuSeparator />
-                <ContextMenuItem asChild className="gap-2 text-sm">
-                  <Link href="/design-system" prefetch>
-                    <Layers className="size-3.5 shrink-0" />
-                    {tHardcodedUi.raw('componentsHomeNavbar.line259JsxTextDesignSystem')}
-                  </Link>
-                </ContextMenuItem>
-              </ContextMenuContent>
-            </ContextMenu>
-
-            {/* The CompanyOS / Services switcher: centred in the bar from xl,
-                after the logo below it. Centred at lg (1024 px), it covers
-                "Pricing". Below sm (640 px) it moves into the drawer, so the
-                GitHub link and the CTA keep their room in the bar. */}
-            <SiteSwitcher className="ml-4 hidden sm:mr-auto sm:flex lg:mr-0 xl:absolute xl:left-1/2 xl:m-0 xl:-translate-x-1/2" />
+          <div
+            className={cn(MARKETING_CONTAINER, 'relative flex h-16 items-center justify-between')}
+          >
+            <Link
+              href="/"
+              aria-label={homeLabel}
+              onPointerEnter={closeOnEnter}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setBrandMenuAt({ x: event.clientX, y: event.clientY });
+              }}
+              onTouchStart={onLogoTouchStart}
+              onTouchMove={onLogoTouchMove}
+              onTouchEnd={cancelLongPress}
+              onTouchCancel={cancelLongPress}
+              className="text-foreground outline-ring flex h-16 w-fit shrink-0 items-center rounded-md [-webkit-touch-callout:none] focus-visible:outline-2"
+            >
+              <KortixLogo size={15} variant="logomark" />
+            </Link>
+            {brandMenuAt ? <BrandMenu at={brandMenuAt} /> : null}
 
             {/* The links sit right after the logo; `mr-auto` pushes the actions to the end. */}
-            <nav className="hidden items-center gap-1 lg:mr-auto lg:ml-8 lg:flex">
+            <nav aria-label={tHardcodedUi('componentsHomeNavbar.mainNavLabel')} className="hidden items-center gap-1 lg:mr-auto lg:ml-6 lg:flex">
               {menus.map((menu) => (
                 <button
                   key={menu.id}
@@ -561,16 +543,19 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
               ))}
             </nav>
 
-            <div className="ml-auto flex items-center justify-end gap-1" onPointerEnter={closeOnEnter}>
-              {/* The GitHub link shows at every width, phones included. The
-                  count joins it once it loads. `stars`, not `formattedStars`:
-                  the formatter returns an en dash for a missing count. */}
+            <div
+              className="ml-auto flex items-center justify-end gap-2"
+              onPointerEnter={closeOnEnter}
+            >
+              {/* The GitHub link also lives in Resources. The desktop shortcut has
+                  room only after the account and working-session actions fit. */}
               <Link
                 href="https://github.com/kortix-ai/CompanyOS"
                 target="_blank"
                 rel="noopener noreferrer"
                 data-github-link=""
-                className={cn(BAR_LINK, 'hit-area-y-3 mr-2 gap-1.5 lg:mr-4 lg:gap-2')}
+                aria-label="GitHub"
+                className={cn(BAR_LINK, 'hit-area-y-3 mr-2 hidden gap-1.5 xl:flex')}
               >
                 <Github className="size-4 shrink-0" />
                 {stars !== null && !starsLoading && (
@@ -578,22 +563,35 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
                 )}
               </Link>
               {user ? (
-                <MarketingButton asChild className="hit-area-y-3">
+                <MarketingButton
+                  variant="secondary"
+                  asChild
+                  className="hit-area-y-3 hidden sm:inline-flex"
+                >
                   <Link href={projectsHref} prefetch>
                     {projectsLabel}
                   </Link>
                 </MarketingButton>
               ) : (
                 <>
-                  <MarketingButton variant="secondary" asChild className="hidden lg:inline-flex">
-                    <Link href={CTA_LINK}>{signInLabel}</Link>
-                  </MarketingButton>
-                  <MarketingButton variant="primary" asChild className="hit-area-y-3">
-                    <Link href={CTA_LINK} onClick={trackCtaSignup}>
+                  <Link href={CTA_LINK} className={cn(BAR_LINK, 'hidden px-2 lg:inline-flex')}>
+                    {signInLabel}
+                  </Link>
+                  <MarketingButton
+                    variant="secondary"
+                    asChild
+                    className="hit-area-y-3 hidden sm:inline-flex"
+                  >
+                    <Link href={GET_STARTED_LINK} onClick={trackCtaSignup}>
                       {getStartedLabel}
                     </Link>
                   </MarketingButton>
                 </>
+              )}
+              {!onWorkingSessionPage && (
+                <MarketingButton asChild className="hit-area-y-3">
+                  <Link href={workingSessionHref}>{working('cta')}</Link>
+                </MarketingButton>
               )}
               <button
                 ref={drawerTriggerRef}
@@ -603,7 +601,7 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
                   'componentsHomeNavbar.line322JsxAttrAriaLabelOpenMenu',
                 )}
                 aria-expanded={isDrawerOpen}
-                className="text-foreground outline-ring -mr-3 flex size-12 items-center justify-center rounded-md focus-visible:outline-2 lg:hidden"
+                className="text-foreground outline-ring -mr-3 flex size-12 items-center justify-center rounded-lg focus-visible:outline-2 lg:hidden"
               >
                 <Menu className="size-5" />
               </button>
@@ -614,13 +612,14 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
         {/* The panel reveal: height from 0 to the open panel's own height,
             ease-out. All panels share one grid cell and cross-fade in place;
             switching menus eases the height to the new panel. */}
-        <m.div
-          initial={false}
-          animate={{ height: openMenu ? panelHeight || 'auto' : 0 }}
-          transition={panelTransition}
+        <div
+          style={{ height: openMenu ? panelHeight : 0 }}
           className={cn(
-            'absolute inset-x-0 top-full hidden overflow-hidden lg:block',
+            // `clip`, not `hidden`: focus lands on the first link while the height is
+            // still 0, and a hidden box would scroll to it and stay scrolled.
+            'absolute inset-x-0 top-full hidden overflow-clip transition-[height] duration-moderate ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none lg:block',
             openMenu && 'shadow-md',
+            instant && 'transition-none',
             overBand && 'dark',
           )}
         >
@@ -639,7 +638,7 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
               />
             ))}
           </div>
-        </m.div>
+        </div>
       </div>
 
       {/* Static full-screen drawer: appears and disappears in the same frame
@@ -665,13 +664,12 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
               <KortixLogo size={15} variant="logomark" />
               {isPending('/') && <Loading variant="spokes" />}
             </Link>
-            <SiteSwitcher className="mr-auto ml-4 sm:hidden" />
             <button
               ref={drawerCloseRef}
               type="button"
               onClick={() => setIsDrawerOpen(false)}
               aria-label={tHardcodedUi.raw('componentsHomeNavbar.line348JsxAttrAriaLabelCloseMenu')}
-              className="text-foreground outline-ring -mr-3 flex size-12 items-center justify-center rounded-md focus-visible:outline-2"
+              className="text-foreground outline-ring -mr-3 flex size-12 items-center justify-center rounded-lg focus-visible:outline-2"
             >
               <X className="size-5" />
             </button>
@@ -715,20 +713,6 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
                         </Link>
                       </li>
                     ))}
-                    {section.id === 'kortix' ? (
-                      <li>
-                        <button
-                          type="button"
-                          className={cn(DRAWER_ROW, 'w-full')}
-                          onClick={() => {
-                            setIsDrawerOpen(false);
-                            openDemo();
-                          }}
-                        >
-                          {tHardcodedUi.raw('componentsHomeNavbar.line301JsxTextRequestDemo')}
-                        </button>
-                      </li>
-                    ) : null}
                   </ul>
                 </div>
               ))}
@@ -742,7 +726,7 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
             )}
           >
             {user ? (
-              <MarketingButton size="md" asChild className="col-span-2">
+              <MarketingButton size="md" variant="secondary" asChild className="col-span-2">
                 <Link href={projectsHref} prefetch onClick={handleDrawerNavClick(projectsHref)}>
                   {projectsLabel}
                   {isPending(projectsHref) && <Loading variant="spokes" />}
@@ -756,18 +740,29 @@ export function Navbar({ solidAtTop = false }: { solidAtTop?: boolean } = {}) {
                     {isPending(CTA_LINK) && <Loading variant="spokes" />}
                   </Link>
                 </MarketingButton>
-                <MarketingButton size="md" asChild>
+                <MarketingButton size="md" variant="secondary" asChild>
                   <Link
-                    href={CTA_LINK}
+                    href={GET_STARTED_LINK}
                     onClick={(e) => {
                       trackCtaSignup();
-                      handleDrawerNavClick(CTA_LINK)(e);
+                      handleDrawerNavClick(GET_STARTED_LINK)(e);
                     }}
                   >
                     {getStartedLabel}
                   </Link>
                 </MarketingButton>
               </>
+            )}
+            {!onWorkingSessionPage && (
+              <MarketingButton size="md" asChild className="col-span-2">
+                <Link
+                  href={workingSessionHref}
+                  onClick={handleDrawerNavClick(workingSessionHref)}
+                >
+                  {working('cta')}
+                  {isPending(workingSessionHref) && <Loading variant="spokes" />}
+                </Link>
+              </MarketingButton>
             )}
           </div>
         </div>

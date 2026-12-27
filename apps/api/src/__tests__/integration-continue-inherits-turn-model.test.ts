@@ -1,6 +1,6 @@
 /**
  * Integration test (real local PostgreSQL): a system continuation that names no
- * model runs on the session's last chosen agent/model.
+ * model runs on the session's last chosen model, and on the session's saved agent.
  *
  * Approval resume, connector-connected, secret-submitted and auto-recovery
  * prompts carried no overrides. OpenCode then fell back to the default agent's
@@ -54,13 +54,13 @@ test('a session with no chosen model leaves the continuation untouched', async (
   expect(await continuationOverrides(sessionId, undefined)).toBeUndefined();
 });
 
-test("a continuation without a model inherits the newest turn's agent, model and variant", async () => {
+test("a continuation without a model inherits the newest turn's model and variant, never its agent (KRTX-5912)", async () => {
   await enqueue('ui', 10, { agent: 'main', model: { providerID: 'kortix', modelID: 'old' } });
   await enqueue('ui', 5, { agent: 'main', model: GLM, variant: 'high', directory: '/workspace/x' });
   await enqueue('system:approval-resume', 1);
 
+  // The session's saved agent runs: a turn named before a switch never brings the old agent back.
   expect(await continuationOverrides(sessionId, undefined)).toEqual({
-    agent: 'main',
     model: GLM,
     variant: 'high',
   });
@@ -73,7 +73,6 @@ test('a continuation that names its own model keeps it', async () => {
 
 test('explicit nulls in the continuation do not erase the inherited pick', async () => {
   expect(await continuationOverrides(sessionId, { model: null, agent: null, directory: '/w' })).toEqual({
-    agent: 'main',
     model: GLM,
     variant: 'high',
     directory: '/w',

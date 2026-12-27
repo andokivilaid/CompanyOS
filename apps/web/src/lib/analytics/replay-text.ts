@@ -38,6 +38,25 @@ const CLAUSE_BREAK = ', ';
 
 const RELATIVE_UNITS = ['second', 'minute', 'hour', 'day', 'week', 'month', 'year'] as const;
 
+const RELATIVE_TIME_FORMATS = new Map<string, Intl.RelativeTimeFormat | null>();
+function getRelativeTimeFormat(
+  tag: string,
+  numeric: 'always' | 'auto',
+  style: 'long' | 'short' | 'narrow',
+): Intl.RelativeTimeFormat | null {
+  const key = `${tag}|${numeric}|${style}`;
+  const cached = RELATIVE_TIME_FORMATS.get(key);
+  if (cached !== undefined) return cached;
+  try {
+    const formatter = new Intl.RelativeTimeFormat(tag, { numeric, style });
+    RELATIVE_TIME_FORMATS.set(key, formatter);
+    return formatter;
+  } catch {
+    RELATIVE_TIME_FORMATS.set(key, null);
+    return null;
+  }
+}
+
 /** Element kinds of a parsed ICU message (`TYPE` in @formatjs/icu-messageformat-parser). */
 const ICU = {
   literal: 0,
@@ -141,12 +160,8 @@ export class UiTextIndex {
     for (const tag of tags) {
       for (const numeric of ['always', 'auto'] as const) {
         for (const style of ['long', 'short', 'narrow'] as const) {
-          let format: Intl.RelativeTimeFormat;
-          try {
-            format = new Intl.RelativeTimeFormat(tag, { numeric, style });
-          } catch {
-            continue;
-          }
+          const format = getRelativeTimeFormat(tag, numeric, style);
+          if (!format) continue;
           for (const unit of RELATIVE_UNITS) {
             // 1, 2 and 5 reach every plural form our locales have.
             for (const value of [-5, -2, -1, 0, 1, 2, 5]) this.addText(format.format(value, unit));

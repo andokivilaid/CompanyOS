@@ -15,6 +15,7 @@ mock.module('../capture/store', () => ({
     configured: true,
     bucket: 'test-bucket',
     getBytes: async (key: string) => objects.get(key) ?? null,
+    getHead: async (key: string, bytes: number) => objects.get(key)?.slice(0, bytes) ?? null,
     getText: async (key: string) => (objects.has(key) ? new TextDecoder().decode(objects.get(key)!) : null),
     head: async (key: string) => (objects.has(key) ? { bytes: objects.get(key)!.byteLength, etag: null } : null),
     remove: async (keys: string[]) => {
@@ -31,6 +32,8 @@ mock.module('../capture/store', () => ({
       [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, body]) => ({ key, bytes: body.byteLength, lastModified: new Date(0) })),
   },
   captureStoreConfigured: () => true,
+  PLATINUM_CAPTURE_ENDPOINT: 'https://store.test',
+  usesPlatinumCapture: () => false,
   captureRegion: () => 'us-east-1',
   deviceEndpoint: () => 'https://store.test',
 }));
@@ -158,6 +161,12 @@ describe('ingestion', () => {
 
     objects.set(`${base}.manifest.json`, manifest({ video: info(`${deviceId}/2026/01/01/1000-99.mp4`, good) }, 3));
     expect(await ingestManifest(`${base}.manifest.json`)).toEqual({ status: 'ignored', reason: 'unsupported schema 3' });
+
+    // A matching hash is not enough: the bytes must be the type the role names.
+    const page = new TextEncoder().encode('<!doctype html><p>Not a video</p>');
+    objects.set(`${base}.mp4`, page);
+    objects.set(`${base}.manifest.json`, manifest({ video: info(`${deviceId}/2026/01/01/1000-99.mp4`, page) }));
+    expect(await ingestManifest(`${base}.manifest.json`)).toEqual({ status: 'ignored', reason: 'object "video" is refused by type: got:text' });
 
     expect((await ingestManifest(`${PREFIX}/${crypto.randomUUID()}/2026/01/01/1-1.manifest.json`)).status).toBe('ignored');
     expect((await ingestManifest('kortix-capture/elsewhere/x.manifest.json')).status).toBe('ignored');

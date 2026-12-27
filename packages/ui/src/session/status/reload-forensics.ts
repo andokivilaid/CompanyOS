@@ -202,7 +202,10 @@ export function useReloadForensics(sessionId: string | null | undefined): void {
     // Sample now and on an interval, so whatever ends this tab leaves a number
     // behind. 30s is far below the 2-minute freshness window the reader applies.
     noteHeapSample();
-    const heapTimer = window.setInterval(() => noteHeapSample(), 30_000);
+    const heapTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      noteHeapSample();
+    }, 30_000);
 
     const forensics = readReloadForensics();
     const cause = classifyReloadCause(forensics);

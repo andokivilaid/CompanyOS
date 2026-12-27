@@ -8,12 +8,12 @@
  * invocation — which lets us assert the stronger property anyway: that `--print`
  * never invokes it at all.
  */
+import { cliCommand } from './support/cli-command.ts';
 import { chmodSync, mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const SANDBOX_ENV_OVERRIDES = [
   'KORTIX_API_URL',
   'KORTIX_TOKEN',
@@ -52,7 +52,7 @@ async function runCli(args: string[], cwd = tmp) {
     PATH: `${join(tmp, 'bin')}:${process.env.PATH}`,
   };
   for (const key of SANDBOX_ENV_OVERRIDES) delete env[key];
-  const proc = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd, env, stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn({ cmd: [...cliCommand, ...args], cwd, env, stdout: 'pipe', stderr: 'pipe' });
   const timeout = setTimeout(() => proc.kill(), 20_000);
   const [code, stdout, stderr] = await Promise.all([
     proc.exited,

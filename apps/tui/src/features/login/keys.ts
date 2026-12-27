@@ -41,19 +41,19 @@ export const LOGIN_KEYS: readonly LoginBinding[] = [
     id: 'login.select',
     scope: 'login',
     chords: [{ key: 'return' }],
-    description: 'Use the selected host. A host with no token opens the token form.',
+    description: 'Use the selected host. A host with no token opens the browser to sign in.',
   },
   {
     id: 'login.add',
     scope: 'login',
     chords: [{ key: 'n' }],
-    description: 'Add a host: name, API URL, and a token.',
+    description: 'Add a host: name and API URL, then sign in with the browser (or paste a token).',
   },
   {
     id: 'login.edit',
     scope: 'login',
     chords: [{ key: 'e' }],
-    description: "Replace the selected host's token.",
+    description: 'Sign in to the selected host again with the browser.',
   },
   {
     id: 'login.delete',
@@ -90,6 +90,18 @@ export const LOGIN_KEYS: readonly LoginBinding[] = [
     scope: 'login',
     chords: [{ key: 'return' }],
     description: 'Submit the form.',
+  },
+  {
+    id: 'login.reopen',
+    scope: 'login',
+    chords: [{ key: 'o' }],
+    description: 'While signing in: open the sign-in page in the browser again.',
+  },
+  {
+    id: 'login.paste',
+    scope: 'login',
+    chords: [{ key: 't' }],
+    description: 'While signing in: paste a token instead of using the browser.',
   },
   {
     id: 'login.cancel',

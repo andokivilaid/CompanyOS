@@ -1,13 +1,21 @@
 /** The connector router's request authorizers: who is calling, read from the Hono request. */
-import { eq } from 'drizzle-orm';
+import { sessionWithheldCapabilities } from './kortix-agent/agent-capabilities-db';
+import { joinAgentConnectorAccess } from './agent-access';
+import { gateProject } from './project-policies';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { authorize, PROJECT_ACTIONS } from '../iam';
 import { assertAuthorized } from '../iam/authorize';
-import { actorOf } from '../iam/actor';
+import { actorOf, type Actor } from '../iam/actor';
+import { buildDenialError } from '../iam/denial-message';
+import { AGENT_FILE_MANAGE_ACTION, generalAccessOn, personAgentFileLevel, type PathLevel } from '../iam/path-access';
+import { resolveFeatureFlag } from '../feature-flags/registry';
 import { loadProjectForUser } from '../projects/lib/access';
+import { loadProjectRow, loadVisibleSession, servedConfigVolumeHead } from '../projects/surface';
+import { callerKortixSessionId } from '../middleware/caller-session';
 import { reconcileStoredSessionAgentGrant } from '../projects/lib/session-token-grant';
-import { db } from '../shared/db';
+
+import { markTiming } from '../lib/server-timing';
 import { isUuid } from '../shared/validate';
 import { getRequestOnBehalfOf } from '../projects/lib/on-behalf-of';
 import { tokenAgentPrincipalScope } from '../projects/lib/personal-resources';
@@ -40,9 +48,10 @@ export interface ConnectorRouterAuth {
     c: Context,
     projectId: string,
   ): Promise<{ accountId: string; userId: string } | null>;
-  /** Read-tier auth for the connectors LIST: `project.connector.read` is in the
-   *  member baseline (the Connectors/Channels rail sections gate on it), so the
-   *  list must not require connector.write like the mutations do. Falls back to
+  /** Read-tier auth for the connectors LIST: `project.connector.read`, so the
+   *  list does not require connector.write like the mutations do. The built-in
+   *  project `member` role does not hold it: a plain member reads the accounts
+   *  they can use through `GET /projects/:id/connections`. Falls back to
    *  resolveAdmin when a deps implementation doesn't provide it. */
   resolveReader?(
     c: Context,
@@ -67,6 +76,22 @@ export interface ConnectorRouterAuth {
     c: Context,
     projectId: string,
   ): Promise<{ accountId: string; userId: string } | null>;
+  /**
+   * A person acting on their OWN private connector account (`owner: "me"`):
+   * start its sign-in, finish it, read what their session waits on. The gate
+   * every own-account route already has (`POST /connections/me`, a member
+   * row's `/connections/:id/connect|revoke`): the caller may use the workspace
+   * (`project.read`) and is a person, never a direct service account.
+   * Connector administration (`project.connector.write`) and the shared
+   * account (`project.connector.connections.manage`) keep their own gates.
+   * Null → 403. Absent → the route uses `resolveAdmin`.
+   */
+  resolveAccountHolder?(
+    c: Context,
+    projectId: string,
+  ): Promise<{ accountId: string; userId: string } | null>;
+  /** True when the caller may open `sessionId` (the session read rule). */
+  sessionVisibleTo?(c: Context, projectId: string, sessionId: string): Promise<boolean>;
 }
 
 export async function resolvePrincipal(c: Context): Promise<ConnectorPrincipal | null> {
@@ -88,6 +113,7 @@ export async function resolveProjectPrincipal(
   c: Context,
   projectId: string,
 ): Promise<ConnectorPrincipal | null> {
+  markTiming('principal');
   if (!isUuid(projectId)) return null;
   const userId = c.get('userId') as string | undefined;
   if (!userId) return null;
@@ -97,6 +123,8 @@ export async function resolveProjectPrincipal(
     repoUrl: string;
     defaultBranch: string;
     manifestPath: string;
+    /** Decides the `config_volume` flag in the reconcile's config read with no second query. */
+    metadata: typeof projectsView.$inferSelect.metadata;
   } | undefined;
 
   if (tokenProjectId) {
@@ -110,22 +138,14 @@ export async function resolveProjectPrincipal(
     // reconcile's git columns: the row lands here, the reconcile takes it
     // from the hint below instead of re-selecting it. Same request, same
     // freshness as the account_id this branch already read.
-    const [project] = await db
-      .select({
-        accountId: projectsView.accountId,
-        repoUrl: projectsView.repoUrl,
-        defaultBranch: projectsView.defaultBranch,
-        manifestPath: projectsView.manifestPath,
-      })
-      .from(projectsView)
-      .where(eq(projectsView.projectId, projectId))
-      .limit(1);
+    const project = await gateProject(projectId);
     if (!project || !accountId || project.accountId !== accountId) return null;
     accountId = project.accountId;
     projectRow = {
       repoUrl: project.repoUrl,
       defaultBranch: project.defaultBranch,
       manifestPath: project.manifestPath,
+      metadata: project.metadata,
     };
   } else {
     // User token (PAT/JWT, no pinned project): verify project access. Throws 403
@@ -140,6 +160,7 @@ export async function resolveProjectPrincipal(
         repoUrl: access.row.repoUrl,
         defaultBranch: access.row.defaultBranch,
         manifestPath: access.row.manifestPath,
+        metadata: access.row.metadata,
       };
     } catch (err) {
       if (err instanceof HTTPException && err.status === 403) return null;
@@ -154,7 +175,8 @@ export async function resolveProjectPrincipal(
   if (!sessionIdentity.ok) return null;
 
   const storedAgentGrant = (c.get('agentGrant') as ConnectorPrincipal['agentGrant']) ?? null;
-  const [agentGrant, lineage] = await Promise.all([
+  markTiming('grant');
+  const [reconciled, lineage] = await Promise.all([
     sessionIdentity.sessionId
       ? reconcileStoredSessionAgentGrant({
           projectId,
@@ -170,6 +192,8 @@ export async function resolveProjectPrincipal(
       : Promise.resolve(storedAgentGrant),
     sessionConnectorLineage(projectId, sessionIdentity.sessionId),
   ]);
+  const { agentGrant, ancestorGrants } = await joinAgentConnectorAccess(projectId, reconciled, lineage.ancestorGrants);
+  markTiming('grant-end');
 
   const tokenId = (c.get('iamTokenId') as string | undefined) ?? null;
   return {
@@ -180,17 +204,22 @@ export async function resolveProjectPrincipal(
     tokenId,
     subject: await resolveShareSubject(userId),
     agentGrant,
+    requestOnBehalfOfUserId: getRequestOnBehalfOf(c),
     channelConnectorSlugs: lineage.channelSlugs,
-    inheritedGrants: lineage.ancestorGrants,
+    inheritedGrants: ancestorGrants,
+    // Bots v1: a capability this session's agent is not given (agent_profiles.capabilities).
+    withheldCapabilities: sessionIdentity.sessionId ? await sessionWithheldCapabilities(projectId, sessionIdentity.sessionId, projectRow?.metadata) : [],
     // Only a project-scoped (session) token can be an agent principal; a
     // human JWT/PAT keeps the legacy rule. The fresh on_behalf_of comes from
     // the auth middleware, so a clear by a foreign prompt applies at once.
     agentPrincipal: tokenProjectId
       ? await tokenAgentPrincipalScope({
+          validatedBinding: c.get('iamTokenBinding'),
           projectId,
           tokenId,
           agentGrant,
           onBehalfOfUserId: getRequestOnBehalfOf(c),
+          userId,
         })
       : null,
   };
@@ -230,10 +259,14 @@ async function resolveProjectUserWith(
  * answer. Never a probe: a caller that only asks "may they?" uses
  * `resolveProjectUserWith`.
  */
-async function assertProjectUserWith(
+export async function assertProjectUserWith(
   c: Context,
   projectId: string,
-  action: typeof PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE | typeof PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE,
+  action:
+    | typeof PROJECT_ACTIONS.PROJECT_READ
+    | typeof PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE
+    | typeof PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE
+    | typeof PROJECT_ACTIONS.PROJECT_AGENT_WRITE,
 ): Promise<{ accountId: string; userId: string } | null> {
   if (!isUuid(projectId)) return null;
   const userId = c.get('userId') as string | undefined;
@@ -242,6 +275,50 @@ async function assertProjectUserWith(
   if (!projectAccountId) return null;
   await assertAuthorized(await actorOf(c, projectAccountId), action, { type: 'project', id: projectId });
   return { accountId: projectAccountId, userId };
+}
+
+/**
+ * The gate of a route that writes agent `agentName`'s permission lines outside
+ * its file (Drive-style Access Plan AD13, M4): manage on the agent's file
+ * `/Config/agents/<name>.yaml`. IAM's `project.agent.write` gives manage (the role
+ * rule). With `path_access` on and the config volume serving the workspace,
+ * after IAM refused for the role, the person's level on the file decides
+ * (`personAgentFileLevel`, A2.11; PR4b, A7.4): any level the person reads
+ * the file at passes, and the save of the agent's YAML decides between a
+ * save (manage) and a suggestion (below manage), as every config write
+ * does. `level: 'none'`: the person does not see the agent; the route
+ * answers 404. The project row is read only after IAM refused for the role.
+ * Null: no such workspace or caller. Throws IAM's 403 otherwise (the flag
+ * off, or the volume does not serve the workspace: today's answer).
+ */
+export async function assertAgentFileManager(
+  c: Context,
+  projectId: string,
+  agentName: string,
+): Promise<{ accountId: string; userId: string; level: PathLevel } | null> {
+  if (!isUuid(projectId)) return null;
+  const userId = c.get('userId') as string | undefined;
+  if (!userId) return null;
+  const projectAccountId = await accountKeyOfWorkspace(projectId);
+  if (!projectAccountId) return null;
+  const actor = await actorOf(c, projectAccountId);
+  const verdict = await authorize(actor, AGENT_FILE_MANAGE_ACTION, { type: 'project', id: projectId });
+  if (verdict.allowed) return { accountId: projectAccountId, userId, level: 'manage' };
+  if (verdict.reason === 'project_role_insufficient') {
+    const level = await agentFileLevelByGrant(actor, projectId, agentName);
+    if (level !== null) return { accountId: projectAccountId, userId, level };
+  }
+  throw buildDenialError(AGENT_FILE_MANAGE_ACTION, verdict.reason);
+}
+
+/**
+ * The person's level on the agent's file when `path_access` is on and the config volume serves the workspace, else
+ * null. With stored general access (A2.12, the row) their general rows count too.
+ */
+async function agentFileLevelByGrant(actor: Actor, projectId: string, agentName: string): Promise<PathLevel | null> {
+  const row = await loadProjectRow(projectId);
+  if (!row || !resolveFeatureFlag(row.metadata, 'path_access') || (await servedConfigVolumeHead(row)) === null) return null;
+  return personAgentFileLevel(actor, projectId, agentName, { general: generalAccessOn(row.metadata) });
 }
 
 // Connector administration (create/delete connectors, write shared credentials,
@@ -263,6 +340,49 @@ export async function resolveConnectionsManager(
   return assertProjectUserWith(c, projectId, PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE);
 }
 
+// A person's own private account is theirs to connect, finish and disconnect:
+// the rule of `POST /connections/me` and of a member row's
+// `/connections/:id/{connect,revoke}`. `project.connector.write` is connector
+// administration and never gated this; the built-in project `member` role does
+// not hold it, so a plain member could not connect their own account.
+//
+// `project.read` is the one leaf every session holds of its own workspace
+// (AGENT_GRANT_EXEMPT_ACTIONS), so an agent session acting for a person gets
+// the person's answer. The agent gains nothing from it: it hands the person a
+// sign-in link, the person signs in, and the account it creates is private:
+// reachable only by that person, only in their private sessions
+// (`connectionIsReachable`), and only by an agent whose grant names the
+// connector (`agentMayUseConnector`).
+export async function resolveAccountHolder(
+  c: Context,
+  projectId: string,
+): Promise<{ accountId: string; userId: string } | null> {
+  // A service account has no account of its own: no private account is ever
+  // reachable by one, so a row started for it would be dead on arrival.
+  if (c.get('authType') === 'service_account') {
+    throw new HTTPException(403, {
+      message: 'A service account has no account of its own to connect. Connect the workspace account (owner "project") instead.',
+    });
+  }
+  return assertProjectUserWith(c, projectId, PROJECT_ACTIONS.PROJECT_READ);
+}
+
+// What a session waits on is listed only to the people who can open that
+// session. An unknown or hidden session reads the same as one that waits on
+// nothing, so the route cannot probe for sessions.
+export async function sessionVisibleTo(c: Context, projectId: string, sessionId: string): Promise<boolean> {
+  if (!isUuid(sessionId)) return false;
+  const loaded = await loadProjectForUser(c, projectId, 'read');
+  if (!loaded) return false;
+  const visible = await loadVisibleSession(
+    loaded,
+    sessionId,
+    (c.get('sessionId') as string | undefined) ?? null,
+    callerKortixSessionId(c),
+  );
+  return visible !== null;
+}
+
 export async function resolveSecretBindingAdmin(
   c: Context,
   projectId: string,
@@ -281,10 +401,10 @@ export async function resolveSecretBindingAdmin(
   return secretAdmin ? connectorAdmin : null;
 }
 
-// The connectors LIST is read-tier: project.connector.read is in the member
-// baseline (the Connectors/Channels rail sections gate visibility on it), so a
-// plain member can see which connectors exist and their status. The list never
-// carries credential values — only whether one is set.
+// The connectors LIST is read-tier: project.connector.read (the Connectors and
+// Channels sections gate on it), not the connector.write the mutations need.
+// The built-in project `member` role does not hold it. The list never carries
+// credential values — only whether one is set.
 export async function resolveReader(
   c: Context,
   projectId: string,

@@ -29,6 +29,7 @@ const TOKEN = 'kortix_test_slack_cli';
 interface World {
   connector: Array<{ connector: string; action: string; args: Record<string, unknown> }>;
   turns: Array<Record<string, unknown>>;
+  turnFailure?: number;
   uploads: Array<Record<string, unknown>>;
   downloads: string[];
   manifests: string[];
@@ -217,6 +218,7 @@ beforeEach(() => {
       if (url.pathname === `/v1/projects/${PROJECT}/turn-stream`) {
         const body = (await req.json()) as Record<string, unknown>;
         world.turns.push(body);
+        if (world.turnFailure) return json({ error: 'synthetic relay timeout' }, world.turnFailure);
         return json({ ok: true });
       }
 
@@ -310,6 +312,15 @@ afterEach(() => {
 });
 
 describe('slack CLI', () => {
+  test('an answer timeout tells the agent to read the thread before trying another send', async () => {
+    world.turnFailure = 504;
+    const result = asObject(await runSlack(['send', 'The fix is live.'], { ok: false }));
+    expect(result).toMatchObject({ ok: false, code: 'ANSWER_NOT_RELAYED', reason: 'relay_request_failed' });
+    expect(String(result.error)).toContain('Check the Slack thread before retrying');
+    expect(world.turns).toHaveLength(1);
+    expect(world.connector).toEqual([]);
+  });
+
   test('maps every Slack Web API command to the reserved channel connector', async () => {
     const cases: Array<{
       args: string[];
@@ -489,6 +500,67 @@ describe('slack CLI', () => {
     });
     expect(world.manifests).toEqual(['Test Slack App']);
     // Same reason as above: this one spawns the CLI seven times.
+  }, 30_000);
+
+  test('send with several --file flags posts every file and its --file-title in ONE upload request', async () => {
+    const a = join(tempDir, 'a.png');
+    const b = join(tempDir, 'b.png');
+    writeFileSync(a, 'image a');
+    writeFileSync(b, 'image b');
+    const sent = asObject(
+      await runSlack([
+        'send', '--channel', 'C', '--thread', 'T', '--text', 'x',
+        '--file', a, '--file-title', 'After: a',
+        '--file', b, '--file-title', 'After: b',
+      ]),
+    );
+    expect(sent).toMatchObject({ ok: true, channel: 'C' });
+    expect(world.uploads).toEqual([
+      {
+        channel: 'C',
+        thread_ts: 'T',
+        comment: 'x',
+        files: [
+          { filename: 'a.png', content_base64: Buffer.from('image a').toString('base64'), title: 'After: a' },
+          { filename: 'b.png', content_base64: Buffer.from('image b').toString('base64'), title: 'After: b' },
+        ],
+      },
+    ]);
+
+    // A --file-title with no --file before it, or two for one file, is refused before any upload.
+    for (const argv of [
+      ['--file-title', 'After: a', '--file', a],
+      ['--file', a, '--file-title', 'one', '--file-title', 'two'],
+    ]) {
+      const refused = asObject(await runSlack(['send', '--channel', 'C', ...argv], { ok: false }));
+      expect(String(refused.error)).toContain('--file-title titles the --file before it');
+    }
+    expect(world.uploads).toHaveLength(1);
+  }, 30_000);
+
+  test('send --broadcast posts the thread reply with reply_broadcast; misuse fails before any post', async () => {
+    const sent = asObject(await runSlack(['send', '--channel', 'C1', '--thread', '1.2', '--text', 'hi', '--broadcast']));
+    expect(sent).toMatchObject({ ok: true, ts: '111.222', channel: 'C1' });
+    expect(world.connector).toHaveLength(1);
+    expect(world.connector[0]).toMatchObject({
+      action: 'send_message',
+      args: { channel: 'C1', thread_ts: '1.2', text: 'hi', mrkdwn: true, reply_broadcast: true },
+    });
+
+    const filePath = join(tempDir, 'b.txt');
+    writeFileSync(filePath, 'x');
+    for (const [argv, error] of [
+      [['send', '--channel', 'C1', '--text', 'hi', '--broadcast'], '--broadcast needs --thread'],
+      [['send', '--thread', '1.2', '--text', 'hi', '--broadcast'], '--broadcast needs --thread and --channel'],
+      [['send', '--broadcast', 'hi'], '--broadcast takes no value'],
+      [['send', '--channel', 'C1', '--thread', '1.2', '--file', filePath, '--broadcast'], '--broadcast does not work with --file yet'],
+    ] as const) {
+      const refused = asObject(await runSlack([...argv], { ok: false }));
+      expect(String(refused.error)).toContain(error);
+    }
+    expect(world.connector).toHaveLength(1);
+    expect(world.uploads).toHaveLength(0);
+    expect(world.turns).toHaveLength(0);
   }, 30_000);
 
   test('reports where thread replies go on every send path, and --force moves a foreign thread', async () => {

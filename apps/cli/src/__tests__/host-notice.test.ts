@@ -298,6 +298,33 @@ describe('host notice', () => {
     }
   });
 
+  test('a workspace name, an agent name and the signed-in email print terminal-safe, each on its own row only', () => {
+    // Any member names a workspace, an agent's name comes from kortix.yaml, and the email from the API.
+    const configDir = writeConfig({
+      cloud: {
+        url: 'https://api.kortix.com',
+        token: 'kortix_pat_user',
+        user_id: 'user_1',
+        user_email: 'a\x1b[2J@example.test',
+        account_id: 'acct_1',
+        default_project: { project_id: 'proj_hostile', account_id: 'acct_1', name: 'shop\x1b]52;c;cGF5bG9hZA==\x07\n  forged row' },
+      },
+    });
+    try {
+      seedTokenIdentity('kortix_pat_user', 'agent\x1b[31mred');
+      const notice = renderHostNotice(['cr', 'ls']) ?? '';
+      const context = renderContext() ?? '';
+      for (const out of [notice, context]) {
+        for (const control of ['\x1b', '\x07']) expect(out).not.toContain(control);
+        expect(out.split('\n').some((line) => line.trimStart().startsWith('forged row'))).toBe(false);
+      }
+      expect(notice).toContain('workspace shop??  forged row');
+      expect(notice).toContain('agent agent?red');
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
   test('omits the agent row when the token identity is not cached', () => {
     const configDir = writeConfig(LOGGED_OUT_CLOUD);
     try {

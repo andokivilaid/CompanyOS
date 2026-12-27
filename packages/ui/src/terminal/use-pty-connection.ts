@@ -1,7 +1,7 @@
 'use client';
 
 import { listKortixPty, type Pty } from '@kortix/sdk';
-import { getPtyWebSocketUrl, useUpdatePty } from '@kortix/sdk/react';
+import { getPtyWebSocket, useUpdatePty } from '@kortix/sdk/react';
 import type { Terminal as XTerm } from '@xterm/xterm';
 import type { RefObject } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -47,6 +47,8 @@ export interface PtyConnectionLifecycleInput {
   sendResize: (cols: number, rows: number) => void;
   /** Called when reconnecting this ID can never work (daemon no longer owns it). */
   onUnavailable?: () => void;
+  /** The shell exited and the daemon did not start a new one in its place (an older daemon). */
+  onShellExited?: () => void;
 }
 
 /**
@@ -77,6 +79,7 @@ export function startPtyConnection(input: PtyConnectionLifecycleInput): () => vo
     updateStatus,
     sendResize,
     onUnavailable,
+    onShellExited,
   } = input;
 
   disposedRef.current = false;
@@ -167,7 +170,7 @@ export function startPtyConnection(input: PtyConnectionLifecycleInput): () => vo
   const connectWebSocket = async () => {
     if (disposedRef.current) return;
     // A user-initiated attach (panel open, a control) may WAKE a parked
-    // sandbox — see getPtyWebSocketUrl. The flag stays armed across the wake
+    // sandbox — see getPtyWebSocket. The flag stays armed across the wake
     // retries: the API holds the row `stopped` until the provider confirms
     // the box, so every dial during the wake is refused and the attach that
     // finally opens is still the one the user asked for.
@@ -181,9 +184,9 @@ export function startPtyConnection(input: PtyConnectionLifecycleInput): () => vo
     connectionIdRef.current = myConnectionId;
     hadErrorRef.current = false;
 
-    let wsUrl = '';
+    let target: { url: string; protocols: string[] };
     try {
-      wsUrl = await getPtyWebSocketUrl(pty.id, serverUrl, { wake });
+      target = await getPtyWebSocket(pty.id, serverUrl, { wake });
     } catch (err) {
       console.error('[PtyTerminal] Failed to resolve WebSocket URL:', err);
       void handleAttachFailure(myConnectionId);
@@ -192,11 +195,11 @@ export function startPtyConnection(input: PtyConnectionLifecycleInput): () => vo
 
     // Bail out if a newer connection was requested while we were resolving the URL
     if (connectionIdRef.current !== myConnectionId || disposedRef.current) return;
-    // `wsUrl` carries the auth token as a query param (see getKortixPtyWebSocketUrl).
-    // Log the token-free origin+path only — never the query string.
-    console.log('[PtyTerminal] Connecting WebSocket:', wsUrl.split('?')[0]);
+    // The single-use ticket rides Sec-WebSocket-Protocol (see
+    // getPtyWebSocket); the URL carries none (CASA ADA 2.1.1).
+    console.log('[PtyTerminal] Connecting WebSocket:', target.url.split('?')[0]);
 
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(target.url, target.protocols);
     wsRef.current = ws;
     const connectStartedAt = Date.now();
 
@@ -293,9 +296,13 @@ export function startPtyConnection(input: PtyConnectionLifecycleInput): () => vo
       }
       if (action === 'ended') {
         // A clean shell exit is shell output, so it belongs in the buffer.
+        const shellExited = (event.reason || '').includes('pty exited');
         term.writeln(
-          `\r\n\x1b[90mConnection closed${event.code ? ` (${event.code})` : ''}${event.reason ? ': ' + event.reason : ''}\x1b[0m`,
+          shellExited
+            ? '\r\n\x1b[90mShell exited\x1b[0m'
+            : `\r\n\x1b[90mConnection closed${event.code ? ` (${event.code})` : ''}${event.reason ? ': ' + event.reason : ''}\x1b[0m`,
         );
+        if (shellExited) onShellExited?.();
         failuresRef.current = 0;
         showPhase(null);
         updateStatus('disconnected');
@@ -354,9 +361,11 @@ export function usePtyConnection(
     onStatusChange?: (status: ConnectionStatus) => void;
     /** Called when reconnecting this ID can never work (daemon no longer owns it). */
     onUnavailable?: () => void;
+    /** The shell exited and the daemon did not start a new one in its place. */
+    onShellExited?: () => void;
   },
 ) {
-  const { onStatusChange, onUnavailable } = handlers;
+  const { onStatusChange, onUnavailable, onShellExited } = handlers;
   const wsRef = useRef<WebSocket | null>(null);
   const connectionIdRef = useRef<number>(0);
   const connectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -461,6 +470,7 @@ export function usePtyConnection(
       updateStatus,
       sendResize,
       onUnavailable,
+      onShellExited,
     });
     return () => {
       if (resizeTimeoutRef.current) clearTimeout(resizeTimeoutRef.current);

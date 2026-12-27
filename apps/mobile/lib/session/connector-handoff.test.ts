@@ -2,8 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { blocksOf } from '@/lib/testing/session-log';
 import {
   approvalWaitingWhoKey,
-  connectorApprovalNeed,
-  connectorApprovalState,
   connectorConnectNeed,
   connectorHandoffCallIds,
   connectorHandoffCopy,
@@ -91,68 +89,6 @@ describe('connectorConnectNeed', () => {
   });
 });
 
-describe('connectorApprovalNeed', () => {
-  const input = { connector: 'gmail', action: 'send_email' };
-
-  test('null when not pending_approval', () => {
-    expect(connectorApprovalNeed(input, { ok: false, status: 'denied' })).toBeNull();
-    expect(connectorApprovalNeed(input, null)).toBeNull();
-  });
-
-  test('null when the payload has no execution id', () => {
-    expect(connectorApprovalNeed(input, { status: 'pending_approval' })).toBeNull();
-  });
-
-  test('extracts the approval fields', () => {
-    expect(
-      connectorApprovalNeed(input, {
-        status: 'pending_approval',
-        execution_id: 'exec_1',
-        approval_summary: 'Send an email to legal@acme.test',
-        approval_instructions: 'Review the recipient before approving.',
-        risk: 'write',
-      }),
-    ).toEqual({
-      executionId: 'exec_1',
-      connector: 'gmail',
-      action: 'send_email',
-      actionRef: 'gmail.send_email',
-      argsPreview: [],
-      summary: 'Send an email to legal@acme.test',
-      instructions: 'Review the recipient before approving.',
-      risk: 'write',
-    });
-  });
-
-  test('previews the call arguments: strings as-is, others as JSON, long values cut, at most 4', () => {
-    const need = connectorApprovalNeed(
-      {
-        connector: 'gmail',
-        action: 'send_email',
-        args: {
-          to: 'someone@example.test',
-          cc: ['a@example.test'],
-          subject: 'Hello',
-          body: 'x'.repeat(200),
-          extra: 'dropped',
-        },
-      },
-      { status: 'pending_approval', execution_id: 'exec_1' },
-    );
-    expect(need?.argsPreview).toEqual([
-      { key: 'to', value: 'someone@example.test' },
-      { key: 'cc', value: '["a@example.test"]' },
-      { key: 'subject', value: 'Hello' },
-      { key: 'body', value: `${'x'.repeat(79)}…` },
-    ]);
-  });
-
-  test('actionRef falls back to whichever of connector / action exists', () => {
-    const need = connectorApprovalNeed({ action: 'send_email' }, { status: 'pending_approval', execution_id: 'e' });
-    expect(need?.actionRef).toBe('send_email');
-  });
-});
-
 describe('isConnectorCallTool', () => {
   test('matches the registry spellings of kortix-connectors_call', () => {
     expect(isConnectorCallTool('kortix-connectors_call')).toBe(true);
@@ -190,7 +126,7 @@ describe('connectorHandoffCallIds', () => {
   });
   const approval = JSON.stringify({ status: 'pending_approval', execution_id: 'exec_1', connector: 'gmail' });
 
-  test('collects connect-need and approval-need calls, nothing else', () => {
+  test('collects connection setup calls only', () => {
     const ids = connectorHandoffCallIds(
       blocksOf([
         toolPart('c1', 'kortix-connectors_call', { status: 'completed', output: connect }),
@@ -200,7 +136,7 @@ describe('connectorHandoffCallIds', () => {
         { type: 'text', id: 't', text: 'hi' },
       ]),
     );
-    expect(ids).toEqual(['c1', 'c2']);
+    expect(ids).toEqual(['c1']);
   });
 
   test('a running or unparsable call is not a hand-off', () => {
@@ -212,92 +148,6 @@ describe('connectorHandoffCallIds', () => {
         ]),
       ),
     ).toEqual([]);
-  });
-});
-
-describe('connectorApprovalState', () => {
-  const base = {
-    executionId: 'exec_1',
-    reviewItems: [] as { id: string; status: string }[] | undefined,
-    reviewFetchedAtMs: 2_000,
-    callSettledAtMs: 1_000,
-    localDecision: null as 'approve' | 'deny' | null,
-  };
-
-  test('a decision made here wins', () => {
-    expect(connectorApprovalState({ ...base, localDecision: 'approve' })).toBe('approved');
-    expect(connectorApprovalState({ ...base, localDecision: 'deny' })).toBe('denied');
-  });
-
-  // KRTX-1724: Approve / Deny need this viewer's verdict, and only the list
-  // carries it. A list not loaded, failed (a role without project.review.read
-  // gets 403) or fetched before the call settled cannot vouch for it: render
-  // nothing, never a decision the API may answer with 403.
-  test('unknown while the review list has not loaded or failed: no verdict, so no decision', () => {
-    expect(connectorApprovalState({ ...base, reviewItems: undefined, reviewFetchedAtMs: 0 })).toBe('unknown');
-  });
-
-  test('pending while the review list still carries the call', () => {
-    expect(
-      connectorApprovalState({ ...base, reviewItems: [{ id: 'call:exec_1', status: 'needs_you' }] }),
-    ).toBe('pending');
-  });
-
-  test('resolved once a list fetched after the call no longer carries it (decided on web or on Review)', () => {
-    expect(connectorApprovalState({ ...base, reviewItems: [{ id: 'call:other', status: 'needs_you' }] })).toBe(
-      'resolved',
-    );
-  });
-
-  test('a list fetched before the call settled proves nothing yet: unknown, not Approve / Deny', () => {
-    expect(connectorApprovalState({ ...base, reviewFetchedAtMs: 500 })).toBe('unknown');
-    expect(connectorApprovalState({ ...base, reviewFetchedAtMs: 1_000 })).toBe('unknown');
-  });
-
-  test('a list fetched before the call settled still answers for a call it carries', () => {
-    expect(
-      connectorApprovalState({
-        ...base,
-        reviewFetchedAtMs: 500,
-        reviewItems: [{ id: 'call:exec_1', status: 'waiting', canResolve: false }],
-      }),
-    ).toBe('waiting');
-  });
-
-  // KRTX-1724: the API lists the call as `waiting` for a viewer it would
-  // refuse (only a project manager or the session's launcher decides). That
-  // viewer reads the call and who decides, never Approve / Deny.
-  test('waiting when the call waits on someone else: no decision on this phone', () => {
-    expect(connectorApprovalState({ ...base, reviewItems: [{ id: 'call:exec_1', status: 'waiting' }] })).toBe(
-      'waiting',
-    );
-  });
-
-  test('a call the API marks canResolve false waits, whatever its status', () => {
-    expect(
-      connectorApprovalState({
-        ...base,
-        reviewItems: [{ id: 'call:exec_1', status: 'needs_you', canResolve: false }],
-      }),
-    ).toBe('waiting');
-    expect(
-      connectorApprovalState({
-        ...base,
-        reviewItems: [{ id: 'call:exec_1', status: 'needs_you', canResolve: true }],
-      }),
-    ).toBe('pending');
-  });
-
-  test('a terminal status on the item names the outcome', () => {
-    expect(connectorApprovalState({ ...base, reviewItems: [{ id: 'call:exec_1', status: 'approved' }] })).toBe(
-      'approved',
-    );
-    expect(connectorApprovalState({ ...base, reviewItems: [{ id: 'call:exec_1', status: 'rejected' }] })).toBe(
-      'denied',
-    );
-    expect(connectorApprovalState({ ...base, reviewItems: [{ id: 'call:exec_1', status: 'dismissed' }] })).toBe(
-      'resolved',
-    );
   });
 });
 

@@ -26,6 +26,24 @@ describe('planReviewVerdict', () => {
     expect(planReviewVerdict('cr:42', 'reject')).toEqual({ call: 'close', changeRequestId: '42' });
   });
 
+  // Drive-style Access Plan A6.9: an accept names the revision captured when
+  // the person decided (the tap or the swipe), never one read when it is sent.
+  test('a merge carries the revision captured at the decision, and no key when none was captured', () => {
+    expect(planReviewVerdict('cr:42', 'approve', undefined, { expectedRevision: 3 })).toEqual({
+      call: 'merge',
+      changeRequestId: '42',
+      expectedRevision: 3,
+    });
+    const none = planReviewVerdict('cr:42', 'approve', undefined, { expectedRevision: undefined });
+    expect(none).toEqual({ call: 'merge', changeRequestId: '42' });
+    expect(Object.keys(none ?? {})).not.toContain('expectedRevision');
+    // A capture means nothing to any other call.
+    expect(planReviewVerdict('cr:42', 'dismiss', undefined, { expectedRevision: 3 })).toEqual({
+      call: 'close',
+      changeRequestId: '42',
+    });
+  });
+
   test('requesting changes on a change request carries the feedback', () => {
     expect(planReviewVerdict('cr:42', 'changes', 'Fix the footer')).toEqual({
       call: 'request_changes',

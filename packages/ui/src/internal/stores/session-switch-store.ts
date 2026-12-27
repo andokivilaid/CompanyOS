@@ -43,6 +43,15 @@ interface SessionSwitchState {
 }
 
 /**
+ * The switch target when it is `sessionId`, else null. A session page reads only
+ * its own switch: the raw target re-rendered the page being LEFT on every
+ * sidebar click, before the navigation could start (KRTX-5779).
+ */
+export function useSessionSwitchTarget(sessionId: string): string | null {
+  return useSessionSwitchStore((state) => (state.targetSessionId === sessionId ? sessionId : null));
+}
+
+/**
  * Cross-route client state for project-session navigation. Completion is compare-
  * and-clear so a slow older route can never clear a newer rapid-click target.
  */

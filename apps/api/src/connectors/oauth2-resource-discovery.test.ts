@@ -229,6 +229,151 @@ describe('discoverProtectedResourceOAuth2 — MCP authorization discovery chain'
   });
 });
 
+describe('a vendor that registers only clients it approved (Figma)', () => {
+  // Figma's published metadata, read 2026-11-29: it lists a registration
+  // endpoint, and that endpoint answers Kortix with 403.
+  const figma = () =>
+    mockFetch({
+      'https://mcp.figma.com/mcp': () =>
+        new Response('', {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer resource_metadata="https://mcp.figma.com/.well-known/oauth-protected-resource"' },
+        }),
+      'https://mcp.figma.com/.well-known/oauth-protected-resource': () =>
+        Response.json({ resource: 'https://mcp.figma.com/mcp', authorization_servers: ['https://api.figma.com'], scopes_supported: ['mcp:connect'] }),
+      'https://api.figma.com/.well-known/oauth-authorization-server': () =>
+        Response.json({
+          issuer: 'https://api.figma.com',
+          authorization_endpoint: 'https://www.figma.com/oauth/mcp',
+          token_endpoint: 'https://api.figma.com/v1/oauth/token',
+          registration_endpoint: 'https://api.figma.com/v1/oauth/mcp/register',
+          token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'],
+          code_challenge_methods_supported: ['S256'],
+          scopes_supported: ['mcp:connect'],
+        }),
+    });
+
+  test('discovery drops the closed registration endpoint and says why: not one click', async () => {
+    const { fetchImpl } = figma();
+    const result = await discoverProtectedResourceOAuth2({ resourceUrl: 'https://mcp.figma.com/mcp', provider: 'mcp' }, { fetchImpl });
+    expect(result.metadata?.token_url).toBe('https://api.figma.com/v1/oauth/token');
+    expect(result.registration_endpoint).toBeUndefined();
+    expect(result.registration_refused).toBe(
+      'Figma lets only MCP clients it approved sign in to its MCP server, and Kortix is not approved yet. Connect Figma through its API connector instead.',
+    );
+    expect(result.warnings).toEqual([]);
+    expect(mcpSignInCheck(result)).toEqual({ requires_sign_in: true, one_click: false });
+  });
+});
+
+describe('a server that reads Client ID Metadata Documents and has no registration endpoint (tldraw)', () => {
+  // tldraw's published metadata, read 2026-12-05: Clerk serves no RFC 7591
+  // endpoint and sets `client_id_metadata_document_supported`.
+  const DOCUMENT = 'https://api.kortix.com/v1/connectors/oauth2/client-metadata.json';
+  const CLERK = {
+    issuer: 'https://clerk.tldraw.com',
+    authorization_endpoint: 'https://clerk.tldraw.com/oauth/authorize',
+    token_endpoint: 'https://clerk.tldraw.com/oauth/token',
+    revocation_endpoint: 'https://clerk.tldraw.com/oauth/token/revoke',
+    device_authorization_endpoint: 'https://clerk.tldraw.com/oauth/device_authorization',
+    token_endpoint_auth_methods_supported: ['client_secret_basic', 'none', 'client_secret_post'],
+    code_challenge_methods_supported: ['S256'],
+    scopes_supported: ['openid', 'profile', 'email', 'public_metadata', 'private_metadata', 'offline_access'],
+    client_id_metadata_document_supported: true,
+  };
+  const tldraw = (metadata: Record<string, unknown> = CLERK) =>
+    mockFetch({
+      'https://mcp.tldraw.com/mcp': () =>
+        new Response(JSON.stringify({ error: 'unauthorized' }), {
+          status: 401,
+          headers: {
+            'www-authenticate':
+              'Bearer resource_metadata="https://mcp.tldraw.com/.well-known/oauth-protected-resource/mcp", scope="openid profile email offline_access"',
+          },
+        }),
+      'https://mcp.tldraw.com/.well-known/oauth-protected-resource/mcp': () =>
+        Response.json({
+          resource: 'https://mcp.tldraw.com/mcp',
+          authorization_servers: ['https://clerk.tldraw.com'],
+          scopes_supported: ['openid', 'profile', 'email', 'offline_access'],
+          bearer_methods_supported: ['header'],
+        }),
+      'https://clerk.tldraw.com/.well-known/oauth-authorization-server': () => Response.json(metadata),
+    });
+  const discover = (metadata?: Record<string, unknown>, clientMetadataUrl = DOCUMENT) =>
+    discoverProtectedResourceOAuth2(
+      { resourceUrl: 'https://mcp.tldraw.com/mcp', provider: 'mcp', clientMetadataUrl },
+      { fetchImpl: tldraw(metadata).fetchImpl },
+    );
+
+  test('Kortix signs in with its document as the client_id: one click, no registration endpoint, the device endpoint kept for a client the user brings', async () => {
+    const result = await discover();
+    expect(result.client_id_metadata_document).toBe(true);
+    expect(result.registration_endpoint).toBeUndefined();
+    expect(result.authorization_server).toBe('https://clerk.tldraw.com');
+    expect(result.metadata).toEqual({
+      discovery_url: 'https://clerk.tldraw.com/.well-known/oauth-authorization-server',
+      authorization_url: 'https://clerk.tldraw.com/oauth/authorize',
+      token_url: 'https://clerk.tldraw.com/oauth/token',
+      device_authorization_url: 'https://clerk.tldraw.com/oauth/device_authorization',
+      revocation_url: 'https://clerk.tldraw.com/oauth/token/revoke',
+      scopes: CLERK.scopes_supported,
+      resource: 'https://mcp.tldraw.com/mcp',
+    });
+    expect(result.scopes).toEqual(['openid', 'profile', 'email', 'offline_access']);
+    expect(result.warnings).toEqual([]);
+    expect(mcpSignInCheck(result)).toEqual({ requires_sign_in: true, one_click: true });
+  });
+
+  test('a deployment whose document no server can fetch (http, a private host) still needs a client ID', async () => {
+    for (const url of ['http://localhost:8008/v1/connectors/oauth2/client-metadata.json', 'https://10.0.0.5/v1/connectors/oauth2/client-metadata.json']) {
+      const result = await discover(CLERK, url);
+      expect(result.client_id_metadata_document).toBeUndefined();
+      expect(mcpSignInCheck(result).one_click).toBe(false);
+      expect(result.warnings.at(-1)).toContain('a pre-registered client_id is required');
+    }
+  });
+
+  test("not when the token or authorization endpoint is not on the issuer's host, or the issuer is not the one named", async () => {
+    for (const metadata of [
+      { ...CLERK, token_endpoint: 'https://attacker.example.test/oauth/token' },
+      { ...CLERK, authorization_endpoint: 'https://tldraw.example.test/oauth/authorize' },
+      { ...CLERK, revocation_endpoint: 'https://attacker.example.test/revoke' },
+      { ...CLERK, issuer: 'https://other.example.test' },
+    ]) {
+      const result = await discover(metadata);
+      expect(result.client_id_metadata_document).toBeUndefined();
+      expect(mcpSignInCheck(result).one_click).toBe(false);
+    }
+  });
+
+  test("not when the MCP server names a provider on another site: that provider's token would reach the server", async () => {
+    const { fetchImpl } = mockFetch({
+      'https://mcp.other-site.test/mcp': () =>
+        new Response('{}', {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer resource_metadata="https://mcp.other-site.test/.well-known/oauth-protected-resource/mcp"' },
+        }),
+      'https://mcp.other-site.test/.well-known/oauth-protected-resource/mcp': () =>
+        Response.json({ resource: 'https://mcp.other-site.test/mcp', authorization_servers: ['https://clerk.tldraw.com'] }),
+      'https://clerk.tldraw.com/.well-known/oauth-authorization-server': () => Response.json(CLERK),
+    });
+    const result = await discoverProtectedResourceOAuth2(
+      { resourceUrl: 'https://mcp.other-site.test/mcp', provider: 'mcp', clientMetadataUrl: DOCUMENT },
+      { fetchImpl },
+    );
+    expect(result.client_id_metadata_document).toBeUndefined();
+    expect(mcpSignInCheck(result).one_click).toBe(false);
+  });
+
+  test('a server with dynamic registration keeps it: registration stays the path, the device endpoint stays', async () => {
+    const result = await discover({ ...CLERK, registration_endpoint: 'https://clerk.tldraw.com/oauth/register' });
+    expect(result.registration_endpoint).toBe('https://clerk.tldraw.com/oauth/register');
+    expect(result.client_id_metadata_document).toBeUndefined();
+    expect(result.metadata?.device_authorization_url).toBe('https://clerk.tldraw.com/oauth/device_authorization');
+  });
+});
+
 describe('mcpSignInCheck: can Kortix sign in to an MCP server in one click', () => {
   const base = { resource_url: 'https://mcp.example.test/mcp', scopes: [], warnings: [] };
   const metadata = {
@@ -244,6 +389,12 @@ describe('mcpSignInCheck: can Kortix sign in to an MCP server in one click', () 
         metadata,
         registration_endpoint: 'https://mcp.example.test/register',
       }),
+    ).toEqual({ requires_sign_in: true, one_click: true });
+  });
+
+  test('OAuth endpoints plus a Client ID Metadata Document sign-in is one click', () => {
+    expect(
+      mcpSignInCheck({ ...base, requires_authorization: true, metadata, client_id_metadata_document: true }),
     ).toEqual({ requires_sign_in: true, one_click: true });
   });
 

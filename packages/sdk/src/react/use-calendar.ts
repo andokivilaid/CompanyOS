@@ -1,5 +1,8 @@
 'use client';
 
+// The calendar hooks. The calendar was removed on 2026-12-04: its routes answer
+// `410 ENDPOINT_RETIRED`. These names stay exported, deprecated, until the next major.
+
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   addWorkspaceCalendarComment,
@@ -36,6 +39,8 @@ const queryKeyOf = (query: CalendarListQuery) =>
  * (`GET /workspaces/:id/calendar`). Pass `null` while the `calendar` flag is
  * off: nothing loads. A mounted list re-reads every `refetchMs` (default 20
  * seconds) while the tab is visible.
+ *
+ * @deprecated The calendar was removed (2026-12-04); the API answers `410 ENDPOINT_RETIRED`. Removed in the next major.
  */
 export function useWorkspaceCalendarItems(
   projectId: string | null | undefined,
@@ -52,7 +57,11 @@ export function useWorkspaceCalendarItems(
   });
 }
 
-/** One calendar item and its comments. The error is an `ApiError` (404: the item is gone). */
+/**
+ * One calendar item and its comments. The error is an `ApiError` (404: the item is gone).
+ *
+ * @deprecated The calendar was removed (2026-12-04); the API answers `410 ENDPOINT_RETIRED`. Removed in the next major.
+ */
 export function useWorkspaceCalendarItem(projectId: string | null | undefined, itemId: string | null | undefined) {
   return useQuery({
     queryKey: qk.project.calendarItem(projectId ?? '', itemId ?? ''),
@@ -63,7 +72,11 @@ export function useWorkspaceCalendarItem(projectId: string | null | undefined, i
   });
 }
 
-/** Who can be assigned or mentioned, with each person's `@handle`, and the agents. */
+/**
+ * Who can be assigned or mentioned, with each person's `@handle`, and the agents.
+ *
+ * @deprecated The calendar was removed (2026-12-04); the API answers `410 ENDPOINT_RETIRED`. Removed in the next major.
+ */
 export function useWorkspaceCalendarPeople(projectId: string | null | undefined) {
   return useQuery({
     queryKey: qk.project.calendarPeople(projectId ?? ''),
@@ -73,7 +86,11 @@ export function useWorkspaceCalendarPeople(projectId: string | null | undefined)
   });
 }
 
-/** Create, change, delete and comment. Each one refreshes every calendar query of the workspace. */
+/**
+ * Create, change, delete and comment. Each one refreshes every calendar query of the workspace.
+ *
+ * @deprecated The calendar was removed (2026-12-04); the API answers `410 ENDPOINT_RETIRED`. Removed in the next major.
+ */
 export function useWorkspaceCalendarActions(projectId: string | null | undefined) {
   const client = useQueryClient();
   const pid = () => {

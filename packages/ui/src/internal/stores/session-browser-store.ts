@@ -97,6 +97,18 @@ interface SessionBrowserState {
    */
   activeSessionId: string | null;
   setActiveSessionId: (id: string | null) => void;
+
+  /**
+   * A person asked to take control of a session's Cloud browser from outside
+   * the panel (the take-over card under the agent's `request_human` call),
+   * keyed by the Kortix session id: the handoff id they answered. The panel's
+   * `SessionCloudBrowser` takes control and consumes it, once, while the
+   * browser reports that handoff open. Transient.
+   */
+  takeoverRequestBySession: Record<string, string>;
+  requestCloudBrowserTakeover: (projectSessionId: string, handoffId: string) => void;
+  /** True once for each request: the caller takes control. */
+  consumeCloudBrowserTakeover: (projectSessionId: string) => boolean;
 }
 
 export const useSessionBrowserStore = create<SessionBrowserState>()(
@@ -106,6 +118,20 @@ export const useSessionBrowserStore = create<SessionBrowserState>()(
       terminalPtyBySession: {},
       fileOpenBySession: {},
       activeSessionId: null,
+      takeoverRequestBySession: {},
+
+      requestCloudBrowserTakeover: (projectSessionId, handoffId) =>
+        set((state) => ({ takeoverRequestBySession: { ...state.takeoverRequestBySession, [projectSessionId]: handoffId } })),
+
+      consumeCloudBrowserTakeover: (projectSessionId) => {
+        if (!get().takeoverRequestBySession[projectSessionId]) return false;
+        set((state) => {
+          const next = { ...state.takeoverRequestBySession };
+          delete next[projectSessionId];
+          return { takeoverRequestBySession: next };
+        });
+        return true;
+      },
 
       setActiveSessionId: (id) => set({ activeSessionId: id }),
 

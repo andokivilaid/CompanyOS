@@ -80,7 +80,7 @@ function drawer(sessionId = 'session-a', booting = false) {
     <m.QueryClientProvider client={client!}>
       <m.UiProvider components={{ ArtifactViewer: Viewer }}>
         <m.SessionPanelContext.Provider value={value}>
-          <m.MobileToolDrawer sessionId={sessionId} />
+          <m.MobileToolDrawer sessionId={sessionId} projectId={projectId} projectSessionId="synthetic-session" />
         </m.SessionPanelContext.Provider>
       </m.UiProvider>
     </m.QueryClientProvider>
@@ -96,12 +96,34 @@ async function mount(booting = false) {
   await m.act(async () => root!.render(drawer('session-a', booting)));
 }
 
+
+/** The modal's close control, by its accessible name (`aria-label` or screen-reader text). */
+function closeButton(): HTMLButtonElement {
+  const button = [...document.querySelectorAll('button')].find(
+    (b) => b.getAttribute('aria-label') === 'Close' || b.textContent?.trim() === 'Close',
+  );
+  if (!button) throw new Error('no Close button');
+  return button as HTMLButtonElement;
+}
+
 test('720px Artifact intent renders the registered Viewer while its session is booting', async () => {
   await mount(true);
   await m.act(async () => m.open('browser', 'chat', { url: artifactUrl(artifactA), title: 'Owned A' }));
   expect(m.store.getState().mobileToolTarget?.url).toBe(artifactUrl(artifactA));
   expect(document.querySelector(`[data-host-artifact="${artifactA}"]`)).not.toBeNull();
   expect(m.store.getState().pendingQuickView).toBeNull();
+});
+
+test('an Artifact in the drawer draws only its own header: no Browser title row, no second close', async () => {
+  await mount();
+  await m.act(async () => m.open('browser', 'chat', { url: artifactUrl(artifactA) }));
+  const visibleBrowserTitle = [...document.querySelectorAll('h2, [data-slot=modal-title], [data-slot=dialog-title]')].find(
+    (e) => e.textContent?.trim() === 'Browser' && !e.classList.contains('sr-only'),
+  );
+  expect(visibleBrowserTitle).toBeUndefined();
+  expect([...document.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Close' || b.textContent?.trim() === 'Close')).toBe(false);
+  await m.act(async () => ([...document.querySelectorAll('button')].find((b) => b.textContent === 'Close owned Artifact') as HTMLButtonElement).click());
+  expect(m.store.getState().mobileToolView).toBeNull();
 });
 
 test('actual drawer target replacement drops A draft, and close or session switch clears its target', async () => {
@@ -113,13 +135,21 @@ test('actual drawer target replacement drops A draft, and close or session switc
   await m.act(async () => m.open('browser', 'chat', { url: artifactUrl(artifactB) }));
   expect(document.querySelector(`[data-host-artifact="${artifactA}"]`)).toBeNull();
   expect((document.querySelector('input[aria-label="Owned draft"]') as HTMLInputElement).value).toBe('');
-  await m.act(async () => (document.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
+  await m.act(async () => ([...document.querySelectorAll('button')].find((b) => b.textContent === 'Close owned Artifact') as HTMLButtonElement).click());
   expect(m.store.getState().mobileToolView).toBeNull();
   expect(m.store.getState().mobileToolTarget).toBeNull();
   await m.act(async () => m.open('browser', 'chat', { url: artifactUrl(artifactA) }));
   await m.act(async () => m.store.getState().setActiveSession('session-b'));
   expect(m.store.getState().mobileToolView).toBeNull();
   expect(m.store.getState().mobileToolTarget).toBeNull();
+});
+
+test('the Agent browser opens in the drawer with its own header, and its close returns to the chat', async () => {
+  await mount();
+  await m.act(async () => m.open('cloud-browser', 'chat'));
+  expect(document.querySelector('[data-slot="cloud-browser-screen"]')).not.toBeNull();
+  await m.act(async () => closeButton().click());
+  expect(m.store.getState().mobileToolView).toBeNull();
 });
 
 test('ordinary mobile Browser URL uses the existing BrowserPanel navigation and address', async () => {

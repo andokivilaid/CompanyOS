@@ -5,7 +5,8 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { type ApiClient, ApiError, clientFromAuth } from '../api/client.ts';
+import type { Auth } from '../api/auth.ts';
+import { ApiError, createApiClient } from '../api/client.ts';
 import { activeHostName, defaultProject } from '../api/config.ts';
 import type { ProjectSummary } from '../api/types.ts';
 import { resolveProjectAuth } from '../command-helpers.ts';
@@ -44,14 +45,15 @@ export interface KortixStateReport {
 
 const TIMEOUT_MS = 10_000;
 
-async function read<T>(client: ApiClient, path: string): Promise<T | { error: string }> {
+async function read<T>(auth: Auth, path: string): Promise<T | { error: string }> {
+  // Cancel the read itself, including its body, without keeping the CLI alive after it finishes.
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
   try {
-    return await Promise.race([
-      client.get<T>(path),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`no answer in ${TIMEOUT_MS / 1000}s`)), TIMEOUT_MS)),
-    ]);
+    return await createApiClient({ apiBase: auth.api_base, token: auth.token, signal }).get<T>(path);
   } catch (err) {
-    return { error: err instanceof ApiError ? `HTTP ${err.status}` : (err as Error).message };
+    if (signal.aborted) return { error: `no answer in ${TIMEOUT_MS / 1000}s` };
+    if (err instanceof ApiError) return { error: `HTTP ${err.status}` };
+    return { error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -92,13 +94,12 @@ export async function readKortixState(root: string): Promise<KortixStateReport> 
   if (workspaceId) report.workspace = { id: workspaceId, source: link ? 'link' : 'host default', name: null, github: null };
   if (!auth?.token || !report.workspace) return report;
 
-  const client = clientFromAuth(auth);
   const base = `/workspaces/${workspaceId}`;
   const [summary, connectors, slack, picker] = await Promise.all([
-    read<ProjectSummary>(client, base),
-    read<{ connectors: Array<{ slug: string; state?: string; status?: string }> }>(client, `/connectors${base}/connectors?include_schemas=false`),
-    read<{ workspaceName?: string | null } | null>(client, `${base}/channels/slack/installation`),
-    read<{ models?: Record<string, { available?: boolean }>; defaultModel?: string }>(client, `${base}/model-picker`),
+    read<ProjectSummary>(auth, base),
+    read<{ connectors: Array<{ slug: string; state?: string; status?: string }> }>(auth, `/connectors${base}/connectors?include_schemas=false`),
+    read<{ workspaceName?: string | null } | null>(auth, `${base}/channels/slack/installation`),
+    read<{ models?: Record<string, { available?: boolean }>; defaultModel?: string }>(auth, `${base}/model-picker`),
   ]);
   if (failed(summary)) report.workspace.error = summary.error;
   else {

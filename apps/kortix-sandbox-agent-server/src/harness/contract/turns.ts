@@ -35,6 +35,12 @@ export interface RuntimePromptInput {
    * router routes only to them (harness/pi/front-space.ts).
    */
   spaceAgents?: unknown
+  /**
+   * The person who wrote this prompt (`author`, KRTX-5121): the API sets it,
+   * its proxy drops a client's value. The model reads the name above the
+   * message (harness/pi/prompt-author.ts). Absent when no person wrote it.
+   */
+  author?: unknown
 }
 
 /** The HTTP answer a verb produced; the route sends it as it is. */
@@ -76,7 +82,7 @@ export interface HarnessTurnService {
   parkAsks(): Promise<HarnessTurnResponse>
   /** 202 `{ ok: true }`: the summary runs as a turn of its own. */
   compact(runtimeSessionId: string): Promise<HarnessTurnResponse>
-  /** 202 `{ message_id }`; 400 unknown command; 403 `{ error: 'command_not_enabled', command, agent }`. */
+  /** 202 `{ message_id }`; 400 unknown command; 403 `{ error: 'command_not_enabled', code: 'command_not_enabled', command, agent }`. */
   command(runtimeSessionId: string, body: RuntimeCommandBody): Promise<HarnessTurnResponse>
   /** 200 `{ grants }`: the session's grants after the change. */
   setGrants(runtimeSessionId: string, grants: string[]): Promise<HarnessTurnResponse>

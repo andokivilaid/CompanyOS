@@ -2,7 +2,7 @@
 
 import { useTranslations } from '../../i18n';
 import { CubeIcon } from '@phosphor-icons/react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { cn } from '../../lib/utils';
 import { useIsSidePanelOpen } from '../../internal/stores/kortix-computer-store';
@@ -33,7 +33,7 @@ function MinimapCard({ item }: { item: MinimapItem }) {
   const hasBody = item.segments.length > 0;
 
   return (
-    <div className={cn(MENU_PANEL, 'w-64 rounded-md border px-3 py-2.5')}>
+    <div className={cn(MENU_PANEL, 'w-64 rounded-lg border px-3 py-2.5')}>
       {hasBody && (
         <p className="text-muted-foreground line-clamp-3 text-xs leading-5">
           {item.segments.map((segment, i) =>
@@ -54,7 +54,7 @@ function MinimapCard({ item }: { item: MinimapItem }) {
   );
 }
 
-export function ChatMinimap({ turns, scrollRef, contentRef }: ChatMinimapProps) {
+export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, contentRef }: ChatMinimapProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -228,13 +228,18 @@ export function ChatMinimap({ turns, scrollRef, contentRef }: ChatMinimapProps) 
               // user still needs a ring they can locate — it goes on the ROW,
               // because a ring around a 3px dash is unreadable.
               className={cn(
-                'hit-area-x-5 last:hit-area-b-3 first:hit-area-t-3 flex cursor-pointer items-center justify-start rounded-sm px-0.5',
+                'hit-area-x-5 last:hit-area-b-3 first:hit-area-t-3 flex cursor-pointer items-center justify-start rounded-md px-0.5',
                 'focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none',
               )}
               onPointerEnter={() => focusRow(row)}
               onFocus={() => focusRow(row)}
               onBlur={() => focusRow(null)}
-              onClick={() => handleJump(item.id)}
+              // The jump shows the message itself, so its preview closes: a preview left
+              // over the transcript hid the very text the reader jumped to.
+              onClick={() => {
+                handleJump(item.id);
+                focusRow(null);
+              }}
             >
               <span
                 aria-hidden
@@ -256,4 +261,4 @@ export function ChatMinimap({ turns, scrollRef, contentRef }: ChatMinimapProps) 
       </div>
     </nav>
   );
-}
+});

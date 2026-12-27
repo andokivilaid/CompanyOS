@@ -1,9 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT_ID = '00000000-0000-4000-a000-000000000321';
 const ACCOUNT_ID = '00000000-0000-4000-a000-000000000654';
 
@@ -20,7 +20,7 @@ function template(overrides: Record<string, unknown> = {}) {
     name: 'Web',
     is_default: false,
     source: 'toml',
-    provider: 'daytona',
+    provider: 'platinum',
     has_dockerfile: false,
     has_image: true,
     image: 'repo.example.test/web:2',
@@ -31,7 +31,6 @@ function template(overrides: Record<string, unknown> = {}) {
     disk_gb: 10,
     snapshot_name: 'snap-web',
     content_hash: 'hash-web',
-    daytona_state: 'ready',
     provider_state: 'ready',
     ready: true,
     ...overrides,
@@ -65,7 +64,7 @@ async function runCli(args: string[]) {
     delete env[key];
   }
   const child = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: root,
     env,
     stdout: 'pipe',
@@ -146,7 +145,6 @@ describe('kortix sandboxes ls and builds (characterization)', () => {
         image: null,
         has_dockerfile: true,
         dockerfile_path: 'sandbox/tools.Dockerfile',
-        daytona_state: 'error',
         provider_state: 'error',
         ready: false,
         cpu: 1,

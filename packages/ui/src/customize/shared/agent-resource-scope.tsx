@@ -148,13 +148,20 @@ export function GrantModeTabs({
         : tTabs('grantNoneHint');
   const control = (
     <Tabs value={grant.mode} onValueChange={(next) => grant.setMode(next as GrantMode)} title={embed?.titled ? hint : undefined}>
+      {/* The Apps page's tab list (`LIBRARY_TAB_ACTIVE` in apps-library.tsx):
+          same variant, size and solid active fill. */}
       <TabsList
-        variant="segmented"
-        size="sm"
+        variant="secondary"
+        size="xs"
         aria-label={name ? `${tTabs('canUse', { name: agentDisplayName(name) })} ${label}` : label}
       >
         {GRANT_MODE_TABS.map((tab) => (
-          <TabsTrigger key={tab.value} value={tab.value}>
+          <TabsTrigger
+            key={tab.value}
+            value={tab.value}
+            size="xs"
+            className="data-[state=active]:bg-action data-[state=active]:text-action-foreground"
+          >
             {t(tab.labelKey)}
           </TabsTrigger>
         ))}

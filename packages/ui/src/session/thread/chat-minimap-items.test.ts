@@ -47,6 +47,11 @@ describe('truncate', () => {
 });
 
 describe('extractUserText', () => {
+  test('an approval outcome previews as its action, never as the raw app answer', () => {
+    const text = 'Your approved call gmail.create_filter ran, but failed: upstream_403: {"error":"synthetic"}. Check its effect before you repeat it.';
+    expect(extractUserText(turnWithParts([{ type: 'text', text }]))).toBe('(Gmail) Create Filter');
+  });
+
   test('joins text parts and ignores non-text parts', () => {
     const turn = turnWithParts([
       { type: 'text', text: 'first' },

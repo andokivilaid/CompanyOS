@@ -1,14 +1,19 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { invalidateWorkspace } from './invalidate-project';
+import { qk } from './query-keys';
 import {
   closeChangeRequest,
+  isSuggestionReviewStale,
   listChangeRequests,
+  listConfigSuggestions,
   mergeChangeRequest,
   openChangeRequest,
   requestChangesOnChangeRequest,
   type ChangeRequest,
   type ChangeRequestStatus,
+  type ListConfigSuggestionsOptions,
 } from '../core/rest/projects-client';
 
 /** Stable query-key factory — reuse to read/invalidate the same cache entry
@@ -49,7 +54,18 @@ export function useChangeRequests(
   const merge = useMutation({
     mutationFn: (args: { crId: string; input?: Parameters<typeof mergeChangeRequest>[2] }) =>
       mergeChangeRequest(projectId as string, args.crId, args.input),
-    onSuccess: invalidate,
+    // A merge changes the config: a merged held config change (an accepted suggestion) is a new config version, a
+    // git merge a new commit. With `path_access` on, Files shows the config, and its queries sit outside the workspace.
+    onSuccess: async () => {
+      await invalidate();
+      if (projectId) await invalidateWorkspace(queryClient, projectId);
+      await queryClient.invalidateQueries({ queryKey: qk.drives.scope() });
+    },
+    // 409 `suggestion_changed` / 400 `expected_revision_required`: nothing merged, and the cached
+    // revision is not the one the suggestion is at. Read it again, so the person reviews what it is now.
+    onError: async (error: unknown) => {
+      if (isSuggestionReviewStale(error)) await invalidate();
+    },
   });
 
   const close = useMutation({
@@ -64,4 +80,20 @@ export function useChangeRequests(
   });
 
   return { ...query, open, merge, close, requestChanges };
+}
+
+/**
+ * One page of the workspace's suggestions (held config changes), open ones by
+ * default: `listConfigSuggestions`. Keyed under `changeRequestsKey`, so every
+ * `useChangeRequests` mutation refreshes it: an accept (`merge` with
+ * `expected_revision`), a reject (`close`), and an accept refused because the
+ * suggestion changed since that revision (`isSuggestionReviewStale`). A Files write that was held
+ * (`driveWriteHeld`) adds one: invalidate `changeRequestsKey` after it.
+ */
+export function useConfigSuggestions(workspaceId: string | null | undefined, options?: ListConfigSuggestionsOptions) {
+  return useQuery({
+    queryKey: [...changeRequestsKey(workspaceId), 'suggestions', options ?? {}] as const,
+    queryFn: () => listConfigSuggestions(workspaceId as string, options),
+    enabled: !!workspaceId,
+  });
 }

@@ -1,4 +1,4 @@
-import { errorToast, warningToast } from '../../primitives/toast';
+import { errorToast, successToast, warningToast } from '../../primitives/toast';
 import type { UiTranslator } from '../../i18n';
 import {
   isGitMirrorUnavailableNoiseMessage,
@@ -11,7 +11,7 @@ import { projectIdFromPathname } from '../stores/project-switch-store';
 import { capabilityTabHref } from './capability-tab-routes';
 import type { BillingState } from '@kortix/sdk';
 import { BillingError, formatBillingErrorForUI, isBillingError } from '@kortix/sdk/react';
-import { platformConfig } from '@kortix/sdk';
+import { platformConfig, requestAccess, requestAccessOf } from '@kortix/sdk';
 import { captureException } from '../../lib/telemetry';
 
 export interface ApiError extends Error {
@@ -233,8 +233,16 @@ export const handleApiError = (
   // migration they predate rolls out (`resolveSessionInsertFailure`): accepted
   // deploy downtime. The toast tells the user to retry; nothing to report.
   const isDeployInProgress503 = status === 503 && error?.code === 'deploy_in_progress';
+  // The API answers `503 database_unavailable` when the database refused a new
+  // connection, and reports it in its own error tracker. Every polling page
+  // reporting it again adds one frontend error per request (KRTX-5538).
+  const isDatabaseUnavailable503 = status === 503 && error?.code === 'database_unavailable';
   const reportsServerError =
-    status >= 500 && !isServerDeadline503 && !isGitMirrorUnavailable503 && !isDeployInProgress503;
+    status >= 500
+    && !isServerDeadline503
+    && !isGitMirrorUnavailable503
+    && !isDeployInProgress503
+    && !isDatabaseUnavailable503;
   if (reportsServerError || error?.code === 'NETWORK_ERROR') {
     captureException(
       error instanceof Error ? error : new Error(error?.message || String(error)),
@@ -281,14 +289,18 @@ export const handleApiError = (
     if (!context?.silent) {
       const projectId =
         typeof window === 'undefined' ? null : projectIdFromPathname(window.location.pathname);
+      // `plan_upgrade: false` (a paid plan, or the EU data boundary, which no
+      // plan lifts): a plan would not add a model. Absent: an older API.
+      const planUpgrade = v2Detail?.plan_upgrade !== false;
       const actions = [
-        ...(platformConfig().billingEnabled
+        ...(platformConfig().billingEnabled && planUpgrade
           ? [{
               label: tI18nComplete('noModelUpgradePlan'),
               onClick: () =>
                 useUpgradeDialogStore.getState().openUpgradeDialog({
                   reason: 'subscription_required',
                   accountId: v2AccountId,
+                  trigger: 'no_model_toast',
                 }),
             }]
           : []),
@@ -302,6 +314,44 @@ export const handleApiError = (
         },
       ];
       errorToast(v2Message ?? errorMessage, { actions, duration: 10000 });
+    }
+    return;
+  }
+
+  // A refusal a grant can fix (`request_access` on the 403: an agent this
+  // person may not run, an App they may not open): the toast offers
+  // "Request access", which asks whoever may grant it.
+  const ask = v2Status === 403 ? requestAccessOf(error) : null;
+  if (ask) {
+    const message = formatErrorMessage(extractErrorMessage(error), context);
+    if (!context?.silent && !shouldSuppressDuplicate(403, message)) {
+      const projectId =
+        typeof window === 'undefined' ? null : projectIdFromPathname(window.location.pathname);
+      const actions = projectId
+        ? [{
+            label: tI18nComplete('requestAccess'),
+            onClick: () => {
+              requestAccess(projectId, ask).then(
+                () => successToast(tI18nComplete('requestAccessSent')),
+                (failure: unknown) => errorToast(failure instanceof Error ? failure.message : String(failure)),
+              );
+            },
+          }]
+        : undefined;
+      errorToast(message, { actions, duration: 10000 });
+    }
+    return;
+  }
+
+  // Your files (flag `path_access`): a picked path outside the person's own
+  // folder (400 `invalid_file_scope`), or a choice where Drive-style access is
+  // off (400 `file_scope_unavailable`). Plain words, never the code. One toast
+  // per code: the SDK sink and a mutation's own handler may both report it.
+  if (v2Code === 'invalid_file_scope' || v2Code === 'file_scope_unavailable') {
+    if (!context?.silent) {
+      errorToast(tI18nComplete(v2Code === 'invalid_file_scope' ? 'fileScopeInvalid' : 'fileScopeUnavailable'), {
+        id: v2Code,
+      });
     }
     return;
   }
@@ -322,6 +372,7 @@ export const handleApiError = (
       reason: v2Code,
       message: v2Message ?? '',
       accountId: v2AccountId,
+      trigger: 'api_402',
       hasSubscription:
         typeof v2Detail?.has_subscription === 'boolean' ? v2Detail.has_subscription : undefined,
       // The unambiguous state (billing-state.ts). Preferred over `code`, which
@@ -366,6 +417,7 @@ export const handleApiError = (
       useUpgradeDialogStore.getState().openUpgradeDialog({
         reason: 'subscription_required',
         message: errorUI.alertTitle,
+        trigger: 'api_error',
       });
     }
     return;

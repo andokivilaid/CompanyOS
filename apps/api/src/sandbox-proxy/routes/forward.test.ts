@@ -17,13 +17,15 @@
 // `mock.module` is process-global; the `--isolate` runner gives this file its
 // own module graph.
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { PlatinumSandboxNotRunningError } from '../../shared/platinum';
 import * as realRequestContext from '../../lib/request-context';
 import { WIRE_MESSAGE_ID, mintWireMessageId, wireIdTime } from '../../projects/wire-message-id';
 import * as realKortixUserContext from '../../shared/kortix-user-context';
 import * as realPreviewOwnership from '../../shared/preview-ownership';
 import * as realRetryBudget from '../preview-retry-budget';
 import { PROXY_ATTEMPT_TIMEOUT_MS, PROXY_IMPORT_ATTEMPT_TIMEOUT_MS } from '../preview-retry-budget';
+
+const realIam = await import('../../iam');
+mock.module('../../iam', () => ({ ...realIam, authorize: async () => ({ allowed: true, reason: 'allowed' }) }));
 
 const ACTIVE_RECORD = {
   status: 'active',
@@ -33,7 +35,7 @@ const ACTIVE_RECORD = {
   accountId: 'acct-1',
   externalId: 'ext-1',
   agentName: 'default',
-  provider: 'daytona',
+  provider: 'platinum',
 };
 
 // The retry sleeps (250 ms / 1 s / 3 s) shrink to 1 ms: these cases assert the
@@ -55,12 +57,42 @@ mock.module('../../shared/preview-ownership', () => ({
   canAccessPreviewSandbox: async () => true,
   canAccessSandboxSession: async () => true,
 }));
+// No pending mounts, sidebar or open asks in this fixture. The real adapters
+// otherwise wait on Postgres even though every sandbox response is queued.
+const followPendingMountPass = mock(async (_sessionId: string) => {});
+const recordSessionActivity = mock(async (_input: { sessionId: string; projectId: string }) => {});
+const clearOpenQuestions = mock(async (_sessionId: string, _scope: { requestId: string; keepParked: boolean }) => 0);
+const realDrives = await import('../../drives/service');
+mock.module('../../drives/service', () => ({ ...realDrives, followPendingMountPass }));
+mock.module('../../projects/session-activity', () => ({ recordSessionActivity }));
 const realSandboxEnvSync = await import('../../projects/lib/sandbox-env-sync');
 mock.module('../../projects/lib/sandbox-env-sync', () => ({
   // Spread the real module: a hand-listed stub deletes every other export —
   // the session-open graph imports `pushSessionAgentConfigToSandbox` from it.
   ...realSandboxEnvSync,
-  syncSandboxEnvForPrompt: async () => {},
+  syncSandboxEnvForPrompt: async () => {
+    if (!memoryOn) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    memoryOrder.push('env synced');
+  },
+}));
+// Memory v2 is off in every case but the listing-order one (its stores are tested in integration-memory-stores).
+let memoryOn = false;
+let memoryOrder: string[] = [];
+const realTurnBody = await import('../../memory/turn-body');
+mock.module('../../memory/turn-body', () => ({ ...realTurnBody, memoryV2Metadata: async () => (memoryOn ? {} : undefined) }));
+const realStoreTurn = await import('../../memory/store-turn');
+const startedListings = new Map();
+mock.module('../../memory/store-turn', () => ({
+  ...realStoreTurn,
+  prewarmMemoryTurn: async (_project: unknown, _agent: unknown, person: string) => {
+    memoryOrder.push(`listing started for ${person}`);
+    return startedListings;
+  },
+  memoryStoreTurn: async (...args: unknown[]) => {
+    memoryOrder.push((await args[4]) === startedListings ? 'turn read the started listing' : 'turn listed for itself');
+    return [];
+  },
 }));
 // The real grant re-mint fails a prompt CLOSED when it cannot read the session
 // token, so an unmocked db turns every delivery case red for a reason that has
@@ -109,25 +141,17 @@ mock.module('../../projects/session-open', () => ({
   stoppedSandboxWakePending: async () => false,
 }));
 const touchedSandboxIds: string[] = [];
-const erroredSandboxIds: string[] = [];
-// Set per-test: the error the ingress resolve throws (the typed Platinum
-// not-running error, KRTX-4751).
-let ingressError: Error | null = null;
 
-// Daytona ingress is a pass-through: the effective port is the addressed port.
+// The ingress stub is a pass-through: the effective port is the addressed port.
 mock.module('../backend', () => ({
   loadSandbox: async () => ({ ...ACTIVE_RECORD }),
   routeSandboxIngress: (_record: unknown, request: { port: number }) => ({
     effectivePort: request.port,
   }),
-  resolveSandboxIngress: async () => {
-    if (ingressError) throw ingressError;
-    return { url: 'http://sandbox.local', headers: {} };
-  },
+  resolveSandboxIngress: async () => ({ url: 'http://sandbox.local', headers: {} }),
   buildSandboxUpstreamHeaders: async () => ({}),
   invalidatePreviewLink: () => {},
   markSandboxUsed: (sandboxId: string) => { touchedSandboxIds.push(sandboxId); },
-  markSandboxErrored: async (sandboxId: string) => { erroredSandboxIds.push(sandboxId); },
   wakeSandbox: async () => {},
 }));
 
@@ -157,6 +181,7 @@ mock.module('../../projects/session-turn-ledger', () => ({
 let boxKeepsMessageIds = false;
 let keepsIdsAsks: Array<{ externalId: string; userId: string | null }> = [];
 mock.module('../../projects/surface', () => ({
+  clearOpenQuestions,
   sandboxKeepsMessageIds: async (externalId: string, userId: string | null) => {
     keepsIdsAsks.push({ externalId, userId });
     return boxKeepsMessageIds;
@@ -168,6 +193,12 @@ mock.module('../../projects/surface', () => ({
   sessionModelPin: async () => null,
   // The turn's origin block ("## Where you are") reads the session row here; inert in this suite.
   sessionWhereTurn: async () => null,
+  // drives/project-folder.ts, drives/routes.ts and the project folder import load these; inert in this suite.
+  loadProjectFolderImport: async () => ({}),
+  projectCapabilityAllowed: async () => false,
+  refusesSelfMerge: () => false,
+  repositoryAccessFromSessionMetadata: () => true,
+  resolveChangeRequestBase: () => ({ ok: true, baseRef: 'main' }),
 }));
 
 const { forwardToSandbox } = await import('./preview');
@@ -178,6 +209,7 @@ const ORIGINAL_SET_TIMEOUT = globalThis.setTimeout;
 
 const principal = {
   kind: 'principal' as const,
+  workspaceWriteActor: async (accountId: string) => ({ userId: 'u1', accountId, credential: { kind: 'jwt' as const }, ctx: {} }),
   userId: 'u1',
   callerSessionId: null,
   boundCredentialSessionId: null,
@@ -202,11 +234,12 @@ function queueFetch(...responses: Response[]) {
 
 beforeEach(() => {
   __resetPromptDedupe();
+  followPendingMountPass.mockClear();
+  recordSessionActivity.mockClear();
+  clearOpenQuestions.mockClear();
   begunTurns = [];
   boxKeepsMessageIds = false;
   keepsIdsAsks = [];
-  erroredSandboxIds.length = 0;
-  ingressError = null;
 });
 // Restore per TEST: a case that fails before installing its own fetch would
 // otherwise run against the previous case's exhausted queue.
@@ -217,6 +250,21 @@ afterEach(() => {
 afterAll(() => {
   (globalThis as { fetch: unknown }).fetch = ORIGINAL_FETCH;
   globalThis.setTimeout = ORIGINAL_SET_TIMEOUT;
+});
+
+describe('forwardToSandbox — memory listings run beside the env sync', () => {
+  test('a prompt starts its listings before the env sync ends and hands them to the turn', async () => {
+    memoryOrder = [];
+    memoryOn = true;
+    queueFetch(new Response('{}', { status: 202 }));
+    try {
+      const res = await forwardToSandbox('sb-1', 8000, principal, 'POST', '/kortix/runtime/sessions/sess-1/prompt', '', jsonHeaders(), PROMPT_BODY, 'http://app.local');
+      expect(res.status).toBe(202);
+      expect(memoryOrder).toEqual(['listing started for u1', 'env synced', 'turn read the started listing']);
+    } finally {
+      memoryOn = false;
+    }
+  });
 });
 
 describe('forwardToSandbox — prompt delivery is never double-sent', () => {
@@ -253,6 +301,8 @@ describe('forwardToSandbox — prompt delivery is never double-sent', () => {
     ] as const;
     const first = await forwardToSandbox(...args);
     const second = await forwardToSandbox(...args);
+    expect(followPendingMountPass.mock.calls).toEqual([['sess-1']]);
+    expect(recordSessionActivity.mock.calls).toEqual([[{ sessionId: 'sess-1', projectId: 'proj-1' }]]);
     // Only the first reached the upstream; the second was deduped.
     expect(fetchCalls).toBe(1);
     expect(first.status).toBe(200);
@@ -373,6 +423,7 @@ describe('forwardToSandbox — the box\'s own credential never decides an ask (G
     queueFetch(new Response('true', { status: 200 }));
     expect((await send(principal, 'POST', '/kortix/runtime/questions/que_1/reject', undefined)).status).toBe(200);
     expect(fetchCalls).toBe(1);
+    expect(clearOpenQuestions.mock.calls).toEqual([['sess-1', { requestId: 'que_1', keepParked: false }]]);
   });
 
   test('a sandbox-authored park is not a decision: forwarded', async () => {
@@ -401,20 +452,17 @@ describe('forwardToSandbox — idempotent GET retry is unchanged', () => {
   });
 });
 
-describe('forwardToSandbox — a sandbox-down 400 on the LAST attempt releases the claim', () => {
-  const sandboxDown = () =>
+describe('forwardToSandbox — an upstream 400 passes through and releases the claim', () => {
+  // The body Daytona's edge (since removed) sent for a stopped box. It is no
+  // longer a wake signal: every upstream 400 is a definitive answer.
+  const formerSandboxDown = () =>
     new Response('failed to get runner info: no IP address found', { status: 400 });
 
   test('the retry re-delivers instead of getting a bogus 200 duplicate', async () => {
-    // The reviewer's catch on this PR. The Daytona sandbox-down branch used to be
-    // `if (status === 400 && attempt < MAX_RETRIES)`, so on the FINAL attempt it
-    // fell through and returned the 400 to the client with the dedupe claim still
-    // held. The client's retry under the same Idempotency-Key then short-circuited
-    // to `{status:'duplicate'}` and the user's prompt was silently lost — the very
-    // message-loss this PR exists to stop, surviving in the one path it missed.
-    //
-    // Daytona rejects this BEFORE the runtime ("no IP address found" means the box has
-    // no runner at all), so delivery is provably not-delivered and releasing is safe.
+    // A 400 passed through to the client while the dedupe claim is still held
+    // makes the client's retry under the same Idempotency-Key short-circuit to
+    // `{status:'duplicate'}`, and the user's prompt is silently lost. A 400 is
+    // answered before the runtime enqueues anything, so releasing is safe.
     const args = [
       'sb-1',
       8000,
@@ -427,10 +475,11 @@ describe('forwardToSandbox — a sandbox-down 400 on the LAST attempt releases t
       'http://app.local',
     ] as const;
 
-    // MAX_RETRIES = 3 → four attempts, every one sandbox-down.
-    queueFetch(sandboxDown(), sandboxDown(), sandboxDown(), sandboxDown());
+    // One attempt: the 400 is passed through, never retried and never a wake.
+    queueFetch(formerSandboxDown(), formerSandboxDown());
     const first = await forwardToSandbox(...args);
     expect(first.status).toBe(400);
+    expect(fetchCalls).toBe(1);
 
     // THE ASSERTION: the retry must actually reach the sandbox again. Before the
     // fix this was 0 fetches and a 200 "duplicate".
@@ -439,54 +488,6 @@ describe('forwardToSandbox — a sandbox-down 400 on the LAST attempt releases t
     expect(fetchCalls).toBe(1);
     expect(retry.status).toBe(200);
     expect(await retry.json()).not.toEqual({ status: 'duplicate', deduplicated: true });
-  });
-});
-
-describe('forwardToSandbox — the provider-confirmed not-running error marks the sandbox errored (KRTX-4751)', () => {
-  // Platinum's CP answers the expose inside resolveIngress with
-  // `409 {"code":"sandbox_not_running"}` when the box is stopped. Every
-  // attempt throws the typed error; the give-up must flip the row to 'error'
-  // (the Daytona confirmed-dead lane) so the NEXT request fast-fails with a
-  // retryable `sandbox not ready` instead of burning the same 50 s retry
-  // budget against a box the provider has already confirmed dead.
-  test('a Platinum 409 sandbox_not_running from the ingress resolve errors the row at give-up', async () => {
-    ingressError = new PlatinumSandboxNotRunningError(
-      'platinum POST /v1/sandboxes/ext-1/expose -> 409 {"code":"sandbox_not_running"}',
-    );
-    const res = await forwardToSandbox(
-      'sb-1',
-      8000,
-      principal,
-      'GET',
-      '/kortix/runtime/workflows',
-      '',
-      new Headers(),
-      undefined,
-      'http://app.local',
-    );
-    // Every attempt threw; the give-up answers the honest 502...
-    expect(res.status).toBe(502);
-    // ...and marks the sandbox errored, so later requests fast-fail.
-    expect(erroredSandboxIds).toEqual(['ext-1']);
-  });
-
-  test('a generic ingress failure (no confirmed-dead signal) leaves the row alone', async () => {
-    ingressError = new Error('connect ETIMEDOUT');
-    const res = await forwardToSandbox(
-      'sb-1',
-      8000,
-      principal,
-      'GET',
-      '/kortix/runtime/workflows',
-      '',
-      new Headers(),
-      undefined,
-      'http://app.local',
-    );
-    expect(res.status).toBe(502);
-    // A transient unreachable / RX stall must NEVER error a row — the
-    // 2026-06-14 bug this flag's guard exists for.
-    expect(erroredSandboxIds).toEqual([]);
   });
 });
 

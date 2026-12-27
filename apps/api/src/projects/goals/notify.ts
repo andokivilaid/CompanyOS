@@ -1,7 +1,9 @@
 /**
  * Goals: tell the person a goal is for (its assigned user, else its creator)
- * when it needs them, is blocked, or is decided. One notification per goal,
- * kind and UTC day: the dedupe key carries all three.
+ * when it is blocked or decided, and its creator when it asks a question
+ * (`needs_you`): only the creator answers a goal (rules.ts `isGoalCreator`).
+ * One notification per goal, kind and UTC day: the dedupe key carries all
+ * three.
  *
  * That person is told only while they may read the project (an account member
  * with `project.read`), the access the goal page requires. An assignee who
@@ -50,7 +52,8 @@ export type GoalNoticeSubject = Pick<
 export async function notifyGoal(goal: GoalNoticeSubject, kind: GoalNoticeKind, detail: string, now: Date): Promise<void> {
   const dedupeKey = `goal:${goal.goalId}:${kind}:${utcDay(now)}`;
   try {
-    const candidates = [goal.assignedUserId, goal.createdByUserId].filter((id): id is string => Boolean(id));
+    const candidates = (kind === 'needs_you' ? [goal.createdByUserId] : [goal.assignedUserId, goal.createdByUserId])
+      .filter((id): id is string => Boolean(id));
     const [recipient] = await filterProjectRecipients(goal.accountId, goal.projectId, candidates);
     if (!recipient) return;
     await deliver({

@@ -1,3 +1,5 @@
+import { uiRoutes } from '../../lib/routes';
+
 /**
  * The folder in view, as Drive's `?path=` query value. Short and readable,
  * and it reverses with no lookup: the caller's own folder (`/Users/<name>`)
@@ -44,4 +46,24 @@ export function driveUrlWithPath(href: string, param: string): string {
   if (param) url.searchParams.set('path', param);
   else url.searchParams.delete('path');
   return `${url.pathname}${url.search.replace(/%2F/gi, '/').replace(/%7E/gi, '~')}${url.hash}`;
+}
+
+/**
+ * The Files page at one Drive folder (`?path=`), or null when the host serves
+ * no Files page. `path` is a Drive path (`/Agents/<slug>`).
+ */
+export function driveFolderHref(projectId: string, path: string): string | null {
+  const base = uiRoutes().drive?.(projectId);
+  if (!base) return null;
+  const param = drivePathToParam(path, null);
+  return param ? `${base}${base.includes('?') ? '&' : '?'}path=${param.split('/').map(encodeURIComponent).join('/')}` : base;
+}
+
+/** Opens a Drive file in the existing Files preview. */
+export function driveFileHref(projectId: string, path: string): string | null {
+  const cut = path.lastIndexOf('/');
+  const name = path.slice(cut + 1);
+  if (!name) return null;
+  const base = driveFolderHref(projectId, cut < 0 ? '/' : path.slice(0, cut));
+  return base ? `${base}${base.includes('?') ? '&' : '?'}${new URLSearchParams({ file: name })}` : null;
 }

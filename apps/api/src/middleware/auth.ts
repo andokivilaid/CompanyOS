@@ -31,9 +31,12 @@ import { beginStage } from '../lib/server-timing';
 import { presentedKortixToken, withTokenAttemptBudget } from './token-attempt-budget';
 
 import { serviceAccountPrincipal, patPrincipal, jwtPrincipal } from './auth-principal';
+import { gateAgentOperation } from './agent-operation-gate';
+import { resolveInProcessCaller } from './auth-in-process';
 import { applyOAuthAccessTokenPrincipal } from './auth-oauth';
 import { enforceTokenProjectScope } from './auth-scope';
 import { bearerToken } from '../shared/bearer-token';
+import { authUnavailable503 } from '../shared/auth-unavailable';
 export { clearSsoSyncMemo } from './auth-sso';
 export { combinedAuth } from './auth-combined';
 
@@ -90,6 +93,7 @@ async function resolveApiKeyAuth(c: Context, next: Next) {
 
   const result = await validateSecretKey(token);
 
+  if (result.unavailable) throw authUnavailable503();
   if (!result.isValid) {
     console.warn(
       `[apiKeyAuth] Token validation failed: ${result.error} | tokenPrefix="${token.slice(0, 20)}..." | path=${c.req.path} | ip=${requestClientKey(c)}`,
@@ -150,6 +154,7 @@ export async function supabaseAuth(c: Context, next: Next) {
 }
 
 async function resolveSupabaseAuth(c: Context, next: Next) {
+  if (await resolveInProcessCaller(c, next)) return;
   const authHeader = c.req.header('Authorization');
 
   // Same distinction as resolveApiKeyAuth (KRTX-2168).
@@ -208,6 +213,7 @@ async function resolvePat(c: Context, next: Next, token: string) {
   // CLI Personal Access Token — same identity as the user who minted it.
   {
     const result = await validateAccountToken(token);
+    if (result.unavailable) throw authUnavailable503();
     if (!result.isValid || !result.userId) {
       auditLoginFail({ c, reason: result.error ?? 'invalid_pat', authType: 'pat' });
       // A credential that can never come back gets the typed 401 so the
@@ -223,6 +229,8 @@ async function resolvePat(c: Context, next: Next, token: string) {
       });
     }
     patPrincipal(c, result);
+    const asked = await gateAgentOperation(c);
+    if (asked) return asked;
     await next();
     return;
   }
@@ -246,6 +254,10 @@ function sandboxTokenPathAllowed(path: string) {
     // telemetry about the caller's OWN boot, and the handler re-checks that the
     // token's sandboxId matches the session it claims to be reporting for.
     path.endsWith('/boot-timeline') ||
+    // The daemon pins its own sandbox's egress address once per IP family at
+    // boot. The handler writes only the token's own sandbox row, at most one
+    // address per family, and the second only within two minutes of a boot.
+    path === '/v1/platform/egress-pin' ||
     // The runtime relay sends redacted runtime lifecycle events for its own
     // session. The handler re-checks sandbox, account, project, and session.
     path.endsWith('/audit/events') ||
@@ -265,6 +277,7 @@ function sandboxTokenPathAllowed(path: string) {
 async function resolveSandboxToken(c: Context, next: Next, token: string) {
   {
     const result = await validateSecretKey(token);
+    if (result.unavailable) throw authUnavailable503();
     if (!result.isValid) {
       throw new HTTPException(401, { message: result.error || 'Invalid Kortix token' });
     }

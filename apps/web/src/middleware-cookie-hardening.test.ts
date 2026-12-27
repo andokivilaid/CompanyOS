@@ -8,6 +8,8 @@ import {
   ENVIRONMENT_PROTECTION_USERNAME,
 } from '@/lib/environment-protection';
 import { AUTH_BOUNCE_COOKIE } from '@kortix/ui/internal/lib/onboarding/landing-destination';
+import { SESSION_ENDED_COOKIE } from '@/lib/auth/session-expiry';
+import { KORTIX_SUPABASE_AUTH_COOKIE } from '@/lib/supabase/constants';
 import { middleware } from './middleware';
 
 /**
@@ -80,6 +82,23 @@ describe('kortix_auth_bounce: Secure on production HTTPS', () => {
   });
 });
 
+describe('kortix_session_ended: Secure and HttpOnly on production HTTPS', () => {
+  test('the bounce of a request that carried a session sets the marker with both flags', async () => {
+    env.NODE_ENV = 'production';
+    const request = new NextRequest(new Request(`https://dev.kortix.com${FOREIGN_PROJECT}`));
+    // An expired session: the bounce needs no Supabase call (KRTX-2111).
+    const session = { access_token: 'synthetic', refresh_token: 'synthetic', expires_at: 1 };
+    request.cookies.set(
+      KORTIX_SUPABASE_AUTH_COOKIE,
+      `base64-${Buffer.from(JSON.stringify(session)).toString('base64url')}`,
+    );
+
+    const cookie = setCookieFor(await middleware(request), SESSION_ENDED_COOKIE);
+    expect(cookie).toContain('Secure');
+    expect(cookie).toContain('HttpOnly');
+  });
+});
+
 describe('__Secure-kortix_test_access: never minted on an open path', () => {
   test('the exempted auth callback response sets no access cookie and no Basic challenge', async () => {
     process.env.WEB_PROTECTION_ENABLED = 'true';
@@ -143,41 +162,31 @@ describe('__Secure-kortix_test_access: host-only, no Domain', () => {
   });
 });
 
-describe('the three @supabase/ssr cookieOptions sites set `secure`', () => {
+describe('the Supabase session cookie is written only by the server, HttpOnly', () => {
   // Cannot be driven behaviorally (see file doc comment) — `@supabase/ssr`
   // only writes this cookie from inside its own token-refresh logic, which
-  // needs a live Supabase session. Source assertion instead, comments
-  // stripped first (this repo's documented trap: a match inside a comment
-  // passes against text that never runs).
-  // Line comments FIRST, then block comments — the reverse of the pattern
-  // this repo otherwise uses (e.g. `sign-out-navigation.test.ts`). Reversed
-  // deliberately: `middleware.ts` has plain `//` comments mentioning path
-  // globs like `/auth/*` and `/settings/*` — read as `/* */`-first, THAT
-  // literal `/*` is misread as a block-comment open with no close on the
-  // same line, so the non-greedy `[\s\S]*?\*\/` swallows everything up to
-  // the FAR-AWAY next real `*/` (the matcher config's JSDoc block),
-  // including `cookieOptions:` in between. A block comment's interior is
-  // discarded either way, so stripping line comments first changes nothing
-  // about what a real block comment's content resolves to.
+  // needs a live Supabase session. The attributes come from
+  // `sessionCookieOptions` (asserted in `lib/supabase/session-cookie-options.test.ts`);
+  // these source assertions pin that every writer uses it. Comments are
+  // stripped first, line comments before block comments: `middleware.ts` has
+  // `//` comments with path globs like `/auth/*` that would otherwise read as
+  // a block-comment open.
   function stripComments(source: string): string {
     return source.replace(/(^|[^:])\/\/.*$/gm, '$1').replace(/\/\*[\s\S]*?\*\//g, '');
   }
+  const read = (path: string) => stripComments(readFileSync(resolve(import.meta.dir, path), 'utf8'));
 
-  // The `secure` flag comes from `authCookieOptions` (lib/supabase/panel-cookies.ts),
-  // whose output is asserted in panel-cookies.test.ts. Each site must call it.
-  test('lib/supabase/client.ts: the createBrowserClient() cookieOptions come from authCookieOptions with the secure flag', () => {
-    const source = stripComments(readFileSync(resolve(import.meta.dir, 'lib/supabase/client.ts'), 'utf8'));
-    expect(source).toContain('authCookieOptions(panel, secure)');
-    expect(source.match(/cookieOptions,/g)?.length).toBe(2);
+  test('lib/supabase/server.ts: the createServerClient() cookieOptions are the HttpOnly session options', () => {
+    expect(read('lib/supabase/server.ts')).toContain('...sessionCookieOptions(panel, secure),');
   });
 
-  test('lib/supabase/server.ts: the createServerClient() cookieOptions set secure from NODE_ENV', () => {
-    const source = stripComments(readFileSync(resolve(import.meta.dir, 'lib/supabase/server.ts'), 'utf8'));
-    expect(source).toContain("authCookieOptions(hasPanelMarker(cookieStore), process.env.NODE_ENV === 'production')");
+  test('middleware.ts: the createServerClient() cookieOptions are the HttpOnly session options', () => {
+    expect(read('middleware.ts')).toContain('...sessionCookieOptions(panelRequest, requestIsHttps(request.headers)),');
   });
 
-  test('middleware.ts: the createServerClient() cookieOptions set secure from NODE_ENV', () => {
-    const source = stripComments(readFileSync(resolve(import.meta.dir, 'middleware.ts'), 'utf8'));
-    expect(source).toContain("authCookieOptions(panelRequest, process.env.NODE_ENV === 'production')");
+  test('lib/supabase/client.ts: the browser client never writes a cookie', () => {
+    const source = read('lib/supabase/client.ts');
+    expect(source).not.toContain('createBrowserClient');
+    expect(source).not.toContain('document.cookie');
   });
 });

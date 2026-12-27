@@ -14,6 +14,7 @@ import {
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 
 import { useTranslations } from '../../i18n';
+import { cn } from '../../lib/utils';
 import { Button } from '../../primitives/button';
 import { Alert as BannerAlert, AlertTitle as BannerAlertTitle, AlertActions as BannerAlertActions, AlertMedia as BannerAlertMedia } from '../../primitives/alert';
 import Loading from '../../primitives/loading';
@@ -67,6 +68,9 @@ export function MemoryBody({
   onSelectPage,
   onDone,
   onReload,
+  onDraftChange,
+  quiet = false,
+  onSave,
 }: {
   projectId: string;
   page: ProjectMemoryPage;
@@ -76,17 +80,27 @@ export function MemoryBody({
   onSelectPage: (pageId: string) => void;
   onDone: () => void;
   onReload: () => void;
+  /** Whether the body holds an edit that is not saved. */
+  onDraftChange?: (hasDraft: boolean) => void;
+  /** Beside a list (`MemorySplitView`): Save first, at the text's edge. */
+  quiet?: boolean;
+  /** `page.body` is one note of the page: saves that note alone. */
+  onSave?: (text: string) => Promise<unknown>;
 }) {
   const t = useTranslations('spaces.memory');
   const update = useUpdateProjectMemoryPage(projectId);
   const [error, setError] = useState<EditError | null>(null);
+  // A note with no words is not a note: Delete removes one.
+  const [blank, setBlank] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [initial] = useState(() => markdownToDoc(page.body));
   const [sources] = useState(() => new Map(page.sources.map((source) => [source.number, source])));
   // Handlers bound once by the editor: they read the newest props.
-  const latest = useRef<{ save: () => void; cancel: () => void; open: (href: string) => boolean }>({
+  const latest = useRef<{ save: () => void; cancel: () => void; open: (href: string) => boolean; changed: (edited: boolean) => void }>({
     save: () => {},
     cancel: () => {},
     open: () => false,
+    changed: () => {},
   });
 
   const editor = useEditor({
@@ -126,30 +140,42 @@ export function MemoryBody({
         },
       },
     },
-    onUpdate: () => setError(null),
+    // Fires too when the editor turns read-only: only an editable body that reads differently is an edit.
+    onUpdate: ({ editor: body }) => {
+      setError(null);
+      setBlank(!!onSave && body.isEmpty);
+      latest.current.changed(body.isEditable && docToMarkdown(body.getJSON()) !== docToMarkdown(initial));
+    },
   });
 
   // Edit turns the same document editable; Cancel puts the page back as it was.
+  // `useEditor` can hand the first effects an editor it already destroyed; its
+  // replacement renders next and runs this again.
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     editor.setEditable(editing);
     if (editing) editor.commands.focus('end', { scrollIntoView: false });
     else editor.commands.setContent(initial, { emitUpdate: false });
   }, [editor, editing, initial]);
 
   const save = () => {
-    if (update.isPending || !editor) return;
+    if (saving || !editor || blank) return;
     const body = docToMarkdown(editor.getJSON());
     if (body === docToMarkdown(initial)) return onDone();
     // `mutateAsync`, not `mutate`'s callbacks: the save bumps the page's
     // version, which remounts this body (its key), and TanStack drops the
     // call-time callbacks of an unmounted caller, so the editor stayed open.
-    update.mutateAsync({ pageId: page.page_id, input: { base_version: page.version_no, body } }).then(
+    setSaving(true);
+    (onSave ? onSave(body) : update.mutateAsync({ pageId: page.page_id, input: { base_version: page.version_no, body } })).then(
       () => {
-        successToast(t('editor.saved'));
+        // Beside the list, the page and its row read back what was saved.
+        if (!quiet) successToast(t('editor.saved'));
         onDone();
       },
-      (err) => setError((err instanceof ApiError && err.code && ERROR_BY_CODE[err.code]) || 'failed'),
+      (err) => {
+        setSaving(false);
+        setError((err instanceof ApiError && err.code && ERROR_BY_CODE[err.code]) || 'failed');
+      },
     );
   };
   const open = (href: string) => {
@@ -163,13 +189,29 @@ export function MemoryBody({
     return true;
   };
   useEffect(() => {
-    latest.current = { save, cancel: onDone, open };
+    latest.current = { save, cancel: onDone, open, changed: (edited) => onDraftChange?.(edited) };
   });
+  // Saved, cancelled or gone: nothing is left to lose.
+  useEffect(() => {
+    if (editing) return () => onDraftChange?.(false);
+  }, [editing, onDraftChange]);
+
+  const cancelButton = (
+    <Button type="button" variant="outline" onClick={onDone} disabled={saving}>
+      {t('editor.cancel')}
+    </Button>
+  );
+  const saveButton = (
+    <Button type="submit" disabled={saving || blank} aria-busy={saving || undefined}>
+      {saving ? <Loading className="size-4 shrink-0" /> : null}
+      {t('editor.save')}
+    </Button>
+  );
 
   return (
     <SourcesContext.Provider value={{ sources, projectId }}>
       <form
-        className="flex flex-col gap-4 pt-8"
+        className={cn('flex flex-col gap-4', onSave ? 'pt-2' : quiet ? 'pt-6' : 'pt-8')}
         onSubmit={(event) => {
           event.preventDefault();
           save();
@@ -178,7 +220,7 @@ export function MemoryBody({
         {!editing && !page.body.trim() ? <p className="text-muted-foreground text-sm">{t('emptyPage')}</p> : null}
         <EditorContent editor={editor} className={!editing && !page.body.trim() ? 'hidden' : undefined} />
         {editing && error === 'conflict' ? (
-          <BannerAlert variant="warning" ><BannerAlertMedia><WarningCircleIcon /></BannerAlertMedia><BannerAlertTitle>{t('editor.conflict')}</BannerAlertTitle><BannerAlertActions>{<Button type="button" variant="outline" size="toolbar" onClick={onReload}>
+          <BannerAlert variant="warning" ><BannerAlertMedia><WarningCircleIcon /></BannerAlertMedia><BannerAlertTitle>{t('editor.conflict')}</BannerAlertTitle><BannerAlertActions>{<Button type="button" variant="outline" onClick={onReload}>
                 {t('editor.reload')}
               </Button>}</BannerAlertActions></BannerAlert>
         ) : editing && error ? (
@@ -187,14 +229,9 @@ export function MemoryBody({
           </p>
         ) : null}
         {editing ? (
-          <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={onDone} disabled={update.isPending}>
-              {t('editor.cancel')}
-            </Button>
-            <Button type="submit" size="sm" disabled={update.isPending} aria-busy={update.isPending || undefined}>
-              {update.isPending ? <Loading className="size-4 shrink-0" /> : null}
-              {t('editor.save')}
-            </Button>
+          <div className={cn('flex items-center gap-2', !quiet && 'justify-end')}>
+            {quiet ? saveButton : cancelButton}
+            {quiet ? cancelButton : saveButton}
           </div>
         ) : null}
       </form>

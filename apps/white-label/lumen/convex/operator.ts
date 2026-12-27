@@ -38,12 +38,12 @@ export function asFirm<T>(secret: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Optional sandbox provider for sessions Lumen starts (`KORTIX_SANDBOX_PROVIDER`,
- * e.g. "platinum"). Unset: the Kortix project's default.
+ * Optional sandbox provider for sessions Lumen starts (`KORTIX_SANDBOX_PROVIDER`).
+ * Platinum is the only provider: "platinum" pins it, and any other value (an
+ * old "daytona") or unset uses the Kortix project's default, which is Platinum.
  */
-export function sandboxProvider(): { provider?: "platinum" | "daytona" } {
-  const p = process.env.KORTIX_SANDBOX_PROVIDER;
-  return p === "platinum" || p === "daytona" ? { provider: p } : {};
+export function sandboxProvider(): { provider?: "platinum" } {
+  return process.env.KORTIX_SANDBOX_PROVIDER === "platinum" ? { provider: "platinum" } : {};
 }
 
 const statusOf = (err: unknown) => (err as { status?: number })?.status;

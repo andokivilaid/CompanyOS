@@ -57,7 +57,8 @@ export interface RunRecord {
   name?: string
   script: string
   args?: unknown
-  maxAgents: number
+  /** Person-approved cap; absent = no cap. */
+  maxAgents?: number
   startedAt: number
   resumedFrom?: string
   /** A background run: its runner session holds the agents' records. */

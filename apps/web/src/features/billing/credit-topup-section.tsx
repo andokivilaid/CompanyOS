@@ -7,7 +7,7 @@ import { Alert as BannerAlert, AlertDescription as BannerAlertDescription} from 
 import Loading from '@kortix/ui/loading';
 import { errorToast } from '@kortix/ui/toast';
 import { useBillingReturnUrl } from '@/features/billing/billing-return';
-import { formatWholeUsd, topUpBonusCredits } from '@kortix/ui/internal/billing/compute-pricing';
+import { formatWholeUsd } from '@kortix/ui/internal/billing/compute-pricing';
 import { spring, cn } from '@kortix/ui';
 import { useBillingAccountId } from '@kortix/ui/internal/stores/billing-account-context';
 import { purchaseCredits } from '@kortix/sdk';
@@ -42,8 +42,8 @@ import { useLocale, useTranslations } from '@/i18n/use-translations';
  */
 
 /** Preset one-time credit amounts, in dollars. $1 = 100 credits
- *  (CREDITS_PER_DOLLAR). The last three sit on the top-up bonus ladder, so the
- *  presets show the bonus growing. Anything else goes through Custom. */
+ *  (CREDITS_PER_DOLLAR) at every amount: top-ups carry no bonus, the monthly
+ *  plan is the volume discount. Anything else goes through Custom. */
 const CREDIT_PRESETS = [25, 100, 250, 1000] as const;
 
 /** Minimum custom top-up. Stripe rejects sub-$0.50 charges; $5 keeps the
@@ -78,14 +78,7 @@ export function describeTopup(
     : tooHigh
       ? copy.contactSales(formatWholeUsd(CUSTOM_MAX_USD, copy.locale))
       : amount !== null
-        ? topUpBonusCredits(amount) > 0
-          ? copy.creditHintBonus(
-              formatCredits(dollarsToCredits(Math.round(amount)), { locale: copy.locale }),
-              formatCredits(topUpBonusCredits(amount), { locale: copy.locale }),
-            )
-          : copy.creditHint(
-              formatCredits(dollarsToCredits(Math.round(amount)), { locale: copy.locale }),
-            )
+        ? copy.creditHint(formatCredits(dollarsToCredits(Math.round(amount)), { locale: copy.locale }))
         : copy.noExpiry;
 
   const actionLabel = isPurchasing
@@ -101,8 +94,6 @@ export interface TopupCopy {
   minimum: (amount: string) => string;
   contactSales: (amount: string) => string;
   creditHint: (credits: string) => string;
-  /** The hint when the amount earns a top-up bonus. */
-  creditHintBonus: (credits: string, bonus: string) => string;
   noExpiry: string;
   processing: string;
   addAmount: (amount: string) => string;
@@ -114,8 +105,7 @@ const DEFAULT_TOPUP_COPY: TopupCopy = {
   minimum: (amount) => `Minimum top-up is ${amount}.`,
   contactSales: (amount) => `For more than ${amount}, contact sales.`,
   creditHint: (credits) => `${credits} credits · added as soon as you pay.`,
-  creditHintBonus: (credits, bonus) => `${credits} credits + ${bonus} bonus · added as soon as you pay.`,
-  noExpiry: 'Credits never expire. $1 = 100 credits, plus a bonus from $50.',
+  noExpiry: 'Credits never expire. $1 = 100 credits.',
   processing: 'Processing',
   addAmount: (amount) => `Add ${amount}`,
   addCredits: 'Add credits',
@@ -203,7 +193,6 @@ function useTopupCopy(): TopupCopy {
     minimum: (value) => t('minimum', { amount: value }),
     contactSales: (value) => t('contactSales', { amount: value }),
     creditHint: (credits) => t('creditHint', { credits }),
-    creditHintBonus: (credits, bonus) => t('creditHintBonus', { credits, bonus }),
     noExpiry: t('noExpiry'),
     processing: t('processing'),
     addAmount: (value) => t('addAmount', { amount: value }),
@@ -245,6 +234,7 @@ function HeroTopup({ successUrl, cancelUrl, className }: Omit<CreditTopupSection
           setPurchaseError(null);
         }}
         steps={LADDER_PRESETS}
+        oneTime
         suffix={tTiers('once')}
         label={tTiers('onceLabel')}
         disabled={isPurchasing}
@@ -316,7 +306,7 @@ function RowTopup({ successUrl, cancelUrl, className }: Omit<CreditTopupSectionP
         <div
           role="radiogroup"
           aria-label={t('amountGroup')}
-          className="bg-muted/60 flex items-center gap-0.5 rounded-md border p-0.5"
+          className="bg-muted/60 flex items-center gap-0.5 rounded-lg border p-0.5"
         >
           {CREDIT_PRESETS.map((price) => {
             const isSelected = !isCustom && selectedPrice === price;
@@ -340,7 +330,7 @@ function RowTopup({ successUrl, cancelUrl, className }: Omit<CreditTopupSectionP
               <m.span
                 layoutId={indicatorId}
                 transition={spring.moderate}
-                className="bg-background absolute inset-0 rounded-sm shadow-2xs"
+                className="bg-background absolute inset-0 rounded-md shadow-2xs"
               />
               <span className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 text-xs">
                 $
@@ -381,7 +371,6 @@ function RowTopup({ successUrl, cancelUrl, className }: Omit<CreditTopupSectionP
         <Button
           onClick={handlePurchase}
           disabled={!canBuy}
-          size="sm"
           className="min-w-[7rem] gap-1.5 transition-transform active:scale-[0.96]"
         >
           {isPurchasing ? <Loading className="size-3.5 shrink-0" /> : null}
@@ -420,7 +409,7 @@ function AmountCell({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'relative h-7 cursor-pointer rounded-sm px-2.5 text-xs font-medium tabular-nums',
+        'relative h-7 cursor-pointer rounded-md px-2.5 text-xs font-medium tabular-nums',
         'duration-normal transition-[color,transform] active:scale-[0.96] disabled:pointer-events-none disabled:opacity-50 motion-reduce:transform-none',
         'focus-visible:ring-kortix-base focus-visible:ring-[0.6px] focus-visible:outline-none',
         selected ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
@@ -430,7 +419,7 @@ function AmountCell({
         <m.span
           layoutId={indicatorId}
           transition={spring.moderate}
-          className="bg-background absolute inset-0 rounded-sm shadow-2xs"
+          className="bg-background absolute inset-0 rounded-md shadow-2xs"
         />
       ) : null}
       <span className="relative z-10">{children}</span>

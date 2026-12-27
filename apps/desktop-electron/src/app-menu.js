@@ -26,6 +26,7 @@
  *     checkForUpdates: () => void,
  *     showQuickEntry: () => void,
  *     chooseQuickEntryShortcut: (accelerator: string | null) => void,
+ *     closeTab: (focusedWindow?: object) => void,
  *     closeWindow: () => void,
  *     back: () => void,
  *     forward: () => void,
@@ -148,7 +149,7 @@ function buildAppMenuTemplate({ platform, appName, shortcuts, frontendMenu, quic
           label: 'Close Tab',
           accelerator: 'CommandOrControl+W',
           enabled: false,
-          click: () => on.command('close-tab'),
+          click: (_item, window) => on.closeTab(window),
         },
         {
           id: 'kx-file-close-window',
@@ -247,7 +248,16 @@ function buildAppMenuTemplate({ platform, appName, shortcuts, frontendMenu, quic
         })),
       ],
     },
-    { role: 'windowMenu' },
+    {
+      role: 'windowMenu',
+      // Off macOS, Electron's default Window menu also binds Mod+W to Close.
+      // Keep File's Close Tab as the only owner of that accelerator.
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        ...(isMac ? [{ type: 'separator' }, { role: 'front' }] : []),
+      ],
+    },
   ];
 }
 

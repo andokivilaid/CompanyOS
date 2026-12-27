@@ -17,33 +17,14 @@
  * their values.
  */
 
-import type { AgentCapabilityGrant, AgentConfigBlock, ProjectConfigSummary } from '@kortix/sdk';
-import {
-  BookOpenTextIcon,
-  CommandIcon,
-  CpuIcon,
-  CubeIcon,
-  EyedropperIcon,
-  FileTextIcon,
-  GlobeIcon,
-  HardDriveIcon,
-  type Icon,
-  KeyIcon,
-  PlugsConnectedIcon,
-  PencilSimpleIcon,
-  PuzzlePieceIcon,
-  SlidersHorizontalIcon,
-  SquaresFourIcon,
-  TerminalWindowIcon,
-  TimerIcon,
-  TreeStructureIcon,
-  UsersIcon,
-  WrenchIcon,
-} from '@phosphor-icons/react';
-import { useState } from 'react';
+import { isPrimaryAgent, type AgentCapabilityGrant, type AgentConfigBlock, type ProjectConfigSummary } from '@kortix/sdk';
+import { EyedropperIcon, PencilSimpleIcon, TrashIcon } from '@phosphor-icons/react';
+import { useAgentFeedback, useFeatureFlag } from '@kortix/sdk/react';
+import { type KeyboardEvent, type ReactNode, useState } from 'react';
 
 import { useTranslations as useI18nTranslations } from '../../i18n';
 import { agentDisplayName } from '../../internal/components/agent-mark';
+import { Button } from '../../primitives/button';
 import { cn } from '../../internal/lib/utils';
 import { InlineCodeText } from '../../markdown/inline-code-text';
 import { Input } from '../../primitives/input';
@@ -56,77 +37,27 @@ import {
   SelectValue,
 } from '../../primitives/select';
 import { StatusDot } from '../../primitives/status';
+import { SettingsRowGroup } from '../../primitives/settings-row';
 import { SettingsSectionHeader } from '../../primitives/settings-section-header';
 import { Switch } from '../../primitives/switch';
-import { AGENT_MODE_LABEL, AGENT_MODES } from '../sections/view/agent-editor-catalog';
 import { EditorSection, EditorSectionStyleProvider, SettingRow } from '../sections/view/agent-editor-primitives';
 import {
   type AgentConfigSectionKey,
   type AgentDraft,
   useLocalizedAgentConfigCatalog,
 } from '../sections/view/agent-editor';
-import { AgentInstructions } from './agent-instructions';
+import { AgentFileScopeSection } from './agent-file-scope-section';
+import { AgentInstructions } from './lazy-agent-panels';
+import { radioStep } from './radio-step';
 
 type Agent = ProjectConfigSummary['agents'][number];
 
-/** One glyph per section: the Overview rows and the Access switcher draw the same one. */
-export const SECTION_ICON: Record<AgentConfigSectionKey, Icon> = {
-  overview: SquaresFourIcon,
-  instructions: FileTextIcon,
-  people: UsersIcon,
-  basics: SlidersHorizontalIcon,
-  triggers: TimerIcon,
-  skills: BookOpenTextIcon,
-  subagents: TreeStructureIcon,
-  commands: CommandIcon,
-  extensions: PuzzlePieceIcon,
-  connectors: PlugsConnectedIcon,
-  secrets: KeyIcon,
-  apps: GlobeIcon,
-  drives: HardDriveIcon,
-  actions: TerminalWindowIcon,
-  model: CpuIcon,
-  tools: WrenchIcon,
-  workspace: CubeIcon,
-};
-
-/** The grant a block holds for one Access view. Drives has none in the block; `tools` omitted is every tool. */
-export function grantOf(block: AgentConfigBlock, view: AgentConfigSectionKey): AgentCapabilityGrant | undefined {
-  switch (view) {
-    case 'actions':
-      return block.kortix_permissions ?? block.kortix_cli;
-    case 'skills':
-    case 'connectors':
-    case 'secrets':
-    case 'apps':
-    case 'subagents':
-    case 'commands':
-    case 'extensions':
-      return block[view];
-    case 'tools': {
-      // `codemode: off` removes codemode as an exclude does, so the counts agree.
-      const tools = block.tools ?? 'all';
-      if (block.codemode !== 'off') return tools;
-      if (tools === 'all') return { exclude: ['codemode'] };
-      if (typeof tools === 'object' && !Array.isArray(tools) && 'exclude' in tools) {
-        return tools.exclude.includes('codemode') ? tools : { exclude: [...tools.exclude, 'codemode'] };
-      }
-      return Array.isArray(tools) ? tools.filter((id) => id !== 'codemode') : tools;
-    }
-    default:
-      return undefined;
-  }
-}
+export { SECTION_ICON } from '../sections/view/agent-config-sections';
 
 /** How many ids a grant names: `all` (also `{ exclude }`: all but some), a number, or 0 for None. */
 export function grantCount(value: AgentCapabilityGrant | undefined): number | 'all' {
   if (value === 'all' || (value !== undefined && !Array.isArray(value) && typeof value === 'object')) return 'all';
   return Array.isArray(value) ? value.length : 0;
-}
-
-/** The names `{ exclude }` leaves out, else none. */
-export function grantExcluded(value: AgentCapabilityGrant | undefined): string[] {
-  return value !== undefined && !Array.isArray(value) && typeof value === 'object' ? value.exclude : [];
 }
 
 export interface OverviewFacts {
@@ -155,16 +86,14 @@ function fitHeight(el: HTMLTextAreaElement | null) {
 export function AboutDescription({
   value,
   onChange,
-  subagent,
 }: {
   value: string;
   onChange?: (next: string) => void;
-  subagent: boolean;
 }) {
   const t = useI18nTranslations('agentEditor.page');
   const tTabs = useI18nTranslations('agentEditor.tabs');
   const [editing, setEditing] = useState<string | null>(null);
-  const box = 'bg-popover block w-full rounded-md border px-3 py-2.5 text-left text-sm text-pretty';
+  const box = 'bg-popover block w-full rounded-lg border px-3 py-2.5 text-left text-sm text-pretty';
   if (!onChange) {
     return value ? (
       <p className={cn(box, 'text-foreground')}>
@@ -210,7 +139,7 @@ export function AboutDescription({
           }}
         />
         <p className="text-muted-foreground px-3 text-xs text-pretty">
-          {subagent ? t('descriptionHelpSubagent') : t('descriptionHelp')}
+          {t('descriptionHelp')}
         </p>
       </div>
     );
@@ -236,7 +165,6 @@ export function AboutDescription({
 // ─── Aside ───────────────────────────────────────────────────────────────────
 
 const PROJECT_WIDE = '__project_wide__';
-const INHERIT = '__inherit__';
 const NEW_SPACE = '__new_space__';
 
 /** A space slug from what a person typed: the API's `SPACE_SLUG_RE` shape. */
@@ -260,7 +188,6 @@ function NewSpaceInput({ onDone }: { onDone: (slug: string | null) => void }) {
   return (
     <Input
       autoFocus
-      size="sm"
       aria-label={t('newSpace')}
       placeholder={t('newSpacePlaceholder')}
       value={value}
@@ -284,7 +211,7 @@ function NewSpaceInput({ onDone }: { onDone: (slug: string | null) => void }) {
  * picked with the system picker. kortix.yaml stores a hex, so each swatch
  * carries the hex of its token (`visual-system.json` `color.accents`).
  */
-const AGENT_COLORS = [
+export const AGENT_COLORS = [
   { name: 'colorBlue', token: 'bg-kortix-blue', hex: '#2b91f7' }, // audit:allow stored value, the token's hex
   { name: 'colorGreen', token: 'bg-kortix-green', hex: '#199338' }, // audit:allow stored value, the token's hex
   { name: 'colorYellow', token: 'bg-kortix-yellow', hex: '#cca300' }, // audit:allow stored value, the token's hex
@@ -296,7 +223,7 @@ const AGENT_COLORS = [
 const HEX = /^#[0-9a-f]{6}$/;
 
 const SWATCH = cn(
-  'size-5 shrink-0 cursor-pointer rounded-sm',
+  'size-5 shrink-0 cursor-pointer rounded-md',
   'ring-offset-background transition-[scale,box-shadow] duration-fast active:scale-[0.96]',
   'focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none',
 );
@@ -314,7 +241,7 @@ function colorFace(value: string | undefined, t: ReturnType<typeof useI18nTransl
 }
 
 /** Swatches, then a hex field whose eyedropper opens the system picker. */
-function AgentColorField({ value, onChange }: { value: string | undefined; onChange: (next: string | undefined) => void }) {
+export function AgentColorField({ value, onChange }: { value: string | undefined; onChange: (next: string | undefined) => void }) {
   const t = useI18nTranslations('agentEditor.tabs');
   const current = value?.toLowerCase();
   const [typed, setTyped] = useState<string | null>(null);
@@ -324,12 +251,25 @@ function AgentColorField({ value, onChange }: { value: string | undefined; onCha
     else if (HEX.test(hex)) onChange(hex);
     setTyped(null);
   };
+  // Arrow keys move the choice across the swatches, as a radio group does (`radioStep`).
+  const swatches: Array<string | undefined> = [undefined, ...AGENT_COLORS.map((c) => c.hex)];
+  const checkedIndex = Math.max(0, swatches.indexOf(current));
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const rtl = getComputedStyle(event.currentTarget).direction === 'rtl';
+    const index = swatches.indexOf(current);
+    const next = radioStep(event.key, index < 0 ? 0 : index, swatches.length, rtl);
+    if (next === null) return;
+    event.preventDefault();
+    onChange(swatches[next]);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+  };
   return (
     <div className="space-y-2">
-      <div role="radiogroup" aria-label={t('color')} className="flex items-center gap-1.5">
+      <div role="radiogroup" aria-label={t('color')} className="flex items-center gap-1.5" onKeyDown={onKeyDown}>
         <button
           type="button"
           role="radio"
+          tabIndex={checkedIndex === 0 ? 0 : -1}
           aria-checked={!current}
           aria-label={t('colorNone')}
           onClick={() => onChange(undefined)}
@@ -340,6 +280,7 @@ function AgentColorField({ value, onChange }: { value: string | undefined; onCha
             key={c.hex}
             type="button"
             role="radio"
+            tabIndex={checkedIndex === swatches.indexOf(c.hex) ? 0 : -1}
             aria-checked={current === c.hex}
             aria-label={t(c.name)}
             onClick={() => onChange(c.hex)}
@@ -347,7 +288,7 @@ function AgentColorField({ value, onChange }: { value: string | undefined; onCha
           />
         ))}
       </div>
-      <div className="bg-secondary flex h-7 items-center gap-1.5 rounded-md px-2">
+      <div className="bg-secondary flex h-7 items-center gap-1.5 rounded-lg px-2">
         <span className="text-muted-foreground font-mono text-xs">#</span>
         <input
           aria-label={t('color')}
@@ -393,13 +334,21 @@ function SourceValue({ value }: { value: string }) {
  * is saved. A title per group, rows in one
  * bordered group, no sentence under a title.
  */
-function OverviewSettings({
+export function OverviewSettings({
   agent,
   config,
   block,
   editor,
   showSpace,
   sourcePath,
+  projectId,
+  identityElsewhere = false,
+  environment,
+  sections,
+  onDelete,
+  deleteBlocked,
+  identityRows,
+  simple = false,
 }: {
   agent: Agent;
   config: ProjectConfigSummary;
@@ -408,11 +357,34 @@ function OverviewSettings({
   /** The Space row: only with spaces on (`chat`, Work in progress). */
   showSpace: boolean;
   sourcePath: string;
+  /** The Reactions row (`channels`): 👍/👎 people left on this agent's replies. */
+  projectId?: string;
+  /**
+   * The one agent editor's General row: its identity card edits the color,
+   * so no Color row here, and the sidebar switch reads "In sidebar".
+   */
+  identityElsewhere?: boolean;
+  /** The agent's environment rows, after Space (the simple editor, `kortix_v2_ux` on). */
+  environment?: ReactNode;
+  /** More sections of the page. They stand before the danger zone, which ends it. */
+  sections?: ReactNode;
+  /** Ask for the agent to be deleted: the last row of the page. Absent: no such row. */
+  onDelete?: () => void;
+  /** Why the agent cannot be deleted now: the button is off and the row says it. */
+  deleteBlocked?: string;
+  /** Rows at the top of Properties (the General page's Description and Color). */
+  identityRows?: ReactNode;
+  /** The editor with `kortix_v2_ux` on: where the agent is saved is not shown. The stored values stay as they are. */
+  simple?: boolean;
 }) {
   const t = useI18nTranslations('agentEditor.tabs');
+  const tPrimary = useI18nTranslations('agentPrimary');
+  const tSettings = useI18nTranslations('agentSettings.general');
+  const tCommon = useI18nTranslations('common');
+  const primaryLabel = identityElsewhere ? tSettings('inSidebar') : tPrimary('showInSidebar');
   const behavior = block.behavior ?? {};
   const enabled = block.enabled !== false;
-  const shown = !behavior.hidden;
+  const primary = isPrimaryAgent(behavior);
   // Editable: the draft alone, so choosing Project-wide shows Project-wide
   // (the save drops the key, which clears it). Read-only: the served block,
   // which already carries the agent's space.
@@ -420,12 +392,28 @@ function OverviewSettings({
   const [addingSpace, setAddingSpace] = useState(false);
   const spaces = config.spaces ?? [];
   const spaceNames = new Set(spaces.map((s) => s.name));
-  const modeLabel = behavior.mode ? AGENT_MODE_LABEL[behavior.mode] : t('modeDefault');
   const face = colorFace(behavior.color, t);
   const value = (text: string) => <p className="text-foreground text-sm sm:text-right">{text}</p>;
+  const tWorkspace = useI18nTranslations('settings.workspace');
+  const deleteRow = onDelete ? (
+    <SettingRow label={t('deleteAgent', { name: agentDisplayName(agent.name, agent.title) })} help={deleteBlocked}>
+      {simple ? (
+        // Workspace General's own delete row: red text, no fill.
+        <Button variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={!!deleteBlocked} onClick={onDelete}>
+          {tCommon('delete')}
+        </Button>
+      ) : (
+        <Button variant="secondary" onClick={onDelete}>
+          <TrashIcon />
+          {tCommon('delete')}
+        </Button>
+      )}
+    </SettingRow>
+  ) : null;
   return (
     <>
       <EditorSection title={t('properties')}>
+        {identityRows}
         <SettingRow label={t('enabled')} help={t('enabledHelp', { name: agentDisplayName(agent.name, agent.title) })}>
           <div className="flex sm:justify-end">
             {editor ? (
@@ -438,34 +426,21 @@ function OverviewSettings({
             )}
           </div>
         </SettingRow>
-        <SettingRow label={t('whoStarts')}>
-          {editor ? (
-            <Select
-              value={behavior.mode ?? INHERIT}
-              onValueChange={(v) => editor.setOc('mode', v === INHERIT ? undefined : (v as (typeof AGENT_MODES)[number]))}
-            >
-              <SelectTrigger aria-label={t('whoStarts')} size="sm" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={INHERIT}>{t('modeDefault')}</SelectItem>
-                {AGENT_MODES.map((mode) => (
-                  <SelectItem key={mode} value={mode}>
-                    {AGENT_MODE_LABEL[mode]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : (
-            value(modeLabel)
-          )}
-        </SettingRow>
-        <SettingRow label={t('showInPickers')} help={t('showInPickersHelp')}>
+        <SettingRow label={primaryLabel} help={tPrimary('showInSidebarHelp')}>
           <div className="flex sm:justify-end">
             {editor ? (
-              <Switch aria-label={t('showInPickers')} checked={shown} onCheckedChange={(v) => editor.setOc('hidden', v ? undefined : true)} />
+              <Switch
+                aria-label={primaryLabel}
+                checked={primary}
+                onCheckedChange={(v) => {
+                  editor.setOc('primary', v);
+                  // `primary` replaces both: the save deletes them from the manifest.
+                  editor.setOc('mode', undefined);
+                  editor.setOc('hidden', undefined);
+                }}
+              />
             ) : (
-              value(shown ? t('pickerShown') : t('pickerHidden'))
+              value(primary ? tPrimary('shown') : tPrimary('notShown'))
             )}
           </div>
         </SettingRow>
@@ -487,7 +462,7 @@ function OverviewSettings({
                     editor.set('space', v === PROJECT_WIDE ? undefined : v);
                   }}
                 >
-                  <SelectTrigger aria-label={t('space')} size="sm" className="w-full">
+                  <SelectTrigger aria-label={t('space')} className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -508,30 +483,55 @@ function OverviewSettings({
             )}
           </SettingRow>
         ) : null}
-        <SettingRow label={t('color')} help={t('colorHelp')}>
-          {editor ? (
-            <AgentColorField value={behavior.color} onChange={(next) => editor.setOc('color', next)} />
-          ) : (
-            <span className="text-foreground flex items-center gap-2 text-sm sm:justify-end">
-              <span className={cn('size-3.5 shrink-0 rounded-sm', face.swatch)} style={face.style} />
-              {face.label}
-            </span>
-          )}
-        </SettingRow>
+        {environment}
+        {identityElsewhere ? null : (
+          <SettingRow label={t('color')} help={t('colorHelp')}>
+            {editor ? (
+              <AgentColorField value={behavior.color} onChange={(next) => editor.setOc('color', next)} />
+            ) : (
+              <span className="text-foreground flex items-center gap-2 text-sm sm:justify-end">
+                <span className={cn('size-3.5 shrink-0 rounded-md', face.swatch)} style={face.style} />
+                {face.label}
+              </span>
+            )}
+          </SettingRow>
+        )}
+        {projectId ? <AgentFeedbackRow projectId={projectId} agentName={agent.name} /> : null}
       </EditorSection>
 
-      <EditorSection title={t('source')}>
-        <SettingRow label={t('sourceConfig')}>
-          <SourceValue value="kortix.yaml" />
-        </SettingRow>
-        <SettingRow label={t('sourceKey')}>
-          <SourceValue value={`agents.${agent.name}`} />
-        </SettingRow>
-        <SettingRow label={t('sourceInstructions')}>
-          <SourceValue value={sourcePath} />
-        </SettingRow>
-      </EditorSection>
+      {simple ? sections : null}
+      {simple ? (
+        deleteRow ? <EditorSection title={tWorkspace('dangerZone')}>{deleteRow}</EditorSection> : null
+      ) : (
+        <EditorSection title={t('source')}>
+          <SettingRow label={t('sourceConfig')}>
+            <SourceValue value="kortix.yaml" />
+          </SettingRow>
+          <SettingRow label={t('sourceKey')}>
+            <SourceValue value={`agents.${agent.name}`} />
+          </SettingRow>
+          <SettingRow label={t('sourceInstructions')}>
+            <SourceValue value={sourcePath} />
+          </SettingRow>
+          {deleteRow}
+        </EditorSection>
+      )}
     </>
+  );
+}
+
+/** Reactions (`channels`): positive and negative reactions on the agent's replies, last 30 days. Nothing while the flag is off. */
+function AgentFeedbackRow({ projectId, agentName }: { projectId: string; agentName: string }) {
+  const t = useI18nTranslations('spaces.reactions');
+  const enabled = useFeatureFlag(projectId, 'channels').enabled;
+  const feedback = useAgentFeedback(projectId, agentName, { enabled });
+  if (!enabled) return null;
+  return (
+    <SettingRow label={t('feedbackLabel')}>
+      <p className="text-muted-foreground text-sm tabular-nums sm:text-right">
+        {feedback.data ? t('feedbackValue', { up: feedback.data.up, down: feedback.data.down, days: feedback.data.days }) : '–'}
+      </p>
+    </SettingRow>
   );
 }
 
@@ -548,6 +548,7 @@ export function AgentOverview({
   focusInstructions = false,
   showSpace = false,
   part = 'about',
+  projectId,
 }: {
   agent: Agent;
   config: ProjectConfigSummary;
@@ -564,6 +565,8 @@ export function AgentOverview({
   showSpace?: boolean;
   /** The rail row: Overview (description and instructions) or Basics (properties and source). */
   part?: 'about' | 'basics';
+  /** The project, for the Reactions row (`channels`). */
+  projectId?: string;
 }) {
   const t = useI18nTranslations('agentEditor.tabs');
   const tPage = useI18nTranslations('agentEditor.page');
@@ -580,7 +583,15 @@ export function AgentOverview({
             editor={editor}
             showSpace={showSpace}
             sourcePath={sourcePath}
+            projectId={projectId}
           />
+          {projectId ? (
+            <AgentFileScopeSection
+              projectId={projectId}
+              agentName={agent.name}
+              agentLabel={agentDisplayName(agent.name, agent.title)}
+            />
+          ) : null}
         </div>
       </EditorSectionStyleProvider>
     );
@@ -598,7 +609,6 @@ export function AgentOverview({
             <AboutDescription
               value={description}
               onChange={editor ? (next) => editor.setOc('description', next) : undefined}
-              subagent={(editor?.oc.mode ?? block.behavior?.mode) === 'subagent'}
             />
           </div>
         </EditorSection>

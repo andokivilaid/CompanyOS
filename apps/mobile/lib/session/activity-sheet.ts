@@ -1,12 +1,14 @@
 /**
  * Pure rules behind the activity sheet — the timeline a burst's summary row
- * opens on mobile (`components/session/turn/activity-sheet.tsx`).
+ * and a settled turn's "Worked for" row open on mobile
+ * (`components/session/turn/activity-sheet.tsx`).
  *
  * One entry per tool call. Thinking never shows, so a thought is not an entry.
  * Same-family group rows are unfolded, so every call is its own entry with its
  * own detail view. Grouping and plumbing come from `burstView` (and through it
  * `mergeBurstSteps`), so the sheet lists exactly the steps the summary row
- * counts.
+ * counts. The "Worked for" sheet (`workSheetSteps`) also lists the turn's
+ * interim text, in call order: the transcript never opens that work inline.
  *
  * No React, no React Native.
  */
@@ -20,23 +22,34 @@ import {
   type SessionLogBlock,
   type ToolCallBlock,
 } from '@kortix/sdk';
-import { activityIconKey, type ActivityIconKey, type BurstView } from './activity';
-import { partRawOutput } from './tool-part-accessors';
+import type { SessionLogBurstStep } from '@kortix/sdk';
+import { burstView } from './activity';
+import { firstMeaningfulLine, looksLikeError, parseJsonFailure, partError, partRawOutput } from './tool-part-accessors';
 
-export type ActivitySheetEntry =
-  | {
-      kind: 'tool';
-      key: string;
-      /** A tool call; any other block a burst keeps (a patch summary) is a bare "Used" entry. */
-      block: SessionLogBlock;
-      /** SDK step label: "Read a.ts", "Running bun test". */
-      title: string;
-      icon: ActivityIconKey;
-      running: boolean;
-      failed: boolean;
-      /** The call has a body to show (`toolHasDetail`). */
-      openable: boolean;
-    };
+export interface ActivitySheetEntry {
+  /** `tool`: a call (or a bare "Used" block). `text`: interim text the agent wrote between calls. */
+  kind: 'tool' | 'text';
+  key: string;
+  /** A tool call; any other block a burst keeps (a patch summary) is a bare "Used" entry. None for text. */
+  block?: SessionLogBlock;
+  /** SDK step label ("Read a.ts", "Running bun test"), or the text itself. */
+  title: string;
+  running: boolean;
+  failed: boolean;
+  /** A failed call's error, one line: the muted second line under its title. */
+  error?: string;
+  /** The call has a body to show (`toolHasDetail`). */
+  openable: boolean;
+}
+
+/** One timeline step: a burst step, or interim text in a "Worked for" sheet. */
+export type ActivitySheetStep = SessionLogBurstStep | { kind: 'text'; key: string; text: string };
+
+/** What the sheet lists: a burst's view, or a settled turn's work (`workSheetSteps`). */
+export interface ActivitySheetSource {
+  running: boolean;
+  steps: ReadonlyArray<ActivitySheetStep>;
+}
 
 // ─── Tool ────────────────────────────────────────────────────────────────────
 
@@ -71,27 +84,72 @@ function toolTitle(block: SessionLogBlock, running: boolean): string {
   return object ? `${verb} ${object}` : verb;
 }
 
+/** A failed call's error in one line: the thrown error, else the error the call returned. */
+export function toolErrorLine(call: ToolCallBlock): string | undefined {
+  const thrown = partError(call);
+  if (thrown) return firstMeaningfulLine(thrown, 160) || undefined;
+  const output = partRawOutput(call);
+  if (typeof output !== 'string' || !output.trim()) return undefined;
+  const returned = parseJsonFailure(output)?.errorSummary ?? (looksLikeError(output) ? output : undefined);
+  return returned ? firstMeaningfulLine(returned, 160) || undefined : undefined;
+}
+
 function toolEntry(given: SessionLogBlock, burstRunning: boolean): ActivitySheetEntry {
   // A call the closure rule closed reads as the open call it was, as its row does.
   const block = isCall(given) ? sessionLogOpenCall(given) : given;
   const running = toolRunning(block, burstRunning);
+  const failed = isCall(block) && !running && partOutcome(block) !== 'ok';
   return {
     kind: 'tool',
     key: block.id,
     block,
     title: toolTitle(block, running),
-    icon: activityIconKey(block),
     running,
-    failed: isCall(block) && !running && partOutcome(block) !== 'ok',
+    failed,
+    error: failed && isCall(block) ? toolErrorLine(block) : undefined,
     openable: isCall(block) && toolHasDetail(block),
   };
 }
 
-export function activitySheetEntries(view: Pick<BurstView, 'steps' | 'running'>): ActivitySheetEntry[] {
+export function activitySheetEntries(view: ActivitySheetSource): ActivitySheetEntry[] {
   return view.steps.flatMap<ActivitySheetEntry>((step) => {
     if (step.kind === 'thought') return [];
+    if (step.kind === 'text') {
+      return [{ kind: 'text', key: step.key, title: step.text, running: false, failed: false, openable: false }];
+    }
     if (step.kind === 'group') return step.blocks.map((call) => toolEntry(call, view.running));
     return [toolEntry(step.block, view.running)];
+  });
+}
+
+// ─── "Worked for" ────────────────────────────────────────────────────────────
+
+/** The segment shapes a settled turn's work holds (`turnWorkSplit(...).work`). */
+type WorkSegment =
+  | { kind: 'burst'; blocks: ReadonlyArray<SessionLogBlock> }
+  | { kind: 'standalone'; block: ToolCallBlock }
+  | { kind: 'text'; block: { id: string; text: string } };
+
+/**
+ * The steps of a settled turn's work, in call order, for the sheet its
+ * "Worked for" row opens: each burst's steps, each standalone call, and each
+ * interim text. A settled turn has nothing running.
+ */
+export function workSheetSteps(work: ReadonlyArray<WorkSegment>): ActivitySheetStep[] {
+  return work.flatMap<ActivitySheetStep>((segment) => {
+    if (segment.kind === 'burst') return burstView(segment.blocks, false).steps;
+    if (segment.kind === 'standalone') return [{ kind: 'block', key: segment.block.id, block: segment.block }];
+    const text = segment.block.text.trim();
+    return text ? [{ kind: 'text', key: segment.block.id, text }] : [];
+  });
+}
+
+/** Every tool call id in a sheet's steps: the calls a permission prompt can name. */
+export function sheetCallIds(steps: ReadonlyArray<ActivitySheetStep>): string[] {
+  return steps.flatMap((step) => {
+    if (step.kind === 'group') return step.blocks.map((call) => call.call_id);
+    if (step.kind === 'block' && isCall(step.block)) return [step.block.call_id];
+    return [];
   });
 }
 
@@ -103,7 +161,8 @@ export function activitySheetEntries(view: Pick<BurstView, 'steps' | 'running'>)
  * prompt), so block identity, not the row, decides.
  */
 export function ownsBurst(openBlockIds: ReadonlyArray<string>, blocks: ReadonlyArray<{ id: string }>): boolean {
-  return blocks.some((block) => openBlockIds.includes(block.id));
+  const openSet = new Set(openBlockIds);
+  return blocks.some((block) => openSet.has(block.id));
 }
 
 /** A permission prompt waits on a call the sheet showed: the sheet must get out of its way. */
@@ -111,5 +170,6 @@ export function burstHasPendingPermission(
   callIds: ReadonlyArray<string>,
   permissions: ReadonlyArray<{ tool?: { callID: string } }>,
 ): boolean {
-  return permissions.some((permission) => Boolean(permission.tool && callIds.includes(permission.tool.callID)));
+  const callIdSet = new Set(callIds);
+  return permissions.some((permission) => Boolean(permission.tool && callIdSet.has(permission.tool.callID)));
 }

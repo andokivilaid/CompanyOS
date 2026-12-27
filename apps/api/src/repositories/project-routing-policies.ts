@@ -20,6 +20,7 @@ export interface StoredProjectRoutingPolicy {
    * default); never read this field as if it were the answer on its own.
    */
   modelOverrides: Record<string, boolean>;
+  agentFallbacks: Record<string, ProjectRoutingFallback>;
 }
 
 function fromRow(row: typeof projectLlmRoutingPolicies.$inferSelect): StoredProjectRoutingPolicy {
@@ -35,6 +36,7 @@ function fromRow(row: typeof projectLlmRoutingPolicies.$inferSelect): StoredProj
     rules: row.rules,
     modelGenerationConfig: (row.modelGenerationConfig ?? {}) as ProjectModelGenerationConfig,
     modelOverrides: (row.modelOverrides ?? {}) as Record<string, boolean>,
+    agentFallbacks: row.agentFallbacks ?? {},
   };
 }
 
@@ -159,14 +161,62 @@ export async function setProjectRoutingPolicy(params: {
   });
 }
 
+/** Save one agent's own chain, or drop it (`null`) so the agent inherits the project's again. */
+export async function setAgentFallback(params: {
+  projectId: string;
+  agentName: string;
+  fallback: ProjectRoutingFallback | null;
+  updatedBy: string;
+}): Promise<void> {
+  const { projectId, agentName, fallback, updatedBy } = params;
+  const stored = projectLlmRoutingPolicies.agentFallbacks;
+  // One statement per write, so two agents saved at once keep both chains.
+  if (!fallback) {
+    await db
+      .update(projectLlmRoutingPolicies)
+      .set({ agentFallbacks: sql`${stored} - ${agentName}::text`, updatedBy, updatedAt: new Date() })
+      .where(eq(projectLlmRoutingPolicies.projectId, projectId));
+    return;
+  }
+  const entry = { [agentName]: fallback };
+  await db
+    .insert(projectLlmRoutingPolicies)
+    .values({ projectId, agentFallbacks: entry, updatedBy })
+    .onConflictDoUpdate({
+      target: projectLlmRoutingPolicies.projectId,
+      set: {
+        agentFallbacks: sql`${stored} || ${JSON.stringify(entry)}::jsonb`,
+        updatedBy,
+        updatedAt: new Date(),
+      },
+    });
+}
+
+/**
+ * Back to the inherited workspace routing. An agent's own chain is the agent's
+ * setting, so a row that holds one stays, with everything else cleared.
+ */
 export async function resetProjectRoutingPolicy(params: {
   projectId: string;
   accountId: string;
 }): Promise<void> {
+  const policyRow = eq(projectLlmRoutingPolicies.projectId, params.projectId);
   await db.transaction(async (tx) => {
     await tx
       .delete(projectLlmRoutingPolicies)
-      .where(eq(projectLlmRoutingPolicies.projectId, params.projectId));
+      .where(and(policyRow, sql`${projectLlmRoutingPolicies.agentFallbacks} = '{}'::jsonb`));
+    await tx
+      .update(projectLlmRoutingPolicies)
+      .set({
+        visionModel: null,
+        defaultFallbackModels: null,
+        defaultFallbackOn: null,
+        rules: [],
+        modelGenerationConfig: {},
+        modelOverrides: {},
+        updatedAt: new Date(),
+      })
+      .where(policyRow);
     await tx
       .delete(accountModelPreferences)
       .where(

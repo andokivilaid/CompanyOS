@@ -66,3 +66,13 @@ test('routing changes refresh the default protection in model access controls', 
   result.set.onSuccess();
   expect(invalidated).toContainEqual(qk.project.modelAccess("P1"));
 });
+
+test("agent chain writes refresh the policy and run one after another", () => {
+  const result = useGatewayRoutingPolicy("P1") as any;
+  result.setAgent.onSuccess();
+  result.resetAgent.onSuccess();
+  expect(invalidated.filter((key) => key[0] === "gateway-routing-policy")).toHaveLength(2);
+  // One scope: two quick picks reach the server in the order they were made.
+  expect(result.setAgent.scope).toEqual(result.resetAgent.scope);
+  expect(result.setAgent.scope.id).toContain("P1");
+});

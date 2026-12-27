@@ -6,6 +6,8 @@ import {
   type TitleAttempt,
   extractPromptInfo,
   generateSessionTitleFromFirstPrompt,
+  mergeAutoLabels,
+  parseGeneratedTitleAndLabels,
   sanitizeGeneratedTitle,
   TITLE_SOURCE_MAX_CHARS,
   titleCompletionBody,
@@ -43,7 +45,7 @@ describe('titleCompletionBody', () => {
     // The message is quoted as DATA inside a titling instruction — passed
     // bare, smaller models answer it (emit code) instead of titling it.
     expect(body.messages[1].content).toContain('Create a demo PDF about cats.');
-    expect(body.messages[1].content).toMatch(/only the title/i);
+    expect(body.messages[1].content).toMatch(/only json/i);
     expect(body.messages[1].content).toMatch(/Do NOT answer/i);
   });
 
@@ -80,6 +82,37 @@ describe('sanitizeGeneratedTitle', () => {
     { raw: '```python\nimport subprocess\n```' },
   ])('rejects $raw', ({ raw }) => {
     expect(sanitizeGeneratedTitle(raw)).toBeNull();
+  });
+});
+
+describe('parseGeneratedTitleAndLabels & mergeAutoLabels', () => {
+  it('a JSON reply cut off before its closing brace is never a title', () => {
+    expect(parseGeneratedTitleAndLabels('{"title":"Tea shop menu')).toEqual({ title: null, labels: [] });
+  });
+
+  it('parses JSON title + curated labels and filters unknown/internal tags', () => {
+    expect(
+      parseGeneratedTitleAndLabels(
+        '{"title":"Pricing Page Audit","labels":["design","research","artifact:123","unknown"]}',
+      ),
+    ).toEqual({ title: 'Pricing Page Audit', labels: ['Design', 'Research'] });
+  });
+
+  it('falls back cleanly to plain-text titles and rejects broken JSON', () => {
+    expect(parseGeneratedTitleAndLabels('"Set Up MS Graph"')).toEqual({
+      title: 'Set Up MS Graph',
+      labels: [],
+    });
+    expect(parseGeneratedTitleAndLabels('{"title": broken}')).toEqual({
+      title: null,
+      labels: [],
+    });
+  });
+
+  it('preserves internal labels and never overwrites user-set labels', () => {
+    expect(mergeAutoLabels(['agent-chat'], ['Research'])).toEqual(['agent-chat', 'Research']);
+    expect(mergeAutoLabels(['artifact:abc'], ['Design'])).toEqual(['artifact:abc', 'Design']);
+    expect(mergeAutoLabels(['Custom Tag'], ['Research'])).toBeUndefined();
   });
 });
 
@@ -136,6 +169,13 @@ describe('titleSourceForCreate', () => {
   it('falls back to initial_prompt / initialPrompt and trims', () => {
     expect(titleSourceForCreate({ initial_prompt: '  ship it  ' })).toBe('ship it');
     expect(titleSourceForCreate({ initialPrompt: 'ship it' })).toBe('ship it');
+  });
+
+  it("falls back to a composer's pending_prompt text, after the other two", () => {
+    expect(titleSourceForCreate({ pending_prompt: { text: '  ship it  ' } })).toBe('ship it');
+    expect(titleSourceForCreate({ initial_prompt: 'baked', pending_prompt: { text: 'typed' } })).toBe('baked');
+    expect(titleSourceForCreate({ pending_prompt: { text: ' ' } })).toBeNull();
+    expect(titleSourceForCreate({ pending_prompt: null })).toBeNull();
   });
 
   it('is null when the body carries neither, or only blanks', () => {

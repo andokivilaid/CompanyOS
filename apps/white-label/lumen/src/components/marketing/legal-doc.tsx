@@ -19,7 +19,7 @@ export function LegalDoc({ title, updated, sections }: { title: string; updated:
           </nav>
         </aside>
         <article className="space-y-10 lg:col-span-7 lg:col-start-5">
-          <p className="rounded-[4px] bg-paper px-4 py-3 text-[14px] text-muted-foreground">
+          <p className="rounded-sm bg-paper px-4 py-3 text-[14px] text-muted-foreground">
             Sample text for a reference deployment. A partner who runs Lumen publishes its own terms and notice.
           </p>
           {sections.map((s) => (

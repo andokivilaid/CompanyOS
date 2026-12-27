@@ -210,6 +210,28 @@ describe('trigger edits keep every YAML comment (KRTX-2742)', () => {
     expect(isDeepStrictEqual(data, expectedRaw)).toBe(true);
   });
 
+  test('an entry edit changes only the lines of the keys whose value changed: a quoted prompt keeps its bytes', () => {
+    const HAND = `default_agent: kortix
+agents:
+  kortix:
+    connectors: all
+triggers:
+  - slug: hand
+    type: cron
+    cron: "0 8 * * *"
+    prompt: "Check the deploy: every service" # quoted by hand
+`;
+    const after = patchTrigger(HAND, 'hand', { enabled: false });
+    const before = new Set(HAND.split('\n'));
+    const changed = after.split('\n').filter((line) => !before.has(line));
+    // The full render adds the keys the entry left to their defaults; every written line stays.
+    expect(changed).toContain('    enabled: false');
+    expect(changed.some((line) => line.includes('prompt') || line.includes('cron:'))).toBe(false);
+    for (const line of HAND.split('\n')) expect(after.split('\n')).toContain(line);
+    const data = parseYaml(after) as { triggers: Array<Record<string, unknown>> };
+    expect(data.triggers[0]).toMatchObject({ slug: 'hand', enabled: false, prompt: 'Check the deploy: every service' });
+  });
+
   test('a non-trigger change to raw still lands (the doc path must never drop it)', () => {
     const manifest = parseManifestString(FIXTURE, 'kortix.yaml');
     manifest.raw.agents = { kortix: { connectors: 'none', secrets: 'none' } };

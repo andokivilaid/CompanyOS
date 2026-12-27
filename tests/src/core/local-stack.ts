@@ -2,10 +2,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Client } from "pg";
 import {
   LOCAL_AUTH_EMAIL_HOOK_SECRET,
   LOCAL_GATEWAY_INTERNAL_TOKEN,
+  LOCAL_IMESSAGE_LINE_HANDLE,
+  LOCAL_IMESSAGE_WEBHOOK_SECRET,
   LOCAL_PLATFORM_ADMIN_EMAIL,
   LOCAL_STRIPE_WEBHOOK_SECRET,
   LOCAL_FLOW_API_KEY_SECRET,
@@ -320,13 +321,15 @@ export async function ensureLocalSupabase(
   // `studio` (the dashboard) and `imgproxy` (storage image transforms): no
   // test uses either, and they were the largest pulls of a CI lane's
   // 108 s `supabase start` (browser-1, run 38777589705). scripts/dev-local.sh
-  // excludes the same two.
+  // excludes the same two. `postgrest`: nothing calls the Data API (flow
+  // SEC-K), and on a fresh database it made the start wait its 30 s health
+  // timeout for the `kortix` schema, which exists only after migrations.
   const command = [
     ...localSupabaseCommand(topology),
     "start",
     "--ignore-health-check",
     "-x",
-    "studio,imgproxy",
+    "studio,imgproxy,postgrest",
   ];
   const started = Bun.spawn(command, {
     cwd: topology.root,
@@ -466,74 +469,6 @@ export async function ensureLocalMigrations(
     const error = syncBranchUsers(db, branch.worktreeName);
     if (error) throw new Error(`branch database auth sync: ${error}`);
   }
-  await waitForLocalPostgrest(supabase);
-}
-
-export interface PostgrestReadinessDeps {
-  reload?: (dbUrl: string) => Promise<void>;
-  fetch?: (url: string, init?: RequestInit) => Promise<Response>;
-  sleep?: (ms: number) => Promise<void>;
-  now?: () => number;
-  timeoutMs?: number;
-}
-
-/**
- * Waits until PostgREST serves the migrated schema.
- *
- * `supabase start` on an empty database boots PostgREST before the `kortix`
- * schema exists. Its first schema-cache load fails (`3F000`) and it retries
- * with exponential backoff, answering `503 PGRST002` meanwhile. Without this
- * wait, a flow that calls `/rest/v1` (SEC-K) ran inside that backoff window.
- * A `reload schema` notification loads the cache at once.
- *
- * Returns when the REST gateway is unreachable: the runner itself needs only
- * Auth and Postgres, and a flow that needs PostgREST reports its own error.
- */
-export async function waitForLocalPostgrest(
-  supabase: LocalSupabaseEnvironment,
-  deps: PostgrestReadinessDeps = {},
-): Promise<void> {
-  const { API_URL, DB_URL, ANON_KEY } = supabase;
-  if (!API_URL || !DB_URL || !ANON_KEY) return;
-  const reload = deps.reload ?? notifyPostgrestReload;
-  const request = deps.fetch ?? ((url, init) => fetch(url, init));
-  const sleep = deps.sleep ?? ((ms) => Bun.sleep(ms));
-  const now = deps.now ?? Date.now;
-  const timeoutMs = deps.timeoutMs ?? 60_000;
-  const deadline = now() + timeoutMs;
-  let lastBody = "";
-  for (let attempt = 0; ; attempt += 1) {
-    // Re-send every 2 s: a notification that lands while PostgREST
-    // reconnects is lost.
-    if (attempt % 4 === 0) await reload(DB_URL).catch(() => {});
-    let response: Response;
-    try {
-      response = await request(`${API_URL}/rest/v1/`, {
-        headers: { apikey: ANON_KEY },
-        signal: AbortSignal.timeout(5_000),
-      });
-    } catch {
-      return;
-    }
-    if (response.status !== 503) return;
-    lastBody = (await response.text()).slice(0, 200);
-    if (now() >= deadline) {
-      throw new Error(
-        `local PostgREST still answers 503 after ${Math.round(timeoutMs / 1000)}s: ${lastBody}`,
-      );
-    }
-    await sleep(500);
-  }
-}
-
-async function notifyPostgrestReload(dbUrl: string): Promise<void> {
-  const client = new Client({ connectionString: dbUrl });
-  await client.connect();
-  try {
-    await client.query("NOTIFY pgrst, 'reload schema'");
-  } finally {
-    await client.end();
-  }
 }
 
 export async function localApiHealthy(apiUrl: string): Promise<boolean> {
@@ -669,6 +604,9 @@ export function localWebEnvironment(options: {
     // every remaining spec fails with ERR_CONNECTION_REFUSED and names itself
     // instead of the real cause. See apps/web/next.config.ts.
     KORTIX_TURBOPACK_FS_CACHE: "off",
+    // Upstream Turbopack defaults: the suite must not depend on the laptop
+    // memory settings of apps/web/src/config/turbopack-dev.ts.
+    KORTIX_TURBOPACK_LAZY: "off",
   };
 }
 
@@ -684,6 +622,8 @@ export function localApiEnvironment(options: {
   gatewayPort: number;
   apiUrl: string;
   supabase: LocalSupabaseEnvironment;
+  /** The fake Platinum of the config volume flows (`localFakePlatinumPort`); without it, Platinum is unreachable. */
+  platinumUrl?: string;
 }): Record<string, string> {
   const { apiPort, webPort, gatewayPort, apiUrl } = options;
   const { DB_URL, API_URL, ANON_KEY, SERVICE_ROLE_KEY, JWT_SECRET, S3_PROTOCOL_ACCESS_KEY_ID, S3_PROTOCOL_ACCESS_KEY_SECRET } = options.supabase;
@@ -770,18 +710,22 @@ export function localApiEnvironment(options: {
     // `queued`, so APP-7 is deterministic.
     KORTIX_APPS_WORKER_ENABLED: "static",
     KORTIX_BILLING_INTERNAL_ENABLED: "true",
-    ALLOWED_SANDBOX_PROVIDERS: "platinum,daytona",
+    ALLOWED_SANDBOX_PROVIDERS: "platinum",
     PLATINUM_API_KEY: "local-test-provider-disabled",
-    PLATINUM_API_URL: "http://127.0.0.1:1",
-    DAYTONA_API_KEY: "local-test-provider-disabled",
-    DAYTONA_SERVER_URL: "http://127.0.0.1:1",
-    DAYTONA_TARGET: "local-test-provider-disabled",
+    // Config volume calls reach the fake Platinum (CFGV flows); every other
+    // Platinum call fails as from an unreachable host (fake-platinum-server.ts).
+    PLATINUM_API_URL: options.platinumUrl ?? "http://127.0.0.1:1",
     STRIPE_SECRET_KEY: "sk_test_local_flow_runner_disabled",
     STRIPE_WEBHOOK_SECRET: LOCAL_STRIPE_WEBHOOK_SECRET,
-    PIPEDREAM_WEBHOOK_SECRET: "local-flow-runner-disabled",
     SLACK_CLIENT_ID: "local-flow-runner-disabled",
     SLACK_CLIENT_SECRET: "local-flow-runner-disabled",
     SLACK_SIGNING_SECRET: "local-flow-runner-disabled",
+    // Bots over iMessage (BOT-2): the dev-only `local` provider. It verifies
+    // webhooks with this secret and records sends in memory; nothing leaves
+    // the process. The inbound job runs on KORTIX_JOB_WORKER_ENABLED above.
+    IMESSAGE_PROVIDER: "local",
+    IMESSAGE_WEBHOOK_SECRET: LOCAL_IMESSAGE_WEBHOOK_SECRET,
+    IMESSAGE_LINE_HANDLE: LOCAL_IMESSAGE_LINE_HANDLE,
     LLM_GATEWAY_BASE_URL: "",
     LLM_GATEWAY_PROXY_PORT: String(gatewayPort),
     GATEWAY_INTERNAL_TOKEN: LOCAL_GATEWAY_INTERNAL_TOKEN,
@@ -907,6 +851,24 @@ export async function ensureLocalWeb(
   };
 }
 
+/**
+ * The port of the fake Platinum the deterministic stack starts beside its API:
+ * two above the gateway's, inside the worktree's port block.
+ */
+export function localFakePlatinumPort(topology: LocalTopology): number {
+  return (topology.marker?.ports.gateway ?? 8090) + 2;
+}
+
+/** Whether the fake Platinum answers on `port`. */
+async function fakePlatinumHealthy(port: number): Promise<boolean> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/__fake/health`, { signal: AbortSignal.timeout(2_000) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function ensureLocalStack(
   topology: LocalTopology,
   options: { autoStart: boolean; supabase: LocalSupabaseEnvironment },
@@ -917,6 +879,14 @@ export async function ensureLocalStack(
   if (apiWasHealthy && !(await localApiUsesTestProfile(topology.apiUrl))) {
     throw new Error(
       `local API at ${topology.apiUrl} does not use the deterministic test profile; stop that development stack and rerun pnpm test`,
+    );
+  }
+  const platinumPort = localFakePlatinumPort(topology);
+  // A reused API calls the fake Platinum its run started; without it every config volume call fails as a network error.
+  if (apiWasHealthy && !(await fakePlatinumHealthy(platinumPort))) {
+    throw new Error(
+      `local API at ${topology.apiUrl} is running, but the fake Platinum it calls does not answer on 127.0.0.1:${platinumPort} ` +
+        `(apps/api/src/__tests__/helpers/fake-platinum-server.ts, started by tests/src/core/local-stack.ts); stop that API and rerun pnpm test, which starts both`,
     );
   }
   if (apiWasHealthy && gatewayWasHealthy) {
@@ -932,18 +902,43 @@ export async function ensureLocalStack(
   const webPort = topology.marker?.ports.web ?? 3000;
   const gatewayPort = topology.marker?.ports.gateway ?? 8090;
   const owned: Bun.Subprocess[] = [];
+  const apiEnvironment = localApiEnvironment({
+    apiPort,
+    webPort,
+    gatewayPort,
+    apiUrl: topology.apiUrl,
+    supabase: options.supabase,
+    platinumUrl: `http://127.0.0.1:${platinumPort}`,
+  });
+  // The fake Platinum starts before the API that calls it, with the API's own
+  // environment (it reads the API config); one left by an earlier run is reused.
+  if (!apiWasHealthy && !(await fakePlatinumHealthy(platinumPort))) {
+    const platinum = Bun.spawn(["bun", "--no-env-file", "run", "src/__tests__/helpers/fake-platinum-server.ts", String(platinumPort)], {
+      cwd: join(topology.root, "apps/api"),
+      detached: true,
+      env: apiEnvironment,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "inherit",
+    });
+    owned.push(platinum);
+    try {
+      await waitUntilReady({
+        probe: () => fakePlatinumHealthy(platinumPort),
+        owned,
+        describe: `the fake Platinum did not answer on port ${platinumPort}`,
+      });
+    } catch (error) {
+      await stopOwnedProcesses(owned);
+      throw error;
+    }
+  }
   const api = apiWasHealthy
     ? null
     : Bun.spawn(["bun", "--no-env-file", "run", "src/index.ts"], {
         cwd: join(topology.root, "apps/api"),
         detached: true,
-        env: localApiEnvironment({
-          apiPort,
-          webPort,
-          gatewayPort,
-          apiUrl: topology.apiUrl,
-          supabase: options.supabase,
-        }),
+        env: apiEnvironment,
       });
   if (api) owned.push(api);
   const gateway = gatewayWasHealthy

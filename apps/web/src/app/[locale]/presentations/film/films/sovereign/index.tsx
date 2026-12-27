@@ -237,7 +237,7 @@ function Open() {
         {MODELS.map((m, i) => (
           <div
             key={m}
-            className="border-border bg-popover grid size-16 place-items-center rounded-2xl border"
+            className="border-border bg-popover grid size-16 place-items-center rounded-3xl border"
             style={rise(f, 40 + stagger(i, 5), { dist: 20, scale: 0.9 })}
           >
             <span

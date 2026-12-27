@@ -25,6 +25,8 @@ import { isPrivateIp, safeEgressFetch, UnsafeEgressError } from '../shared/ssrf-
 import { isIP } from 'node:net';
 import type { FetchImpl } from './call';
 import { googleServiceForUrl } from './google/host';
+import { kortixAgentServiceForUrl } from './kortix-agent/host';
+import { isPhoneActionUrl } from './phone-host';
 
 /** Stable prefix of the error a refused connector request carries. */
 export const CONNECTOR_EGRESS_BLOCKED = 'connector_egress_blocked';
@@ -42,6 +44,19 @@ export function createConnectorEgressFetch(options: ConnectorEgressOptions = {})
   return async (url, init) => {
     // Kortix's own Google MCP servers run inside this process (google/host.ts):
     // the request never leaves it, and their name does not resolve in DNS.
+    // Kortix's agent-identity servers (kortix-agent/host.ts) run in-process the same way.
+    if (kortixAgentServiceForUrl(url)) {
+      const { dispatchKortixAgentMcp } = await import('./kortix-agent/server');
+      const res = await dispatchKortixAgentMcp(
+        new Request(url, { method: init.method, headers: init.headers, body: init.body, signal: init.signal }),
+      );
+      return {
+        status: res.status,
+        ok: res.ok,
+        text: () => (init.maxResponseBytes ? readCapped(res, init.maxResponseBytes) : res.text()),
+        headers: res.headers,
+      };
+    }
     if (googleServiceForUrl(url)) {
       const { dispatchGoogleMcp } = await import('./google/server');
       const res = await dispatchGoogleMcp(
@@ -51,6 +66,19 @@ export function createConnectorEgressFetch(options: ConnectorEgressOptions = {})
         status: res.status,
         ok: res.ok,
         text: () => (init.maxResponseBytes ? readCapped(res, init.maxResponseBytes) : res.text()),
+        headers: res.headers,
+      };
+    }
+    // The phone number's actions run inside this process too (phone-host.ts).
+    if (isPhoneActionUrl(url)) {
+      const { dispatchPhoneAction } = await import('../channels/phone/actions');
+      const res = await dispatchPhoneAction(
+        new Request(url, { method: init.method, headers: init.headers, body: init.body, signal: init.signal }),
+      );
+      return {
+        status: res.status,
+        ok: res.ok,
+        text: () => res.text(),
         headers: res.headers,
       };
     }
@@ -85,7 +113,7 @@ export function createConnectorEgressFetch(options: ConnectorEgressOptions = {})
 }
 
 /** The body as UTF-8 text; rejects once it passes `maxBytes`, without buffering the rest. */
-async function readCapped(res: Response, maxBytes: number): Promise<string> {
+export async function readCapped(res: Response, maxBytes: number): Promise<string> {
   const tooLarge = () => new Error(`upstream_response_too_large: the upstream answer exceeds ${maxBytes} bytes`);
   if (Number(res.headers.get('content-length')) > maxBytes) {
     await res.body?.cancel().catch(() => {});

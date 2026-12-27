@@ -15,7 +15,7 @@
 export const OLDER_PAGE_SIZE = 100;
 
 /**
- * How long the list keeps its visible turn pinned after an older page lands:
+ * How long after an older page lands a scroll event counts as the list's own:
  * long enough for the prepended turns to lay out.
  */
 export const OLDER_HOLD_POSITION_MS = 600;

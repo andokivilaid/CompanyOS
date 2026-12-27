@@ -1,5 +1,7 @@
 import { test, expect, describe } from 'bun:test';
 import {
+  euBoundarySandboxRefusal,
+  euBoundarySessionProvider,
   nextFailoverProvider,
   resolveSessionProvider,
   sessionProviderIsLocked,
@@ -9,25 +11,34 @@ import {
 // `allowed` + `isEnabled` are injected (they model config.ALLOWED_SANDBOX_PROVIDERS
 // + config.isProviderEnabled), so no env/DB. Precedence under test:
 //   explicit request › per-project pin (if enabled) › fallback (weighted balancer).
-const ALLOWED = ['platinum', 'daytona'] as const;
-const bothEnabled = (_p: string) => true;
+// Platinum is the only provider. A stored pin or request that names a removed
+// provider (Daytona, E2B) is never enabled: config.isProviderEnabled is false.
+const ALLOWED = ['platinum'] as const;
+const platinumEnabled = (p: string) => p === 'platinum';
+const noneEnabled = (_p: string) => false;
 
 describe('resolveSessionProvider (per-project provider override)', () => {
-  test('explicit request wins over the pin + is used verbatim', () => {
+  test('explicit request wins over a stored pin + is used verbatim', () => {
     expect(
-      resolveSessionProvider({ requested: 'platinum', projectPin: 'daytona', allowed: ALLOWED, isEnabled: bothEnabled }),
+      resolveSessionProvider({ requested: 'platinum', projectPin: 'daytona', allowed: ALLOWED, isEnabled: platinumEnabled }),
     ).toEqual({ provider: 'platinum' });
   });
 
   test('explicit request not in ALLOWED → badRequest (becomes 400 upstream)', () => {
     expect(
-      resolveSessionProvider({ requested: 'gcp', projectPin: null, allowed: ALLOWED, isEnabled: bothEnabled }),
+      resolveSessionProvider({ requested: 'gcp', projectPin: null, allowed: ALLOWED, isEnabled: platinumEnabled }),
     ).toEqual({ badRequest: 'gcp' });
+  });
+
+  test.each(['daytona', 'e2b'])('an explicit request for the removed provider %s → badRequest', (provider) => {
+    expect(
+      resolveSessionProvider({ requested: provider, projectPin: null, allowed: ALLOWED, isEnabled: platinumEnabled }),
+    ).toEqual({ badRequest: provider });
   });
 
   test('per-project pin is used when set + enabled + no explicit request', () => {
     expect(
-      resolveSessionProvider({ requested: null, projectPin: 'platinum', allowed: ALLOWED, isEnabled: bothEnabled }),
+      resolveSessionProvider({ requested: null, projectPin: 'platinum', allowed: ALLOWED, isEnabled: platinumEnabled }),
     ).toEqual({ provider: 'platinum' });
   });
 
@@ -39,32 +50,26 @@ describe('resolveSessionProvider (per-project provider override)', () => {
         requested: null,
         projectPin: 'platinum',
         allowed: ALLOWED,
-        isEnabled: (p) => p === 'daytona' || p === 'platinum',
+        isEnabled: platinumEnabled,
       }),
     ).toEqual({ provider: 'platinum' });
   });
 
-  test('stale pin (provider since removed from ALLOWED) is ignored → fallback', () => {
+  test.each(['daytona', 'e2b'])('a pin to the removed provider %s is ignored → fallback, so the project runs on Platinum', (provider) => {
     expect(
-      resolveSessionProvider({ requested: null, projectPin: 'platinum', allowed: ['daytona'], isEnabled: (p) => p === 'daytona' }),
+      resolveSessionProvider({ requested: null, projectPin: provider, allowed: ALLOWED, isEnabled: platinumEnabled }),
     ).toEqual({ fallback: true });
   });
 
   test('pin allowed but keyless (isEnabled=false) → fallback, never a hard create failure', () => {
     expect(
-      resolveSessionProvider({ requested: null, projectPin: 'platinum', allowed: ALLOWED, isEnabled: (p) => p === 'daytona' }),
-    ).toEqual({ fallback: true });
-  });
-
-  test('a Daytona pin is ignored even while Daytona is enabled → fallback, so the project runs on Platinum', () => {
-    expect(
-      resolveSessionProvider({ requested: null, projectPin: 'daytona', allowed: ALLOWED, isEnabled: bothEnabled }),
+      resolveSessionProvider({ requested: null, projectPin: 'platinum', allowed: ALLOWED, isEnabled: noneEnabled }),
     ).toEqual({ fallback: true });
   });
 
   test('no request + no pin → fallback (weighted balancer runs)', () => {
     expect(
-      resolveSessionProvider({ requested: null, projectPin: null, allowed: ALLOWED, isEnabled: bothEnabled }),
+      resolveSessionProvider({ requested: null, projectPin: null, allowed: ALLOWED, isEnabled: platinumEnabled }),
     ).toEqual({ fallback: true });
   });
 });
@@ -79,7 +84,7 @@ describe('sessionProviderIsLocked', () => {
   test('an explicit request locks the provider — never override the caller', () => {
     expect(
       sessionProviderIsLocked(
-        resolveSessionProvider({ requested: 'platinum', projectPin: null, allowed: ALLOWED, isEnabled: bothEnabled }),
+        resolveSessionProvider({ requested: 'platinum', projectPin: null, allowed: ALLOWED, isEnabled: platinumEnabled }),
       ),
     ).toBe(true);
   });
@@ -87,7 +92,7 @@ describe('sessionProviderIsLocked', () => {
   test('an enabled per-project pin locks the provider', () => {
     expect(
       sessionProviderIsLocked(
-        resolveSessionProvider({ requested: null, projectPin: 'platinum', allowed: ALLOWED, isEnabled: bothEnabled }),
+        resolveSessionProvider({ requested: null, projectPin: 'platinum', allowed: ALLOWED, isEnabled: platinumEnabled }),
       ),
     ).toBe(true);
   });
@@ -95,19 +100,19 @@ describe('sessionProviderIsLocked', () => {
   test('the weighted balancer pick is NOT locked — failover must stay reachable', () => {
     expect(
       sessionProviderIsLocked(
-        resolveSessionProvider({ requested: null, projectPin: null, allowed: ALLOWED, isEnabled: bothEnabled }),
+        resolveSessionProvider({ requested: null, projectPin: null, allowed: ALLOWED, isEnabled: platinumEnabled }),
       ),
     ).toBe(false);
   });
 
-  test('a stale/disabled pin degrades to the balancer, so it does NOT lock', () => {
+  test('a pin to a removed provider degrades to the balancer, so it does NOT lock', () => {
     expect(
       sessionProviderIsLocked(
         resolveSessionProvider({
           requested: null,
           projectPin: 'daytona',
           allowed: ALLOWED,
-          isEnabled: (p) => p !== 'daytona',
+          isEnabled: platinumEnabled,
         }),
       ),
     ).toBe(false);
@@ -115,31 +120,50 @@ describe('sessionProviderIsLocked', () => {
 });
 
 describe('nextFailoverProvider', () => {
-  const base = {
-    providerLocked: false,
-    fallbackAttempted: false,
-    fallbackEnabled: true,
-    current: 'platinum',
-    allowed: ['platinum', 'daytona'] as const,
-  };
+  // Platinum is the only allowed provider, so an unlocked, first-attempt,
+  // admin-enabled failover still has no other provider to hand off to.
+  test('Platinum as the only allowed provider has nowhere to fail over to', () => {
+    expect(
+      nextFailoverProvider({
+        providerLocked: false,
+        fallbackAttempted: false,
+        fallbackEnabled: true,
+        current: 'platinum',
+        allowed: ALLOWED,
+      }),
+    ).toBeNull();
+  });
+});
 
-  test('an unlocked balancer pick hands off to the other allowed provider', () => {
-    expect(nextFailoverProvider(base)).toBe('daytona');
+// EU data boundary (accounts/data-boundary.ts): only Platinum's home region is
+// in the EU, so a boundary account's session runs there or not at all.
+describe('EU data boundary provider and region', () => {
+  const pick = (requested: string | null, projectPin: string | null) =>
+    resolveSessionProvider({ requested, projectPin, allowed: ALLOWED, isEnabled: platinumEnabled });
+
+  test('a balancer pick becomes Platinum', () => {
+    expect(euBoundarySessionProvider(pick(null, null), platinumEnabled)).toEqual({ provider: 'platinum' });
   });
 
-  test('a locked provider never fails over', () => {
-    expect(nextFailoverProvider({ ...base, providerLocked: true })).toBeNull();
+  test('an explicitly requested Daytona never reaches the boundary: session create refuses it with a 400 first', () => {
+    expect(pick('daytona', null)).toEqual({ badRequest: 'daytona' });
   });
 
-  test('failover is one shot per session', () => {
-    expect(nextFailoverProvider({ ...base, fallbackAttempted: true })).toBeNull();
+  test('a locked pick of any provider other than Platinum is refused, never rerouted', () => {
+    expect(euBoundarySessionProvider({ provider: 'daytona' }, platinumEnabled)).toEqual({ refused: true });
   });
 
-  test('the admin gate being OFF disables failover', () => {
-    expect(nextFailoverProvider({ ...base, fallbackEnabled: false })).toBeNull();
+  test('a Daytona pin is ignored as without the boundary: Platinum', () => {
+    expect(euBoundarySessionProvider(pick(null, 'daytona'), platinumEnabled)).toEqual({ provider: 'platinum' });
   });
 
-  test('a single allowed provider has nowhere to go', () => {
-    expect(nextFailoverProvider({ ...base, allowed: ['platinum'] })).toBeNull();
+  test('Platinum not enabled on the deployment ⇒ refused', () => {
+    expect(euBoundarySessionProvider(pick(null, null), noneEnabled)).toEqual({ refused: true });
+  });
+
+  test('the provisioning backstop: Platinum home region only', () => {
+    expect(euBoundarySandboxRefusal({ provider: 'platinum', location: undefined })).toBeNull();
+    expect(euBoundarySandboxRefusal({ provider: 'platinum', location: 'us-east' })).toBe('sandbox_region');
+    expect(euBoundarySandboxRefusal({ provider: 'daytona', location: undefined })).toBe('sandbox_provider');
   });
 });

@@ -75,16 +75,16 @@ load_local_env() {
   export KORTIX_LOCAL_DEV=1
   export ENV_MODE=local
   # Default only — the shared .env (decrypted above) or a personal .env.local
-  # (below) decides the real provider order (e.g. "platinum,daytona" or "e2b").
-  # Platinum is the reference provider; Daytona is a legacy opt-in fallback;
-  # E2B is the local-dev / opt-in cloud provider (no tunnel).
+  # (below) can set it (e.g. "platinum" or "e2b"). Platinum is the reference
+  # provider; E2B is the local-dev / opt-in cloud provider (needs the tunnel too).
   export ALLOWED_SANDBOX_PROVIDERS="${ALLOWED_SANDBOX_PROVIDERS:-platinum}"
   # KORTIX_URL is resolved by ensure_dev_tunnel() below. Cloud (Platinum)
   # sandboxes call BACK to it (LLM router, web search, RPC) and cannot reach
   # this machine's localhost — so they need a public tunnel URL. The dashboard
   # keeps talking to the API on localhost via NEXT_PUBLIC_BACKEND_URL, so only
-  # the sandbox -> API direction goes through the tunnel. E2B does not need a
-  # tunnel: the API dials sandbox.getHost(port) instead.
+  # the sandbox -> API direction goes through the tunnel. E2B needs it too:
+  # the API dials the sandbox via sandbox.getHost(port), but the sandbox still
+  # calls back to KORTIX_URL for its git clone credential and the runtime.
   # Follows PORT and honours a pre-set value, so a worktree booted on its own
   # api port bakes ITS port into the web bundle. Hardcoding 8008 sent every
   # hand-booted worktree's browser to the primary api (2026-09-06).
@@ -115,10 +115,10 @@ load_local_env() {
   done
 
   # Local-dev convenience: E2B key present, no Platinum key, and the provider
-  # list is still the script default → prefer E2B (tunnel stays off).
+  # list is still the script default → prefer E2B.
   if [[ -n "${E2B_API_KEY:-}" && -z "${PLATINUM_API_KEY:-}" && "${ALLOWED_SANDBOX_PROVIDERS}" == "platinum" ]]; then
     export ALLOWED_SANDBOX_PROVIDERS=e2b
-    echo "[dev] E2B_API_KEY set, no PLATINUM_API_KEY → ALLOWED_SANDBOX_PROVIDERS=e2b (tunnel off by default)"
+    echo "[dev] E2B_API_KEY set, no PLATINUM_API_KEY → ALLOWED_SANDBOX_PROVIDERS=e2b"
   fi
 
   # Local REST-flow contracts use this deterministic, non-secret key. Keep the
@@ -128,14 +128,13 @@ load_local_env() {
 
 # Front the local API with a public Cloudflare quick tunnel so cloud
 # sandboxes can reach it as $KORTIX_URL. No-op when KORTIX_DEV_TUNNEL=0 or the
-# default provider isn't cloud-based.
+# default provider isn't a cloud provider (platinum, e2b).
 ensure_dev_tunnel() {
   local api_port="${PORT:-8008}"
   local api_origin="http://localhost:${api_port}"
   # OAuth providers (Google) accept only registered redirect URIs: keep the
   # sign-in callback on localhost while KORTIX_URL becomes the tunnel.
   export KORTIX_OAUTH_CALLBACK_ORIGIN="${KORTIX_OAUTH_CALLBACK_ORIGIN:-$api_origin}"
-  local default_provider="${ALLOWED_SANDBOX_PROVIDERS%%,*}"
 
   # Callers below (the watchdog and the supervised API loop) read
   # TUNNEL_URL_FILE on every dev run: every exit path leaves the current
@@ -160,17 +159,15 @@ ensure_dev_tunnel() {
     unset KORTIX_URL
   fi
 
-  # Non-cloud providers run on this machine — no public callback needed.
-  # Honor an explicit opt-out too.
-  if [[ "${KORTIX_DEV_TUNNEL:-auto}" == "0" || ( "$default_provider" != "daytona" && "$default_provider" != "platinum" ) ]]; then
+  # Platinum and E2B both run sandboxes in the cloud: they need the
+  # public callback. Honor an explicit opt-out.
+  if [[ "${KORTIX_DEV_TUNNEL:-auto}" == "0" ]]; then
     export KORTIX_URL="$api_origin"
     printf '%s' "$api_origin" > "$TUNNEL_URL_FILE"
     echo "[dev] Tunnel skipped — KORTIX_URL=$KORTIX_URL"
-    if [[ "$default_provider" == "platinum" || "$default_provider" == "daytona" ]]; then
-      echo "[dev] ⚠️  Default sandbox provider ($default_provider) is a cloud provider but the tunnel is off —"
-      echo "[dev]     sessions will fail to start ('KORTIX_URL points at a loopback address') because"
-      echo "[dev]     the sandbox cannot reach $api_origin. Unset KORTIX_DEV_TUNNEL to enable it."
-    fi
+    echo "[dev] ⚠️  Platinum and E2B sandboxes run in the cloud but the tunnel is off —"
+    echo "[dev]     sessions will fail to start ('KORTIX_URL points at a loopback address') because"
+    echo "[dev]     the sandbox cannot reach $api_origin. Unset KORTIX_DEV_TUNNEL to enable it."
     return 0
   fi
 
@@ -212,6 +209,7 @@ ensure_dev_tunnel() {
 
   export KORTIX_URL="$url"
   printf '%s' "$url" > "$TUNNEL_URL_FILE"
+  TUNNEL_MINTED_AT=$SECONDS
   echo "[dev] ✅ Cloud sandbox callback ready: KORTIX_URL=$KORTIX_URL"
 }
 
@@ -222,27 +220,35 @@ ensure_dev_tunnel() {
 # dead: rotate cloudflared, write the fresh URL, and bounce the supervised API
 # (its KORTIX_URL is baked at spawn). Sessions created on the old URL can't be
 # saved (their baked env is gone with it) — but everything new just works.
+# A new quick-tunnel hostname can take ~80 s to resolve on a slow resolver
+# (2026-12-03: 1.1.1.1 ~40 s, router ~61 s, macOS resolver ~81 s). So the
+# watchdog never probes a tunnel younger than TUNNEL_GRACE_S, and a tunnel with
+# a live cloudflared is dead only after two failed probes TUNNEL_FAILURE_GAP_S
+# apart. Same constants as scripts/worktree/lib/services.ts.
+TUNNEL_GRACE_S=150
+TUNNEL_FAILURE_GAP_S=60
 start_tunnel_watchdog() {
   (
+    first_failure_at=""
     while :; do
       sleep 60
       # If the local API is down it's not the tunnel's fault — skip.
       curl -fsS -m 2 "http://localhost:${PORT:-8008}/health" >/dev/null 2>&1 || continue
       url="$(cat "$TUNNEL_URL_FILE" 2>/dev/null || true)"
       cf_alive() { pgrep -f 'cloudflared tunnel --no-autoupdate' >/dev/null 2>&1; }
-      # FAA: healthy = url present AND cloudflared alive AND the url answers.
-      # The old `cat … || continue` skipped a MISSING url-file forever, and it
-      # never checked whether cloudflared itself had died — so a silently-rotted
-      # tunnel left every new session stuck on a dead/empty KORTIX_URL with no
-      # recovery. Now any of {missing url, dead cloudflared, dead url} triggers
-      # a (re)establish, so the stack self-heals within ~1 min instead of needing
-      # a hand restart.
-      if [[ -n "$url" ]] && cf_alive && curl -fsS -m 8 "$url/health" >/dev/null 2>&1; then continue; fi
-      # Confirm (avoid a transient blip) before bouncing the stack.
-      if [[ -n "$url" ]] && cf_alive; then
-        sleep 5; curl -fsS -m 8 "$url/health" >/dev/null 2>&1 && continue
+      # Dead = url missing, or cloudflared gone, or two failed probes
+      # TUNNEL_FAILURE_GAP_S apart on a tunnel older than TUNNEL_GRACE_S.
+      reason=""
+      if [[ -z "$url" ]]; then reason="no url"
+      elif ! cf_alive; then reason="cloudflared exited"
+      elif (( SECONDS - ${TUNNEL_MINTED_AT:-0} < TUNNEL_GRACE_S )); then continue
+      elif curl -fsS -m 8 "$url/health" >/dev/null 2>&1; then first_failure_at=""; continue
+      elif [[ -z "$first_failure_at" ]]; then first_failure_at=$SECONDS; continue
+      elif (( SECONDS - first_failure_at >= TUNNEL_FAILURE_GAP_S )); then reason="no health"
+      else continue
       fi
-      echo "[dev] ⚠️  tunnel ${url:-<none>} DEAD/MISSING (cloudflared $(pgrep -fc 'cloudflared tunnel' 2>/dev/null || echo 0) procs) — (re)establishing + restarting API..."
+      lived=$(( SECONDS - ${TUNNEL_MINTED_AT:-0} ))
+      echo "[dev] ⚠️  tunnel ${url:-<none>} DEAD after ${lived}s ($reason; cloudflared $(pgrep -fc 'cloudflared tunnel' 2>/dev/null || echo 0) procs) — (re)establishing + restarting API..."
       # Kill ONLY this stack's cloudflared (our own TUNNEL_PID). The old
       # `pkill -f 'cloudflared tunnel --no-autoupdate'` matched every worktree's
       # tunnel, so one stack's rotation tore down other sessions' tunnels too
@@ -265,6 +271,8 @@ start_tunnel_watchdog() {
         continue
       fi
       printf '%s' "$newurl" > "$TUNNEL_URL_FILE"
+      TUNNEL_MINTED_AT=$SECONDS
+      first_failure_at=""
       touch "$TUNNEL_URL_FILE.rotated"
       echo "[dev] ✅ tunnel rotated: KORTIX_URL=$newurl (API restarting)"
       # Bounce ONLY this stack's API — the listener on THIS worktree's PORT —
@@ -576,7 +584,8 @@ run_sandbox_dev() {
     fi
   fi
 
-  # Local Supabase (Postgres + auth + REST + storage). Stop first for a clean
+  # Local Supabase (Postgres + auth + storage; no PostgREST, see
+  # supabase/config.toml). Stop first for a clean
   # slate — a partial/leftover start holds ports (e.g. 54324) and makes the
   # next `supabase start` fail with "address already in use".
   #
@@ -587,7 +596,7 @@ run_sandbox_dev() {
   if ! (cd "$SUPABASE_DIR" && supabase status >/dev/null 2>&1); then
     echo "[dev] supabase start…"
     (cd "$SUPABASE_DIR" && supabase stop --no-backup >/dev/null 2>&1 || true)
-    (cd "$SUPABASE_DIR" && supabase start -x studio,imgproxy)
+    (cd "$SUPABASE_DIR" && supabase start -x studio,imgproxy,postgrest)
   fi
   # Deterministic local dev credentials from the running stack.
   eval "$(cd "$SUPABASE_DIR" && supabase status -o env 2>/dev/null | sed 's/^/export SB_/')"
@@ -769,7 +778,7 @@ if [[ "$SUPABASE_IS_LOCAL" == "1" || "$DB_IS_LOCAL" == "1" ]]; then
     # stack is throwaway; this one is the developer's real database.
     echo "[dev] Local Supabase is down or half-up — clearing stale containers…"
     (cd "$SUPABASE_DIR" && supabase stop >/dev/null 2>&1 || true)
-    (cd "$SUPABASE_DIR" && supabase start)
+    (cd "$SUPABASE_DIR" && supabase start -x postgrest)
   fi
   # GitHub App manifest-state flows sign with the same JWT secret used by the
   # local Supabase instance. Export it only for the local data plane.

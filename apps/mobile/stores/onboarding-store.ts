@@ -1,6 +1,7 @@
 /**
  * First-run onboarding state (COR-161): which users have seen the upgrade
- * screen (`app/welcome.tsx`), so it shows once per user.
+ * screen (`app/welcome.tsx`) and which were asked how they heard about Kortix
+ * (`HeardFromQuestion` on `/new`), so each shows once per user.
  *
  * Keyed by user id: a phone outlives a session, and the next person to sign
  * in gets their own first run. Deliberately NOT cleared on sign-out (unlike
@@ -17,6 +18,9 @@ interface OnboardingState {
   /** user id → true once the upgrade screen was shown */
   upgradeSeenByUser: Record<string, true>;
   markUpgradeSeen: (userId: string) => void;
+  /** user id → true once the person answered or skipped the question */
+  heardFromAskedByUser: Record<string, true>;
+  markHeardFromAsked: (userId: string) => void;
 }
 
 export const useOnboardingStore = create<OnboardingState>()(
@@ -29,6 +33,9 @@ export const useOnboardingStore = create<OnboardingState>()(
             ? state
             : { upgradeSeenByUser: { ...state.upgradeSeenByUser, [userId]: true } }
         ),
+      heardFromAskedByUser: {},
+      markHeardFromAsked: (userId) =>
+        set((state) => ({ heardFromAskedByUser: { ...state.heardFromAskedByUser, [userId]: true } })),
     }),
     {
       name: 'kortix.onboarding',

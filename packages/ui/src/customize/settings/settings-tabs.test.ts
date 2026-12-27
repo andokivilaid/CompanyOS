@@ -64,7 +64,7 @@ describe('SETTINGS_TABS', () => {
     expect(SETTINGS_TABS).not.toContain('general' as never);
   });
 
-  // Every project-configuration id left for `/workspaces/[id]/admin/general`. Asserted
+  // Every project-configuration id left for `/workspaces/[id]/settings/general`. Asserted
   // absent rather than merely left out of the list above, so re-adding one
   // without re-adding a pane fails here instead of shipping a rail row that
   // opens onto nothing.
@@ -89,7 +89,7 @@ describe('SETTINGS_TABS', () => {
   test('sandbox and feature-flags are not live tabs; their ids open the Settings tab sections', () => {
     for (const id of ['sandbox', 'feature-flags'] as const) {
       expect(parseSettingsTab(id)).toBeNull();
-      expect(legacySectionRedirect('p1', id)).toBe(`/workspaces/p1/admin/${id}`);
+      expect(legacySectionRedirect('p1', id)).toBe(`/workspaces/p1/settings/${id}`);
     }
   });
 
@@ -134,8 +134,8 @@ describe('legacySectionRedirect', () => {
   // entry. Without it the deep-link route falls back to the bare `/settings`
   // overlay and the link silently stops going where it used to.
   test('schedules and webhooks graduated to the merged Triggers page', () => {
-    expect(legacySectionRedirect('p1', 'schedules')).toBe('/workspaces/p1/admin/triggers');
-    expect(legacySectionRedirect('p1', 'webhooks')).toBe('/workspaces/p1/admin/triggers');
+    expect(legacySectionRedirect('p1', 'schedules')).toBe('/workspaces/p1/settings/triggers');
+    expect(legacySectionRedirect('p1', 'webhooks')).toBe('/workspaces/p1/settings/triggers');
     expect(parseSettingsTab('schedules')).toBeNull();
     expect(parseSettingsTab('webhooks')).toBeNull();
     // They must not reopen the overlay either — a stale `/settings/schedules`
@@ -164,21 +164,21 @@ describe('legacySectionRedirect', () => {
     // `workspace` was the overlay's own id for General between 2026-09-02
     // and 2026-09-03.
     for (const id of ['settings', 'general', 'workspace']) {
-      expect(legacySectionRedirect('p1', id)).toBe('/workspaces/p1/admin/general');
+      expect(legacySectionRedirect('p1', id)).toBe('/workspaces/p1/settings/general');
       expect(resolveOverlayTab(id)).toBeNull();
     }
     for (const id of ['git', 'repositories']) {
-      expect(legacySectionRedirect('p1', id)).toBe('/workspaces/p1/admin/git');
+      expect(legacySectionRedirect('p1', id)).toBe('/workspaces/p1/settings/git');
       expect(resolveOverlayTab(id)).toBeNull();
     }
   });
 
   test('experimental is renamed to feature-flags, and both ids open the Settings tab section', () => {
     expect(legacySectionRedirect('p1', 'experimental')).toBe(
-      '/workspaces/p1/admin/feature-flags',
+      '/workspaces/p1/settings/feature-flags',
     );
     expect(legacySectionRedirect('p1', 'feature-flags')).toBe(
-      '/workspaces/p1/admin/feature-flags',
+      '/workspaces/p1/settings/feature-flags',
     );
     expect(resolveOverlayTab('experimental')).toBeNull();
   });
@@ -188,17 +188,17 @@ describe('legacySectionRedirect', () => {
   // which is a capability tab of its own.
   test('every config id lands on the Settings tab, and review on its own tab', () => {
     const sections: Record<string, string> = {
-      general: '/workspaces/p1/admin/general',
-      settings: '/workspaces/p1/admin/general',
-      git: '/workspaces/p1/admin/git',
-      repositories: '/workspaces/p1/admin/git',
-      workspace: '/workspaces/p1/admin/general',
-      sandbox: '/workspaces/p1/admin/sandbox',
+      general: '/workspaces/p1/settings/general',
+      settings: '/workspaces/p1/settings/general',
+      git: '/workspaces/p1/settings/git',
+      repositories: '/workspaces/p1/settings/git',
+      workspace: '/workspaces/p1/settings/general',
+      sandbox: '/workspaces/p1/settings/sandbox',
       // Snapshots merged INTO the sandbox pane — a snapshot is the build
       // history of a sandbox template, not a separate pane any more.
-      snapshots: '/workspaces/p1/admin/sandbox',
-      experimental: '/workspaces/p1/admin/feature-flags',
-      'feature-flags': '/workspaces/p1/admin/feature-flags',
+      snapshots: '/workspaces/p1/settings/sandbox',
+      experimental: '/workspaces/p1/settings/feature-flags',
+      'feature-flags': '/workspaces/p1/settings/feature-flags',
     };
     for (const [legacyId, href] of Object.entries(sections)) {
       expect(legacySectionRedirect('p1', legacyId)).toBe(href);
@@ -214,16 +214,16 @@ describe('legacySectionRedirect', () => {
 
   test('secrets, channels, and models graduated a SECOND time — off /config, onto their own top-level tab', () => {
     const routes: Record<string, string> = {
-      secrets: '/workspaces/p1/admin/secrets',
-      channels: '/workspaces/p1/admin/connectors?scope=channels',
-      models: '/workspaces/p1/admin/models',
-      'llm-management': '/workspaces/p1/admin/models',
-      'llm-overview': '/workspaces/p1/admin/models',
-      'llm-providers': '/workspaces/p1/admin/models',
-      'llm-logs': '/workspaces/p1/admin/models',
-      'llm-budgets': '/workspaces/p1/admin/models',
-      'llm-keys': '/workspaces/p1/admin/models',
-      'llm-api': '/workspaces/p1/admin/models',
+      secrets: '/workspaces/p1/settings/secrets',
+      channels: '/workspaces/p1/settings/connectors?scope=channels',
+      models: '/workspaces/p1/settings/models',
+      'llm-management': '/workspaces/p1/settings/models',
+      'llm-overview': '/workspaces/p1/settings/models',
+      'llm-providers': '/workspaces/p1/settings/models',
+      'llm-logs': '/workspaces/p1/settings/models',
+      'llm-budgets': '/workspaces/p1/settings/models',
+      'llm-keys': '/workspaces/p1/settings/models',
+      'llm-api': '/workspaces/p1/settings/models',
       // `members` graduated a second time too, then a THIRD — off the project
       // entirely, onto the account page's Access tab. It is account-scoped
       // now (`ACCOUNT_GRADUATED`, with a `&project=` special case), covered
@@ -239,9 +239,9 @@ describe('legacySectionRedirect', () => {
   });
 
   test('graduated capability pages still leave the overlay', () => {
-    expect(legacySectionRedirect('p1', 'skills')).toBe('/workspaces/p1/admin/skills');
-    expect(legacySectionRedirect('p1', 'agents')).toBe('/workspaces/p1/admin/agents');
-    expect(legacySectionRedirect('p1', 'connectors')).toBe('/workspaces/p1/admin/connectors');
+    expect(legacySectionRedirect('p1', 'skills')).toBe('/workspaces/p1/settings/skills');
+    expect(legacySectionRedirect('p1', 'agents')).toBe('/workspaces/p1/settings/agents');
+    expect(legacySectionRedirect('p1', 'connectors')).toBe('/workspaces/p1/settings/connectors');
     expect(legacySectionRedirect('p1', 'files')).toBe('/workspaces/p1/files');
   });
 
@@ -250,7 +250,7 @@ describe('legacySectionRedirect', () => {
     // account of the `computer` connector. Both the legacy `/customize/
     // computers` and the settings-era `/settings/computers` deep links resolve
     // through this map, so neither can land on a tab that no longer exists.
-    expect(legacySectionRedirect('p1', 'computers')).toBe('/workspaces/p1/admin/connectors');
+    expect(legacySectionRedirect('p1', 'computers')).toBe('/workspaces/p1/settings/connectors');
     expect(SETTINGS_TABS).not.toContain('computers' as never);
     expect(parseSettingsTab('computers')).toBeNull();
   });
@@ -265,7 +265,7 @@ describe('legacySectionRedirect', () => {
       'llm-keys',
       'llm-api',
     ]) {
-      expect(legacySectionRedirect('p1', s)).toBe('/workspaces/p1/admin/models');
+      expect(legacySectionRedirect('p1', s)).toBe('/workspaces/p1/settings/models');
     }
   });
 
@@ -276,7 +276,7 @@ describe('legacySectionRedirect', () => {
   // Coverage carried forward from the retired legacy Customize-sections test —
   // cases the spec test above doesn't exercise but the old suite caught.
   test('the graduated agent/agents spellings both redirect', () => {
-    expect(legacySectionRedirect('p1', 'agent')).toBe('/workspaces/p1/admin/agents');
+    expect(legacySectionRedirect('p1', 'agent')).toBe('/workspaces/p1/settings/agents');
   });
 
   test('changes redirects to the files proposed-changes panel', () => {
@@ -395,9 +395,9 @@ describe('account-scoped sections redirect to /accounts/[id]', () => {
     // The account branch is checked first, so a bug there would swallow every
     // other id. These must still resolve to their project URLs with an
     // account id in hand.
-    expect(legacySectionRedirect('p1', 'skills', 'acc1')).toBe('/workspaces/p1/admin/skills');
+    expect(legacySectionRedirect('p1', 'skills', 'acc1')).toBe('/workspaces/p1/settings/skills');
     expect(legacySectionRedirect('p1', 'schedules', 'acc1')).toBe(
-      '/workspaces/p1/admin/triggers',
+      '/workspaces/p1/settings/triggers',
     );
     expect(legacySectionRedirect('p1', 'nope', 'acc1')).toBeNull();
   });

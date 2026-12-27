@@ -24,8 +24,8 @@
  *
  * - `WorkspaceSwitcher`, for the project-shell panel mount
  *   (`project-layout/project-shell.tsx:195`);
- * - `StandaloneSettingsRoute`, for the project-less panel mount at
- *   `app/(app)/settings*` (`features/workspace/settings/standalone-settings-route.tsx`);
+ * - `SettingsDoor`, for the id-free `/settings*` address
+ *   (`features/workspace/settings/settings-door.tsx`);
  * - `UserMenu`, for the accounts pages.
  *
  * Idempotent and safe to call from more than one mounted component: the

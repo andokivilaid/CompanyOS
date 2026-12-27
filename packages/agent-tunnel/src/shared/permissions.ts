@@ -283,6 +283,8 @@ export function shellCommandAllowed(
 
 export function operationForMethod(method: string): string {
   if (method === 'fs.stat') return 'read';
+  // Linking reads at least; each write over the link is checked on the computer.
+  if (method === 'computer.link') return 'read';
   const separator = method.indexOf('.');
   return separator === -1 ? method : method.slice(separator + 1);
 }

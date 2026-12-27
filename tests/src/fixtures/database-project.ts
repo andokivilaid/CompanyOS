@@ -415,6 +415,8 @@ export async function createDatabaseSession(
     platinumRegion?: string;
     parentSessionId?: string;
     initiator?: { type: "member" | "trigger" | "channel" | "api" | "system"; id: string | null };
+    /** The session's saved agent. A prompt that names another one is an agent switch. */
+    agentName?: string;
   },
   open: OpenProjectDb = openProjectDb,
 ): Promise<string> {
@@ -431,7 +433,8 @@ export async function createDatabaseSession(
            metadata,
            parent_session_id,
            initiator_type,
-           initiator_id
+           initiator_id,
+           agent_name
          )
          VALUES (
            $1,
@@ -443,7 +446,8 @@ export async function createDatabaseSession(
            $6::jsonb,
            $7,
            $8::kortix.project_session_initiator,
-           $9
+           $9,
+           $10
          )`,
         [
           sessionId,
@@ -458,6 +462,7 @@ export async function createDatabaseSession(
           input.parentSessionId ?? null,
           input.initiator?.type ?? "member",
           input.initiator ? input.initiator.id : input.userId,
+          input.agentName ?? "default",
         ],
       );
       if (input.platinumRegion) {

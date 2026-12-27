@@ -34,7 +34,8 @@ function renderJoinOn(record: QueryRecord | undefined, method: 'innerJoin' | 'le
 // scan computes. Same reasoning as renderWhere: a recorded groupBy() call
 // without rendered SQL proves nothing about what the statement does.
 function renderGroupBy(record: QueryRecord | undefined): string {
-  const terms = record?.calls.find((call) => call.method === 'groupBy')?.args;
+  // The outer query's, when a statement reads from a grouped subquery.
+  const terms = record?.calls.filter((call) => call.method === 'groupBy').at(-1)?.args;
   if (!terms?.length) throw new Error('query recorded no groupBy() call');
   const dialect = new PgDialect();
   return dialect.sqlToQuery(terms[0] as SQL).sql;
@@ -51,6 +52,8 @@ function renderField(record: QueryRecord | undefined, key: string): string {
   return new PgDialect().sqlToQuery(value as SQL).sql;
 }
 
+const subqueryOf = Symbol('subqueryOf');
+
 function createQueryBuilder(record: QueryRecord, rows: unknown[]) {
   const builder: Record<string, unknown> = {};
   for (const method of ['innerJoin', 'leftJoin', 'where', 'groupBy', 'orderBy', 'limit']) {
@@ -59,6 +62,13 @@ function createQueryBuilder(record: QueryRecord, rows: unknown[]) {
       return builder;
     };
   }
+  // A subquery. Its columns stand for their own expressions, so an outer
+  // field renders down to the ledger column it is computed from, and the
+  // outer query records onto the same statement.
+  builder.as = () => ({
+    [subqueryOf]: record,
+    ...Object.fromEntries(Object.entries(record.fields).map(([key, field]) => [key, (field as SQL.Aliased).sql ?? field])),
+  });
   // biome-ignore lint/suspicious/noThenProperty: The Drizzle query mock must be awaitable.
   builder.then = (resolve: (value: unknown[]) => unknown, reject: (error: unknown) => unknown) =>
     Promise.resolve(rows).then(resolve, reject);
@@ -73,9 +83,11 @@ mock.module('./db', () => ({
   db: {
     select: (fields: Record<string, unknown>) => ({
       from: (table: unknown) => {
-        const record: QueryRecord = { fields, table, calls: [] };
-        queryRecords.push(record);
-        return createQueryBuilder(record, resultForQuery(fields, table));
+        const inner = (table as { [subqueryOf]?: QueryRecord })[subqueryOf];
+        const record: QueryRecord = inner ?? { fields, table, calls: [] };
+        if (inner) inner.fields = fields;
+        else queryRecords.push(record);
+        return createQueryBuilder(record, resultForQuery(fields, record.table));
       },
     }),
   },
@@ -306,16 +318,14 @@ describe('listCostByProject', () => {
     });
 
     const computeAggregate = queryRecords.find((query) => query.table === sandboxComputeSessions);
-    expect(computeAggregate?.calls.map((call) => call.method)).toEqual([
-      'innerJoin',
-      'where',
-      'groupBy',
-    ]);
+    // One row per session, then one lookup of that session's project.
+    expect(computeAggregate?.calls.map((call) => call.method)).toEqual(['where', 'groupBy', 'innerJoin', 'where', 'groupBy']);
     expect(renderJoinOn(computeAggregate, 'innerJoin')).toBe(
       '"kortix"."project_sessions"."session_id" = "kortix"."sandbox_compute_sessions"."session_id"',
     );
-    expect(computeAggregate?.calls.find((call) => call.method === 'groupBy')?.args).toEqual([
-      projectSessions.projectId,
+    expect(computeAggregate?.calls.filter((call) => call.method === 'groupBy').map((call) => call.args)).toEqual([
+      [sandboxComputeSessions.sessionId],
+      [projectSessions.projectId],
     ]);
   });
 
@@ -522,6 +532,8 @@ describe('getCostSummary grouped scans', () => {
     expect(groupBy).toContain('"resolved_model"');
     expect(groupBy).toContain("date_trunc('day'");
     expect(groupBy).toContain('"project_id"');
+    // The by-member chart: spend per (day, actor_user_id).
+    expect(groupBy).toContain('"actor_user_id"');
     // The grand total is the empty set, and every window bound is a plain
     // column comparison the account_time index serves.
     expect(groupBy).toContain('()');
@@ -547,7 +559,24 @@ describe('getCostSummary grouped scans', () => {
     expect(groupBy).toContain('grouping sets');
     expect(groupBy).toContain("date_trunc('day'");
     expect(groupBy).toContain('"project_id"');
+    expect(groupBy).toContain('"actor_user_id"');
     expect(groupBy).toContain('()');
+  });
+
+  test('a member filter narrows the LLM and compute scans to their actor and leaves storage out', async () => {
+    const memberId = '00000000-0000-4000-a000-0000000000aa';
+    await getCostSummary({ accountId, window, memberId });
+
+    const llm = queryRecords.filter((query) => query.table === gatewayRequestLogs);
+    const compute = queryRecords.filter((query) => query.table === sandboxComputeSessions);
+    const storage = queryRecords.filter((query) => query.table === storageCharges);
+    expect(llm.length).toBeGreaterThan(0);
+    for (const scan of [...llm, ...compute]) {
+      const where = renderWhere(scan);
+      expect(where.sql).toContain('"actor_user_id" = $');
+      expect(where.params).toContain(memberId);
+    }
+    for (const scan of storage) expect(renderWhere(scan).sql).toContain('false');
   });
 
   test('the setId marker is a grouping() case, not a data-shape guess', async () => {
@@ -559,6 +588,8 @@ describe('getCostSummary grouped scans', () => {
     const setId = renderField(scan, 'setId');
     expect(setId).toContain('grouping(');
     expect(setId).toContain("'model'");
+    expect(setId).toContain("'model_day'");
+    expect(setId).toContain("'member_day'");
     expect(setId).toContain("'day'");
     expect(setId).toContain("'project'");
     expect(setId).toContain("'totals'");
@@ -1094,3 +1125,21 @@ describe('volume storage in the cost rollups', () => {
   });
 });
 
+
+
+describe('summary characterization at the query adapter', () => {
+  test('malformed numeric storage rows remain zero while prior spend is rounded', async () => {
+    resultForQuery = (fields, table) => table === storageCharges
+      ? ('day' in fields
+        ? [{ day: '2026-07-01', cost: 'not-a-number', gibHours: null, projectIds: null }]
+        : [{ cost: '0.123456789012' }])
+      : [];
+    const summary = await getCostSummary({ accountId: 'synthetic-account', window: {
+      from: new Date('2026-07-01Z'), to: new Date('2026-07-02Z'),
+    } });
+    expect(summary.totals.total_cost).toBe(0);
+    expect(summary.totals.storage_gib_hours).toBe(0);
+    expect(summary.previous.total_cost).toBe(0.123456789);
+    expect(summary.series[0]?.total_cost).toBe(0);
+  });
+});

@@ -4,13 +4,19 @@
   Keep detailed commands/output, design detail, RCAs and risk/rollback notes in linked
   PR comments or evidence. Do not weaken testing, safety or reviewer/merge gates.
   A PR into dev runs no CI. This repo is public: synthetic data only.
+  The title and body stay public forever; the title becomes the commit on dev. No customer
+  data, security detail, infrastructure IDs, private links, business numbers or names.
   See .agents/skills/create-pr/SKILL.md.
 -->
 
 ## Demo video
 
 <!-- Attach the local-stack demo with gh --attach. Add a short caption with the surface
-     and result. For a non-visual change, say why no video applies; do not fake a demo. -->
+     and result. For a non-visual change, say why no video applies; do not fake a demo.
+     Put screenshots in a markdown table (also a single one), at most 3 per row, never
+     stacked. Keep the media current: after every push that changes what users see,
+     record again and replace the old video and screenshots, so this section always
+     shows the PR head. The agent's final message shows the same files. -->
 
 ## Quick verification
 

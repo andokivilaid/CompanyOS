@@ -58,7 +58,7 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /**
- * A managed (Composio, Pipedream) account, new or existing: reconcile the row
+ * A managed (Composio) account, new or existing: reconcile the row
  * by its label (the same label re-points the same row), write narrowing grants
  * before the link opens, mint the Connect Link, and poll finalize.
  */
@@ -82,12 +82,12 @@ export async function connectManagedAccount(
       }),
       io.signal,
     );
-    const start = await abortable(connections(projectId).pipedreamConnect(connection.connection_id), io.signal);
+    const start = await abortable(connections(projectId).connect(connection.connection_id), io.signal);
     if (start.connected) return;
     const url = connectLinkUrl(start);
     if (!url) throw new Error('The connector did not return a Connect Link. Try again.');
     io.show({ url });
-    await pollConnectLinkFinalize(() => connections(projectId).pipedreamFinalize(connection.connection_id), {
+    await pollConnectLinkFinalize(() => connections(projectId).finalize(connection.connection_id), {
       signal: io.signal,
     });
     return;

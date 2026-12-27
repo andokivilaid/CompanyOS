@@ -1,11 +1,13 @@
 /**
  * Integration test (real PostgreSQL): who a goal notice reaches.
  *
- * A goal tells the person it is for: its assignee, else its creator. That
- * person is told only while they may read the project (an account member with
- * `project.read`), the access the goal page itself requires. An assignee who
- * lost the project does not silence the goal: its creator is told instead.
- * When neither may read the project, no inbox row, push or email is written.
+ * A goal tells the person it is for: its assignee, else its creator. A
+ * question (`needs_you`) goes to its creator only: only the creator answers
+ * a goal (rules.ts `isGoalCreator`). That person is told only while they may
+ * read the project (an account member with `project.read`), the access the
+ * goal page itself requires. An assignee who lost the project does not
+ * silence the goal: its creator is told instead. When neither may read the
+ * project, no inbox row, push or email is written.
  * `deliver` writes one inbox row per recipient it is given, and push and email
  * go to the same list, so the rows show who was told.
  */
@@ -71,8 +73,20 @@ afterAll(async () => {
 describe('a goal notice reaches only a person who may read the project', () => {
   test('an assignee who is a project member is told; the creator is not', async () => {
     const g = goal(OWNER, MEMBER);
-    await notifyGoal(g, 'needs_you', 'Which week should the report cover?', new Date());
+    await notifyGoal(g, 'blocked', 'The data source refused the request.', new Date());
     expect(await toldAbout(g.goalId)).toEqual([MEMBER]);
+  });
+
+  test("a question goes to the goal's creator, never to an assignee: only the creator answers", async () => {
+    const g = goal(OWNER, MEMBER);
+    await notifyGoal(g, 'needs_you', 'Which week should the report cover?', new Date());
+    expect(await toldAbout(g.goalId)).toEqual([OWNER]);
+  });
+
+  test('negative control: a question of a goal whose creator may not read the project tells nobody, not the assignee', async () => {
+    const g = goal(OUTSIDER, MEMBER);
+    await notifyGoal(g, 'needs_you', 'Which week should the report cover?', new Date());
+    expect(await toldAbout(g.goalId)).toEqual([]);
   });
 
   test('an assignee with no role on the project is never told; the creator who may read it is told instead', async () => {

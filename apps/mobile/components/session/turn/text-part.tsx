@@ -7,6 +7,9 @@ import { assistantSegments } from '@/lib/markdown/setup-links';
 import { holdBackTableHeader, useStreamingCadence } from '@/lib/markdown/stream-pacer';
 import { SetupLinkCard } from './setup-link-card';
 
+const EMPTY_DETECTED_URLS: ReturnType<typeof detectLocalhostUrls> = [];
+const LOCALHOST_HINT = /localhost|127\.0\.0\.1|0\.0\.0\.0/i;
+
 /**
  * Assistant prose: markdown plus a preview card per localhost URL.
  *
@@ -42,7 +45,10 @@ export const TextPartBlock = React.memo(function TextPartBlock({
   // the switch to the settled render changes nothing on screen.
   const { text: paced, streaming } = useStreamingCadence(text, isStreaming, revealKey);
   const shown = useMemo(() => (streaming ? holdBackTableHeader(paced) : paced), [paced, streaming]);
-  const detectedUrls = useMemo(() => detectLocalhostUrls(shown), [shown]);
+  const detectedUrls = useMemo(() => {
+    if (streaming || !LOCALHOST_HINT.test(shown)) return EMPTY_DETECTED_URLS;
+    return detectLocalhostUrls(shown);
+  }, [shown, streaming]);
   const segments = useMemo(() => assistantSegments(shown, streaming), [shown, streaming]);
   if (streaming && !shown) return null;
   return (

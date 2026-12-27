@@ -101,6 +101,13 @@ async function pending(summary: Record<string, unknown> = { args_preview: { draf
   return row.id;
 }
 
+/** The line naming when the session asked and the redacted arguments (connectors/approval-request-line.ts). */
+async function askedLine(executionId: string): Promise<string> {
+  const [call] = await db.select({ createdAt: connectorCalls.createdAt }).from(connectorCalls).where(eq(connectorCalls.executionId, executionId));
+  const at = call!.createdAt.toISOString().slice(0, 19).replace('T', ' ');
+  return `This session asked for it at ${at} UTC, in a tool call or from a program it ran (such as a script that runs the kortix CLI). Arguments: {"draft_id":"r-1"}`;
+}
+
 const click = (verb: 'approve' | 'deny' | 'reply', executionId: string, slackUser: string, thread = THREAD) =>
   handleBlockAction({
     type: 'block_actions',
@@ -253,7 +260,7 @@ test('a manager denies in the thread: the call is denied, the card shows it, the
   const row = await loadApprovalRow(project.project_id, executionId);
   expect(row).toMatchObject({ status: 'denied', approvedBy: OWNER });
   expect(spawned).toEqual([
-    { text: 'Your request to run gmail.send_draft was denied — continue without it.', user: SLACK.owner },
+    { text: `Your request to run gmail.send_draft was denied — continue without it.\n${await askedLine(executionId)}`, user: SLACK.owner },
   ]);
   // The Slack turn resumes the session; no queued continuation doubles it.
   const [queued] = await db
@@ -313,7 +320,7 @@ test('the launcher replies with a message: approve plus note reaches the agent',
   expect((row?.resultSummary as Record<string, unknown>).decision_note).toBe('Send it, then tell me when she answers.');
   expect(spawned).toEqual([
     {
-      text: 'Your pending approval to run gmail.send_draft was approved. It has not run yet: repeat the exact same call now (same arguments and account), and it runs once. The approval lapses 15 minutes after the decision.\n\nMessage from the approver:\nSend it, then tell me when she answers.',
+      text: `Your pending approval to run gmail.send_draft was approved. It has not run yet: repeat the exact same call now (same arguments and account), and it runs once. The approval lapses 15 minutes after the decision.\n${await askedLine(executionId)}\n\nMessage from the approver:\nSend it, then tell me when she answers.`,
       user: SLACK.launcher,
     },
   ]);

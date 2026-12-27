@@ -19,7 +19,7 @@ const REPO = resolve(APP, '../..')
  * contract module that is a directory (`session-log/`) bundles every file in it.
  */
 function sharedFilesFor(specifier: string): string[] | null {
-  const shared = /^@kortix\/shared\/(ssrf-guard|peer-message-prompt)$/.exec(specifier)
+  const shared = /^@kortix\/shared\/(ssrf-guard|peer-message-prompt|workspace-tree(?:-client|-fs)?)$/.exec(specifier)
   if (shared) return [`packages/shared/src/${shared[1]}.ts`]
   if (specifier === '@kortix/sdk/wire-message-id') return ['packages/sdk/src/core/session/wire-message-id.ts']
   // The wire value sets: the contract file is a re-export stub over the
@@ -52,6 +52,27 @@ for (const file of productionFiles(join(APP, 'src'))) {
     const shared = sharedFilesFor(match[1]!)
     if (shared) for (const path of shared) imported.set(path, relative(APP, file))
     else throw new Error(`${relative(APP, file)} imports ${match[1]}, which kortixd cannot resolve standalone`)
+  }
+}
+
+// A shared source also imports siblings by relative path (for example
+// workspace-tree-client -> ./utils/string). bun bundles them into the daemon
+// binary too, so the Dockerfiles must copy them and the fingerprint must hash them.
+const pending = [...imported.keys()]
+while (pending.length > 0) {
+  const path = pending.pop()
+  if (!path || !path.endsWith('.ts')) continue // a directory entry covers every file in it
+  const source = readFileSync(join(REPO, path), 'utf8')
+  for (const match of source.matchAll(/(?:from |import\()'(\.[^']+)'/g)) {
+    const specifier = match[1]
+    if (!specifier) continue
+    const base = resolve(REPO, path, '..', specifier)
+    const target = [`${base}.ts`, join(base, 'index.ts')].find((candidate) => existsSync(candidate))
+    if (!target) throw new Error(`${path} imports ${match[1]}, which does not resolve to a file`)
+    const dependency = relative(REPO, target)
+    if (imported.has(dependency)) continue
+    imported.set(dependency, path)
+    pending.push(dependency)
   }
 }
 

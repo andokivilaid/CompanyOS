@@ -2,19 +2,22 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Hardened-runtime entitlements required by Electron/Chromium's JIT,
-	     mirroring the Tauri shell's Entitlements.plist. -->
+	<!-- Hardened-runtime entitlements for Electron/Chromium's JIT. Library
+	     validation and DYLD environment filtering stay enabled: the app loads
+	     no native modules, and electron-builder re-signs every bundled
+	     framework with the Kortix Team ID. Do not add
+	     disable-library-validation or allow-dyld-environment-variables. -->
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
 	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
 	<true/>
-	<key>com.apple.security.cs.disable-library-validation</key>
-	<true/>
-	<key>com.apple.security.cs.allow-dyld-environment-variables</key>
-	<true/>
 	<!-- Computer Use: the bundled driver sends Apple Events to the apps it
 	     works with. The hardened runtime blocks them without this. -->
 	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<!-- Microphone: composer dictation and voice calls (getUserMedia).
+	     The hardened runtime blocks audio input without it. -->
+	<key>com.apple.security.device.audio-input</key>
 	<true/>
 	<!-- Outbound network (the whole app is a remote web client). -->
 	<key>com.apple.security.network.client</key>

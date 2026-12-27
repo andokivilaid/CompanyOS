@@ -11,6 +11,10 @@ describe('describeLinkValidity', () => {
     expect(describeLinkValidity('2026-08-14T12:00:00.000Z', now)).toBe('7 days');
   });
 
+  test('a 30-day workspace secret link reads as days', () => {
+    expect(describeLinkValidity('2026-09-06T12:00:00.000Z', now)).toBe('30 days');
+  });
+
   test('sub-2-day windows read as hours, sub-2-hour as minutes', () => {
     expect(describeLinkValidity('2026-08-08T00:00:00.000Z', now)).toBe('12 hours');
     expect(describeLinkValidity('2026-08-07T12:45:00.000Z', now)).toBe('45 minutes');

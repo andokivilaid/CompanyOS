@@ -52,7 +52,7 @@ describe('the /projects → /workspaces redirects', () => {
     ['/projects', '/workspaces'],
     ['/projects/start', '/workspaces/start'],
     ['/projects/p1', '/workspaces/p1'],
-    ['/projects/p1/admin/members?x=1', '/workspaces/p1/admin/members?x=1'],
+    ['/projects/p1/settings/people?x=1', '/workspaces/p1/settings/people?x=1'],
     ['/projects/p1/sessions/s1?notification=n1', '/workspaces/p1/sessions/s1?notification=n1'],
     ['/projects/p1?accountId=a1&accountTab=members', '/workspaces/p1?accountId=a1&accountTab=members'],
     ['/new', '/workspaces/new'],
@@ -67,11 +67,20 @@ describe('the /projects → /workspaces redirects', () => {
   });
 
   test('a renamed tab under the old prefix lands on its final page in one hop', () => {
-    expect(redirectOf('/projects/p1/config')).toEqual({ location: '/workspaces/p1/admin/general', status: 307 });
-    expect(redirectOf('/projects/p1/agent/kortix')).toEqual({ location: '/workspaces/p1/admin/agents/kortix', status: 307 });
-    expect(redirectOf('/workspaces/p1/customize/agents/kortix?tab=access')).toEqual({ location: '/workspaces/p1/admin/agents/kortix?tab=access', status: 307 });
-    expect(redirectOf('/workspaces/p1/customize/agents')).toEqual({ location: '/workspaces/p1/admin/agents', status: 307 });
+    expect(redirectOf('/projects/p1/config')).toEqual({ location: '/workspaces/p1/settings/general', status: 307 });
+    // `/agent` is an Agent's page again: an old `/projects` link to it moves only its prefix.
+    expect(redirectOf('/projects/p1/agent/kortix')).toEqual({ location: '/workspaces/p1/agent/kortix', status: 308 });
+    expect(redirectOf('/workspaces/p1/customize/agents/kortix?tab=access')).toEqual({ location: '/workspaces/p1/settings/agents/kortix?tab=access', status: 307 });
+    expect(redirectOf('/workspaces/p1/customize/agents')).toEqual({ location: '/workspaces/p1/settings/agents', status: 307 });
     expect(redirectOf('/workspaces/p1/review?id=cr%3A7')).toBeNull();
+    // An Agent's page moved from /bot to /agent; the query (an open settings row) comes along.
+    expect(redirectOf('/workspaces/p1/bot/product-designer?settings=files')).toEqual({
+      location: '/workspaces/p1/agent/product-designer?settings=files',
+      status: 307,
+    });
+    expect(redirectOf('/workspaces/p1/bot')).toEqual({ location: '/workspaces/p1/agent', status: 307 });
+    expect(redirectOf('/projects/p1/bot/kortix')).toEqual({ location: '/workspaces/p1/agent/kortix', status: 307 });
+    expect(redirectOf('/workspaces/p1/agent/kortix')).toBeNull();
     expect(redirectOf('/workspaces/p1/customize/review')).toEqual({ location: '/workspaces/p1/review', status: 307 });
     expect(redirectOf('/projects/p1/review')).toEqual({ location: '/workspaces/p1/review', status: 308 });
     expect(redirectOf('/projects/p1/backends/app1')).toEqual({ location: '/workspaces/p1/apps?app=app1', status: 307 });
@@ -81,8 +90,13 @@ describe('the /projects → /workspaces redirects', () => {
     });
   });
 
+  test('the removed calendar page lands on the workspace home, from either prefix', () => {
+    expect(redirectOf('/workspaces/p1/calendar')).toEqual({ location: '/workspaces/p1', status: 307 });
+    expect(redirectOf('/projects/p1/calendar')).toEqual({ location: '/workspaces/p1', status: 307 });
+  });
+
   test('the renamed tabs keep working under /workspaces', () => {
-    expect(redirectOf('/workspaces/p1/config')).toEqual({ location: '/workspaces/p1/admin/general', status: 307 });
+    expect(redirectOf('/workspaces/p1/config')).toEqual({ location: '/workspaces/p1/settings/general', status: 307 });
   });
 
   test('a canonical /workspaces page and a look-alike path are not redirected', () => {
@@ -127,8 +141,8 @@ describe('an installed desktop shell keeps every app page in its window', () => 
   );
 
   test.each([
-    ['/projects/p1/config', '/projects/p1/admin/general'],
-    ['/projects/p1/agent', '/projects/p1/admin/agents'],
+    ['/projects/p1/config', '/projects/p1/settings/general'],
+    ['/projects/p1/bot/kortix', '/projects/p1/agent/kortix'],
   ])('an old deep link %s redirects the shell to %s, a path it loads', (path, location) => {
     expect(redirectFor(path, DESKTOP_UA)).toBe(location);
     expect(oldShellLoads(location)).toBe(true);
@@ -136,7 +150,7 @@ describe('an installed desktop shell keeps every app page in its window', () => 
 
   test('a browser keeps the 308 to /workspaces', () => {
     expect(redirectFor('/projects/p1', 'Mozilla/5.0 Chrome/140')).toBe('/workspaces/p1');
-    expect(redirectFor('/projects/p1/config', 'Mozilla/5.0 Chrome/140')).toBe('/workspaces/p1/admin/general');
+    expect(redirectFor('/projects/p1/config', 'Mozilla/5.0 Chrome/140')).toBe('/workspaces/p1/settings/general');
   });
 
   test('the server-side landing paths the middleware and sign-in send the shell are paths it loads', () => {

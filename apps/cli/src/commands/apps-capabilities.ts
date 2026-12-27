@@ -3,6 +3,7 @@ import { APP_CONNECT_TABS, type AppConnectTab, appConnectSnippets } from '@korti
 
 import { emitJson, fail, takeFlagValue } from '../command-helpers.ts';
 import { C, status } from '../style.ts';
+import { terminalSafe } from '../token-denial.ts';
 import { context, resolveApp, scoped, type ContextOptions } from './apps-deploy.ts';
 
 // The `kortix apps` subcommands gated by one capability (`token`: member_tokens),
@@ -130,7 +131,8 @@ export function deployOrder(blocks: Record<string, { uses?: string[] }>): string
       .filter((name) => (blocks[name]!.uses ?? []).every((used) => !pending.has(used) || used === name))
       .sort();
     if (ready.length === 0) {
-      throw new Error(`kortix.yaml apps use each other in a cycle: ${[...pending].sort().join(', ')}`);
+      // The names are keys of kortix.yaml, which any member who commits may write.
+      throw new Error(`kortix.yaml apps use each other in a cycle: ${[...pending].sort().map((name) => terminalSafe(name)).join(', ')}`);
     }
     order.push(ready[0]!);
     pending.delete(ready[0]!);

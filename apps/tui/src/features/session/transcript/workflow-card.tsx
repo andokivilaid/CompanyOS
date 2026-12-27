@@ -99,7 +99,7 @@ function useNow(active: boolean): number {
 
 function RunGlyph({ run, live }: { run: WorkflowRun; live: boolean }) {
   if (run.status === 'running') return live ? <Spinner /> : <text fg={theme.dim}>·</text>;
-  if (run.status === 'failed') return <text fg={theme.danger}>✗</text>;
+  if (run.status === 'failed') return <text fg={theme.faint}>✗</text>;
   if (run.status === 'stopped') return <text fg={theme.dim}>–</text>;
   return <text fg={theme.ok}>✓</text>;
 }
@@ -113,7 +113,7 @@ function AgentGlyph({ agent }: { agent: WorkflowRunAgent }) {
     case 'done':
       return <text fg={theme.ok}>✓</text>;
     case 'failed':
-      return <text fg={theme.danger}>✗</text>;
+      return <text fg={theme.faint}>✗</text>;
     case 'stopped':
       return <text fg={theme.dim}>–</text>;
   }
@@ -174,7 +174,7 @@ function AgentLine({
         ) : null}
       </box>
       {summary ? (
-        <text fg={agent.status === 'failed' ? theme.danger : theme.faint} wrapMode="none">
+        <text fg={theme.faint} wrapMode="none">
           {`  ⎿ ${clip(printable(summary), Math.max(inner - 4, 8))}`}
         </text>
       ) : null}
@@ -227,7 +227,7 @@ export function WorkflowRunView({ run, live, width }: WorkflowRunViewProps) {
       </box>
       {progress ? <text fg={theme.dim} wrapMode="none">{`  ${clip(progress, inner)}`}</text> : null}
       {error ? (
-        <text fg={theme.danger} wrapMode="none">{`  ${clip(printable(error), inner)}`}</text>
+        <text fg={theme.faint} wrapMode="none">{`  ${clip(printable(error), inner)}`}</text>
       ) : null}
       {logs.map((line, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: log lines carry no id

@@ -21,9 +21,17 @@ import {
   SANDBOX_SPEC_LIMITS,
   buildDefaultSandboxTemplate,
   buildLayeredDockerfile,
-  extractSandboxDefault,
-  extractSandboxTemplates,
+  extractSandboxDefault as extractDefaultFromParsed,
+  extractSandboxTemplates as extractTemplatesFromParsed,
 } from '../snapshots/dockerfile-layer';
+import { parseManifestText } from '@kortix/manifest-schema';
+import { stringify } from 'yaml';
+
+// A reader gets the manifest `parseManifestText` returns, the deprecations applied: these
+// cases write the older `sandbox` shape and read it the way the runtime does.
+const parsed = (raw: Record<string, unknown> | null | undefined) => (raw ? parseManifestText(stringify(raw)) : raw);
+const extractSandboxTemplates = (raw: Record<string, unknown> | null | undefined) => extractTemplatesFromParsed(parsed(raw));
+const extractSandboxDefault = (raw: Record<string, unknown> | null | undefined) => extractDefaultFromParsed(parsed(raw));
 
 const COMMON = {
   agentBrowserVersion: AGENT_BROWSER_VERSION,
@@ -232,8 +240,10 @@ describe('extractSandboxDefault', () => {
   });
 
   test('returns the configured default slug', () => {
-    expect(extractSandboxDefault({ sandbox: { default: 'dev' } })).toBe('dev');
-    expect(extractSandboxDefault({ sandbox: { default: '  dev  ' } })).toBe('dev');
+    expect(extractSandboxDefault({ sandbox: { default: 'dev', templates: [{ slug: 'dev', image: 'node:22-slim' }] } })).toBe('dev');
+    expect(extractSandboxDefault({ sandbox: { default: '  dev  ', templates: [{ slug: 'dev', image: 'node:22-slim' }] } })).toBe('dev');
+    // A default that names no declared template is no override: the sync would point at nothing.
+    expect(extractSandboxDefault({ sandbox: { default: 'dev' } })).toBeNull();
   });
 
   test('treats the reserved "default" as no override (null)', () => {
@@ -268,11 +278,11 @@ describe('extractSandboxTemplates', () => {
     expect(out[1]).toMatchObject({ slug: 'python', image: 'python:3.12-slim' });
   });
 
-  test('legacy singular [sandbox] table (no templates) is ignored', () => {
+  test('legacy singular [sandbox] table reads as one template named as the default (deprecation sandbox-singular)', () => {
     const out = extractSandboxTemplates({
       sandbox: { dockerfile: '.kortix/Dockerfile', cpu: 2 },
     });
-    expect(out).toHaveLength(0);
+    expect(out).toMatchObject([{ slug: 'project', dockerfile: '.kortix/Dockerfile', spec: { cpu: 2 } }]);
   });
 
   test('legacy [[sandboxes]] form still parses as a migration safety net', () => {
@@ -397,7 +407,7 @@ describe('residential_proxy', () => {
     const out = extractSandboxTemplates({
       sandbox: {
         templates: [
-          { slug: 'on', residential_proxy: true },
+          { slug: 'on', cpu: 1, residential_proxy: true },
           { slug: 'country', image: 'python:3.12-slim', residential_proxy: { country: 'US' } },
           { slug: 'bad-country', image: 'python:3.12-slim', residential_proxy: { country: 'usa' } },
           { slug: 'empty-table', image: 'python:3.12-slim', residential_proxy: {} },
@@ -419,7 +429,9 @@ describe('residential_proxy', () => {
   });
 
   test('an entry with neither image nor dockerfile parses: the platform base image', () => {
-    const [tpl] = extractSandboxTemplates({ sandbox: { templates: [{ slug: 'web', residential_proxy: true }] } });
+    // A size makes it an image of its own; with no image key at all the environment runs on the
+    // platform image and its residential IP applies per session (session-sandbox.ts).
+    const [tpl] = extractSandboxTemplates({ sandbox: { templates: [{ slug: 'web', cpu: 2, residential_proxy: true }] } });
     expect(tpl).toMatchObject({ slug: 'web', residentialProxy: {} });
     expect(tpl?.image).toBeUndefined();
     expect(tpl?.dockerfile).toBeUndefined();

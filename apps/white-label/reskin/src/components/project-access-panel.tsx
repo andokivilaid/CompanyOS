@@ -29,7 +29,7 @@ export function ProjectAccessPanel({ projectId }: { projectId: string }) {
 
   return (
     <div className="space-y-3">
-      <div className="rounded-md border border-border bg-card px-3 py-2.5">
+      <div className="rounded-lg border border-border bg-card px-3 py-2.5">
         <div className="flex items-center gap-2">
           <UserCheckIcon className="size-4 shrink-0 text-brand" />
           <span className="text-sm font-medium">Application identity</span>
@@ -46,7 +46,7 @@ export function ProjectAccessPanel({ projectId }: { projectId: string }) {
         </p>
       </div>
 
-      <div className="rounded-md border border-border bg-card px-3 py-2.5">
+      <div className="rounded-lg border border-border bg-card px-3 py-2.5">
         <div className="flex items-center gap-2">
           <ShieldCheckIcon className="size-4 shrink-0 text-brand" />
           <span className="text-sm font-medium">

@@ -14,11 +14,18 @@ const host = (name: string) => ({ children, ...props }: React.PropsWithChildren<
 const none = () => null;
 
 const webviewSources: { uri?: string; html?: string }[] = [];
+const svgXmlProps: { xml?: string | null; width?: unknown; height?: unknown; onError?: (err: Error) => void }[] = [];
 
 mock.module('react-native', () => ({
   Pressable: host('pressable'),
   View: host('view'),
   useWindowDimensions: () => ({ width: 400, height: 800 }),
+}));
+mock.module('react-native-svg', () => ({
+  SvgXml: (props: { xml?: string | null; width?: unknown; height?: unknown; onError?: (err: Error) => void }) => {
+    svgXmlProps.push(props);
+    return React.createElement('svgxml', props);
+  },
 }));
 mock.module('react-native-webview', () => ({
   WebView: ({ source }: { source?: { uri?: string; html?: string } }) => {
@@ -53,9 +60,13 @@ mock.module('../markdown-theme', () => ({ markdownPalette: () => ({ border: '#cc
 mock.module('./MermaidRendererHost', () => ({ MermaidRendererPortal: none }));
 
 const DIAGRAM_SVG = '<svg viewBox="0 0 100 50"><g></g></svg>';
+const FOREIGN_OBJECT_SVG =
+  '<svg viewBox="0 0 100 50"><g><foreignObject width="50" height="20"><div>A</div></foreignObject></g></svg>';
 // Distinct per test: the shared queue caches outcomes for the whole process.
 const DIRECTIVE_CHART = '%%{init: {"theme":"base"}}%%\ngraph TD;A-->B';
 const FRONT_MATTER_CHART = '---\ntitle: t\n---\ngraph TD;A-->B';
+const HTML_LABELS_CHART = 'flowchart LR;Start-->End';
+const SVG_ERROR_CHART = 'sequenceDiagram;Alice->>Bob: Hi';
 const GARBAGE_CHART = 'hello world';
 
 let MermaidBlock: typeof import('./MermaidBlock').MermaidBlock;
@@ -71,6 +82,7 @@ afterEach(() => {
   act(() => tree?.unmount());
   tree = undefined;
   webviewSources.length = 0;
+  svgXmlProps.length = 0;
 });
 
 const sent: { id: number; chart: string }[] = [];
@@ -83,6 +95,7 @@ const inject = (script: string) => {
 const isNode = (name: string) => (node: { type: unknown }) => node.type === name;
 const codeblocks = () => tree!.root.findAll((n) => isNode('codeblock')(n)).length;
 const webviews = () => tree!.root.findAll((n) => isNode('webview')(n)).length;
+const svgXmls = () => tree!.root.findAll((n) => isNode('svgxml')(n)).length;
 /** The diagram card mounts its WebView once its row has a width: fake the layout event. */
 const fireLayout = () =>
   act(() => {
@@ -118,10 +131,14 @@ describe('MermaidBlock', () => {
     fireLayout();
 
     expect(codeblocks()).toBe(0);
-    expect(webviews()).toBe(1);
-    // The diagram shows in the static display page the app renders SVGs with.
-    expect(webviewSources[0].html).toContain('mermaid-container');
-    expect(webviewSources[0].html).toContain(DIAGRAM_SVG);
+    // Pure SVG diagrams render natively via SvgXml instead of mounting a WebView.
+    expect(svgXmls()).toBe(1);
+    expect(webviews()).toBe(0);
+    expect(svgXmlProps[0]).toMatchObject({
+      xml: DIAGRAM_SVG,
+      width: '100%',
+      height: 175,
+    });
   });
 
   test('a front-matter chart renders a diagram, not the code block', async () => {
@@ -132,7 +149,48 @@ describe('MermaidBlock', () => {
     fireLayout();
 
     expect(codeblocks()).toBe(0);
+    expect(svgXmls()).toBe(1);
+    expect(webviews()).toBe(0);
+  });
+
+  test('diagrams with <foreignObject> fall back to the static WebView', async () => {
+    renderBlock(HTML_LABELS_CHART);
+    mermaidRenderQueue.attach(inject);
+    await answer(FOREIGN_OBJECT_SVG);
+    fireLayout();
+
+    expect(codeblocks()).toBe(0);
+    expect(svgXmls()).toBe(0);
     expect(webviews()).toBe(1);
+    expect(webviewSources[0].html).toContain('mermaid-container');
+    expect(webviewSources[0].html).toContain(FOREIGN_OBJECT_SVG);
+  });
+
+  test('SvgXml parse error falls back to WebView and tap opens zoomable fullscreen WebView', async () => {
+    renderBlock(SVG_ERROR_CHART);
+    mermaidRenderQueue.attach(inject);
+    await answer(DIAGRAM_SVG);
+    fireLayout();
+
+    expect(svgXmls()).toBe(1);
+    expect(webviews()).toBe(0);
+
+    // Tap opens the interactive fullscreen pinch-zoom WebView modal.
+    act(() => {
+      const pressable = tree!.root.find((n) => isNode('pressable')(n));
+      (pressable.props as { onPress: () => void }).onPress();
+    });
+    expect(webviews()).toBe(1);
+    expect(webviewSources[0].html).toContain('user-scalable=yes');
+
+    // If SvgXml fails to parse, inline card falls back to static WebView too.
+    act(() => {
+      svgXmlProps[0].onError?.(new Error('invalid svg'));
+    });
+    expect(svgXmls()).toBe(0);
+    expect(webviews()).toBe(2);
+    expect(webviewSources[1].html).toContain('mermaid-container');
+    expect(webviewSources[1].html).toContain(DIAGRAM_SVG);
   });
 
   test('garbage source still ends as a code block through the renderer failure mapping', async () => {
@@ -145,6 +203,7 @@ describe('MermaidBlock', () => {
     await act(async () => {});
 
     expect(codeblocks()).toBe(1);
+    expect(svgXmls()).toBe(0);
     expect(webviews()).toBe(0);
   });
 });

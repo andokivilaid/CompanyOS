@@ -1,21 +1,28 @@
 /**
  * The blob renderers of the file preview: image, PDF (native on iOS, pdf.js on
- * Android) and DOCX (mammoth.js -> HTML). The shared WebView plumbing they all
- * render through lives in `./file-preview-webview`; the text renderers and the
- * `FilePreview` dispatch in `./FilePreviewRenderers`.
+ * Android), DOCX (mammoth.js -> HTML), XLSX / PPTX / zip / SQLite (a cdnjs
+ * library in a WebView page, `./file-preview-scripted-html`), video and audio
+ * (expo-video). The
+ * shared WebView plumbing lives in `./file-preview-webview`; the text renderers
+ * and the `FilePreview` dispatch in `./FilePreviewRenderers`.
  */
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useColorScheme } from 'nativewind';
-import { View, Image, ScrollView, Platform, useWindowDimensions } from 'react-native';
+import { View, ScrollView, Platform, useWindowDimensions } from 'react-native';
+import { Image } from 'expo-image';
 import * as FileSystem from 'expo-file-system/legacy';
+import { useVideoPlayer, VideoView, type VideoPlayerStatus } from 'expo-video';
 import { Icon } from '@/components/ui/icon';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
-import { WarningCircleIcon as AlertCircle } from '@/lib/icons';
+import { MusicNotesIcon, WarningCircleIcon as AlertCircle } from '@/lib/icons';
+import { Text } from '@/components/ui/text';
 import { THEME } from '@/lib/utils/theme';
 import { log } from '@/lib/logger';
 import type { SharedImageSource } from '@/lib/files/shared-image';
+import { FilePreviewType, type ScriptedPreviewType } from '@/lib/files/preview-type';
 import { generatePdfJsHtml, generateDocxHtml } from './file-preview-html';
+import { generateScriptedPreviewHtml } from './file-preview-scripted-html';
 import {
   FilePreviewBottomInsetContext,
   PreviewStatus,
@@ -81,10 +88,12 @@ export function ImagePreview({
               width: maxWidth,
               height: aspectRatio ? maxWidth / aspectRatio : 300,
             }}
-            resizeMode="contain"
+            contentFit="contain"
+            cachePolicy="memory"
+            allowDownscaling
             onLoad={(event) => {
-              const { width, height } = event.nativeEvent.source;
-              setAspectRatio(width / height);
+              const { width, height } = event.source;
+              if (width > 0 && height > 0) setAspectRatio(width / height);
               setIsLoading(false);
             }}
             onError={() => {
@@ -117,11 +126,28 @@ export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: 
   
   const isAndroid = Platform.OS === 'android';
   const onShouldStartLoadWithRequest = usePreviewNavigationGuard({ allowFileUrls: !isAndroid });
+  // The page's end rests above a host's floating controls (the sheet's bar):
+  // `contentInset` on iOS; Android has none, so the WebView ends above them.
+  const bottomInset = React.useContext(FilePreviewBottomInsetContext);
+  const insetStyle = isAndroid ? { paddingBottom: bottomInset } : null;
+
+  // pdf.js themes its page from `isDark` (Android); the native iOS viewer
+  // does not, so a theme flip on iOS does not process the PDF again.
+  const htmlIsDark = isAndroid ? isDark : false;
 
   // Process the PDF data based on platform
   useEffect(() => {
     if (!blobUrl) return;
     let cancelled = false;
+
+    // iOS with a cache file (`useFilePreviewData`): the native viewer reads it
+    // as it is. The hook owns that file and deletes it.
+    if (!isAndroid && blobUrl.startsWith('file://')) {
+      setHasError(false);
+      setPdfFileUri(blobUrl);
+      setIsLoading(false);
+      return;
+    }
 
     const processPdf = async () => {
       try {
@@ -141,7 +167,7 @@ export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: 
 
         if (isAndroid) {
           // Android: Generate HTML with pdf.js
-          const html = generatePdfJsHtml(base64Data, isDark);
+          const html = generatePdfJsHtml(base64Data, htmlIsDark);
           setPdfHtml(html);
           setIsLoading(false);
         } else {
@@ -176,7 +202,7 @@ export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: 
         FileSystem.deleteAsync(tempFile, { idempotent: true }).catch(() => {});
       }
     };
-  }, [blobUrl, fileName, isAndroid, isDark]);
+  }, [blobUrl, fileName, isAndroid, htmlIsDark]);
 
   if (!blobUrl) {
     return (
@@ -208,7 +234,7 @@ export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: 
   // Android: Use pdf.js HTML
   if (isAndroid && pdfHtml) {
     return (
-      <View className="flex-1" style={{ backgroundColor: isDark ? THEME.dark.background : THEME.light.background }}>
+      <View className="flex-1" style={[{ backgroundColor: isDark ? THEME.dark.background : THEME.light.background }, insetStyle]}>
         <PreviewWebView
           source={{ html: pdfHtml }}
           onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
@@ -235,6 +261,7 @@ export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: 
     <View className="flex-1" style={{ backgroundColor: isDark ? THEME.dark.background : THEME.light.background }}>
       <PreviewWebView
         source={{ uri: pdfFileUri! }}
+        contentInset={{ bottom: bottomInset }}
         onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
         allowFileAccess
         domStorageEnabled
@@ -258,16 +285,24 @@ export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: 
 }
 
 /**
- * DOCX Preview Component using WebView and mammoth.js
- * Converts DOCX to HTML for rendering
+ * A document a WebView page opens from its bytes: DOCX (mammoth.js -> HTML),
+ * and XLSX, PPTX, zip and SQLite (`generateScriptedPreviewHtml`).
  */
-export function DocxPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: string }) {
+export function DocumentPreview({
+  blobUrl,
+  previewType,
+}: {
+  blobUrl?: string;
+  previewType: FilePreviewType.DOCX | ScriptedPreviewType;
+}) {
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
-  const [docxHtml, setDocxHtml] = useState<string | null>(null);
+  const [pageHtml, setPageHtml] = useState<string | null>(null);
   const onShouldStartLoadWithRequest = usePreviewNavigationGuard();
+  // Same as the PDF: the document's end rests above a host's floating controls.
+  const bottomInset = React.useContext(FilePreviewBottomInsetContext);
 
   useEffect(() => {
     if (!blobUrl) return;
@@ -277,28 +312,32 @@ export function DocxPreview({ blobUrl, fileName }: { blobUrl?: string; fileName:
         setIsLoading(true);
         setHasError(false);
 
-        // Extract base64 data from data URL
-        const base64Match = blobUrl.match(/^data:[^;]+;base64,(.+)$/);
+        // Extract base64 data from data URL. A file with no known type has an
+        // empty or octet-stream media type.
+        const base64Match = blobUrl.match(/^data:[^,]*;base64,(.+)$/);
         if (!base64Match) {
-          log.error('[DocxPreview] Invalid data URL format');
+          log.error('[DocumentPreview] Invalid data URL format');
           setHasError(true);
           setIsLoading(false);
           return;
         }
 
         const base64Data = base64Match[1];
-        const html = generateDocxHtml(base64Data, isDark);
-        setDocxHtml(html);
+        const html =
+          previewType === FilePreviewType.DOCX
+            ? generateDocxHtml(base64Data, isDark)
+            : generateScriptedPreviewHtml(previewType, base64Data, isDark);
+        setPageHtml(html);
         setIsLoading(false);
       } catch (error) {
-        log.error('[DocxPreview] Failed to process DOCX:', error);
+        log.error('[DocumentPreview] Failed to process the file:', error);
         setHasError(true);
         setIsLoading(false);
       }
     };
 
     processDocx();
-  }, [blobUrl, isDark]);
+  }, [blobUrl, isDark, previewType]);
 
   if (!blobUrl) {
     return (
@@ -316,7 +355,7 @@ export function DocxPreview({ blobUrl, fileName }: { blobUrl?: string; fileName:
     );
   }
 
-  if (hasError || !docxHtml) {
+  if (hasError || !pageHtml) {
     return (
       <PreviewStatus
         className="flex-1 items-center justify-center p-8"
@@ -328,9 +367,15 @@ export function DocxPreview({ blobUrl, fileName }: { blobUrl?: string; fileName:
   }
 
   return (
-    <View className="flex-1" style={{ backgroundColor: isDark ? THEME.dark.background : THEME.light.background }}>
+    <View
+      className="flex-1"
+      style={[
+        { backgroundColor: isDark ? THEME.dark.background : THEME.light.background },
+        Platform.OS === 'android' ? { paddingBottom: bottomInset } : null,
+      ]}>
       <PreviewWebView
-        source={{ html: docxHtml }}
+        source={{ html: pageHtml }}
+        contentInset={{ bottom: bottomInset }}
         onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
         mixedContentMode="compatibility"
         domStorageEnabled
@@ -341,10 +386,84 @@ export function DocxPreview({ blobUrl, fileName }: { blobUrl?: string; fileName:
             title="Rendering document..."
           />}
         onError={(e) => {
-          log.error('[DocxPreview] WebView error:', e.nativeEvent);
+          log.error('[DocumentPreview] WebView error:', e.nativeEvent);
           setHasError(true);
         }}
       />
+    </View>
+  );
+}
+
+/**
+ * Video and audio: the native player (expo-video) on the cache file
+ * `useFilePreviewData` downloaded, with the platform's own controls — play,
+ * pause, seek, fullscreen. Web's `VideoRenderer` and `<audio controls>`. A
+ * format the device cannot decode makes the player report `error`: the preview
+ * says so, and the sheet's Download stays.
+ */
+export function MediaPreview({ uri, audio, fileName }: { uri: string; audio: boolean; fileName: string }) {
+  const bottomInset = React.useContext(FilePreviewBottomInsetContext);
+  const player = useVideoPlayer(uri);
+  const [status, setStatus] = useState<VideoPlayerStatus>(player.status);
+  // The loader stays until the first frame can play. Not after: Android reports
+  // a finished video as `idle`, which is not loading.
+  const [loaded, setLoaded] = useState(player.status === 'readyToPlay');
+  // Width / height of the picture once the player knows it; 16:9 until then.
+  const [ratio, setRatio] = useState(16 / 9);
+  useEffect(() => {
+    const onStatus = (next: VideoPlayerStatus) => {
+      setStatus(next);
+      if (next === 'readyToPlay') setLoaded(true);
+    };
+    const subscriptions = [
+      player.addListener('statusChange', (event) => onStatus(event.status)),
+      player.addListener('videoTrackChange', ({ videoTrack }) => {
+        if (videoTrack && videoTrack.size.width > 0 && videoTrack.size.height > 0) {
+          setRatio(videoTrack.size.width / videoTrack.size.height);
+        }
+      }),
+    ];
+    // A change between the first render and this subscription is not lost.
+    onStatus(player.status);
+    return () => subscriptions.forEach((subscription) => subscription.remove());
+  }, [player]);
+
+  if (status === 'error') {
+    return (
+      <PreviewStatus
+        className="flex-1 items-center justify-center p-8"
+        icon={<Icon as={AlertCircle} size={48} className="text-destructive mb-4" />}
+        title={audio ? 'Failed to play audio' : 'Failed to play video'}
+        detail="Try downloading the file instead"
+      />
+    );
+  }
+
+  return (
+    <View className="flex-1 items-center justify-center gap-4 p-4" style={{ paddingBottom: 16 + bottomInset }}>
+      {audio ? (
+        <>
+          <Icon as={MusicNotesIcon} size={40} className="text-muted-foreground" />
+          <Text variant="muted" numberOfLines={2} className="text-center">
+            {fileName}
+          </Text>
+        </>
+      ) : null}
+      <View className="w-full" style={{ aspectRatio: ratio, maxHeight: '100%' }}>
+        <VideoView
+          player={player}
+          nativeControls
+          fullscreenOptions={{ enable: true }}
+          contentFit="contain"
+          accessibilityLabel={audio ? `Audio player: ${fileName}` : `Video player: ${fileName}`}
+          style={{ flex: 1 }}
+        />
+        {loaded ? null : (
+          <View className="absolute inset-0 items-center justify-center" pointerEvents="none">
+            <KortixLoader size="small" />
+          </View>
+        )}
+      </View>
     </View>
   );
 }

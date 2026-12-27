@@ -55,8 +55,21 @@ describe('defaultGenuiComponents', () => {
     expect(html).not.toContain('<pre>');
   });
 
+  test('ConnectApps lists the apps by name: a third-party host has no sign-in to offer', () => {
+    const html = render('root = ConnectApps([a])\na = ConnectApp("gmail", "Gmail", "Read and send mail")');
+    expect(html).toContain('Gmail');
+    expect(html).toContain('Read and send mail');
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('<pre>');
+  });
+
+  test('a default Map marker links to its OpenStreetMap pin', () => {
+    const html = render('root = Map([m], "places tool")\nm = Marker(48.85, -2.35, "Center")');
+    expect(html).toContain('href="https://www.openstreetmap.org/?mlat=48.85&amp;mlon=-2.35#map=15/48.85/-2.35"');
+  });
+
   test('every block component has a default', () => {
-    const names = ['Stack', 'Card', 'Stat', 'StatRow', 'Table', 'Compare', 'RankedList', 'BarChart', 'LineChart', 'PieChart', 'Map', 'Steps', 'Checklist', 'Tabs', 'Accordion', 'Badge', 'Callout', 'Image', 'Link'];
+    const names = ['Stack', 'Card', 'Stat', 'StatRow', 'Table', 'Compare', 'RankedList', 'BarChart', 'LineChart', 'PieChart', 'Map', 'Steps', 'Checklist', 'ConnectApps', 'Tabs', 'Accordion', 'Badge', 'Callout', 'Image', 'Link'];
     expect(Object.keys(defaultGenuiComponents).sort()).toEqual([...names].sort());
   });
 

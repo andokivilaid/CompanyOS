@@ -2,13 +2,14 @@
 // project's `.kortix/knowledge/` folder from outside a session.
 //
 // Writes commit directly to the default branch. Reads gate on
-// `project.file.read`, writes on `project.file.write`.
+// `project.file.read`, writes on `project.file.write` and `project.gitops.push`.
+// An agent session adds documents through a change request, never through here.
 
 import { createRoute, z } from '@hono/zod-openapi';
 import { bodyLimit } from 'hono/body-limit';
 import type { Context } from 'hono';
 import type { AppEnv } from '../../types';
-import { PROJECT_ACTIONS } from '../../iam';
+import { callerKortixSessionId } from '../../middleware/caller-session';
 import { auth, errors, json } from '../../openapi';
 import { logger } from '../../lib/logger';
 import { workspaceIdParam } from '../../shared/route-params';
@@ -32,13 +33,13 @@ import {
   updateKnowledgeFile,
   uploadKnowledgeFiles,
 } from '../knowledge/store';
-import {
-  assertAgentSessionWorkspaceAllowsRepository,
-  assertProjectCapability,
-  loadProjectForUser,
-} from '../lib/access';
+import { loadProjectForUser } from '../lib/access';
+import { CONFIG_VOLUME_SERVED_CODE } from '../manifest-io';
 import { projectsApp } from '../lib/app';
+import { servedConfigVolume } from '../lib/config-volume-files';
+import { assertConfigWriteGate } from '../lib/config-write-gate';
 import { withProjectGitAuth } from '../lib/git';
+import { assertConfigRead } from '../lib/http-project-access';
 
 const LIMITS = {
   max_file_bytes: MAX_KNOWLEDGE_FILE_BYTES,
@@ -101,31 +102,52 @@ function knowledgeErrorResponse(c: Context<AppEnv>, error: unknown) {
   );
 }
 
+/**
+ * The routes read and commit git. A workspace served from its config volume
+ * reads its files elsewhere, so a commit here would land where no session looks.
+ */
+function volumeServedRefusal(c: Context<AppEnv>) {
+  return c.json(
+    {
+      error: 'This workspace is served from its config volume. Keep documents in Files instead.',
+      code: CONFIG_VOLUME_SERVED_CODE,
+    },
+    409,
+  );
+}
+
+/** The project when the caller may read its knowledge; otherwise the response to send. */
 async function loadForRead(c: Context<AppEnv>, projectId: string) {
   const loaded = await loadProjectForUser(c, projectId, 'read');
-  if (!loaded) return null;
-  await assertAgentSessionWorkspaceAllowsRepository(c, loaded.row.accountId, projectId);
-  await assertProjectCapability(
-    c,
-    loaded.userId,
-    loaded.row.accountId,
-    projectId,
-    PROJECT_ACTIONS.PROJECT_FILE_READ,
-  );
+  if (!loaded) return c.json({ error: 'Not found' }, 404);
+  // Git serves this read, so no config level opens it: `project.file.read` decides.
+  await assertConfigRead(c, loaded.row.accountId, projectId, {
+    row: loaded.row,
+    paths: [KNOWLEDGE_ROOT],
+    under: true,
+    readAtHead: async () => false,
+  });
+  if (await servedConfigVolume(loaded.row)) return volumeServedRefusal(c);
   return loaded;
 }
 
+/** The project when the caller may commit to its default branch; otherwise the response to send. */
 async function loadForWrite(c: Context<AppEnv>, projectId: string) {
   const loaded = await loadProjectForUser(c, projectId, 'write');
-  if (!loaded) return null;
-  await assertAgentSessionWorkspaceAllowsRepository(c, loaded.row.accountId, projectId);
-  await assertProjectCapability(
-    c,
-    loaded.userId,
-    loaded.row.accountId,
-    projectId,
-    PROJECT_ACTIONS.PROJECT_FILE_WRITE,
-  );
+  if (!loaded) return c.json({ error: 'Not found' }, 404);
+  // The file editor's gate: `project.file.write`, then `project.gitops.push`.
+  await assertConfigWriteGate(c, loaded, 'file', () => null);
+  if (await servedConfigVolume(loaded.row)) return volumeServedRefusal(c);
+  // A commit here bypasses the git proxy, so the session's branch boundary is kept here.
+  if (callerKortixSessionId(c) !== null) {
+    return c.json(
+      {
+        error: 'A session may only write its own branch; use a change request to add knowledge documents',
+        code: 'knowledge_session_write_refused',
+      },
+      403,
+    );
+  }
   return loaded;
 }
 
@@ -184,7 +206,7 @@ export function registerKnowledgeRoutes(): void {
       const projectId = workspaceIdParam(c);
       if (!projectId) return c.json({ error: 'Not found' }, 404);
       const loaded = await loadForRead(c, projectId);
-      if (!loaded) return c.json({ error: 'Not found' }, 404);
+      if (loaded instanceof Response) return loaded;
       try {
         const state = await readKnowledge(
           await withProjectGitAuth(loaded.row),
@@ -242,7 +264,7 @@ export function registerKnowledgeRoutes(): void {
       const projectId = workspaceIdParam(c);
       if (!projectId) return c.json({ error: 'Not found' }, 404);
       const loaded = await loadForWrite(c, projectId);
-      if (!loaded) return c.json({ error: 'Not found' }, 404);
+      if (loaded instanceof Response) return loaded;
 
       let form: FormData | null = null;
       try {
@@ -324,7 +346,7 @@ export function registerKnowledgeRoutes(): void {
       const projectId = workspaceIdParam(c);
       if (!projectId) return c.json({ error: 'Not found' }, 404);
       const loaded = await loadForWrite(c, projectId);
-      if (!loaded) return c.json({ error: 'Not found' }, 404);
+      if (loaded instanceof Response) return loaded;
       const parsed = UpdateBodySchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) {
         return c.json(
@@ -372,7 +394,7 @@ export function registerKnowledgeRoutes(): void {
         return c.json({ error: 'path query param is required', code: 'knowledge_invalid_path' }, 400);
       }
       const loaded = await loadForWrite(c, projectId);
-      if (!loaded) return c.json({ error: 'Not found' }, 404);
+      if (loaded instanceof Response) return loaded;
       try {
         const result = await deleteKnowledgeFile(await withProjectGitAuth(loaded.row), {
           branch: loaded.row.defaultBranch,
@@ -409,7 +431,7 @@ export function registerKnowledgeRoutes(): void {
         return c.json({ error: 'path query param is required', code: 'knowledge_invalid_path' }, 400);
       }
       const loaded = await loadForRead(c, projectId);
-      if (!loaded) return c.json({ error: 'Not found' }, 404);
+      if (loaded instanceof Response) return loaded;
       try {
         const { file, bytes, sha } = await readKnowledgeFileBytes(
           await withProjectGitAuth(loaded.row),

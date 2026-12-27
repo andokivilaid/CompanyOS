@@ -27,6 +27,7 @@ describe('keysToClear', () => {
       'opencode-local-config',
       'presence_session_id',
       'kortix:ssh-access-meta:v1',
+      // Left by older app versions (tab screenshots were removed): still cleared.
       'tab-screenshots',
       'kortix.composerDrafts',
     ];

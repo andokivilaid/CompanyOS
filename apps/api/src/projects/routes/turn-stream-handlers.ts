@@ -6,14 +6,17 @@
  * bodies are moved verbatim, so the traffic contract — statuses, response
  * fields, and side-effect order — is unchanged.
  */
-import { SUBAGENT_NOTIFY_PARENT_KEY, type TurnStreamRelayBody } from '@kortix/api-contract/runtime-relay';
-import { TEAM_LEAD_KEY } from '@kortix/api-contract/multi-agent';
+import { recordInitialPromptClaim, recordPromptTurnEnd } from '../speed/session-timings';
+import { produce, sessionEventContext, sessionTurnEndedEvent } from '../events/producers';
+import { ABORT_END_ERROR_NAMES } from '../session-turn-ledger';
+import type { TurnStreamRelayBody } from '@kortix/api-contract/runtime-relay';
 import { isTurnErrorCode } from '@kortix/api-contract/transcript';
 import { projectSessions } from '@kortix/db';
 import { genuiToMarkdown } from '@kortix/sdk/genui';
 import { and, eq } from 'drizzle-orm';
 import { type TeamsFormSpec, buildFormCard } from '../../channels/teams/cards';
 import { notifySessionChannel, settleSessionChat } from '../../channels/core/session-notice';
+import { notifyTurnAnswer } from '../../channels/core/turn-answer';
 import {
   relayTurnAnswerDetailed,
   relayTurnEnd,
@@ -21,6 +24,7 @@ import {
 } from '../../channels/turn-relay';
 import { chatTurnSettlement, notifySessionEvent, turnEndPushType } from '../../notifications/session-push';
 import { logger } from '../../lib/logger';
+import { memoryV2Metadata } from '../../memory/turn-body';
 import { db } from '../../shared/db';
 import { trackDetached } from '../../shared/drain';
 import { turnEndNotificationContext, turnPromptSource } from '../lib/notification-recipients';
@@ -37,18 +41,23 @@ import {
 } from '../sandbox-turn-lifecycle';
 import { drainSessionLifecycleQueue } from '../session-lifecycle';
 import { confirmInboxPromptConsumed, steerTargetAtTurnEnd } from '../session-lifecycle/consumption';
+import { claimBootPrompt, deliveringTurnLedgerRow, releaseBootHold } from '../session-lifecycle/boot-claim';
 import { requeueDroppedSteer } from '../session-lifecycle/redelivery';
 import { reconcileForwardedTurnsAtEnd } from '../session-lifecycle/forwarded-strand-reconcile';
 import { promoteNextInboxRow } from '../session-lifecycle/store';
 import { generateSessionTitleFromFirstPrompt } from '../session-title-generate';
 import { revertSessionModelFallback } from '../lib/session-model-fallback-revert';
 import {
+  recordTurnLedger,
   recordUnidentifiedTurnCause,
   turnCompletionAllowsQueuePromotion,
   turnEndWorkDue,
 } from '../session-turn-ledger';
 import { onPeerTurnEnded } from '../peer-messages/service';
-import { notifyParentOfSubagentTurn } from '../subagent-notice';
+import { settleTurnReply } from '../lib/agent-bots/messages';
+import { agentChatOwnerOfSession } from '../lib/agent-bots/runs';
+import { settleThreadWorkerTurn } from '../lib/agent-bots/threads';
+import { notifyParentOfSubagentTurn, notifyTaskReady } from '../subagent-notice';
 
 /** The relay request body, shape only — the route parses JSON into this. */
 export type TurnStreamBody = Partial<TurnStreamRelayBody>;
@@ -94,6 +103,8 @@ export interface TurnEndContext {
  * returns the 403 wall each kind used to hand-write, or null when the caller
  * presented the sandbox credential.
  */
+export function requireSandboxCredential(c: RelayResponder, authenticatedSandboxId: null, kind: string): Response;
+export function requireSandboxCredential(c: RelayResponder, authenticatedSandboxId: string | null, kind: string): Response | null;
 export function requireSandboxCredential(
   c: RelayResponder,
   authenticatedSandboxId: string | null,
@@ -109,13 +120,20 @@ export function requireSandboxCredential(
 // local pin file (a converged legacy box, a rebuilt home) must resume THAT
 // root. Otherwise it adopts or creates another root and relays it over the
 // pin, and the session opens on an empty conversation (prod 2026-09-23).
-export function claimInitialTurn(
+//
+// A session with no `initial_prompt` may hold a composer's first prompt for this
+// claim (session-lifecycle/boot-claim.ts). A daemon that admits a turn route
+// body (`prompt_body`) receives it with that body; any other daemon releases it
+// to the drain at once.
+export async function claimInitialTurn(
   c: RelayResponder,
   authenticatedSandboxId: string | null,
   authenticatedSandboxMetadata: unknown,
   turnStreamMetadata: Record<string, unknown>,
   runtimeSessionId: string | null,
-): Response {
+  boot: { sessionId: string; projectId: string; accountId: string; agentName: string | null; createdBy?: string | null; parentSessionId?: string | null; promptBody: boolean },
+): Promise<Response> {
+  const claimStartedMs = Date.now();
   const denial = requireSandboxCredential(c, authenticatedSandboxId, 'initial_turn_claim');
   if (denial) return denial;
   // The pinned root, under its W3 name and its pre-W3 name (an older daemon reads it).
@@ -135,23 +153,78 @@ export function claimInitialTurn(
     typeof turnStreamMetadata.initial_prompt === 'string'
       ? turnStreamMetadata.initial_prompt.trim()
       : '';
-  if (!prompt || !delivering) return c.json({ ok: true, initial_turn: null, ...pin });
+  if (!prompt) {
+    if (!boot.promptBody) {
+      await releaseBootHold(boot.sessionId);
+      return c.json({ ok: true, initial_turn: null, ...pin });
+    }
+    const held = await claimBootPrompt({ ...boot, sandboxId: authenticatedSandboxId! });
+    return c.json({
+      ok: true,
+      initial_turn: held
+        ? { prompt: held.prompt, turn_token: held.turnToken, message_id: held.messageId, body: held.body }
+        : null,
+      ...pin,
+    });
+  }
+  if (!delivering) return c.json({ ok: true, initial_turn: null, ...pin });
   const [turnToken, rawTurn] = delivering;
   const messageId = (rawTurn as Record<string, unknown>).messageId;
   if (typeof messageId !== 'string' || !messageId.trim()) {
     return c.json({ ok: true, initial_turn: null, ...pin });
   }
+  // The ledger knows the message before the daemon admits it, as for a
+  // composer's boot prompt (boot-claim.ts): its `turn_begin` cannot adopt the
+  // same message as a second turn. Observation, like every ledger write: a
+  // failure is logged and the claim answers.
+  await recordTurnLedger(
+    deliveringTurnLedgerRow({
+      turnToken,
+      messageId,
+      sessionId: boot.sessionId,
+      sandboxId: authenticatedSandboxId!,
+      projectId: boot.projectId,
+      accountId: boot.accountId,
+    }),
+    `boot claim ${turnToken}`,
+  );
   // Harness context stored beside the prompt at create (e.g. the CLI's worker
   // contract); an older daemon ignores the field and keeps its old shape.
   const context =
     typeof turnStreamMetadata.initial_context === 'string'
       ? turnStreamMetadata.initial_context
       : undefined;
+  // New daemons admit the same body as ordinary prompts. Old daemons keep
+  // the existing prompt/context fields; they never receive a rewritten prompt.
+  let firstBody: Record<string, unknown> | undefined;
+  if (boot.promptBody && await memoryV2Metadata(boot.projectId) !== undefined) {
+    const { withTurnStartLayers } = await import('../../sandbox-proxy/forward/turn-start');
+    const text = context ? `${prompt}\n\n${context}` : prompt;
+    const raw = new TextEncoder().encode(JSON.stringify({ message_id: messageId, parts: [{ type: 'text', text }] }));
+    const layered = await withTurnStartLayers({
+      record: { projectId: boot.projectId, accountId: boot.accountId, sessionId: boot.sessionId, agentName: boot.agentName },
+      userId: boot.createdBy ?? boot.accountId,
+      sandboxAuthored: true,
+      // A creator is only a candidate: the freshly minted token must agree.
+      // Automations and unlinked senders have no bound person on that token.
+      // Another session's agent wrote a child's prompt, not the creator.
+      memoryPrompter: boot.parentSessionId ? null : (boot.createdBy ?? null),
+    }, raw.buffer);
+    if (layered) firstBody = JSON.parse(new TextDecoder().decode(layered));
+  }
+  // The prompt's speed record (projects/speed): its wait for this box, and this claim.
+  void recordInitialPromptClaim({
+    sessionId: boot.sessionId,
+    projectId: boot.projectId,
+    turnMessageId: messageId,
+    claimHandledMs: Date.now() - claimStartedMs,
+  });
   return c.json({
     ok: true,
     initial_turn: {
       prompt,
       ...(context ? { context } : {}),
+      ...(firstBody ? { body: firstBody } : {}),
       turn_token: turnToken,
       message_id: messageId,
     },
@@ -167,9 +240,9 @@ export async function abandonTurn(
   c: RelayResponder,
   body: TurnStreamBody,
   authenticatedSandboxId: string | null,
-): Promise<Response | null> {
+): Promise<Response> {
   if (!authenticatedSandboxId) {
-    return requireSandboxCredential(c, authenticatedSandboxId, 'turn_abandoned');
+    return requireSandboxCredential(c, null, 'turn_abandoned');
   }
   const turnToken = body.turn_token?.trim();
   if (!turnToken) return c.json({ error: 'turn_token is required' }, 400);
@@ -186,9 +259,9 @@ export async function acceptTurn(
   c: RelayResponder,
   body: TurnStreamBody,
   authenticatedSandboxId: string | null,
-): Promise<Response | null> {
+): Promise<Response> {
   if (!authenticatedSandboxId) {
-    return requireSandboxCredential(c, authenticatedSandboxId, 'turn_accepted');
+    return requireSandboxCredential(c, null, 'turn_accepted');
   }
   const turnToken = body.turn_token?.trim();
   const runtimeSessionId = body.runtime_session_id?.trim();
@@ -218,9 +291,9 @@ export async function beginTurn(
   c: RelayResponder,
   body: TurnStreamBody,
   authenticatedSandboxId: string | null,
-): Promise<Response | null> {
+): Promise<Response> {
   if (!authenticatedSandboxId) {
-    return requireSandboxCredential(c, authenticatedSandboxId, 'turn_begin');
+    return requireSandboxCredential(c, null, 'turn_begin');
   }
   const runtimeSessionId = body.runtime_session_id?.trim();
   const messageId = body.turn_message_id?.trim();
@@ -417,7 +490,10 @@ async function publishTurnEnd(
   });
   if (pushType) {
     const turnMessageId = typeof body.turn_message_id === 'string' ? body.turn_message_id : null;
-    void notifySessionEvent(
+    // A thread worker of an Agent chat is hidden: its answer posts to the chat, and the chat's unread dot
+    // announces it. Its completion push would open the hidden session, so it sends none. A failure still does.
+    void (pushType === 'completion' ? agentChatOwnerOfSession(sessionId).then((owner) => owner?.trigger === 'thread', () => false) : Promise.resolve(false))
+      .then((threadWorker) => threadWorker ? undefined : notifySessionEvent(
       { type: pushType, sessionId, projectId, turnMessageId, errorMessage: errorInfo?.message ?? null },
       {
         context: () =>
@@ -432,9 +508,33 @@ async function publishTurnEnd(
             turnMessageId,
           ),
       },
-    ).catch((err) =>
-      console.warn('[push] turn-end notification failed', err instanceof Error ? err.message : err),
-    );
+    ))
+      .catch((err) =>
+        console.warn('[push] turn-end notification failed', err instanceof Error ? err.message : err),
+      );
+  }
+  // The turn end in the workspace event log: a handler can follow a session's work
+  // (`on: { event: "session.turn.*", subject: "<session id>" }`). Only an end that
+  // closed a turn in THIS call; a replay closes nothing.
+  // Recorded only while a trigger of the workspace names the type (producers.ts).
+  if (turnCompletion.outcome === 'closed') {
+    const aborted = status === 'error' && Boolean(errorInfo?.name && ABORT_END_ERROR_NAMES.includes(errorInfo.name));
+    const type = status === 'error' && !aborted ? 'session.turn.failed' : 'session.turn.completed';
+    const eventContext = await sessionEventContext(projectId, sessionId, type).catch(() => null);
+    if (eventContext) {
+      await produce(
+        projectId,
+        sessionTurnEndedEvent({
+          sessionId,
+          turnId: typeof body.turn_message_id === 'string' && body.turn_message_id ? body.turn_message_id : crypto.randomUUID(),
+          failed: status === 'error' && !aborted,
+          reason: status === 'idle' ? (promotedPromptId ? 'next_prompt' : 'done') : aborted ? 'stopped' : 'error',
+          error: status === 'error' && !aborted ? (errorInfo?.message ?? errorInfo?.name ?? null) : null,
+          audience: eventContext.audience,
+          causedBy: eventContext.causedBy,
+        }),
+      );
+    }
   }
   // A trigger session's creator is the agent's service account, so the turn
   // end above reaches only a person who prompted it. Record the run on its
@@ -495,10 +595,9 @@ async function publishTurnEnd(
       activeTurnCount: turnCompletion.activeTurnCount,
     });
   }
-  // The turn's last assistant text (kortixd sends it on `end`): the reply a
-  // chat thread gets when the agent ran no `slack send` of its own.
-  const finalText = status === 'idle' && typeof body.text === 'string' ? body.text : undefined;
-  const ok = relayEnd ? await relayTurnEnd(sessionId, status, errorInfo, finalText) : false;
+  const turnMessageId = typeof body.turn_message_id === 'string' && body.turn_message_id ? body.turn_message_id : null;
+  // Slack settles its live plan here; only an explicit send delivers a reply.
+  const ok = relayEnd ? await relayTurnEnd(sessionId, status, errorInfo, turnMessageId ?? undefined) : false;
   // A Telegram chat has no live turn that shows the error. Tell it when no Slack
   // or Teams turn carried the end. The gate is the push's own (turnEndPushType):
   // an end that closed a root turn in THIS call with a non-abort error, so once
@@ -506,7 +605,6 @@ async function publishTurnEnd(
   // Tracked, so a deploy drain waits for the send; never awaited, so the
   // daemon's acknowledgement does not.
   if (!ok && pushType === 'error') {
-    const turnMessageId = typeof body.turn_message_id === 'string' ? body.turn_message_id : null;
     trackDetached(
       turnPromptSource(sessionId, turnMessageId)
         .catch(() => null)
@@ -522,6 +620,48 @@ async function publishTurnEnd(
     promoted: promotedPromptId !== null,
   });
   if (settlement) trackDetached(settleSessionChat(sessionId, settlement));
+  // A Bot chat answered by text (iMessage): the channel finds who waits for
+  // this answer (channels/core/turn-answer.ts). Only a top-level turn that
+  // ended. A prompt delivered into this turn gets its answer even when a
+  // queued prompt is promoted next; the promoted prompt itself has not run
+  // yet, so it is named and its answer waits for its own turn end.
+  if (relayEnd && !childSession && turnEndWorkDue(turnCompletion)) {
+    const finalText = status === 'idle' && typeof body.text === 'string' ? relayAnswerText(body.text) || undefined : undefined;
+    trackDetached(
+      notifyTurnAnswer({
+        projectId,
+        sessionId,
+        status,
+        aborted: status === 'error' && Boolean(errorInfo?.name && ABORT_END_ERROR_NAMES.includes(errorInfo.name)),
+        finalText,
+        turnMessageId,
+        errorMessage: errorInfo?.message ?? null,
+        promotedPromptKey: promotedPromptId,
+      }),
+    );
+    // An Agent chat's turn ended. The agent answers with its own post (`kortix board post`); a turn that
+    // posted nothing for a person who asked gets the safety net (`settleTurnReply`). One row per turn, so
+    // a re-sent end writes nothing. Only a chat's own session (a task session never posts), only while
+    // `kortix_v2_ux` is on. Tracked, never awaited, never throws.
+    // A thread's worker then settles: it is no longer working (unless a queued prompt runs next), and a task's
+    // thread reaches Ready for review with a push (agent-bots/threads.ts).
+    const aborted = status === 'error' && Boolean(errorInfo?.name && ABORT_END_ERROR_NAMES.includes(errorInfo.name));
+    const endedAt = new Date();
+    trackDetached(
+      settleTurnReply({ sessionId, status, finalText, turnMessageId }).then(async (posted) => {
+        const reply = posted ?? finalText;
+        const ready = await settleThreadWorkerTurn(sessionId, {
+          promoted: promotedPromptId !== null,
+          failed: status === 'error' && !aborted,
+          stopped: aborted,
+          reply,
+          turnMessageId,
+          endedAt,
+        });
+        if (ready) await notifyTaskReady(ready, reply ?? '');
+      }),
+    );
+  }
   return c.json({
     ok,
     turn_completion: {
@@ -534,9 +674,8 @@ async function publishTurnEnd(
   });
 }
 
-// `end` / `turn_end` carry no text — the sandbox observed the runtime turn
-// finish (idle) or die (error) without the agent closing its Slack message;
-// finalize it gracefully instead of letting it rot into a timeout failure.
+// `end` / `turn_end` report that the runtime finished (idle) or failed (error).
+// Settle the Slack plan without treating the frame's text as a Slack answer.
 // (`turn_end` is the alias newer sandboxes send, with status + the runtime
 // session id for the server-side root-session guard.)
 export async function settleTurnEnd(
@@ -563,15 +702,18 @@ export async function settleTurnEnd(
   trackDetached(refreshSessionListAtTurnEnd(ctx));
   const promotedPromptId = await promoteAfterTurnEnd(ctx, body, settled);
   const response = await publishTurnEnd(c, ctx, body, settled, promotedPromptId);
-  // THE TURN ENDED, SO A BACKGROUND SUBAGENT'S PARENT HEARS IT (subagent-notice.ts).
+  // THE TURN ENDED, SO A CHILD SETTLES ITS BOT RUN AND A BACKGROUND SUBAGENT'S
+  // PARENT HEARS IT (subagent-notice.ts).
   // After the promotion: a prompt queued for this child starts its next turn
   // first, so the child is not finished yet. Tracked, never awaited.
-  // A teammate (agent teams: `team_lead`) always tells its lead.
-  if (
-    settled.turnCompletion.outcome === 'closed' &&
-    ctx.childSession &&
-    (ctx.turnStreamMetadata[SUBAGENT_NOTIFY_PARENT_KEY] === true || typeof ctx.turnStreamMetadata[TEAM_LEAD_KEY] === 'string')
-  ) {
+  // A teammate (agent teams: `team_lead`) always tells its lead. A foreground
+  // child tells nobody but still settles its Bot run there, so the Bot chat
+  // stops showing it as work.
+  // Also for `already_closed` while no turn runs, as below: the parent's agents
+  // line polls its children, and that session-list read closes the child's turn
+  // just before this frame. The notice key carries the turn id, so a re-sent end
+  // writes nothing.
+  if (turnEndWorkDue(settled.turnCompletion) && ctx.childSession) {
     trackDetached(
       notifyParentOfSubagentTurn({
         sessionId: ctx.sessionId,
@@ -593,7 +735,23 @@ export async function settleTurnEnd(
   if (turnEndWorkDue(settled.turnCompletion)) {
     trackDetached(onPeerTurnEnded(ctx.sessionId, settled.status, settled.errorInfo?.name ?? null));
   }
+  // THE TURN ENDED, SO ITS PROMPT'S SPEED RECORD IS COMPLETE (projects/speed):
+  // the box's steps ride on this frame (`timing`). Tracked, never awaited, never throws.
+  if (turnEndWorkDue(settled.turnCompletion) && typeof body.turn_message_id === 'string') {
+    trackDetached(
+      recordPromptTurnEnd({
+        sessionId: ctx.sessionId,
+        projectId: ctx.projectId,
+        turnMessageId: body.turn_message_id,
+        boxTiming: isPlainObject(body.timing) ? body.timing : undefined,
+      }),
+    );
+  }
   return response;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -651,9 +809,9 @@ export async function readSteer(
   body: TurnStreamBody,
   sessionId: string,
   authenticatedSandboxId: string | null,
-): Promise<Response | null> {
+): Promise<Response> {
   if (!authenticatedSandboxId) {
-    return requireSandboxCredential(c, authenticatedSandboxId, 'steer_read');
+    return requireSandboxCredential(c, null, 'steer_read');
   }
   const messageId = body.turn_message_id?.trim();
   if (!messageId) return c.json({ error: 'turn_message_id is required' }, 400);
@@ -670,9 +828,9 @@ export async function dropSteer(
   body: TurnStreamBody,
   sessionId: string,
   authenticatedSandboxId: string | null,
-): Promise<Response | null> {
+): Promise<Response> {
   if (!authenticatedSandboxId) {
-    return requireSandboxCredential(c, authenticatedSandboxId, 'steer_dropped');
+    return requireSandboxCredential(c, null, 'steer_dropped');
   }
   const messageId = body.turn_message_id?.trim();
   if (!messageId) return c.json({ error: 'turn_message_id is required' }, 400);

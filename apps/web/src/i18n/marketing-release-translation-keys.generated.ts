@@ -315,7 +315,7 @@ export const MARKETING_RELEASE_TRANSLATION_KEYS = {
   kortix: 'text388f7968512c',
   'One shared session, step by step': 'textbcf7fc48b931',
   'Read the Teams guide': 'textea9df23bdcb8',
-  'Start for free': 'textffbda9db2206',
+  'Sign up': 'text5e2b8e96503d',
   'Team questions.': 'text9ef9267ca343',
   'Gmail rule: Ask': 'texta31c526d967c',
   'Public link: read-only, no sign-in.': 'text6b7396fbb5d0',
@@ -568,4 +568,7 @@ export const MARKETING_RELEASE_TRANSLATION_KEYS = {
   telegramUsersDescription: 'text40fc6fb80433',
   'Kortix {mode}: {step}': 'text94a8aad616b5',
   'Arcadia · {project} → Access': 'text64354af1e35e',
+  'What is Kortix’s SOC 2 and GDPR status?': 'textc387ca55e6a6',
+  'SOC 2 Type II verified. GDPR is a posture we operate, not a certification. We hold no other certification.': 'text47e279aa3086',
+  'Kortix is open source. SOC 2 Type II verified. You choose where it runs: Kortix Cloud, your VPC or your own on-prem network.': 'texta91d166b8b9d',
 } as const;

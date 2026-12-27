@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { createContext, memo, useContext, useLayoutEffect, useRef, type ReactNode } from 'react';
 
 import { isKatexClassName } from './katex-markdown';
 
@@ -133,9 +133,9 @@ export const StreamFadeGateContext = createContext<StreamFadeGate | null>(null);
  * One streamed word. Its layout effect runs once, on mount, with every other
  * word the same render mounted; the microtask then gives each its delay
  * before the browser paints. A word already on screen keeps its node, so it
- * never fades again.
+ * never fades again. Memoized: a frame adds a word or two and draws every word of its block again.
  */
-export function StreamWord({ children }: { children?: ReactNode }) {
+export const StreamWord = memo(function StreamWord({ children }: { children?: ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null);
   const gate = useContext(StreamFadeGateContext);
   useLayoutEffect(() => {
@@ -151,4 +151,4 @@ export function StreamWord({ children }: { children?: ReactNode }) {
       {children}
     </span>
   );
-}
+});

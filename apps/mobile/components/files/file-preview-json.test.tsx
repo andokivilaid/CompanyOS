@@ -34,6 +34,7 @@ mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => 
 mock.module('expo-file-system/legacy', () => ({}));
 mock.module('@/components/markdown/mermaid/MermaidBlock', () => ({ MermaidBlock: none }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: host('text') }));
 mock.module('@/components/ui/icon', () => ({ Icon: none }));
 mock.module('@/components/kortix/kortix-loader', () => ({ KortixLoader: none }));
 mock.module('@/components/kortix/selectable-markdown', () => ({ SelectableMarkdownText: host('markdown') }));
@@ -52,7 +53,7 @@ mock.module('@/lib/utils/html-embed', () => ({
   decidePreviewNavigation: () => 'allow',
   escapeForInlineScript: (s: string) => s,
 }));
-mock.module('@/lib/icons', () => ({ WarningCircleIcon: none, FileTextIcon: none }));
+mock.module('@/lib/icons', () => ({ WarningCircleIcon: none, FileTextIcon: none, MusicNotesIcon: none }));
 mock.module('@/lib/files/hooks', () => ({
   useSandboxFileContent: none,
   useSandboxFileBlob: none,

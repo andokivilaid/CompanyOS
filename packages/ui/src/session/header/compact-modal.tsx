@@ -22,6 +22,8 @@ interface CompactDialogProps {
   /** Fired when the user confirms compaction (vs. dismissing the modal). Lets a
    *  caller distinguish a real action from a cancel/Esc. */
   onCompactStart?: () => void;
+  /** the fresh-start dialog in plain words. */
+  simple?: boolean;
 }
 
 export function CompactModal({
@@ -29,9 +31,11 @@ export function CompactModal({
   open,
   onOpenChange,
   onCompactStart,
+  simple = false,
 }: CompactDialogProps) {
   const tHardcodedUi = useTranslations('hardcodedUi');
   const tReset = useTranslations('contextReset');
+  const tSimple = useTranslations('sessionSimple');
   // A runtime that resets onto the record summarizes nothing: the dialog says what happens there.
   const record = useRuntimeSupports('session.context_record');
   const summarize = useSummarizeRuntimeSession();
@@ -56,8 +60,10 @@ export function CompactModal({
       <ModalContent className="lg:max-w-md">
         {record ? (
           <ModalHeader>
-            <ModalTitle>{tReset('dialogTitle')}</ModalTitle>
-            <ModalDescription>{tReset('dialogDescription')}</ModalDescription>
+            <ModalTitle>{simple ? tSimple('startFreshTitle') : tReset('dialogTitle')}</ModalTitle>
+            <ModalDescription>
+              {simple ? tSimple('startFreshDescription') : tReset('dialogDescription')}
+            </ModalDescription>
           </ModalHeader>
         ) : (
           <ModalHeader>
@@ -101,15 +107,14 @@ export function CompactModal({
         )}
         <ModalFooter>
           <Button
-            variant="outline-ghost"
-            size="sm"
+            variant="outline"
             className="w-full sm:w-auto"
             onClick={() => onOpenChange(false)}
           >
             {tHardcodedUi.raw('i18nComplete.text19766ed6ccb2')}
           </Button>
-          <Button size="sm" className="w-full sm:w-auto" onClick={handleCompact}>
-            {record ? tReset('dialogAction') : tHardcodedUi.raw('i18nComplete.text99452646e34b')}
+          <Button className="w-full sm:w-auto" onClick={handleCompact}>
+            {record ? (simple ? tSimple('startFresh') : tReset('dialogAction')) : tHardcodedUi.raw('i18nComplete.text99452646e34b')}
           </Button>
         </ModalFooter>
       </ModalContent>

@@ -17,6 +17,8 @@ export async function forwardKortixRequest(options: {
   request: Request;
   upstreamUrl: string;
   token: string;
+  /** Preserve the byte count if upstream honored identity encoding. */
+  preserveContentLength?: boolean;
   /** Custom `fetch` (tests, edge adapters). Defaults to the global. */
   fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }): Promise<Response> {
@@ -52,6 +54,7 @@ export async function forwardKortixRequest(options: {
       method: request.method,
       headers,
       redirect: 'manual',
+      signal: request.signal,
       ...(body ? { body } : {}),
     });
   } catch {
@@ -59,8 +62,8 @@ export async function forwardKortixRequest(options: {
   }
 
   const responseHeaders = new Headers(upstreamResponse.headers);
+  if (!options.preserveContentLength || responseHeaders.has('content-encoding')) responseHeaders.delete('content-length');
   responseHeaders.delete('content-encoding');
-  responseHeaders.delete('content-length');
   responseHeaders.delete('set-cookie');
 
   return new Response(upstreamResponse.body, {

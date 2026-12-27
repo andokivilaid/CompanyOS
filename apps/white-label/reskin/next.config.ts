@@ -2,6 +2,8 @@ import type { NextConfig } from 'next';
 
 const config: NextConfig = {
   reactStrictMode: true,
+  // The test harness reuses BUILD_ID, never the compiler cache on a cold build.
+  experimental: { turbopackFileSystemCacheForBuild: process.env.RESKIN_E2E_BUILD !== '1' },
   // A second `next dev` in this folder needs its own build folder
   // (`NEXT_DIST_DIR=.next-2 WHITELABEL_PORT=3012 pnpm dev`): Next refuses two
   // dev servers on one `.next`.

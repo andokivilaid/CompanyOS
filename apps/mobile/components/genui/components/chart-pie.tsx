@@ -24,8 +24,10 @@ import { GenuiPending, PIE_BLOCK, PIE_CARD_HEIGHT } from './pending';
 
 /** Pie slices: the theme ink at these strengths, largest share darkest. */
 const PIE_RAMP = [1, 0.7, 0.5, 0.34, 0.22, 0.12];
-/** A treemap block under this share of its column is too small for text: a tap shows its data. */
-const TREEMAP_TEXT_SHARE = 0.12;
+/** A treemap block under this share of its column is too small for text: the line under the map names it. */
+const TREEMAP_TEXT_SHARE = 0.2;
+/** Under this share the block holds one line, so its name and share stand side by side. */
+const TREEMAP_TWO_LINES_SHARE = 0.45;
 /** The focus layout's disc, beside its text. */
 const DISC = 128;
 /**
@@ -47,8 +49,7 @@ export function PieChartCard({ node, props }: { node: GenuiNode; props: Record<s
   const ink = (alpha: number) => withAlpha(theme.foreground, alpha);
   const format = (value: Cell) => (typeof value === 'number' ? value.toLocaleString(i18n.language) : (value ?? '—'));
   const unit = props.unit ? String(props.unit) : '';
-  // The source is the chart's title, as a Table caption is; the screen-reader text still says "Source: …".
-  const title = unit ? `${String(props.source ?? '')} · ${unit}` : String(props.source ?? '');
+  const source = unit ? `${String(props.source ?? '')} · ${unit}` : String(props.source ?? '');
 
   // Shares clamp a negative to 0, as `pieArcs` does, so every label matches its slice.
   const total = raw.reduce((sum, slice) => sum + Math.max(0, slice.value), 0);
@@ -64,7 +65,7 @@ export function PieChartCard({ node, props }: { node: GenuiNode; props: Record<s
   const rows = slices.map((slice) => [slice.label, slice.value, `${slice.percent}%`]);
 
   return (
-    <ChartCard title={title} legend={[]} minHeight={PIE_CARD_HEIGHT} head={head} rows={rows} format={format}>
+    <ChartCard title={props.title ? String(props.title) : undefined} source={source} legend={[]} minHeight={PIE_CARD_HEIGHT} head={head} rows={rows} format={format}>
       <PieFigure
         variant={variant}
         slices={slices}
@@ -148,8 +149,10 @@ function PieFigure({
     // Slice-and-dice: the largest share takes its width; the rest stack in a column by their share.
     const [first, ...rest] = slices.map((slice, index) => ({ slice, index })).sort((a, b) => b.slice.value - a.slice.value);
     const restTotal = rest.reduce((sum, { slice }) => sum + Math.max(0, slice.value), 0);
+    const tiny = (slice: Slice) => restTotal > 0 && slice.value / restTotal < TREEMAP_TEXT_SHARE;
     const block = ({ slice, index }: { slice: Slice; index: number }, i: number) => {
-      const small = i > 0 && restTotal > 0 && slice.value / restTotal < TREEMAP_TEXT_SHARE;
+      const small = i > 0 && tiny(slice);
+      const oneLine = i > 0 && restTotal > 0 && slice.value / restTotal < TREEMAP_TWO_LINES_SHARE;
       const onInk = i < 2;
       return (
         <Pressable
@@ -159,11 +162,11 @@ function PieFigure({
           accessibilityState={{ selected: focus.focused === index }}
           onPress={() => focus.toggle(index)}
           style={{ backgroundColor: slice.fill, opacity: focus.opacity(index), flexGrow: Math.max(slice.value, 0), flexBasis: 0, minHeight: 6 }}
-          className={`justify-between overflow-hidden rounded-lg ${small ? '' : 'p-3'}`}
+          className={`overflow-hidden rounded-lg ${small ? '' : oneLine ? 'flex-row items-center justify-between gap-2 px-3' : 'justify-between p-3'}`}
         >
           {small ? null : (
             <>
-              <Text variant="muted" numberOfLines={1} className={onInk ? 'text-background' : 'text-foreground'}>
+              <Text variant="muted" numberOfLines={1} className={`shrink ${onInk ? 'text-background' : 'text-foreground'}`}>
                 {slice.label}
               </Text>
               <Text variant={i === 0 ? 'h4' : 'small'} numberOfLines={1} className={`tabular-nums ${onInk ? 'text-background' : 'text-foreground'}`}>
@@ -185,7 +188,6 @@ function PieFigure({
             </View>
           ) : null}
         </View>
-        {/* A tap shows the block's data here: the small ones have no room for text. */}
         {/* One line: a long label truncates before the value does, at any text size. */}
         <View className="min-h-5 flex-row items-center gap-2">
           {shown ? (
@@ -194,9 +196,14 @@ function PieFigure({
               <Text variant="small" numberOfLines={1} className="shrink leading-5">
                 {shown.label}
               </Text>
-              <Text variant="muted" numberOfLines={1} className="font-mono tabular-nums">{`${withUnit(shown.value)} · ${shown.percent}%`}</Text>
+              <Text variant="muted" numberOfLines={1} className="tabular-nums">{`${withUnit(shown.value)} · ${shown.percent}%`}</Text>
             </>
-          ) : null}
+          ) : (
+            // At rest the blocks too small for text are named here, so no share stays unread.
+            <Text variant="muted" numberOfLines={1} className="tabular-nums">
+              {rest.filter(({ slice }) => tiny(slice)).map(({ slice }) => `${slice.label} ${slice.percent}%`).join(' · ')}
+            </Text>
+          )}
         </View>
       </>,
       false,
@@ -214,7 +221,7 @@ function PieFigure({
             <Text variant="small" numberOfLines={1} className="flex-1 leading-5">
               {slice.label}
             </Text>
-            <Text variant="muted" className="font-mono tabular-nums">{`${format(slice.value)} · ${slice.percent}%`}</Text>
+            <Text variant="muted" className="tabular-nums">{`${format(slice.value)} · ${slice.percent}%`}</Text>
           </LegendItem>
         </View>
       )),
@@ -279,7 +286,7 @@ function PieFigure({
   // A tap on a slice or its row reads that slice in the center and dims the others.
   const ring = variant === 'ring';
   return (
-    <View testID="pie-block" style={{ height: PIE_BLOCK }} className="flex-row items-center gap-3">
+    <View testID="pie-block" style={{ minHeight: PIE_BLOCK }} className="flex-row items-center gap-3">
       <View accessible accessibilityRole="image" accessibilityLabel={a11y} style={{ width: SMALL_DISC, height: SMALL_DISC }}>
         {disc(SMALL_DISC, ring ? SMALL_DISC * 0.46 : SMALL_DISC * 0.34)}
         <View pointerEvents="none" className="absolute inset-0 items-center justify-center px-3">
@@ -311,13 +318,13 @@ function PieFigure({
               {ring && i > 0 ? <Separator /> : null}
               <LegendItem focus={focus} index={i} label={`${slice.label}: ${withUnit(slice.value)} (${slice.percent}%)`} className="gap-2 px-1.5 py-1.5">
                 {ring ? null : swatch(slice.fill)}
-                <Text variant="small" numberOfLines={1} className={`flex-1 leading-5 ${quiet ? 'text-muted-foreground' : ''}`}>
+                <Text variant="small" numberOfLines={2} className={`flex-1 leading-5 ${quiet ? 'text-muted-foreground' : ''}`}>
                   {slice.label}
                 </Text>
-                <Text variant="muted" className={`font-mono text-xs tabular-nums ${quiet ? 'text-muted-foreground' : 'text-foreground'}`}>
+                <Text variant="muted" className={`tabular-nums ${quiet ? 'text-muted-foreground' : 'text-foreground'}`}>
                   {format(slice.value)}
                 </Text>
-                {ring ? null : <Text variant="muted" className="w-9 text-right font-mono text-xs tabular-nums">{`${slice.percent}%`}</Text>}
+                {ring ? null : <Text variant="muted" className="w-9 text-right tabular-nums">{`${slice.percent}%`}</Text>}
               </LegendItem>
             </View>
           );

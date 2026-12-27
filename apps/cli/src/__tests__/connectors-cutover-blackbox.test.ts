@@ -1,12 +1,12 @@
-import { join, resolve } from 'node:path';
+import { cliCommand } from './support/cli-command.ts';
+import { resolve } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 
 async function runCli(args: string[]) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: CLI_ROOT,
     env: {
       ...process.env,

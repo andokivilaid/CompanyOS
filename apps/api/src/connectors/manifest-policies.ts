@@ -1,15 +1,51 @@
-import { areValidConditions, isValidMatcher, MAX_POLICY_SETS_PER_CONNECTOR, MAX_RULES_PER_POLICY_SET, POLICY_SETS_UNSUPPORTED_PROVIDERS, policySetNameError } from '@kortix/manifest-schema';
-import { type DefaultMode, type ProjectPolicySpec, extractProjectPolicies, projectPoliciesToManifestEntries, projectPolicySettingsToManifest, type ConnectorPolicyAction, type ConnectorPolicySpec, extractConnectors, extractAgents, grantsByAgent, loadManifestForEdit } from '../projects/surface';
+import { isDeepStrictEqual } from 'node:util';
+import { AGENT_OWN_POLICY_SET_PREFIX, agentOwnRuleSet, areValidConditions, isValidMatcher, MAX_POLICY_SETS_PER_CONNECTOR, MAX_RULES_PER_POLICY_SET, OWN_POLICY_SET_REF, POLICY_SETS_UNSUPPORTED_PROVIDERS, policySetNameError } from '@kortix/manifest-schema';
+import { connectorPolicySets, connectors, type AgentGrant } from '@kortix/db';
+import { and, eq } from 'drizzle-orm';
+import { ConfigVolumeNoManifestError, synthesizeBlankManifest, type DefaultMode, type ProjectPolicySpec, configReaderAt, extractProjectPolicies, projectPoliciesToManifestEntries, projectPolicySettingsToManifest, type ConnectorPolicyAction, type ConnectorPolicySpec, extractConnectors, extractAgents, grantsByAgent, loadManifestForEdit, type ConfigWriterRef } from '../projects/surface';
 import { type RulesMatrix, rulesMatrix } from './agent-rules-matrix';
 import { normalizeConditions } from './policy';
 import { canonicalConnectorAlias } from '../shared/connector-alias';
+import { db } from '../shared/db';
 import { loadRow, mutateProjectConnectorManifest, type CrudResult } from './manifest-mutation';
+import { platformConnectorEntry } from './kortix-agent/host';
+import { ownValue } from './request-names';
 
 const CONNECTOR_POLICY_ACTIONS: readonly ConnectorPolicyAction[] = [
   'always_run',
   'require_approval',
   'block',
 ];
+
+/**
+ * The kortix.yaml every reader of the rules reads, by the store that serves
+ * it (`configReaderAt`):
+ * - its config volume: a read that failed throws, never the blank manifest
+ *   (an outage: `ConfigVolumeUnavailableError`, the 503 the global handler
+ *   answers). An empty rule list and `allow_all` from a failed read would
+ *   read as "no rule", and an editor that saved it would remove every rule.
+ *   No kortix.yaml still reads as the blank manifest: no rule.
+ * - git (the flag `config_volume` off, or on with no config volume head):
+ *   the read from before the config volume, unchanged. A git read that
+ *   answers no file (a repository git cannot read, an empty one) is the blank
+ *   manifest. A read that throws, the git credential included, is null, and
+ *   each reader answers what it answered then.
+ */
+export async function readRulesManifest(
+  row: Parameters<typeof loadManifestForEdit>[0],
+): Promise<Awaited<ReturnType<typeof loadManifestForEdit>> | null> {
+  // `lazy`: picking the store reads no git; the git credential resolves inside the read.
+  const reader = await configReaderAt(row, row.defaultBranch, { gitAuth: 'lazy' });
+  if (reader.store === 'volume') {
+    return loadManifestForEdit(row, reader).catch((error: unknown) => {
+      // A version with no kortix.yaml reads as no rule. This view is never saved:
+      // every writer re-reads through `loadManifestForEdit`, which refuses it.
+      if (error instanceof ConfigVolumeNoManifestError) return synthesizeBlankManifest({ name: row.name, manifestPath: row.manifestPath });
+      throw error;
+    });
+  }
+  return loadManifestForEdit(row, reader).catch(() => null);
+}
 
 /** One manifest rule → the API shape, conditions kept. */
 function ruleFromManifest(p: Record<string, unknown>): ConnectorPolicySpec {
@@ -55,8 +91,13 @@ export async function getConnectorPoliciesFromManifest(
 ): Promise<{ policies: ConnectorPolicySpec[]; policySetFound?: boolean } | null> {
   const row = await loadRow(projectId);
   if (!row) return null;
-  const manifest = await loadManifestForEdit(row).catch(() => null);
+  const manifest = await readRulesManifest(row);
   if (!manifest) return { policies: [], ...(policySet ? { policySetFound: false } : {}) };
+  // An agent's own set (`@<agent>`, AD41): inline in its block, read only with path_access on (the route asks it).
+  if (policySet?.startsWith(AGENT_OWN_POLICY_SET_PREFIX)) {
+    const set = agentOwnSetIn(manifest, slug, policySet.slice(AGENT_OWN_POLICY_SET_PREFIX.length));
+    return { policies: rulesFromManifest(set?.policies), policySetFound: set !== null };
+  }
   const entry = connectorEntries(manifest).find((c) => c?.slug === slug);
   if (!entry) return null;
   if (!policySet) return { policies: rulesFromManifest(entry.policies) };
@@ -65,8 +106,23 @@ export async function getConnectorPoliciesFromManifest(
   return { policies: rulesFromManifest(set?.policies), policySetFound: set !== undefined };
 }
 
+/**
+ * Agent `agent`'s own set on connector `slug`, inline in its block (`policy_sets.<slug>` as a table, AD41), else null.
+ * On `kortix`, without its permission rules, and null for a set of permission rules only (AD95, `agentOwnRuleSet`).
+ */
+export function agentOwnSetIn(manifest: { raw: Record<string, unknown> }, slug: string, agent: string): Record<string, unknown> | null {
+  const agents = manifest.raw.agents;
+  // An own key of `agents` only: an inherited name (`__proto__`, `constructor`) is no agent.
+  const block = agents && typeof agents === 'object' && !Array.isArray(agents) ? ownValue(agents as Record<string, unknown>, agent) : null;
+  const sets = block && typeof block === 'object' && !Array.isArray(block) ? (block as Record<string, unknown>).policy_sets : null;
+  if (!sets || typeof sets !== 'object' || Array.isArray(sets)) return null;
+  const wanted = canonicalConnectorAlias(slug);
+  const key = Object.keys(sets).find((candidate) => canonicalConnectorAlias(candidate.trim()) === wanted);
+  return key === undefined ? null : agentOwnRuleSet(wanted, (sets as Record<string, unknown>)[key]);
+}
+
 /** Validate an API rule list. Returns the clean manifest rules or a 400. */
-function cleanRules(
+export function cleanRules(
   policies: ConnectorPolicySpec[],
 ): { ok: true; rules: Record<string, unknown>[] } | { ok: false; error: string; status: 400 } {
   if (!Array.isArray(policies)) return { ok: false, error: '`policies` must be an array', status: 400 };
@@ -99,6 +155,17 @@ function cleanRules(
 }
 
 /**
+ * A platform connector (`kortix`, `kortix_toolbox`) is in every project with
+ * no kortix.yaml entry: the first rule a person saves on it adds the entry to
+ * `current`. Null for any other slug.
+ */
+function withPlatformEntry(current: Record<string, unknown>[], slug: string): Record<string, unknown> | null {
+  const entry = platformConnectorEntry(slug);
+  if (entry) current.push(entry);
+  return entry;
+}
+
+/**
  * Replace a connector's rules in kortix.yaml, commit, re-sync (→
  * connector_policies / connector_policy_sets, which the gateway enforces).
  * Without `policySet` it replaces the base `policies:`; with it, the rules of
@@ -110,6 +177,8 @@ export async function setConnectorPoliciesInManifest(
   slug: string,
   policies: ConnectorPolicySpec[],
   policySet?: string | null,
+  /** Who writes: a manifest read from the config volume is saved there as this writer. */
+  writer?: ConfigWriterRef,
 ): Promise<CrudResult> {
   const clean = cleanRules(policies);
   if (!clean.ok) return clean;
@@ -123,7 +192,7 @@ export async function setConnectorPoliciesInManifest(
     `the connector ${slug} policies were being updated`,
     (manifest) => {
       const current = connectorEntries(manifest);
-      const entry = current.find((candidate) => candidate?.slug === slug);
+      const entry = current.find((candidate) => candidate?.slug === slug) ?? withPlatformEntry(current, slug);
       if (!entry) return { ok: false, error: 'connector not found', status: 404 };
 
       if (policySet) {
@@ -149,6 +218,7 @@ export async function setConnectorPoliciesInManifest(
       };
     },
     slug,
+    writer,
   );
 }
 
@@ -175,11 +245,17 @@ export function agentBlocks(manifest: { raw: Record<string, unknown> }): Record<
  * Rewrite an agent block's `policy_sets` entry for `slug` (either alias
  * spelling). `next` gets the current set name and returns the new one, or
  * null to remove the entry. An emptied map is removed.
+ *
+ * `inline`: what happens to the agent's own set written inline (AD41), which
+ * names no declared set. `keep` (a set rename or delete) leaves it as
+ * written; `remove` (the default: the connector itself goes) removes it with
+ * the connector.
  */
 export function rewriteAgentPolicySet(
   block: Record<string, unknown>,
   slug: string,
   next: (current: string) => string | null,
+  inline: 'keep' | 'remove' = 'remove',
 ): void {
   const map = block.policy_sets;
   if (!map || typeof map !== 'object' || Array.isArray(map)) return;
@@ -187,14 +263,47 @@ export function rewriteAgentPolicySet(
   const wanted = canonicalConnectorAlias(slug);
   for (const key of Object.keys(sets)) {
     if (canonicalConnectorAlias(key) !== wanted) continue;
-    const value = next(String(sets[key]));
+    const current = sets[key];
+    if (current && typeof current === 'object' && !Array.isArray(current)) {
+      if (inline === 'remove') delete sets[key];
+      continue;
+    }
+    const value = next(String(current));
     if (value === null) delete sets[key];
     else sets[key] = value;
   }
   if (Object.keys(sets).length === 0) delete block.policy_sets;
 }
 
-/** Agent names whose `policy_sets` assign set `name` on connector `slug`. */
+/** The `accounts.<key>` lists of an agent block whose key names connector `slug` (either alias spelling). */
+function accountListsFor(block: unknown, slug: string): Record<string, unknown>[][] {
+  const accounts = (block as Record<string, unknown> | null)?.accounts;
+  if (!accounts || typeof accounts !== 'object' || Array.isArray(accounts)) return [];
+  const wanted = canonicalConnectorAlias(slug);
+  return Object.entries(accounts as Record<string, unknown>)
+    .filter(([key, list]) => canonicalConnectorAlias(key) === wanted && Array.isArray(list))
+    .map(([, list]) => (list as unknown[]).filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object' && !Array.isArray(entry)));
+}
+
+/**
+ * Rewrite each `accounts.<slug>[].policy_set` of an agent block that names a
+ * set the connector declares (AD42): `next` gets the name and returns the
+ * new one. `own` (the agent's inline set) names no declared set and stays.
+ */
+export function rewriteAgentAccountPolicySets(block: Record<string, unknown>, slug: string, next: (current: string) => string): void {
+  for (const list of accountListsFor(block, slug)) {
+    for (const entry of list) {
+      if (typeof entry.policy_set === 'string' && entry.policy_set !== OWN_POLICY_SET_REF) entry.policy_set = next(entry.policy_set);
+    }
+  }
+}
+
+/**
+ * Agent names whose `policy_sets`, or whose `accounts` (AD42, no effect
+ * yet: a delete still must not leave a reference that blocks once it takes
+ * effect), assign set `name` on connector `slug`. `own` is never a declared
+ * set's reference in `accounts`.
+ */
 export function agentsUsingPolicySet(
   manifest: { raw: Record<string, unknown> },
   slug: string,
@@ -203,13 +312,17 @@ export function agentsUsingPolicySet(
   const agents = manifest.raw.agents;
   if (!agents || typeof agents !== 'object' || Array.isArray(agents)) return [];
   const wanted = canonicalConnectorAlias(slug);
+  const byAccount = (block: unknown) =>
+    name !== OWN_POLICY_SET_REF && accountListsFor(block, slug).some((list) => list.some((entry) => entry.policy_set === name));
   return Object.entries(agents as Record<string, unknown>)
     .filter(([, block]) => {
       const map = (block as Record<string, unknown> | null)?.policy_sets;
-      if (!map || typeof map !== 'object' || Array.isArray(map)) return false;
-      return Object.entries(map as Record<string, unknown>).some(
-        ([key, value]) => canonicalConnectorAlias(key) === wanted && value === name,
-      );
+      const bySet =
+        !!map &&
+        typeof map === 'object' &&
+        !Array.isArray(map) &&
+        Object.entries(map as Record<string, unknown>).some(([key, value]) => canonicalConnectorAlias(key) === wanted && value === name);
+      return bySet || byAccount(block);
     })
     .map(([agent]) => agent)
     .sort();
@@ -223,7 +336,7 @@ function policySetTarget(
   | { ok: true; current: Record<string, unknown>[]; entry: Record<string, unknown> }
   | ReturnType<typeof policySetError> {
   const current = connectorEntries(manifest);
-  const entry = current.find((candidate) => candidate?.slug === slug);
+  const entry = current.find((candidate) => candidate?.slug === slug) ?? withPlatformEntry(current, slug);
   if (!entry) return policySetError(404, 'connector_not_found', 'connector not found');
   const provider = typeof entry.provider === 'string' ? entry.provider.trim().toLowerCase() : '';
   if ((POLICY_SETS_UNSUPPORTED_PROVIDERS as readonly string[]).includes(provider)) {
@@ -247,7 +360,7 @@ export async function listConnectorPolicySetsFromManifest(
 } | null> {
   const row = await loadRow(projectId);
   if (!row) return null;
-  const manifest = await loadManifestForEdit(row).catch(() => null);
+  const manifest = await readRulesManifest(row);
   if (!manifest) return null;
   const entry = connectorEntries(manifest).find((c) => c?.slug === slug);
   if (!entry) return null;
@@ -259,6 +372,17 @@ export async function listConnectorPolicySetsFromManifest(
   const agents: Record<string, string[]> = Object.create(null);
   for (const set of sets) agents[set.name] = agentsUsingPolicySet(manifest, slug, set.name);
   return { sets, agents };
+}
+
+/** Whether the synced row of set `name` holds exactly `set`, on a connector whose last sync succeeded. */
+async function policySetIsSynced(projectId: string, slug: string, name: string, set: Record<string, unknown>): Promise<boolean> {
+  const [row] = await db
+    .select({ policies: connectorPolicySets.policies, status: connectors.status })
+    .from(connectorPolicySets)
+    .innerJoin(connectors, eq(connectors.connectorId, connectorPolicySets.connectorId))
+    .where(and(eq(connectors.projectId, projectId), eq(connectors.slug, slug), eq(connectorPolicySets.name, name)))
+    .limit(1);
+  return row?.status === 'active' && isDeepStrictEqual(rulesFromManifest(row.policies), rulesFromManifest(set.policies));
 }
 
 /**
@@ -274,10 +398,14 @@ export async function upsertConnectorPolicySetInManifest(
   description: string | null | undefined,
   /** Replace the set's rules in the same commit (a template). */
   policies?: Array<{ match: string; action: ConnectorPolicyAction }>,
+  /** Who writes: a manifest read from the config volume is saved there as this writer. */
+  writer?: ConfigWriterRef,
 ): Promise<CrudResult & { created?: boolean }> {
   const bad = checkSetName(name);
   if (bad) return bad;
   let created = false;
+  // The set as it stands, when this save changes nothing: no commit, and no sync when its row holds it too.
+  let unchanged: Record<string, unknown> | null = null;
   const result = await mutateProjectConnectorManifest(
     projectId,
     accountId,
@@ -286,6 +414,7 @@ export async function upsertConnectorPolicySetInManifest(
       const target = policySetTarget(manifest, slug);
       if (!target.ok) return target;
       const sets = policySetsOf(target.entry) ?? {};
+      unchanged = null;
       created = !Object.hasOwn(sets, name);
       if (created && Object.keys(sets).length >= MAX_POLICY_SETS_PER_CONNECTOR) {
         return policySetError(400, 'policy_set_limit', `at most ${MAX_POLICY_SETS_PER_CONNECTOR} policy sets per connector`);
@@ -296,7 +425,13 @@ export async function upsertConnectorPolicySetInManifest(
         else delete set.description;
       }
       if (policies) set.policies = policies.map((rule) => ({ match: rule.match, action: rule.action }));
+      // An empty save asks for a sync alone.
       if (!created && description === undefined && !policies) return { ok: true, commitMessage: null };
+      // A held copy is saved again, so the writer still hears that it waits for approval.
+      if (!created && !manifest.held && isDeepStrictEqual(set, sets[name])) {
+        unchanged = set;
+        return { ok: true, commitMessage: null };
+      }
       sets[name] = set;
       target.entry.policy_sets = sets;
       manifest.raw.connectors = target.current;
@@ -308,13 +443,18 @@ export async function upsertConnectorPolicySetInManifest(
       };
     },
     slug,
+    writer,
+    undefined,
+    async () => unchanged !== null && (await policySetIsSynced(projectId, slug, name, unchanged)),
   );
   return result.ok ? { ...result, created } : result;
 }
 
 /**
- * Rename a set and every `agents.<a>.policy_sets` reference to it, in one
- * commit, so no agent ever points at a missing set (which blocks).
+ * Rename a set and every `agents.<a>.policy_sets` and
+ * `agents.<a>.accounts.<slug>[].policy_set` reference to it, in one commit,
+ * so no agent ever points at a missing set (which blocks). An agent's own
+ * inline set is no reference and stays as written.
  */
 export async function renameConnectorPolicySetInManifest(
   projectId: string,
@@ -322,6 +462,8 @@ export async function renameConnectorPolicySetInManifest(
   slug: string,
   from: string,
   to: string,
+  /** Who writes: a manifest read from the config volume is saved there as this writer. */
+  writer?: ConfigWriterRef,
 ): Promise<CrudResult> {
   const bad = checkSetName(to);
   if (bad) return bad;
@@ -343,17 +485,20 @@ export async function renameConnectorPolicySetInManifest(
         Object.entries(sets).map(([key, value]) => [key === from ? to : key, value]),
       );
       for (const block of agentBlocks(manifest)) {
-        rewriteAgentPolicySet(block, slug, (current) => (current === from ? to : current));
+        rewriteAgentPolicySet(block, slug, (current) => (current === from ? to : current), 'keep');
+        rewriteAgentAccountPolicySets(block, slug, (current) => (current === from ? to : current));
       }
       manifest.raw.connectors = target.current;
       return { ok: true, commitMessage: `chore: rename ${slug} policy set ${from} to ${to}` };
     },
     slug,
+    writer,
   );
 }
 
 /**
- * Delete a set. Refused with 409 `policy_set_in_use` while an agent uses it.
+ * Delete a set. Refused with 409 `policy_set_in_use` while an agent uses it,
+ * in `policy_sets` or in `accounts` (`agentsUsingPolicySet`).
  * The check runs inside the compare-and-swap callback, over the manifest that
  * gets committed, so a concurrent assignment cannot slip in between.
  */
@@ -362,6 +507,8 @@ export async function deleteConnectorPolicySetInManifest(
   accountId: string,
   slug: string,
   name: string,
+  /** Who writes: a manifest read from the config volume is saved there as this writer. */
+  writer?: ConfigWriterRef,
 ): Promise<CrudResult> {
   return mutateProjectConnectorManifest(
     projectId,
@@ -387,6 +534,7 @@ export async function deleteConnectorPolicySetInManifest(
       return { ok: true, commitMessage: `chore: delete ${slug} policy set ${name}` };
     },
     slug,
+    writer,
   );
 }
 
@@ -407,7 +555,7 @@ export async function getProjectPoliciesFromManifest(
 ): Promise<ProjectPoliciesView | null> {
   const row = await loadRow(projectId);
   if (!row) return null;
-  const manifest = await loadManifestForEdit(row).catch(() => null);
+  const manifest = await readRulesManifest(row);
   if (!manifest)
     return { policies: [], defaultMode: 'allow_all', errors: [], connectorRules: [] };
   const parsed = extractProjectPolicies(manifest);
@@ -433,6 +581,8 @@ export async function setProjectPoliciesInManifest(
   accountId: string,
   policies: ProjectPolicySpec[],
   defaultMode: DefaultMode,
+  /** Who writes: a manifest read from the config volume is saved there as this writer. */
+  writer?: ConfigWriterRef,
 ): Promise<CrudResult> {
   // Validate against the parser before writing — same rules the runtime enforces.
   for (const [i, p] of policies.entries()) {
@@ -477,19 +627,39 @@ export async function setProjectPoliciesInManifest(
 
       return { ok: true, commitMessage: 'chore: update connector policies' };
     },
+    undefined,
+    writer,
   );
 }
 
 /**
  * Every declared agent × every connector profile, from kortix.yaml (the source
  * of truth): granted, and the rule set each runs under. Null: no project, or
- * the manifest cannot be read.
+ * a git read that threw. A config volume read that failed throws
+ * ({@link readRulesManifest}).
  */
 export async function rulesMatrixFromManifest(projectId: string): Promise<RulesMatrix | null> {
   const row = await loadRow(projectId);
   if (!row) return null;
-  const manifest = await loadManifestForEdit(row).catch(() => null);
+  const manifest = await readRulesManifest(row);
   if (!manifest) return null;
+  return rulesMatrixOf(manifest);
+}
+
+/** Every declared agent's grant from kortix.yaml, by name. Null: no project, or the manifest cannot be read. */
+export async function manifestAgentGrantsFor(projectId: string): Promise<Map<string, AgentGrant> | null> {
+  return (await manifestAgentGrantsOf(projectId))?.grants ?? null;
+}
+
+/** {@link manifestAgentGrantsFor} and the project's `metadata`, from the one project row it reads. Null: no project. */
+export async function manifestAgentGrantsOf(projectId: string): Promise<{ grants: Map<string, AgentGrant> | null; metadata: unknown } | null> {
+  const row = await loadRow(projectId);
+  if (!row) return null;
+  const manifest = await loadManifestForEdit(row).catch(() => null);
+  return { grants: manifest ? grantsByAgent(extractAgents(manifest)) : null, metadata: row.metadata };
+}
+
+function rulesMatrixOf(manifest: Awaited<ReturnType<typeof loadManifestForEdit>>): RulesMatrix {
   const connectors = connectorEntries(manifest)
     .filter((entry) => typeof entry?.slug === 'string')
     .map((entry) => ({

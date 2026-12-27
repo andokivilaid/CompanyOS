@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { agentCommand } from './invocation';
 import { randomUUID } from 'crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { platform } from 'os';
@@ -166,7 +167,7 @@ export function parseAccessChange(params: unknown): AccessChange {
 
 /** The terminal command that makes `change` on this machine. */
 export function accessCommand(change: AccessChange): string {
-  const npx = 'npx @kortix/agent-tunnel@latest';
+  const npx = agentCommand();
   if (change.keepAwake !== undefined && Object.keys(change).length === 1) return `${npx} keep-awake ${change.keepAwake ? 'on' : 'off'}`;
   const args = [change.mode, change.grantMinutes !== undefined ? `--allow-for ${change.grantMinutes}` : undefined];
   return [`${npx} access`, ...args.filter(Boolean)].join(' ');

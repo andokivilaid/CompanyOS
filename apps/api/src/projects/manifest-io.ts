@@ -1,5 +1,6 @@
 import {
   MANIFEST_FILENAME,
+  MANIFEST_YAML_OPTIONS,
   fixManifestText,
   type ManifestIssue,
   ManifestImportError,
@@ -9,17 +10,21 @@ import {
   isTable,
   manifestCandidatePaths,
   parseManifestText,
+  parseYamlDocument,
+  parseYamlText,
   renderManifest,
   rewriteManifestText,
   serializeManifestObject,
   splitManifestByOrigin,
   usableManifest,
   validateManifest,
+  type ResolvedManifest,
 } from '@kortix/manifest-schema';
 import { isDeepStrictEqual } from 'node:util';
-import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from 'yaml';
+import { stringify as stringifyYaml } from 'yaml';
 import { type GitBackedProject, type MirrorRefresh, findLastGoodManifestCommit, readManifestFromRepo, resolveRemoteBranchTip } from './git';
 import type { ManifestFallback, ParsedManifest } from './trigger-types';
+import { oneFileWrites } from './agent-files';
 
 /** Where the manifest lives (`kortix.yaml`, or `kortix.yml`). */
 export { MANIFEST_FILENAME };
@@ -50,19 +55,38 @@ async function readManifestAtRemoteTip(project: GitBackedProject, candidates: st
   return found;
 }
 
-// replica-local: the last-good commit per broken default-branch commit
-// (`<projectId>:<commit>`). A commit never changes, so an entry never goes
-// stale; a fix is a new commit and a new key. Failed walks are not kept.
+// replica-local: the last-good commit per broken commit (`<projectId>:<commit>`).
+// A commit never changes, so an entry never goes stale; a fix is a new commit
+// and a new key. Failed walks are not kept.
 const lastGoodCommits = new Map<string, Promise<string | null>>();
 const LAST_GOOD_CACHE_SIZE = 500;
 
-function parsesAsYaml(text: string): boolean {
+/** True when `text` parses as a manifest (`parseManifestText`): the test of a last-good manifest commit. */
+export function parsesAsYaml(text: string): boolean {
   try {
     parseManifestText(text);
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * The newest commit on `brokenCommit`'s first-parent line whose manifest file
+ * at `path` parses (`findLastGoodManifestCommit`), or null when there is none.
+ * Cached per broken commit: a running or finished walk is shared, a failed one
+ * is dropped.
+ */
+export function lastGoodManifestCommit(project: GitBackedProject, path: string, brokenCommit: string): Promise<string | null> {
+  const key = `${project.projectId}:${brokenCommit}`;
+  let pending = lastGoodCommits.get(key);
+  if (!pending) {
+    pending = findLastGoodManifestCommit(project, path, brokenCommit, parsesAsYaml);
+    lastGoodCommits.set(key, pending);
+    pending.catch(() => lastGoodCommits.delete(key));
+    if (lastGoodCommits.size > LAST_GOOD_CACHE_SIZE) lastGoodCommits.delete(lastGoodCommits.keys().next().value!);
+  }
+  return pending;
 }
 
 /**
@@ -75,28 +99,15 @@ async function readLastGoodManifest(
   brokenCommit: string,
   error: ManifestSyntaxError,
 ): Promise<ParsedManifest | null> {
-  const key = `${project.projectId}:${brokenCommit}`;
-  let pending = lastGoodCommits.get(key);
-  if (!pending) {
-    pending = findLastGoodManifestCommit(project, found.path, brokenCommit, parsesAsYaml);
-    lastGoodCommits.set(key, pending);
-    pending.catch(() => lastGoodCommits.delete(key));
-    if (lastGoodCommits.size > LAST_GOOD_CACHE_SIZE) lastGoodCommits.delete(lastGoodCommits.keys().next().value!);
-  }
-  const commit = await pending.catch(() => null);
+  const commit = await lastGoodManifestCommit(project, found.path, brokenCommit).catch(() => null);
   if (!commit) return null;
   const read = await readManifestFromRepo(project, [found.path], commit).catch(() => null);
   if (!read) return null;
   let manifest: ParsedManifest;
   try {
-    manifest = parseManifestString(read.content, read.path, read.sha, found.candidatePaths, read.commit);
+    manifest = parsedManifestFromFile(read, found.candidatePaths);
   } catch {
     return null;
-  }
-  if (read.imports) manifest.imports = read.imports;
-  if (read.legacy) {
-    manifest.legacy = read.legacy;
-    manifest.source = null;
   }
   const fallback: ManifestFallback = { error: error.message, brokenCommit, commit };
   if (error.line !== undefined) fallback.line = error.line;
@@ -151,9 +162,8 @@ export async function readManifest(
     return null;
   }
   if (!found) return null;
-  let manifest: ParsedManifest;
   try {
-    manifest = parseManifestString(found.content, found.path, found.sha, found.candidatePaths, found.commit);
+    return parsedManifestFromFile(found);
   } catch (err) {
     // Not YAML: the project runs the last commit's file that is, so nothing
     // stops. With no such commit the error propagates: repair mode
@@ -163,10 +173,32 @@ export async function readManifest(
     if (!lastGood) throw err;
     return lastGood;
   }
+}
+
+/** A manifest file as both config stores read it: `readManifestFromRepo` on git, the compiled config on a config volume. */
+export interface ManifestFileRead {
+  path: string;
+  content: string;
+  sha: string;
+  candidatePaths: string[];
+  commit: string | null;
+  imports?: ResolvedManifest;
+  legacy?: NonNullable<ParsedManifest['legacy']>;
+}
+
+/**
+ * The parsed manifest of one manifest file read: the one step both config
+ * stores share (`readManifest` here, the volume `ConfigSource`). Parses
+ * `content`, keeps the merged `imports:` document, and marks a legacy file
+ * (`source` null: never splice an edit into the legacy text).
+ * `candidatePaths` defaults to the read's own. Throws `ManifestSyntaxError`
+ * for a `content` that does not parse.
+ */
+export function parsedManifestFromFile(found: ManifestFileRead, candidatePaths: string[] = found.candidatePaths): ParsedManifest {
+  const manifest = parseManifestString(found.content, found.path, found.sha, candidatePaths, found.commit);
   if (found.imports) manifest.imports = found.imports;
   if (found.legacy) {
     manifest.legacy = found.legacy;
-    // `source` is the legacy text: never splice an edit into it.
     manifest.source = null;
   }
   return manifest;
@@ -209,10 +241,9 @@ export function synthesizeBlankManifest(project: {
       env: { required: [], optional: [] },
       agents: {
         [SYNTHESIZED_DEFAULT_AGENT_NAME]: {
-          mode: 'primary',
+          primary: true,
           // `"*"`: every name, kortix.yaml's canonical spelling (a first write commits this block).
           skills: EVERY_GRANT,
-          subagents: EVERY_GRANT,
           commands: EVERY_GRANT,
           extensions: EVERY_GRANT,
           connectors: EVERY_GRANT,
@@ -327,7 +358,9 @@ export function serializeManifest(manifest: ParsedManifest): string {
   if (typeof manifest.source === 'string' && Array.isArray(out.triggers)) {
     // A write saves the latest shape: every deprecated shape is rewritten, comments kept.
     const source = fixManifestText(manifest.source).text;
-    const spliced = spliceTriggerEntriesIntoYaml(out, source);
+    // An entry edit first changes only the keys whose value changed; when that text does not
+    // carry the data, each changed entry is rendered whole.
+    const spliced = spliceTriggerEntriesIntoYaml(out, source, 'keys') ?? spliceTriggerEntriesIntoYaml(out, source, 'entries');
     if (spliced !== null) return spliced;
   }
   // Any other edit is written into the file's own text: comments and untouched lines keep their bytes.
@@ -350,6 +383,12 @@ interface YamlNodeView {
 interface YamlSeqItemView extends YamlNodeView {
   get?(key: string): unknown;
   toJSON?(): unknown;
+  /** A map item's key/value pairs. */
+  items?: YamlPairView[];
+}
+interface YamlPairView {
+  key?: (YamlNodeView & { value?: unknown }) | null;
+  value?: YamlNodeView | null;
 }
 interface YamlSeqView extends YamlNodeView {
   items?: YamlSeqItemView[];
@@ -398,12 +437,76 @@ function triggersKeyLineStart(text: string, from: number): number | null {
   }
 }
 
+/**
+ * The text edits that change only the keys of one trigger entry whose value
+ * changed, when each holds a one-line scalar before and after (`enabled:
+ * false`, `name: Nightly audit`). Every other line of the entry keeps its
+ * bytes: quotes, folded scalars and comments stay as written, so a reviewer's
+ * diff and the config volume's secret scan see only the changed keys. A key
+ * the entry gains goes after its last key, at its keys' indent; a key it loses
+ * takes its line with it. Null when a changed key holds a map or a list, spans
+ * lines, or sits on the `- ` marker line and goes away: the caller renders the
+ * whole entry. `dataVerified` checks the result either way.
+ */
+function changedKeyEdits(source: string, item: YamlSeqItemView, wanted: Record<string, unknown>): TextEdit[] | null {
+  const pairs = item.items;
+  const have = canonicalize(item.toJSON?.());
+  const want = canonicalize(wanted);
+  if (!Array.isArray(pairs) || pairs.length === 0 || !isPlainObject(have) || !isPlainObject(want)) return null;
+  const firstKey = pairs[0]?.key?.range;
+  if (!firstKey) return null;
+  // The first key follows the `- ` marker: its column is the column of every key of the entry.
+  const indent = ' '.repeat(firstKey[0] - lineStart(source, firstKey[0]));
+  const isScalar = (value: unknown) => value === undefined || value === null || ['string', 'number', 'boolean'].includes(typeof value);
+  const oneLine = (value: unknown): string | null => {
+    const text = stringifyYaml(value, MANIFEST_YAML_OPTIONS).trimEnd();
+    return text.includes('\n') ? null : text;
+  };
+  const edits: TextEdit[] = [];
+  const added: string[] = [];
+  for (const key of new Set([...Object.keys(have), ...Object.keys(want)])) {
+    if (isDeepStrictEqual(have[key], want[key])) continue;
+    if (!isScalar(have[key]) || !isScalar(want[key])) return null;
+    if (!(key in have)) {
+      const text = oneLine(want[key]);
+      if (text === null || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(key)) return null;
+      added.push(`${indent}${key}: ${text}\n`);
+      continue;
+    }
+    const pair = pairs.find((p) => p.key?.value === key);
+    const keyRange = pair?.key?.range;
+    const valueRange = pair?.value?.range;
+    if (!keyRange || !valueRange || source.slice(keyRange[0], valueRange[1]).includes('\n')) return null;
+    if (key in want) {
+      const text = oneLine(want[key]);
+      if (text === null) return null;
+      edits.push({ start: valueRange[0], end: valueRange[1], text });
+      continue;
+    }
+    const start = lineStart(source, keyRange[0]);
+    if (source.slice(start, keyRange[0]).trim() !== '') return null;
+    const newline = source.indexOf('\n', valueRange[1]);
+    edits.push({ start, end: newline === -1 ? source.length : newline + 1, text: '' });
+  }
+  if (added.length > 0) {
+    const last = pairs.at(-1);
+    const end = (last?.value?.range ?? last?.key?.range)?.[1];
+    if (end === undefined) return null;
+    const newline = source[end - 1] === '\n' ? end - 1 : source.indexOf('\n', end);
+    const at = newline === -1 ? source.length : newline + 1;
+    edits.push({ start: at, end: at, text: `${newline === -1 ? '\n' : ''}${added.join('')}` });
+  }
+  return edits;
+}
+
 /** Render one trigger as a block-sequence item at `indent` — same shape the
  *  CLI's renderYamlSequenceItem emits. Continuation lines carry two extra
  *  spaces for the `- ` marker. Ends with a newline. */
 function renderTriggerEntry(entry: Record<string, unknown>, indent: string): string {
-  const lines = stringifyYaml(entry).trimEnd().split('\n');
-  return lines.map((line, i) => `${indent}${i === 0 ? '- ' : '  '}${line}\n`).join('');
+  // A multi-line prompt is a literal block, never folded; never an alias (`MANIFEST_YAML_OPTIONS`).
+  const lines = stringifyYaml(entry, MANIFEST_YAML_OPTIONS).trimEnd().split('\n');
+  // A blank line is a blank line of a block scalar: it stays empty, no trailing spaces.
+  return lines.map((line, i) => (line === '' ? '\n' : `${indent}${i === 0 ? '- ' : '  '}${line}\n`)).join('');
 }
 
 /** The desired list cannot be spliced anywhere (the file has no `triggers`
@@ -437,6 +540,8 @@ function appendTriggersBlock(
 function spliceTriggerEntriesIntoYaml(
   desired: Record<string, unknown>,
   source: string,
+  /** `keys`: a changed entry changes only its changed keys when `changedKeyEdits` can; `entries`: it is rendered whole. */
+  changed: 'keys' | 'entries',
 ): string | null {
   try {
     const wantedRaw = desired.triggers;
@@ -449,7 +554,7 @@ function spliceTriggerEntriesIntoYaml(
       wanted.set(slug, entry);
     }
 
-    const doc = parseDocument(source);
+    const doc = parseYamlDocument(source);
     const seq = doc.get('triggers', true) as YamlSeqView | undefined;
     if (!seq || !Array.isArray(seq.items) || !seq.range) {
       // No `triggers:` sequence to splice into: a trigger-less manifest
@@ -491,6 +596,11 @@ function spliceTriggerEntriesIntoYaml(
       if (wantedEntry) {
         kept++;
         if (!isDeepStrictEqual(canonicalize(item.toJSON?.()), canonicalize(wantedEntry))) {
+          const keyEdits = changed === 'keys' ? changedKeyEdits(source, item, wantedEntry) : null;
+          if (keyEdits) {
+            edits.push(...keyEdits);
+            continue;
+          }
           // Replace the entry in place, from its `- ` marker through its
           // block. A comment above the marker sits outside this span and
           // survives untouched.
@@ -525,8 +635,12 @@ function spliceTriggerEntriesIntoYaml(
       edits.push({ start: keyStart, end: seq.range[2], text: 'triggers: []\n' });
     }
 
+    // Back to front. At one offset, the edit pushed later goes first: a key an entry gains
+    // ends up before the next entry's replacement, and before the entries appended after it.
     let text = source;
-    for (const edit of [...edits].sort((a, b) => b.start - a.start)) {
+    const order = edits.map((edit, index) => ({ edit, index }));
+    order.sort((a, b) => b.edit.start - a.edit.start || b.edit.end - a.edit.end || b.index - a.index);
+    for (const { edit } of order) {
       text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
     }
     return dataVerified(desired, text);
@@ -540,8 +654,8 @@ function spliceTriggerEntriesIntoYaml(
  *  only change comment preservation, never data. */
 function dataVerified(desired: Record<string, unknown>, text: string): string | null {
   try {
-    const written = canonicalize(parseYaml(text));
-    const expected = canonicalize(parseYaml(stringifyYaml(desired)));
+    const written = canonicalize(parseYamlText(text));
+    const expected = canonicalize(parseYamlText(stringifyYaml(desired)));
     return isDeepStrictEqual(written, expected) ? text : null;
   } catch {
     return null;
@@ -578,16 +692,66 @@ function manifestAsRead(manifest: ParsedManifest): Record<string, unknown> {
 }
 
 /**
- * A write Kortix refuses (409 `manifest_invalid`): the default branch's
- * manifest is not YAML, or the write adds the validation errors in `issues`.
- * Nothing is committed.
+ * A config write Kortix refuses (409 with `code`; nothing is committed). This
+ * class: `manifest_invalid`, the default branch's manifest is not YAML, or the
+ * write adds the validation errors in `issues`. Every caller rethrows it, and
+ * the HTTP error handler answers it.
  */
 export class ManifestWriteRefusedError extends Error {
-  readonly code = 'manifest_invalid';
+  readonly code: string = 'manifest_invalid';
   constructor(message: string, readonly issues: ManifestIssue[] = []) {
     super(message);
     this.name = 'ManifestWriteRefusedError';
   }
+}
+
+/**
+ * The code of a config write refused because the workspace is served from its
+ * config volume. The file routes answer the same code (`PUT files/content`).
+ */
+export const CONFIG_VOLUME_SERVED_CODE = 'served_from_config_volume';
+
+/**
+ * A config write to the default branch of a workspace served from its config
+ * volume (flag `config_volume` on and a volume head): 409
+ * `served_from_config_volume`. The write would land in git while every reader
+ * serves the volume, so it would change nothing the workspace runs (a deleted
+ * trigger would keep firing). Writes on the volume arrive with plan task P4.
+ */
+export class ConfigServedFromVolumeError extends ManifestWriteRefusedError {
+  override readonly code: string = CONFIG_VOLUME_SERVED_CODE;
+  constructor(
+    readonly projectId: string,
+    readonly paths: readonly string[],
+  ) {
+    super(servedFromVolumeMessage(paths));
+    this.name = 'ConfigServedFromVolumeError';
+  }
+}
+
+/**
+ * A change of the default branch that no reader would ever see: 409
+ * `default_branch_not_read`. The workspace keeps its files in Kortix (view
+ * mode: no session gets the repository), and GitHub sync, which would bring
+ * the change in, is off.
+ */
+export class DefaultBranchNotReadError extends ManifestWriteRefusedError {
+  override readonly code: string = 'default_branch_not_read';
+  constructor(branch: string) {
+    super(`This workspace keeps its files in Kortix and GitHub sync is off, so nothing reads ${branch}: this change would reach nobody. Turn on GitHub sync, or make the change in Kortix.`);
+    this.name = 'DefaultBranchNotReadError';
+  }
+}
+
+/**
+ * The sentence of {@link ConfigServedFromVolumeError}: the first five of
+ * `paths`, and `unnamed` refused paths more by count only (a reader in view
+ * mode does not read them: change-request-merge.ts `servedFromVolumeRefusal`).
+ */
+export function servedFromVolumeMessage(paths: readonly string[], unnamed = 0): string {
+  const named = paths.length > 0 ? `${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ', …' : ''}` : '';
+  const counted = unnamed > 0 ? `${unnamed} ${unnamed === 1 ? 'file' : 'files'} you cannot read here` : '';
+  return `This workspace is served from its config volume, so a config change to the default branch is not available yet (${[named, counted].filter(Boolean).join(', ')}).`;
 }
 
 /**
@@ -622,6 +786,14 @@ export function manifestWrites(manifest: ParsedManifest, fallbackPath?: string):
   const deletes = (manifest.legacy?.deletes ?? []).filter((path) => !written.has(path));
   // A healed legacy root is written exactly as `kortix validate --fix` writes it.
   const rootContent = (raw: Record<string, unknown>) => (manifest.legacy ? renderManifest(raw) : serializeManifest({ ...manifest, raw }));
+  // Drive-style access: an edit that adds or removes an agent, connector, trigger, app, environment, tool, command or
+  // extension saves each in its own file (AD67, AD91). Any other edit saves as below.
+  // The root is written into its own text (`manifest.source` is the merged document when the root imports files), so its
+  // comments stay.
+  const ownRootText = manifest.imports?.files[0]?.text;
+  const placedRoot = (raw: Record<string, unknown>) => serializeManifest({ ...manifest, raw, ...(typeof ownRootText === 'string' ? { source: ownRootText } : {}) });
+  const placed = manifest.agentFiles && !manifest.legacy ? oneFileWrites(manifest, rootPath, manifestAsRead(manifest), placedRoot) : null;
+  if (placed) return { files: placed.files, alsoExpect: placed.alsoExpect, deletes: [...deletes, ...placed.deletes] };
   if (!manifest.imports) {
     return { files: [{ path: rootPath, content: rootContent(manifest.raw) }, ...healed], alsoExpect: [], deletes };
   }

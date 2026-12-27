@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // P8.3: the CLI reads the stored session log, never the v1 transcript
 // (`GET …/transcript`), whatever the API answers. A credential that cannot
@@ -9,7 +10,6 @@ import { join, resolve } from 'node:path';
 // session's read to the v1 route.
 const projectId = '00000000-0000-4000-a000-000000000222';
 const sessionId = '00000000-0000-4000-a000-000000000333';
-const entry = resolve(import.meta.dir, '../index.ts');
 const root = mkdtempSync(join(tmpdir(), 'sessions-no-v1-'));
 let server: ReturnType<typeof Bun.serve> | undefined;
 
@@ -86,7 +86,7 @@ async function run(args: string[], log: () => Response) {
   const env: Record<string, string | undefined> = { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_NO_UPDATE_CHECK: '1',
     KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', NO_COLOR: '1' };
   for (const key of ['KORTIX_API_URL', 'KORTIX_TOKEN', 'KORTIX_PROJECT_ID', 'BASH_ENV']) delete env[key];
-  const child = Bun.spawn([process.execPath, entry, ...args], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn([...cliCommand, ...args], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
   const [code, stdout, stderr] = await Promise.all([
     child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
   ]);

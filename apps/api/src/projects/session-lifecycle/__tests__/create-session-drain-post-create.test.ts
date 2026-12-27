@@ -10,7 +10,7 @@
 // `mock.module` is process-global in bun:test, so this file runs on its own
 // under `--isolate`.
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
-import { projects, sessionSandboxes } from '@kortix/db';
+import { projects, sessionLifecycleCommands, sessionSandboxes } from '@kortix/db';
 import type { ProjectSessionRow } from '../../lib/serializers';
 import type { SessionLifecycleCommandRow } from '../store';
 
@@ -42,6 +42,10 @@ let succeededCalls: Array<{
 // `false` plays the lost lease: markCommandSucceeded's lease-guarded update
 // applied zero rows, so another owner reclaimed the row before the close.
 let markCommandSucceededApplied = true;
+let cancelOnLostLease = false;
+let cancelled = false;
+let deletions: Array<Record<string, unknown>> = [];
+let deliverOutcome: 'refused' | 'delivered' = 'refused';
 
 const realConfig = await import('../../../config');
 mock.module('../../../config', () => ({
@@ -51,6 +55,7 @@ mock.module('../../../config', () => ({
 }));
 
 mock.module('../../../shared/db', () => ({
+  afterDbCommit: () => false,
   withDbTransaction: <T,>(action: () => Promise<T>): Promise<T> => action(),
   hasDatabase: () => true,
   db: {
@@ -59,6 +64,9 @@ mock.module('../../../shared/db', () => ({
         where: () => ({
           limit: async () => {
             if (table === projects) return [{ projectId: PROJECT_ID, accountId: ACCOUNT_ID, status: 'active' }];
+            if (table === sessionLifecycleCommands) {
+              return cancelled ? [{ status: 'dead_lettered', lastError: 'cancelled by caller' }] : [];
+            }
             if (table === sessionSandboxes) return [];
             return [];
           },
@@ -136,6 +144,7 @@ mock.module('../store', () => ({
       sessionId: sessionId ?? null,
       applied: markCommandSucceededApplied,
     });
+    if (!markCommandSucceededApplied && cancelOnLostLease) cancelled = true;
     return markCommandSucceededApplied;
   },
 }));
@@ -152,7 +161,14 @@ mock.module('../instance-release', () => ({
 const realFollowUp = await import('../follow-up-delivery');
 mock.module('../follow-up-delivery', () => ({
   ...realFollowUp,
-  deliverThroughQueue: async () => 'refused',
+  deliverThroughQueue: async () => deliverOutcome,
+}));
+
+mock.module('../actions', () => ({
+  deleteSession: async (input: Record<string, unknown>) => {
+    deletions.push(input);
+    return { ok: true, restore_until: new Date(0).toISOString() };
+  },
 }));
 
 const { drainSessionLifecycleQueue } = await import('../drain');
@@ -170,7 +186,7 @@ function createdSessionRow(): ProjectSessionRow {
     projectId: PROJECT_ID,
     branchName: 'main',
     baseRef: 'main',
-    sandboxProvider: 'daytona',
+    sandboxProvider: 'platinum',
     sandboxId: null,
     sandboxUrl: null,
     runtimeSessionId: null,
@@ -187,6 +203,7 @@ function createdSessionRow(): ProjectSessionRow {
     initiatorId: null,
     spaceId: null,
     groupId: null,
+    reachedByOthersAt: null,
     secretsAllowlist: null,
     requiredConnectors: null,
     connectorBindingsConfigured: false,
@@ -239,6 +256,10 @@ beforeEach(() => {
   succeededCalls = [];
   markCommandFailedOutcome = 'queued';
   markCommandSucceededApplied = true;
+  cancelOnLostLease = false;
+  cancelled = false;
+  deletions = [];
+  deliverOutcome = 'refused';
   claimed = [queuedCreateRow()];
 });
 
@@ -306,5 +327,20 @@ describe('drainSessionLifecycleQueue — create_session post-create finalization
     // row, so it must not end the fire's alert streak it did not finish.
     expect(clearTriggerAlertCalls).toEqual([]);
     expect(result.succeeded).toBe(1);
+  });
+
+  test('a cancel that lands during post-create actions deletes the created session', async () => {
+    deliverOutcome = 'delivered';
+    markCommandSucceededApplied = false;
+    cancelOnLostLease = true;
+
+    const result = await drainSessionLifecycleQueue({ limit: 10 });
+
+    expect(deletions).toEqual([
+      { projectId: PROJECT_ID, sessionId: SESSION_ID, accountId: ACCOUNT_ID, userId: 'automation-user-1' },
+    ]);
+    expect(result.failed).toBe(1);
+    expect(result.succeeded).toBe(0);
+    expect(clearTriggerAlertCalls).toEqual([]);
   });
 });

@@ -39,12 +39,22 @@ export function bindProjectOperationsAdmin(projectId: string) {
       removePerson: (...a: DropFirst<Parameters<typeof P.removeRoomPerson>>) => P.removeRoomPerson(projectId, ...a),
       people: (...a: DropFirst<Parameters<typeof P.listRoomPeople>>) => P.listRoomPeople(projectId, ...a),
     },
+    /** The workspace event log — see `listWorkspaceEvents`. */
+    events: {
+      list: (...a: DropFirst<Parameters<typeof P.listWorkspaceEvents>>) => P.listWorkspaceEvents(projectId, ...a),
+      get: (...a: DropFirst<Parameters<typeof P.getWorkspaceEvent>>) => P.getWorkspaceEvent(projectId, ...a),
+      emit: (...a: DropFirst<Parameters<typeof P.emitWorkspaceEvents>>) => P.emitWorkspaceEvents(projectId, ...a),
+      types: (...a: DropFirst<Parameters<typeof P.listWorkspaceEventTypes>>) => P.listWorkspaceEventTypes(projectId, ...a),
+      tail: (...a: DropFirst<Parameters<typeof P.tailWorkspaceEvents>>) => P.tailWorkspaceEvents(projectId, ...a),
+    },
     triggers: {
       list: () => P.listWorkspaceTriggers(projectId),
       /** kortix.yaml and runtime triggers (loops included) in one list — see `listUnifiedTriggers`. */
       all: () => P.listUnifiedTriggers(projectId),
       /** A runtime trigger: no kortix.yaml commit — see `createRuntimeTrigger`. */
       createRuntime: (...a: DropFirst<Parameters<typeof P.createRuntimeTrigger>>) => P.createRuntimeTrigger(projectId, ...a),
+      /** One runtime row with `scheduling`, or null once removed — see `getRuntimeTrigger`. */
+      getRuntime: (triggerId: string) => P.getRuntimeTrigger(projectId, triggerId),
       updateRuntime: (...a: DropFirst<Parameters<typeof P.updateRuntimeTrigger>>) => P.updateRuntimeTrigger(projectId, ...a),
       runRuntime: (...a: DropFirst<Parameters<typeof P.runRuntimeTrigger>>) => P.runRuntimeTrigger(projectId, ...a),
       removeRuntime: (...a: DropFirst<Parameters<typeof P.deleteRuntimeTrigger>>) => P.deleteRuntimeTrigger(projectId, ...a),
@@ -78,6 +88,12 @@ export function bindProjectOperationsAdmin(projectId: string) {
       replay: (...a: DropFirst<Parameters<typeof P.replayTriggerRun>>) => P.replayTriggerRun(projectId, ...a),
       setActivation: (...a: DropFirst<Parameters<typeof P.setWorkspaceTriggersActivation>>) =>
         P.setWorkspaceTriggersActivation(projectId, ...a),
+      /** Both pause switches and the caller's rights — see `getSchedulingState`. */
+      schedulingState: () => P.getSchedulingState(projectId),
+      /** Turn off the account and/or project pause — see `resumeScheduling`. */
+      resumeScheduling: (...a: DropFirst<Parameters<typeof P.resumeScheduling>>) => P.resumeScheduling(projectId, ...a),
+      /** "Run just this one" — see `setTriggerPauseExempt`. */
+      setPauseExempt: (...a: DropFirst<Parameters<typeof P.setTriggerPauseExempt>>) => P.setTriggerPauseExempt(projectId, ...a),
     },
 
     ...bindProjectOperationsWorkspace(projectId),

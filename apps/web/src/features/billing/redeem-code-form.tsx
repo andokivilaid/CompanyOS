@@ -91,10 +91,10 @@ export function RedeemCodeForm({
           spellCheck={false}
           maxLength={64}
           disabled={pending}
-          size={size === 'lg' ? 'md' : 'xs'}
+          size={size === 'lg' ? 'md' : 'sm'}
           className="font-mono placeholder:font-sans"
         />
-        <Button type="submit" size={size} disabled={!trimmed || pending} aria-busy={pending || undefined}>
+        <Button type="submit" size={size === 'lg' ? 'lg' : 'default'} disabled={!trimmed || pending} aria-busy={pending || undefined}>
           {t('action')}
         </Button>
       </div>

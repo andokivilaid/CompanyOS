@@ -201,6 +201,7 @@ function webRootAndDark(): string {
   }
   lines.push(decl('radius', vs.radius.base));
   lines.push(decl('tracking-normal', vs.typography.tracking.normal));
+  for (const k of ['normal', 'medium', 'semibold', 'bold'] as const) lines.push(decl(`font-weight-${k}`, String(vs.typography.weight_values[k])));
   lines.push(decl('spacing', vs.spacing.web_base));
   for (const [k, v] of Object.entries<any>(vs.motion.duration)) lines.push(decl(`duration-${k}`, `${v.ms}ms`));
   for (const [k, v] of Object.entries<any>(vs.motion.easing))
@@ -359,7 +360,7 @@ function kitTokens(): string {
   shared.push(`  --tracking-tight: ${pt.tracking_tight};`);
   for (const k of ['tight', 'snug', 'relaxed']) shared.push(`  --leading-${k}: ${pt[`leading_${k}`]};`);
   shared.push(`  --radius: ${vs.radius.base};`);
-  for (const k of ['sm', 'md', 'lg', 'xl', '2xl']) shared.push(`  --radius-${k}: ${vs.radius.web[k].value};`);
+  for (const k of ['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl']) shared.push(`  --radius-${k}: ${vs.radius.web[k].value};`);
   shared.push(`  --spacing: ${vs.spacing.web_base};`);
   for (const [k, v] of Object.entries<any>(vs.typography.scale)) {
     shared.push(`  --text-${k}: ${v.size};`, `  --text-${k}-line-height: ${v.line_height};`);

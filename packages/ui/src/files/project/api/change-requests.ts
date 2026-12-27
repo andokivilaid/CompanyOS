@@ -4,11 +4,11 @@
  * query keys colocated with the rest of the file-explorer caches.
  */
 
+import { retryWhileGitIsBusy } from '../merge-retry';
 import {
   closeChangeRequest,
-  commitSessionChanges,
   getChangeRequest,
-  getChangeRequestDiff,
+  getChangeRequestDiffWithRevision,
   getChangeRequestMergePreview,
   getVersionDiff,
   listChangeRequests,
@@ -16,12 +16,15 @@ import {
   openChangeRequest,
   reopenChangeRequest,
   requestChangesOnChangeRequest,
+  revertChangeRequest,
   type ChangeRequest,
   type ListChangeRequestsOptions,
   type ChangeRequestDetailResponse,
   type ChangeRequestDiffResponse,
+  type ChangeRequestDiffWithRevision,
   type ChangeRequestMergePreview,
   type ChangeRequestMergeResponse,
+  type ChangeRequestRevertResponse,
   type ChangeRequestStatus,
   type CommitSessionResult,
   type VersionDiffPreview,
@@ -31,8 +34,10 @@ export type {
   ChangeRequest,
   ChangeRequestDetailResponse,
   ChangeRequestDiffResponse,
+  ChangeRequestDiffWithRevision,
   ChangeRequestMergePreview,
   ChangeRequestMergeResponse,
+  ChangeRequestRevertResponse,
   ChangeRequestStatus,
   CommitSessionResult,
   VersionDiffPreview,
@@ -51,8 +56,13 @@ export async function fetchChangeRequest(projectId: string, crId: string) {
   return getChangeRequest(projectId, crId);
 }
 
-export async function fetchChangeRequestDiff(projectId: string, crId: string) {
-  return getChangeRequestDiff(projectId, crId);
+/**
+ * The diff and the revision an accept names. The SDK reads the change request
+ * before the diff, so the revision is never newer than the diff; a git
+ * `headRef` (no `held:` prefix) has no revision and reads the diff alone.
+ */
+export async function fetchChangeRequestDiffWithRevision(projectId: string, crId: string, headRef?: string) {
+  return getChangeRequestDiffWithRevision(projectId, crId, headRef ? { head_ref: headRef } : undefined);
 }
 
 export async function fetchChangeRequestMergePreview(projectId: string, crId: string) {
@@ -72,12 +82,33 @@ export async function createChangeRequest(
   return openChangeRequest(projectId, input);
 }
 
-export async function performMerge(projectId: string, crId: string) {
-  return mergeChangeRequest(projectId, crId);
+/**
+ * Merge `crId`. `expectedRevision`: the revision paired with the diff the
+ * reviewer saw (`ChangeRequestDiffWithRevision.revision`). Without one (a git
+ * change request; a held change with `path_access` off) the body is `{}`, as
+ * before. `options.max_risk: 'low'` asks the server to refuse the merge when
+ * the change's risk is not low (Merge all in the Low risk section).
+ */
+export async function performMerge(
+  projectId: string,
+  crId: string,
+  expectedRevision?: number,
+  options?: { max_risk?: 'low' },
+) {
+  const body = {
+    ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }),
+    ...(options?.max_risk ? { max_risk: options.max_risk } : {}),
+  };
+  return retryWhileGitIsBusy(() => mergeChangeRequest(projectId, crId, Object.keys(body).length ? body : undefined));
 }
 
 export async function performClose(projectId: string, crId: string) {
   return closeChangeRequest(projectId, crId);
+}
+
+/** Undo a merged request with one new commit on its base branch. */
+export async function performRevert(projectId: string, crId: string) {
+  return revertChangeRequest(projectId, crId);
 }
 
 export async function performReopen(projectId: string, crId: string) {
@@ -90,14 +121,4 @@ export async function performRequestChanges(projectId: string, crId: string, fee
 
 export async function fetchVersionDiff(projectId: string, input: { from: string; into: string }) {
   return getVersionDiff(projectId, input);
-}
-
-// NOTE (2026-05-29): currently UNUSED — kept for a possible fully-UI
-// change-request flow. The shipped flow asks the agent to commit + open the CR.
-export async function commitSessionChangesRequest(
-  projectId: string,
-  sessionId: string,
-  input?: { message?: string },
-) {
-  return commitSessionChanges(projectId, sessionId, input);
 }

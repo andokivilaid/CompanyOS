@@ -21,7 +21,7 @@ import { sessionPersonalUser } from '../overrides/provider-pool-draft';
  */
 export function ChatGptConnectionSlot({
   action,
-  className = 'mt-2 pl-7',
+  className = 'mt-2',
 }: {
   action: ChatGptConnectionAction;
   /** The wrapper's placement in the host row. */
@@ -72,7 +72,7 @@ function ChatGptConnectionButton({
 
   return (
     <div className={cn(className)}>
-      <Button size="sm" className="active:scale-[0.96]" onClick={() => setOpen(true)}>
+      <Button className="active:scale-[0.96]" onClick={() => setOpen(true)}>
         {t(action === 'reconnect' ? 'reconnectChatGpt' : 'connectChatGpt')}
       </Button>
       <ProviderAccountsModal projectId={projectId} providerId="codex" open={open} onOpenChange={setOpen} />

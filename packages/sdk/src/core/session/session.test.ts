@@ -278,6 +278,18 @@ describe('session/url', () => {
     );
   });
 
+  it('leaves a link to the Kortix web app itself alone: workspaces, approvals, secret intake and invites are not sandbox ports', () => {
+    for (const url of [
+      'http://localhost:13700/workspaces/w1/sessions/s1',
+      'http://localhost:13700/approve/ksl_abc',
+      'http://localhost:3000/secret-intake/tok',
+      'http://localhost:3000/invites/inv1',
+    ]) {
+      expect(proxyLocalhostUrl(url, opts)).toBe(url);
+    }
+    expect(proxyLocalhostUrl('http://localhost:3000/checkout', opts)).toBe('https://api.kortix.cloud/v1/p/sbx1/3000/checkout');
+  });
+
   it('isPreviewUrl recognizes proxied urls only', () => {
     expect(isPreviewUrl('https://api.kortix.cloud/v1/p/sbx1/3000/foo')).toBe(true);
     expect(isPreviewUrl('http://localhost:3000/foo')).toBe(false);
@@ -406,6 +418,7 @@ describe('session/preview', () => {
 
   it('isSubdomainPreviewUrl + appendPreviewToken', () => {
     expect(isSubdomainPreviewUrl('http://p3000-sbx1.localhost:8008/')).toBe(true);
-    expect(appendPreviewToken('http://p3000-sbx1.localhost:8008/', 'TK')).toContain('token=TK');
+    // CASA ADA 2.1.1: a token never goes in a URL; the preview origin ignores `?token=`.
+    expect(appendPreviewToken('http://p3000-sbx1.localhost:8008/', 'TK')).toBe('http://p3000-sbx1.localhost:8008/');
   });
 });

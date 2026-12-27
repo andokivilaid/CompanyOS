@@ -143,3 +143,19 @@ test('an identifier too long to stay on one line falls back to a plain link', ()
   expect(appLink(`https://linear.app/example/issue/ENG-1${'0'.repeat(9)}`)).toBeNull();
   expect(appLink('https://linear.app/example/issue/ENGINEERING-1')).toBeNull();
 });
+
+test('a GitHub pull request, issue or commit names its owner and repository', () => {
+  expect(appLink('https://github.com/example/project/pull/14216/files')).toEqual({
+    app: 'github', kind: 'pullRequest', number: '14216', owner: 'example', repo: 'project',
+  });
+  expect(appLink('https://github.com/example-org/my.repo_2/issues/42')).toMatchObject({
+    kind: 'issue', number: '42', owner: 'example-org', repo: 'my.repo_2',
+  });
+  expect(appLink('https://github.com/example/project/commit/abc1234def5678')).toEqual({
+    app: 'github', kind: 'commit', name: 'abc1234', owner: 'example', repo: 'project',
+  });
+  // A segment that is not a plain GitHub name keeps the link and drops the repository.
+  const odd = appLink('https://github.com/ex%20ample/project/pull/1');
+  expect(odd).toMatchObject({ kind: 'pullRequest', number: '1' });
+  expect(odd?.owner).toBeUndefined();
+});

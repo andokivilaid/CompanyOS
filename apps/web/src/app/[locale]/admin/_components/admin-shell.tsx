@@ -2,11 +2,15 @@
 
 import { useTranslations as useI18nTranslations } from '@/i18n/use-translations';
 import { ShieldCheckIcon } from '@phosphor-icons/react';
+import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useState } from 'react';
 
 import { RouteLoadingFallback } from '@/components/common/route-loading';
+import { MfaChallengeDialog } from '@/features/auth/mfa-step-up';
+import { MFA_AAL_QUERY_KEY } from '@/hooks/account/use-mfa';
+import { supabaseMFAService } from '@/lib/supabase/mfa';
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -35,6 +39,7 @@ const NAV_LABELS: { href: string; label: string }[] = [
   { href: '/admin/workspaces', label: 'Workspaces' },
   { href: '/admin/analytics', label: 'Analytics' },
   { href: '/admin/sandboxes', label: 'Sandboxes' },
+  { href: '/admin/admins', label: 'Admins' },
   { href: '/admin/git', label: 'Git' },
   { href: '/admin/utils', label: 'Maintenance' },
 ];
@@ -70,7 +75,17 @@ export function AdminShell({
   initialOpen: boolean;
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
+  const router = useRouter();
   const { data: adminRole, isLoading } = useAdminRole();
+  // Every admin API refuses a session that did not pass TOTP in this sign-in
+  // (403 `admin_mfa_required`, CASA ASVS 3.3.1). Ask before the console
+  // mounts, so no admin page paints over a wall of refused reads.
+  const aalQuery = useQuery({
+    queryKey: MFA_AAL_QUERY_KEY,
+    queryFn: () => supabaseMFAService.getAAL(),
+    enabled: !!adminRole?.isAdmin,
+    staleTime: 10_000,
+  });
 
   const [open, setOpen] = useState(initialOpen);
   const handleOpenChange = useCallback((next: boolean) => {
@@ -81,7 +96,7 @@ export function AdminShell({
   // The console is gated on a role the client has to ask for. Hold the app's
   // standard route loader until the answer lands, rather than paint the shell
   // and yank it back.
-  if (isLoading) {
+  if (isLoading || (adminRole?.isAdmin && aalQuery.isPending)) {
     return (
       <div className="bg-background flex min-h-svh w-full items-center justify-center">
         <RouteLoadingFallback />
@@ -97,11 +112,24 @@ export function AdminShell({
           title={tI18nComplete.raw('text812fc8371083')}
           description={tI18nComplete.raw('text997173af651f')}
           action={
-            <Button asChild variant="outline" size="sm">
+            <Button asChild variant="outline">
               <Link href={PROJECT_LANDING_PATH}>{tI18nComplete.raw('texta6989680b352')}</Link>
             </Button>
           }
         />
+      </div>
+    );
+  }
+
+  // An admin below aal2 gets the one step-up dialog the app already has: a
+  // verified TOTP factor → the code prompt; none → "Set up authenticator"
+  // (Settings › Security), so no admin is locked out of the console. A failed
+  // AAL read asks too: the API refuses an aal1 session either way. A verified
+  // code writes aal2 into this query, which opens the console.
+  if (aalQuery.data?.current_level !== 'aal2') {
+    return (
+      <div className="bg-background min-h-svh w-full">
+        <MfaChallengeDialog open dismissible onDismiss={() => router.push(PROJECT_LANDING_PATH)} />
       </div>
     );
   }

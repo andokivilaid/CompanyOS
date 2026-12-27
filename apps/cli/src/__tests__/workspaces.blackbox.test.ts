@@ -7,12 +7,12 @@
  *   `--project` the older one; KORTIX_WORKSPACE_ID wins over
  *   KORTIX_PROJECT_ID, and a directory link wins over both.
  */
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const NO_WORKSPACE =
   'No workspace yet. Create one with kortix workspaces create <name>, or accept an invite.';
 
@@ -82,7 +82,7 @@ async function runCli(args: string[], config: string, env: Record<string, string
     NO_COLOR: '1',
   };
   for (const key of ['KORTIX_TOKEN', 'KORTIX_API_URL', 'KORTIX_PROJECT_ID', 'KORTIX_WORKSPACE_ID']) delete base[key];
-  const proc = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd, env: { ...base, ...env }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn({ cmd: [...cliCommand, ...args], cwd, env: { ...base, ...env }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { code, stdout, stderr };
 }

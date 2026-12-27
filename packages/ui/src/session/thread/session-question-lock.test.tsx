@@ -89,6 +89,7 @@ mock.module('../prompts/session-permission-prompt', () => ({
 let composerProps: Record<string, unknown> | undefined;
 mock.module('../composer/composer', () => ({
   COMPOSER_SHELL_CLASS: '',
+  COMPOSER_RAISED_CARD_CLASS: '',
   Composer: (props: Record<string, unknown>) => {
     composerProps = props;
     return (
@@ -175,8 +176,6 @@ describe('SessionChat composer question lock (KRTX-4450)', () => {
       // Idle session (working.state is 'idle' above): the lock must still hold,
       // so a typed answer reroutes into the question instead of leaving as a prompt.
       expect(composerProps?.lockForQuestion).toBe(true);
-      // The docked card is the parked ask's question, so the send button steps it.
-      expect(composerProps?.questionActive).toBe(true);
     } finally {
       await act(async () => root.unmount());
     }

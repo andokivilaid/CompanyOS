@@ -98,12 +98,15 @@ export function notificationTag(row: InboxNotification): string {
 }
 
 /**
- * Where a row's open action goes, named by the page its `url` opens: its
- * session, the Reminders page (a reminder alert), or the Triggers page.
+ * Where a row's open action goes, named by the page its `url` opens: Review
+ * (an access request, changes that wait), its session, the workspace's channels (a channel health alert), the Reminders
+ * page (a reminder alert), or the Triggers page.
  */
-export function rowDestination(row: InboxNotification): 'session' | 'reminders' | 'triggers' {
-  if (row.session_id) return 'session';
+export function rowDestination(row: InboxNotification): 'review' | 'session' | 'channels' | 'reminders' | 'triggers' {
   const path = new URL(row.url, 'http://kortix.invalid').pathname;
+  if (path.endsWith('/review')) return 'review';
+  if (row.session_id) return 'session';
+  if (row.kind === 'channel_failed' || row.kind === 'channel_recovered') return 'channels';
   // `/admin/loops` since 2026-10-28; a row stored before carries `/reminders`.
   return path.endsWith('/admin/loops') || path.endsWith('/reminders') ? 'reminders' : 'triggers';
 }
@@ -146,7 +149,7 @@ export function sessionUnreadRowId(
   return rows?.find((row) => !row.read && row.session_id === sessionId)?.id ?? null;
 }
 
-/** The Inbox page's tabs. `needs` holds the kinds that wait on the person: an answer, an approval, a failure to look at, a mention. */
+/** The Inbox page's tabs. `needs` holds the kinds that wait on the person: an answer, an approval, a failure to look at. */
 export type NotificationTab = 'all' | 'needs' | 'done';
 
 const NEEDS_YOU_KINDS: ReadonlySet<InboxNotification['kind']> = new Set([
@@ -155,8 +158,10 @@ const NEEDS_YOU_KINDS: ReadonlySet<InboxNotification['kind']> = new Set([
   'turn_error',
   'automation_failed',
   'capture_device_down',
-  // Someone asked you for something on the calendar, or gave you an item.
-  'mention',
+  // A channel's messages start no session until someone fixes the cause.
+  'channel_failed',
+  // Proposed changes wait for your review (flag `review_automation`).
+  'review_waiting',
 ]);
 
 /**

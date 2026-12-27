@@ -133,7 +133,6 @@ function StartSignOutButton() {
     <div className="kx-desktop-band-row pointer-events-none absolute inset-x-0 top-4 flex justify-end px-4 sm:top-6 sm:px-6">
       <Button
         variant="outline"
-        size="sm"
         className="pointer-events-auto gap-1.5 rounded-full"
         disabled={pending}
         onClick={() => {

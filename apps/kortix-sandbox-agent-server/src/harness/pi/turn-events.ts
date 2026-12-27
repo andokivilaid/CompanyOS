@@ -22,6 +22,7 @@ import type {
   RuntimeToolRef,
 } from '@kortix/api-contract/transcript'
 import { turnErrorCode } from '../shared/turn-relay'
+import { isContentFilterStop } from './transient-retry'
 
 export type TurnEventEmission = KortixSessionEvent & {
   /** Fold into the transcript, keep off the bus (the full-text twin of a delta). */
@@ -73,6 +74,18 @@ export function toolOutputText(result: unknown): string {
 }
 
 /** A tool call's arguments as the part's `input` object. */
+/**
+ * A tool part's title: the call's own plain-language `description` when it has one (bash and
+ * monitor take one, `agent` too), else the tool's name. Clients show the title on the card, so
+ * the person reads what a command does instead of the command.
+ */
+export function toolTitle(name: string, args: unknown): string {
+  const description = args && typeof args === 'object' ? (args as { description?: unknown }).description : undefined
+  // The model writes it: one line, no control characters, so a terminal client shows only this title.
+  const title = typeof description === 'string' ? description.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+  return title || name
+}
+
 function toolInput(args: unknown): { [key: string]: unknown } {
   return args && typeof args === 'object' && !Array.isArray(args) ? (args as { [key: string]: unknown }) : {}
 }
@@ -161,7 +174,7 @@ function providerOfModel(model: string | undefined): string | undefined {
 
 /** The `error` of a terminal pi assistant message, with its `TurnErrorCode`, or undefined. */
 export function assistantMessageError(
-  message: Pick<PiAssistantMessage, 'stopReason' | 'errorMessage'> & { provider?: string; model?: string },
+  message: Pick<PiAssistantMessage, 'stopReason' | 'errorMessage' | 'rawStopReason'> & { provider?: string; model?: string },
 ): KortixMessageError | undefined {
   const detail = typeof message.errorMessage === 'string' && message.errorMessage.trim() ? message.errorMessage.trim() : null
   // A Claude subscription login is missing or Anthropic refused it: the person fixes it in Kortix.
@@ -178,6 +191,13 @@ export function assistantMessageError(
       code: 'output_length',
     }
   if (message.stopReason !== 'error') return undefined
+  if (isContentFilterStop(message)) {
+    return {
+      name: 'ContentFilterError',
+      data: { message: `The model provider's content filter stopped this reply (${message.rawStopReason}). It is not retried automatically.` },
+      code: 'content_filter',
+    }
+  }
   // pi-ai's own provider patterns; with no context window it reads only the error text.
   if (isContextOverflow(message as PiAssistantMessage)) {
     return { name: 'ContextOverflowError', data: { message: detail ?? 'The conversation is too long for the model' }, code: 'context_length' }
@@ -243,7 +263,7 @@ export class PiTurnEvents {
     if (!entry && tool && this.currentMessageId) {
       entry = { partId: partId(this.currentMessageId, this.partCount++), name: tool.name, input: tool.args, startedAt: this.now() }
       this.toolIndex.set(toolCallId, entry)
-      this.opts.publish?.(this.toolPart(entry.partId, toolCallId, entry.name, { status: 'running', input: toolInput(entry.input), time: { start: entry.startedAt } }))
+      this.opts.publish?.(this.toolPart(entry.partId, toolCallId, entry.name, { status: 'running', input: toolInput(entry.input), title: toolTitle(entry.name, entry.input), time: { start: entry.startedAt } }))
     }
     return entry ? { messageID: this.currentMessageId, callID: toolCallId } : undefined
   }
@@ -323,7 +343,7 @@ export class PiTurnEvents {
         const id = reserved?.partId ?? partId(this.currentMessageId, this.partCount++)
         const startedAt = reserved?.startedAt ?? this.now()
         this.toolIndex.set(event.toolCallId, { partId: id, name: event.toolName, input: event.args, startedAt })
-        return [this.toolPart(id, event.toolCallId, event.toolName, { status: 'running', input: toolInput(event.args), time: { start: startedAt } })]
+        return [this.toolPart(id, event.toolCallId, event.toolName, { status: 'running', input: toolInput(event.args), title: toolTitle(event.toolName, event.args), time: { start: startedAt } })]
       }
 
       case 'tool_execution_update': {
@@ -336,6 +356,7 @@ export class PiTurnEvents {
           this.toolPart(t.partId, event.toolCallId, t.name, {
             status: 'running',
             input: toolInput(t.input),
+            title: toolTitle(t.name, t.input),
             metadata: { ...partial, output: toolOutputText(event.partialResult) },
             time: { start: t.startedAt },
           }),
@@ -357,7 +378,7 @@ export class PiTurnEvents {
             t.name,
             event.isError
               ? { status: 'error', input: toolInput(t.input), error: output, time: { start: t.startedAt, end: endedAt } }
-              : { status: 'completed', input: toolInput(t.input), output, title: t.name, metadata, time: { start: t.startedAt, end: endedAt } },
+              : { status: 'completed', input: toolInput(t.input), output, title: toolTitle(t.name, t.input), metadata, time: { start: t.startedAt, end: endedAt } },
           ),
         ]
       }

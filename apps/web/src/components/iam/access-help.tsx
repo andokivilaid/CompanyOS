@@ -29,7 +29,7 @@ import type { AccountRole } from '@kortix/sdk';
 const ACCOUNT_ROLES_DESCENDING = [...ACCOUNT_ROLES_ASCENDING].reverse() as AccountRole[];
 const PROJECT_ROLES_DESCENDING = [...PROJECT_ROLES_ASCENDING].reverse() as OfferedProjectRole[];
 
-const PANEL = 'bg-popover rounded-md border';
+const PANEL = 'bg-popover rounded-lg border';
 
 function Section({
   title,
@@ -188,7 +188,7 @@ export function AccessHelp({ accountId }: AccessHelpProps) {
       </Section>
 
       <Section title={tI18nComplete.raw('text29f30b14dfba')}>
-        <div className="border-kortix-yellow bg-kortix-yellow/5 space-y-1 rounded-md border p-4">
+        <div className="border-kortix-yellow bg-kortix-yellow/5 space-y-1 rounded-lg border p-4">
           <p className="text-kortix-yellow text-xs font-medium">
             {tI18nComplete.raw('text3e26769ed36a')}
           </p>

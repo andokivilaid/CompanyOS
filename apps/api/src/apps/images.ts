@@ -373,13 +373,13 @@ export class AppImageQuotaExceededError extends Error {
 }
 
 /**
- * The provider's template-COUNT refusal: Platinum `org_template_quota_exceeded`,
- * Daytona's snapshot-count limit. Not a disk or CPU quota (transient), and never
- * a failed Platinum build, whose message carries the Dockerfile's log lines.
+ * The provider's template-COUNT refusal: Platinum `org_template_quota_exceeded`.
+ * Not a disk or CPU quota (transient), and never a failed Platinum build, whose
+ * message carries the Dockerfile's log lines.
  */
 export function isTemplateQuotaRefusal(message: string): boolean {
   if (PLATINUM_BUILD_FAILED_RE.test(message)) return false;
-  return /org_template_quota_exceeded|maximum number of snapshots|snapshot limit|limit of \d+ snapshots|too many snapshots/i.test(message);
+  return /org_template_quota_exceeded/i.test(message);
 }
 
 /**

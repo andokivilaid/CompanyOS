@@ -171,7 +171,7 @@ function currentUrl(): string {
  * The host's router for a hub place (Workspaces, ux.md section 4).
  *
  * The account hub is no longer a surface of its own: each of its sections is
- * a section of the current workspace's settings (`/workspaces/<id>/admin/…`).
+ * a section of the current workspace's settings (`/workspaces/<id>/settings/…`).
  * The host registers a navigator that turns a `HubTarget` into that page and
  * navigates. It returns `false` when it cannot resolve the workspace yet;
  * `openAccountPanel` then writes `?accountId=` and the host's URL router

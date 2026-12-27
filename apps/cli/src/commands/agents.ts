@@ -1,13 +1,15 @@
 import { readFileSync } from 'node:fs';
-import { MY_KORTIX_DISPLAY_NAME } from '@kortix/shared';
-import type {
-  AgentConfigBlock,
-  AgentConfigResponse,
-  AgentGrantSetV2,
-  ModelDefaultsResponse,
-  ProjectConfigSummary,
-  ProjectDetail,
+import { canonicalAgentName, MY_KORTIX_DISPLAY_NAME } from '@kortix/shared';
+import {
+  isPrimaryAgent,
+  type AgentConfigBlock,
+  type AgentConfigResponse,
+  type AgentGrantSetV2,
+  type ModelDefaultsResponse,
+  type ProjectConfigSummary,
+  type ProjectDetail,
 } from '@kortix/sdk';
+import { ApiError } from '../api/client.ts';
 import { splitHelp } from '../command-argv.ts';
 
 import {
@@ -21,6 +23,8 @@ import {
   takeFlagValues,
 } from '../command-helpers.ts';
 import { surfacePolicySetError } from '../policy-set-errors.ts';
+import { editTabs, TAB_VERBS, type SpaceTab } from './spaces.ts';
+import { terminalSafe } from '../token-denial.ts';
 import { C, help, pad, status } from '../style.ts';
 
 /** PUT /projects/:id/agents/:name/scope response (agent-scope.ts:166). */
@@ -60,6 +64,19 @@ Subcommands:
   config <agent> [--json]         Print the full agent config block.
   config <agent> --file <path>    Replace the block with a JSON file's contents.
   config <agent> --set k=v ...    Change single (dotted) keys, merged in.
+  tabs [<agent>]                  List the tabs after Chat on the agent's page.
+  tabs [<agent>] add <kind> <title> <ref>
+                                  Add a tab. kind: artifact | app | goal | page.
+                                  ref: the name, link or id of an artifact, App
+                                  or goal (an artifact also by Files path), or a
+                                  page: drive | review | skills | triggers |
+                                  connectors | artifacts | apps | goals.
+                                  Look one up: kortix artifacts ls
+                                  --search <title>, kortix apps ls.
+  tabs [<agent>] rm <id|title>    Remove a tab.
+  tabs [<agent>] move <id|title> <position>
+                                  Move a tab (1 = first after Chat).
+  tabs [<agent>] set <json>       Replace every tab: a JSON array of {id,title,kind,ref}.
 
 Scope options (each replaces the field; --policy-set merges):
   --secrets all|none|A,B          Which workspace secrets reach the agent's env.
@@ -93,7 +110,11 @@ Global:
   -h, --help         Show this help.
 
 \`scope\`, \`default\` and \`config\` need \`project.agent.write\`; model pins
-need \`project.model.write\`. Model pins live in the gateway, not in the repo —
+need \`project.model.write\`. Every member who opens an agent sees the same
+tabs. Inside a session <agent> defaults to the session's own agent, and the
+session may change its own agent's tabs. A person changes them with
+\`project.agent.write\` or as the agent's owner. Anyone else gets 403.
+Needs the \`kortix_v2_ux\` feature flag on the workspace. Model pins live in the gateway, not in the repo —
 the declarative one is kortix.yaml's \`agents.<name>.model\`.
 `;
 
@@ -158,6 +179,8 @@ export async function runAgents(argv: string[]): Promise<number> {
         });
       case 'config':
         return await agentsConfig(ctx, positional[0], { file: fileFlag, sets: setFlags, json });
+      case 'tabs':
+        return await agentsTabs(ctx, positional, json);
       default:
         process.stderr.write(`${status.err(`unknown subcommand "${sub}"`)}\n\n${HELP}`);
         return 2;
@@ -165,6 +188,55 @@ export async function runAgents(argv: string[]): Promise<number> {
   } catch (err) {
     return surfaceApiError(err);
   }
+}
+
+// ── tabs ────────────────────────────────────────────────────────────────────
+
+/** GET/PUT /workspaces/:id/bots/:botId/tabs (projects/routes/bots.ts). */
+interface AgentTabsResponse {
+  bot_id: string;
+  tabs: SpaceTab[];
+  can_edit: boolean;
+}
+
+const AGENT_TAB_KINDS = ['artifact', 'app', 'goal', 'page'] as const;
+
+/**
+ * The agent a `tabs` call names and the verb after it (pure). A first word
+ * that is a verb leaves the agent to the session (`KORTIX_AGENT_NAME`).
+ */
+export function splitAgentTabsArgs(
+  args: readonly string[],
+  sessionAgent: string | undefined,
+): { agent: string | undefined; rest: string[] } {
+  const named = args.length >= 1 && !TAB_VERBS.has(args[0]!);
+  const agent = named ? args[0] : sessionAgent?.trim() ? canonicalAgentName(sessionAgent.trim().toLowerCase()) : undefined;
+  return { agent, rest: named ? args.slice(1) : [...args] };
+}
+
+function writeAgentTabs(agent: string, tabs: readonly SpaceTab[], canEdit: boolean): void {
+  process.stdout.write(`\n  ${C.bold}${agent}${C.reset}  ${C.dim}${canEdit ? 'you may edit the tabs' : 'read only'}${C.reset}\n`);
+  process.stdout.write(`  Tabs         Chat${tabs.length ? '' : ` ${C.dim}(no other tabs)${C.reset}`}\n`);
+  tabs.forEach((tab, i) => process.stdout.write(`    ${i + 1}. ${tab.title}  ${C.dim}${tab.kind} · ${tab.ref} · id ${tab.id}${C.reset}\n`));
+  process.stdout.write('\n');
+}
+
+async function agentsTabs(ctx: ProjectCtx, positional: readonly string[], json: boolean): Promise<number> {
+  const { agent, rest } = splitAgentTabsArgs(positional, process.env.KORTIX_AGENT_NAME);
+  if (!agent) return missing('the agent, e.g. kortix agents tabs worker (inside a session it defaults to the session\'s agent)');
+  const path = `/workspaces/${encodeURIComponent(ctx.projectId)}/bots/${encodeURIComponent(agent)}/tabs`;
+  const current = await ctx.client.get<AgentTabsResponse>(path);
+  if (rest.length === 0) {
+    if (json) return (emitJson(current), 0);
+    writeAgentTabs(current.bot_id, current.tabs, current.can_edit);
+    return 0;
+  }
+  const next = editTabs(current.tabs, rest[0]!, rest.slice(1), { kinds: AGENT_TAB_KINDS, where: `${agent}'s page` });
+  if (typeof next === 'string') return fail(next);
+  const updated = await ctx.client.put<AgentTabsResponse>(path, { tabs: next });
+  if (json) return (emitJson(updated), 0);
+  writeAgentTabs(updated.bot_id, updated.tabs, updated.can_edit);
+  return 0;
 }
 
 // ── model defaults ──────────────────────────────────────────────────────────
@@ -188,18 +260,71 @@ function renderAgent(
   const pin = pins[agent.name];
   const model = agentModel(agent, pin);
   const modelText = model ? `${C.cyan}${model}${C.reset}` : `${C.dim}model default${C.reset}`;
-  // The web Agents card's badges: the default-agent star, the mode (omitted
-  // for the implicit primary) and disabled.
+  // The web Agents card's badges: the default-agent star, `primary` (shown up front) and disabled.
   const markers: string[] = [];
   if (agent.name === defaultAgent) markers.push('default agent');
   if (pin) markers.push('pin');
-  const mode = agent.mode?.toLowerCase();
-  if (mode && mode !== 'primary') markers.push(mode);
+  if (isPrimaryAgent(agent)) markers.push('primary');
   if (agent.enabled === false) markers.push('disabled');
   const tail = markers.length > 0 ? ` ${C.dim}· ${markers.join(' · ')}${C.reset}` : '';
   // A built-in agent has no file: say what it is instead of a path.
   const where = agent.platform ? `${MY_KORTIX_DISPLAY_NAME}, built in` : agent.path;
   return `  ${pad(agent.name, width)}   ${C.dim}${where}${C.reset}   ${modelText}${tail}\n`;
+}
+
+/** GET /projects/:id/model-access: the explicit denials PUT /model-defaults enforces. */
+type ModelAccess = { disabledProviders?: string[]; disabledModels?: string[] };
+
+/** What `ls` says when no agent is pinned. "Pin one" only when the caller can
+ *  run a model: otherwise PUT /model-defaults refuses every id with 409
+ *  model_not_servable (a free-tier account with no provider, KRTX-1665), so
+ *  name what unlocks one, as the web picker does. Runnable = a picker gateway
+ *  model whose provider is connected, or a Claude subscription model on a
+ *  connected Claude account, that /model-access does not deny. The picker's
+ *  `enabled` also folds in display-only hiding, which PUT ignores, so it is
+ *  not used. An unreadable picker fails open to "Pin one". */
+async function noPinsHint(ctx: ProjectCtx): Promise<string> {
+  let runnable = true;
+  try {
+    const base = `/workspaces/${ctx.projectId}`;
+    const [picker, access] = await Promise.all([
+      // The part of GET /projects/:id/model-picker a pin can name.
+      ctx.client.get<{
+        models?: Record<string, { available?: boolean }>;
+        claudeSubscription?: { models?: Array<{ id: string; connected?: boolean }> };
+      }>(`${base}/model-picker`),
+      // Unreadable (an API without the route): no known denials, fail open.
+      ctx.client
+        .get<ModelAccess>(`${base}/model-access`)
+        .catch((): ModelAccess => ({})),
+    ]);
+    // The API's modelAccessAllows on a wire id: denied by its provider or itself.
+    const allowed = (id: string): boolean => {
+      const provider = id.includes('/') ? id.slice(0, id.indexOf('/')) : 'kortix';
+      return !access.disabledProviders?.includes(provider) && !access.disabledModels?.includes(id);
+    };
+    runnable =
+      Object.entries(picker.models ?? {}).some(
+        ([id, model]) => model.available !== false && allowed(id),
+      ) ||
+      (picker.claudeSubscription?.models ?? []).some(
+        (model) => model.connected && allowed(model.id),
+      );
+  } catch {
+    // fail open
+  }
+  const next = runnable
+    ? `  ${C.dim}Pin one: ${C.reset}${C.cyan}kortix agents model <agent> <model-id>${C.reset}\n\n`
+    : `  ${C.dim}No model can be pinned yet: this workspace serves none you can run. Connect one with ${C.reset}` +
+      `${C.cyan}kortix providers set <provider>${C.reset}${C.dim} or ${C.reset}${C.cyan}kortix providers login <provider>${C.reset}` +
+      `${C.dim}, or upgrade to a paid plan.${C.reset}\n\n`;
+  return `  ${C.dim}No per-agent model pins — every agent follows the default.${C.reset}\n${next}`;
+}
+
+/** Why `kortix agents ls` shows no agent list: the refused or failed /detail read, terminal-safe. */
+export function agentListUnread(error: unknown): string {
+  const reason = error instanceof ApiError ? `${error.status} ${error.message}` : error instanceof Error ? error.message : String(error);
+  return terminalSafe(`The workspace's agents could not be read (${reason}): the list below shows only the model defaults and the per-agent pins.`);
 }
 
 async function agentsLs(ctx: ProjectCtx, json: boolean): Promise<number> {
@@ -209,15 +334,16 @@ async function agentsLs(ctx: ProjectCtx, json: boolean): Promise<number> {
   // The agents live on the same /detail the web Agents page reads, so the two
   // cannot disagree about what a project declares. When /detail is unavailable
   // the command fails open to its pre-detail output: the model-defaults chain
-  // and the pins, with no claim about which agents exist.
+  // and the pins, with no claim about which agents exist. It says so on stderr
+  // (a 404 is an older API with no /detail): an empty list is never a silent answer.
   let agents: DetailAgent[] | null = null;
   let defaultAgent: string | null = null;
   try {
     const detail = await ctx.client.get<ProjectDetail>(`/workspaces/${ctx.projectId}/detail`);
     agents = detail.config?.agents ?? [];
     defaultAgent = detail.config?.default_agent ?? null;
-  } catch {
-    // fail open
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 404)) process.stderr.write(`${status.warn(agentListUnread(error))}\n`);
   }
   const pins = d.agentDefaults ?? {};
 
@@ -243,15 +369,14 @@ async function agentsLs(ctx: ProjectCtx, json: boolean): Promise<number> {
   const fallback = d.projectDefault ?? d.accountDefault ?? d.platformDefault ?? 'unavailable';
   process.stdout.write('\n');
   process.stdout.write(
-    `  ${C.dim}Default (workspace → account → platform): ${C.reset}${C.bold}${fallback}${C.reset}\n\n`,
+    `  ${C.dim}Default (workspace → account → platform): ${C.reset}${C.bold}${fallback}${C.reset}\n` +
+      // The platform default is Kortix's; a workspace default overrides it.
+      `  ${C.dim}Change it: ${C.reset}${C.cyan}kortix models default <model-id>${C.reset}\n\n`,
   );
   if (agents === null) {
     const entries = Object.entries(pins).sort((a, b) => a[0].localeCompare(b[0]));
     if (entries.length === 0) {
-      process.stdout.write(
-        `  ${C.dim}No per-agent model pins — every agent follows the default.${C.reset}\n` +
-          `  ${C.dim}Pin one: ${C.reset}${C.cyan}kortix agents model <agent> <model-id>${C.reset}\n\n`,
-      );
+      process.stdout.write(await noPinsHint(ctx));
       return 0;
     }
     const width = Math.max(...entries.map(([name]) => name.length), 5);
@@ -288,10 +413,7 @@ async function agentsLs(ctx: ProjectCtx, json: boolean): Promise<number> {
       `  ${C.dim}Clear one: ${C.reset}${C.cyan}kortix agents model <agent> --clear${C.reset}\n\n`,
     );
   } else if (Object.keys(pins).length === 0) {
-    process.stdout.write(
-      `  ${C.dim}No per-agent model pins — every agent follows the default.${C.reset}\n` +
-        `  ${C.dim}Pin one: ${C.reset}${C.cyan}kortix agents model <agent> <model-id>${C.reset}\n\n`,
-    );
+    process.stdout.write(await noPinsHint(ctx));
   }
   return 0;
 }
@@ -422,30 +544,31 @@ async function agentsScope(
     const block = cfg.block ?? {};
     const assigned = (block as { policy_sets?: Record<string, string> }).policy_sets ?? {};
     const permissions = block.kortix_permissions ?? block.kortix_cli;
+    // An omitted grant grants nothing (kortix.yaml: "Omitted means none"); say so, never `all`.
     if (opts.json) {
       emitJson({
         agent: cfg.agent,
-        secrets: block.secrets ?? 'all',
+        secrets: block.secrets ?? 'none',
         connectors: block.connectors ?? [],
         connectors_required: block.connectors_required ?? [],
         apps: block.apps ?? 'none',
         policy_sets: assigned,
-        skills: block.skills ?? 'all',
-        kortix_permissions: permissions ?? 'all',
+        skills: block.skills ?? 'none',
+        kortix_permissions: permissions ?? 'none',
         /** @deprecated Same value as kortix_permissions; kept for scripts written before the rename. */
-        kortix_cli: permissions ?? 'all',
+        kortix_cli: permissions ?? 'none',
       });
       return 0;
     }
     process.stdout.write(
       `\n  ${C.bold}${cfg.agent}${C.reset}\n` +
-        `  ${C.dim}${pad('secrets', 20)}${C.reset} ${renderGrantSet(block.secrets, 'all (default)')}\n` +
+        `  ${C.dim}${pad('secrets', 20)}${C.reset} ${renderGrantSet(block.secrets, 'none (default)')}\n` +
         `  ${C.dim}${pad('connectors', 20)}${C.reset} ${renderGrantSet(block.connectors, 'none (default)')}\n` +
         `  ${C.dim}${pad('required connectors', 20)}${C.reset} ${block.connectors_required?.join(', ') || 'none'}\n` +
         `  ${C.dim}${pad('apps', 20)}${C.reset} ${renderGrantSet(block.apps, 'none (default)')}\n` +
         `  ${C.dim}${pad('policy sets', 20)}${C.reset} ${renderPolicySets(assigned, 'base rules (default)')}\n` +
-        `  ${C.dim}${pad('skills', 20)}${C.reset} ${renderGrantSet(block.skills, 'all (default)')}\n` +
-        `  ${C.dim}${pad('kortix permissions', 20)}${C.reset} ${renderGrantSet(permissions, 'all (default)')}\n\n`,
+        `  ${C.dim}${pad('skills', 20)}${C.reset} ${renderGrantSet(block.skills, 'none (default)')}\n` +
+        `  ${C.dim}${pad('kortix permissions', 20)}${C.reset} ${renderGrantSet(permissions, 'none (default)')}\n\n`,
     );
     if (!opts.show) {
       process.stdout.write(
@@ -575,15 +698,15 @@ function savedPromptFile(resp: { block: AgentConfigBlock }, sent: AgentConfigBlo
 
 /** The keys `PUT /projects/:id/agents/:name/config` accepts (AgentBlockSchema
  *  in apps/api/src/projects/routes/agent-config.ts, a strict schema).
- *  `repository_access` and `workspace` are obsolete: the API accepts and drops them. */
+ *  `repository_access`, `workspace` and `subagents` are obsolete: the API accepts and drops them. */
 const AGENT_CONFIG_PUT_KEYS = new Set([
-  'enabled', 'tools', 'sandbox', 'connectors', 'connectors_required', 'connectors_personal',
+  'enabled', 'tools', 'environment', 'sandbox', 'connectors', 'connectors_required', 'connectors_personal',
   'secrets', 'skills', 'apps', 'kortix_permissions', 'subagents', 'commands', 'extensions',
   'codemode', 'kortix_cli', 'repository_access', 'workspace', 'file', 'behavior',
 ]);
 
 /** `a.b.c=value` → set `a.b.c`. The value is JSON when it parses, else a
- *  string, so `enabled=false` and `sandbox=node22` both do the obvious thing. */
+ *  string, so `enabled=false` and `environment=node22` both do the obvious thing. */
 function applySet(block: Record<string, unknown>, assignment: string): string | null {
   const eq = assignment.indexOf('=');
   if (eq <= 0) return `--set needs <key>=<value>, got "${assignment}"`;

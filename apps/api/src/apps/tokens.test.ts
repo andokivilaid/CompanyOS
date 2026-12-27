@@ -90,6 +90,28 @@ describe('the token carries the whole member, and the SDK reads it', () => {
     expect(payload.role).toBeUndefined();
   });
 
+  test('an agent: sub = its service account, no profile; `act` names it and who asked; the SDK reads both', async () => {
+    const signer = generateSigner();
+    const { token } = signToken(signer, target(), {
+      userId: 'sa-1', email: null, kind: 'agent',
+      agent: { serviceAccountId: 'sa-1', name: 'outreach', sessionId: 's-1', onBehalfOfUserId: 'person-1' },
+    });
+    expect(parts(token).payload).toMatchObject({
+      sub: 'sa-1', groups: [], kind: 'agent', act: { sub: 'sa-1', agent: 'outreach', session_id: 's-1', on_behalf_of: 'person-1' },
+    });
+    expect(parts(token).payload.role).toBeUndefined();
+    const member = await verifyKortixToken(token, { jwks: signerJwks(signer), issuer: ISSUER, audience: APP });
+    expect(member.agent).toEqual({ serviceAccountId: 'sa-1', name: 'outreach', sessionId: 's-1', onBehalfOf: 'person-1', actsForPerson: false });
+    expect(() => requireKortixMember(member, { humanOnly: true })).toThrow();
+  });
+
+  test('a session agent with no service account: `act.sub` is session:<id>', () => {
+    const { payload } = parts(signToken(generateSigner(), target(), {
+      userId: 'session:s-9', email: null, kind: 'agent', agent: { serviceAccountId: null, name: null, sessionId: 's-9' },
+    }).token);
+    expect(payload.act).toEqual({ sub: 'session:s-9', session_id: 's-9' });
+  });
+
   test('a token for a used App names the App the viewer came through (via_app_id); a direct token does not', () => {
     const signer = generateSigner();
     const via = parts(signToken(signer, { ...target(), viaAppId: OTHER_APP }, { userId: 'u', email: null }).token).payload;
@@ -140,5 +162,24 @@ describe('issuer discovery', () => {
   test('the key set holds the public key only; none before the first token', () => {
     expect(Object.keys(signerJwks(generateSigner()).keys[0]!).sort()).toEqual(['alg', 'crv', 'kid', 'kty', 'use', 'x', 'y']);
     expect(signerJwks(null)).toEqual({ keys: [] });
+  });
+});
+
+
+describe('App session provenance', () => {
+  test('signed JWTs distinguish browser and access-link sessions without upgrading unknown callers', () => {
+    const signer = generateSigner();
+    for (const sessionKind of ['browser', 'access_link'] as const) {
+      const { payload } = parts(signToken(signer, target(), {
+        userId: 'viewer', email: null, sessionKind, authTime: 900,
+      }, 1000).token);
+      expect(payload.session_kind).toBe(sessionKind);
+      expect(payload.auth_time).toBe(900);
+    }
+    const unknown = parts(signToken(signer, target(), { userId: 'viewer', email: null }, 1000).token).payload;
+    expect(unknown.session_kind).not.toBe('browser');
+    expect(unknown.auth_time).toBeUndefined();
+    expect(openIdConfiguration(ISSUER).claims_supported).toContain('session_kind');
+    expect(openIdConfiguration(ISSUER).claims_supported).toContain('auth_time');
   });
 });

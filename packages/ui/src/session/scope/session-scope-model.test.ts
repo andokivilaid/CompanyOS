@@ -52,7 +52,7 @@ const connector = (
 ): AdminConnector => ({
   slug,
   name: slug,
-  provider: 'pipedream',
+  provider: 'composio',
   status: 'active',
   credentialMode: 'shared',
   authorizationStrategy,
@@ -557,5 +557,49 @@ describe('buildSessionScopeSelectionCatalog', () => {
 
     expect(secretsUnavailable.secrets).toEqual({ status: 'unavailable' });
     expect(connectionsUnavailable.connector_connections).toEqual({ status: 'unavailable' });
+  });
+});
+
+// AD97: in the viewer's own private session (`ownSecrets`), their own values
+// outside the agent's list grant are offered after the agent's, marked `own`.
+// A value shared with the whole workspace is not theirs and stays out.
+describe('own secrets on top of the agent grant (AD97)', () => {
+  const memberGrant = { grant_id: '00000000-0000-4000-8000-000000000001', principal_type: 'member' as const, principal_id: 'user-1', label: 'Member', expires_at: null };
+  const projectGrant = { ...memberGrant, principal_type: 'project' as const, principal_id: 'project-1', label: 'Everyone' };
+  const secrets = ready([
+    secret('MAIL_TOKEN'),
+    secret('MY_KEY', { configured: false, mine: { active: true, updated_at: '2026-12-16T00:00:00Z' }, effective_source: 'mine' }),
+    secret('TEAM_KEY', { shared_with: [memberGrant], usable: true }),
+    secret('OPEN_KEY', { shared_with: [], usable: true }),
+    secret('EVERYONE_KEY', { shared_with: [projectGrant], usable: true }),
+    secret('OTHERS_KEY', { shared_with: [memberGrant], usable: false }),
+  ]);
+  const base = { secrets, connectors: ready([]), connections: ready([]), grants: { secrets: ['MAIL_TOKEN'] } };
+
+  test('offered only when asked, only for a list grant, and only the viewer own values', () => {
+    expect(buildSessionScopeSelectionCatalog(base).secrets).toEqual({
+      status: 'ready',
+      items: [{ identifier: 'MAIL_TOKEN', name: 'MAIL_TOKEN' }],
+    });
+    expect(buildSessionScopeSelectionCatalog({ ...base, ownSecrets: true }).secrets).toEqual({
+      status: 'ready',
+      items: [
+        { identifier: 'MAIL_TOKEN', name: 'MAIL_TOKEN' },
+        { identifier: 'MY_KEY', name: 'MY_KEY', own: true },
+        { identifier: 'TEAM_KEY', name: 'TEAM_KEY', own: true },
+      ],
+    });
+    // An unrestricted grant already holds every value: nothing is "on top".
+    const all = buildSessionScopeSelectionCatalog({ ...base, ownSecrets: true, grants: {} });
+    expect(all.secrets.status === 'ready' && all.secrets.items.some((item) => item.own)).toBe(false);
+  });
+
+  test('ticking an own secret under the default lists the grant plus it; the default never sends it', async () => {
+    const { toggleSessionSecret } = await import('./session-scope-control');
+    const catalog = buildSessionScopeSelectionCatalog({ ...base, ownSecrets: true });
+    expect(toggleSessionSecret({ secrets: null }, catalog, 'MY_KEY', true)).toEqual({ secrets: ['MAIL_TOKEN', 'MY_KEY'] });
+    // A granted secret ticked under the default changes nothing; unticking one lists the rest of the grant.
+    expect(toggleSessionSecret({ secrets: null }, catalog, 'MAIL_TOKEN', true)).toEqual({ secrets: null });
+    expect(toggleSessionSecret({ secrets: null }, catalog, 'MAIL_TOKEN', false)).toEqual({ secrets: [] });
   });
 });

@@ -1,5 +1,6 @@
 import '../tool/tools/register';
 import { ChainOfThoughtStep } from '../../primitives/chain-of-thought';
+import { ToolListRow } from '../tool/shared/file-list';
 import { ToolPartRenderer } from '../tool/tool-renderers';
 import type { Part, ToolPart } from '../../internal/session-types';
 import {
@@ -22,7 +23,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, test } from 'bun:test';
 import { IntlTestProvider } from '../../test-utils/intl';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ActivityBurst, ActivityGroupStep, sameActivityGroupStepProps } from './activity-burst';
+import { ActivityBurst, ActivityGroupStep, AgentsWorkingContext, LiveStepsContext, burstShowsProgress, sameActivityGroupStepProps } from './activity-burst';
 import { ActivityStep, iconFor } from './activity-step';
 import { isAnsweredQuestionCall } from './answered-question-step';
 import { WorkFoldContext } from './turn-work-accordion';
@@ -162,7 +163,7 @@ describe('ActivityGroupStep', () => {
 
   test('group trigger skeleton', () => {
     expect(rowNodes(triggerRow(render(false), 'Read 2 files'))).toBe(
-      '<div data-status="done" class="select-none text-foreground/80 hover:text-foreground flex w-full cursor-pointer items-center gap-3 text-left text-sm leading-[1.5] transition-colors" role="button" aria-expanded="false" tabindex="0"><svg class="text-muted-foreground size-4 flex-none"/><span class="min-w-0 truncate font-medium">Read 2 files</span><svg class="text-muted-foreground size-3.5 flex-none transition-transform group-data-[state=open]/step:rotate-90"/></div>',
+      '<div data-status="done" class="select-none text-foreground/80 hover:text-foreground flex w-full cursor-pointer items-center gap-3 py-0.5 text-left text-sm leading-[1.5] transition-colors" role="button" aria-expanded="false" tabindex="0"><svg class="text-muted-foreground size-4 flex-none"/><span class="min-w-0 truncate font-medium">Read 2 files</span><svg class="text-muted-foreground size-3.5 flex-none transition-transform group-data-[state=open]/step:rotate-90"/></div>',
     );
   });
 
@@ -521,7 +522,7 @@ describe('ActivityBurst', () => {
 
   const renderBurst = (
     parts: Part[],
-    { working = false, isTrailing = false, density = 'normal' as 'normal' | 'minimal' } = {},
+    { working = false, isTrailing = false, density = 'normal' as 'normal' | 'minimal', open = false } = {},
   ) =>
     renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
@@ -533,6 +534,7 @@ describe('ActivityBurst', () => {
             isTrailing={isTrailing}
             disableNavigation
             density={density}
+            defaultOpen={open}
           />
         </IntlTestProvider>
       </QueryClientProvider>,
@@ -653,7 +655,7 @@ describe('ActivityBurst', () => {
     // inside a chain, so a closed static render shows the label and not the
     // chip. `activity-file-chips.test.tsx` covers the open state.
     // ONE file names itself — the row says WHICH, not "one".
-    expect(markup).toContain('Read /workspace/main.ts');
+    expect(markup.replace(/<[^>]+>/g, '')).toContain('Read /workspace/main.ts');
     expect(markup).toContain('data-status="done"');
   });
 
@@ -700,7 +702,114 @@ describe('ActivityBurst', () => {
     expect(markup).toContain('Completed 3 steps');
   });
 
-  test('a lone thought is bare too — the Thinking row labels itself', () => {
+  test('a run that started agents says while they work, and keeps its line for a lone agent (KRTX-5238)', () => {
+    const agent = (id: string, child: string) =>
+      ({ ...done(id, 'agent', { description: `Job ${id}` }), state: { status: 'completed', input: { description: `Job ${id}` }, output: 'started', metadata: { sessionId: child } } }) as unknown as Part;
+    const parts = [agent('1', 'ses_child_1'), agent('2', 'ses_child_2'), done('3', 'bash', { command: 'date' })];
+    const render = (working: ReadonlySet<string>, input: Part[] = parts) =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={new QueryClient()}>
+          <IntlTestProvider locale="en" onError={() => {}}>
+            <AgentsWorkingContext.Provider value={working}>
+              <ActivityBurst blocks={blocksOf(input, { live: false })} sessionId="session-1" working={false} disableNavigation />
+            </AgentsWorkingContext.Provider>
+          </IntlTestProvider>
+        </QueryClientProvider>,
+      );
+    expect(render(new Set(['ses_child_2']))).toContain('· 1 working');
+    expect(render(new Set())).not.toContain('working');
+    // One agent still out: its run keeps the summary line that says so, never only the bare row.
+    expect(render(new Set(['ses_child_1']), [agent('1', 'ses_child_1')])).toContain('· 1 working');
+  });
+
+  test('the live line names the work so far, then the current step, and keeps the turn\'s clock (KRTX-5238)', () => {
+    // It read only "Thinking" over a long run of commands, with a clock that restarted on mount.
+    const done = (id: string, command: string) => tool(id, 'bash', { status: 'completed', input: { command }, output: 'ok', title: command, metadata: {}, time: { start: 1, end: 2 } });
+    const markup = (
+      live: { sessionId: string; label: string; startedAt?: number | null } | null,
+      parts: Part[] = [done('a', 'echo one'), done('b', 'echo two')],
+    ) =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={new QueryClient()}>
+          <IntlTestProvider locale="en" onError={() => {}}>
+            <LiveStepsContext.Provider value={live}>
+              <ActivityBurst blocks={blocksOf(parts, { live: true })} sessionId="session-1" working isTrailing disableNavigation />
+            </LiveStepsContext.Provider>
+          </IntlTestProvider>
+        </QueryClientProvider>,
+      );
+    const html = markup({ sessionId: 'session-1', label: 'Thinking', startedAt: Date.now() - 125_000 });
+    expect(html).toMatch(/Ran 2 commands · Thinking/);
+    expect(html).toContain('2m 5s');
+    // Between two steps the line names only the work (KRTX-6060).
+    expect(markup({ sessionId: 'session-1', label: '' })).toMatch(/>Ran 2 commands</);
+    // A thought after one call reads the same before its first word and after it.
+    const call = done('a', 'echo one');
+    for (const text of ['', 'Weighing two schemas']) {
+      const thought = { id: 'r', type: 'reasoning', text, time: { start: 3 } } as unknown as Part;
+      expect(markup({ sessionId: 'session-1', label: 'Thinking' }, [call, thought])).toMatch(/>Ran a command · Thinking</);
+    }
+    // A run with no call has no work to count: its one row says what it is.
+    const compaction = { id: 'c', type: 'compaction', auto: true } as unknown as Part;
+    expect(markup({ sessionId: 'session-1', label: '' }, [compaction])).not.toContain('Completed 1 step');
+    // No live line: the summary alone, no clock.
+    expect(markup(null)).not.toContain('· Thinking');
+  });
+
+  test('one element says "Thinking" from the first frame of a thought, then "Thought": it never moves or blinks (KRTX-6060)', async () => {
+    const { Window } = await import('happy-dom');
+    const page = new Window();
+    const names = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT'] as const;
+    const before = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+    Object.assign(globalThis, { window: page, document: page.document, IS_REACT_ACT_ENVIRONMENT: true });
+    const { act } = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const host = page.document.createElement('div');
+    page.document.body.append(host);
+    const root = createRoot(host as unknown as Element);
+    const client = new QueryClient();
+    const thought = (text: string, end?: number) =>
+      ({ id: 'r', type: 'reasoning', text, time: { start: 1, ...(end ? { end } : {}) } }) as unknown as Part;
+    const draw = (blocks: SessionLogBlock[], live: { sessionId: string; label: string } | null, isTrailing = true) =>
+      act(async () =>
+        root.render(
+          <QueryClientProvider client={client}>
+            <IntlTestProvider locale="en" onError={() => {}}>
+              <LiveStepsContext.Provider value={live}>
+                <ActivityBurst blocks={blocks} sessionId="session-1" working isTrailing={isTrailing} disableNavigation />
+              </LiveStepsContext.Provider>
+            </IntlTestProvider>
+          </QueryClientProvider>,
+        ),
+      );
+    const row = () => host.querySelector('.group\\/step [role="button"]');
+    try {
+      // The block opens before its first word.
+      await draw(blocksOf([thought('')], { live: true }), null);
+      const first = row();
+      expect(first?.textContent).toStartWith('Thinking');
+      expect(host.textContent?.match(/Thinking/g)).toHaveLength(1);
+      // Its words arrive: the same element, still the only one, closed.
+      await draw(blocksOf([thought('Weighing two schemas')], { live: true }), { sessionId: 'session-1', label: 'Thinking' });
+      expect(row()).toBe(first);
+      expect(host.textContent?.match(/Thinking/g)).toHaveLength(1);
+      // It ends, and the answer follows it.
+      await draw(blocksOf([thought('Weighing two schemas', 2)], { live: true }), null, false);
+      expect(row()).toBe(first);
+      expect(host.textContent).toStartWith('Thought');
+      expect(host.textContent).not.toContain('Thinking');
+      expect(host.querySelector('.animate-in')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      for (const [name, descriptor] of before) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+      page.close();
+    }
+  });
+
+  test('a lone thought is bare too — the thought row labels itself', () => {
     // It was excluded while a thought was unlabelled prose with no trigger of
     // its own. `ThoughtChainStep` gave it a label and a caret, so the burst no
     // longer has to be its door.
@@ -713,7 +822,7 @@ describe('ActivityBurst', () => {
       } as unknown as Part,
     ]);
     expect(markup).not.toContain('Completed 1 step');
-    expect(markup).toContain('Thinking');
+    expect(markup).toContain('>Thought<');
   });
 
   test('a settled thought is a closed row, not a wall of prose', () => {
@@ -729,7 +838,7 @@ describe('ActivityBurst', () => {
         time: { start: 1, end: 2 },
       } as unknown as Part,
     ]);
-    expect(markup).toContain('Thinking');
+    expect(markup).toContain('>Thought<');
     expect(markup).not.toContain('Weighing two schemas');
   });
 
@@ -742,8 +851,8 @@ describe('ActivityBurst', () => {
         time: { start: 1, end: 2 },
       } as unknown as Part,
     ]);
-    expect(rowNodes(triggerRow(markup, 'Thinking'))).toBe(
-      '<div class="select-none text-foreground/80 hover:text-foreground flex w-full cursor-pointer items-center gap-3 text-left text-sm leading-[1.5] transition-colors" role="button" aria-expanded="false" tabindex="0"><span class="font-medium tabular-nums">Thinking</span><svg class="text-muted-foreground size-3.5 flex-none transition-transform group-data-[state=open]/step:rotate-90"/></div>',
+    expect(rowNodes(triggerRow(markup, 'Thought'))).toBe(
+      '<div class="select-none text-foreground/80 hover:text-foreground flex w-full cursor-pointer items-center gap-3 py-0.5 text-left text-sm leading-[1.5] transition-colors" role="button" aria-expanded="false" tabindex="0"><span class="font-medium tabular-nums">Thought</span><svg class="text-muted-foreground size-3.5 flex-none transition-transform group-data-[state=open]/step:rotate-90"/></div>',
     );
   });
 
@@ -762,7 +871,7 @@ describe('ActivityBurst', () => {
     expect(markup).toContain('Thought for 12s');
   });
 
-  test('a thought under a second stays plain "Thinking"', () => {
+  test('a settled thought under a second, or with no timing, says plain "Thought" (KRTX-5238)', () => {
     // `formatDuration` returns '' below 1000ms on purpose. A row saying "0s" is
     // worse than one saying nothing, and the same fallback covers a provider
     // that sends no timing at all.
@@ -774,13 +883,13 @@ describe('ActivityBurst', () => {
         time: { start: 1_700_000_000_000, end: 1_700_000_000_400 },
       } as unknown as Part,
     ]);
-    expect(timed).toContain('>Thinking<');
+    expect(timed).toContain('>Thought<');
     expect(timed).not.toContain('Thought for');
 
     const untimed = renderBurst([
       { id: 'r', type: 'reasoning', text: 'Weighing two schemas' } as unknown as Part,
     ]);
-    expect(untimed).toContain('Thinking');
+    expect(untimed).toContain('>Thought<');
     expect(untimed).not.toContain('Thought for');
   });
 
@@ -803,19 +912,16 @@ describe('ActivityBurst', () => {
     expect(markup).toContain('Thinking');
   });
 
-  test('a thought opens itself while the model is still thinking', () => {
-    // The live thought is the LAST row, which is the only place one can be:
-    // a tool call after it means the model closed that reasoning block to make
-    // the call. The fixture used to put a running bash after the thought and
-    // still expect it open — the exact shape this row must NOT treat as live.
-    const markup = renderBurst(
-      [
-        done('1', 'bash'),
-        { id: 'r', type: 'reasoning', text: 'Weighing two schemas' } as unknown as Part,
-      ],
-      { working: true, isTrailing: true },
-    );
-    expect(markup).toContain('Weighing two schemas');
+  test('a live thought opens only when the reader opens it (KRTX-5238)', () => {
+    // Nothing in a turn opens or closes by itself: a burst that opened while the model thought
+    // and shut at the next text moved everything under it.
+    const parts = [done('1', 'bash'), { id: 'r', type: 'reasoning', text: 'Weighing two schemas' } as unknown as Part];
+    const closed = renderBurst(parts, { working: true, isTrailing: true });
+    expect(closed).toContain('Working');
+    expect(closed).not.toContain('Weighing two schemas');
+    const opened = renderBurst(parts, { working: true, isTrailing: true, open: true });
+    expect(opened).toContain('Thinking');
+    expect(opened).not.toContain('Weighing two schemas');
   });
 
   test('a tool call after a thought settles it, even with no end time on the part', () => {
@@ -827,9 +933,9 @@ describe('ActivityBurst', () => {
         { id: 'r', type: 'reasoning', text: 'Weighing two schemas' } as unknown as Part,
         tool('1', 'bash', { status: 'running', input: { command: 'ls' } }),
       ],
-      { working: true, isTrailing: true },
+      { working: true, isTrailing: true, open: true },
     );
-    expect(markup).toContain('Thinking');
+    expect(markup).toContain('>Thought<');
     expect(markup).not.toContain('Weighing two schemas');
     expect(shimmeringThoughts(markup)).toBe(0);
   });
@@ -854,12 +960,14 @@ describe('ActivityBurst', () => {
       expect(markup).not.toContain('pnpm build');
     });
 
-    test('…and the same running burst IS open under normal density', () => {
-      // The control: proves the assertion above can fail. Without it, a
-      // refactor that stopped rendering the command at all would keep the
-      // minimal test green for the wrong reason.
-      const markup = renderBurst(liveParts(), { working: true, isTrailing: true });
-      expect(markup).toContain('pnpm build');
+    test('…normal density opens the run while it works, so its steps show as they happen, and folds it once it settles (KRTX-5238)', () => {
+      // The control: proves the minimal assertion above can fail. A closed "Thinking" line over
+      // running commands read as nothing happening, and left the density setting doing nothing.
+      expect(renderBurst(liveParts(), { working: true, isTrailing: true })).toContain('pnpm build');
+      const settled: Part[] = [done('1', 'read', { filePath: '/workspace/a.ts' }), done('2', 'bash', { command: 'pnpm build' })];
+      expect(renderBurst(settled, { working: false, isTrailing: true })).not.toContain('pnpm build');
+      // An earlier run, no longer the turn's last segment, stays folded while the turn works.
+      expect(renderBurst(liveParts(), { working: true, isTrailing: false })).not.toContain('pnpm build');
     });
 
     test('a live bare thought keeps its text behind the caret', () => {
@@ -876,9 +984,10 @@ describe('ActivityBurst', () => {
       });
       expect(minimal).toContain('Thinking');
       expect(minimal).not.toContain('Weighing two schemas');
-      // The control again: normal density DOES open the live thought.
+      // Normal density keeps it behind the caret too (KRTX-5238): only the reader opens it.
       const normal = renderBurst(thought, { working: true, isTrailing: true });
-      expect(normal).toContain('Weighing two schemas');
+      expect(normal).toContain('Thinking');
+      expect(normal).not.toContain('Weighing two schemas');
     });
 
     test('a settled burst renders identically in both modes', () => {
@@ -917,14 +1026,14 @@ describe('ActivityBurst', () => {
         done('2', 'read', { filePath: '/workspace/main.ts' }),
         thinking('r3', 'Weighing the third schema'),
       ],
-      { working: true, isTrailing: true },
+      { working: true, isTrailing: true, open: true },
     );
     expect(markup).toContain('Thinking');
     expect(shimmeringThoughts(markup)).toBe(1);
   });
 
-  test('a settled thought stays CLOSED while later work runs', () => {
-    // The same flag force-opens every past thought, so finished reasoning
+  test('in an opened burst no thought opens itself, settled or live (KRTX-5238)', () => {
+    // The same flag force-opened every past thought, so finished reasoning
     // unfurled its whole paragraph under a row the reader never opened.
     const markup = renderBurst(
       [
@@ -932,10 +1041,10 @@ describe('ActivityBurst', () => {
         done('1', 'bash'),
         thinking('r2', 'Weighing the second schema'),
       ],
-      { working: true, isTrailing: true },
+      { working: true, isTrailing: true, open: true },
     );
     expect(markup).not.toContain('Weighing the first schema');
-    expect(markup).toContain('Weighing the second schema');
+    expect(markup).not.toContain('Weighing the second schema');
   });
 
   test('a thought that ended stops shimmering even as the last row of a working burst', () => {
@@ -1078,7 +1187,7 @@ describe('ActivityBurst', () => {
         done('1', 'read', { filePath: '/workspace/package.json' }),
         tool('2', 'read', { status: 'error', error: 'ENOENT', input: { filePath: '/gone.ts' } }),
       ],
-      { working: true, isTrailing: true },
+      { working: true, isTrailing: true, open: true },
     );
     expect(markup).toContain('Read 2 files');
     expect(markup).not.toContain("Couldn't read your files");
@@ -1093,7 +1202,7 @@ describe('ActivityBurst', () => {
       working: true,
       isTrailing: true,
     });
-    expect(markup).toContain('Read /workspace/main.ts');
+    expect(markup.replace(/<[^>]+>/g, '')).toContain('Read /workspace/main.ts');
   });
 
   test('a read grouped with a grep stays on the tool rows', () => {
@@ -1105,7 +1214,7 @@ describe('ActivityBurst', () => {
         done('1', 'read', { filePath: '/workspace/main.ts' }),
         done('2', 'grep', { pattern: 'foo' }),
       ],
-      { working: true, isTrailing: true },
+      { working: true, isTrailing: true, open: true },
     );
     expect(markup).toContain('Looked through your files · 1 read');
     expect(markup).not.toContain('Read 2 files');
@@ -1117,7 +1226,7 @@ describe('ActivityBurst', () => {
         done('1', 'edit', { filePath: '/workspace/main.ts' }),
         done('2', 'edit', { filePath: '/workspace/other.ts' }),
       ],
-      { working: true, isTrailing: true },
+      { working: true, isTrailing: true, open: true },
     );
     expect(markup).toContain('Updated 2 files');
     expect(markup).not.toContain('Wrote 2 files');
@@ -1168,7 +1277,7 @@ describe('chain rail', () => {
   test('the rail asks both questions', () => {
     const markup = railStep(false);
     expect(markup).toContain('group-data-[state=open]/step:block');
-    expect(markup).toContain('group-has-[[data-state=open]]/step:block');
+    expect(markup).toContain('group-has-[[data-state=open]:not([hidden]_*)]/step:block');
   });
 });
 
@@ -1255,7 +1364,7 @@ describe('bare row alignment', () => {
         time: { start: 1, end: 2 },
       } as unknown as Part,
     ]);
-    expect(markup).toContain('Thinking');
+    expect(markup).toContain('>Thought<');
     expect(markup).toContain(RAIL_SHOWS);
   });
 });
@@ -1353,7 +1462,7 @@ describe('answered question step', () => {
       time: { start: 1, end: 2 },
     });
 
-  const renderBurst = (parts: Part[], { working = false, isTrailing = false } = {}) =>
+  const renderBurst = (parts: Part[], { working = false, isTrailing = false, open = false } = {}) =>
     renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
         <IntlTestProvider locale="en" onError={() => {}}>
@@ -1363,6 +1472,7 @@ describe('answered question step', () => {
             working={working}
             isTrailing={isTrailing}
             disableNavigation
+            defaultOpen={open}
           />
         </IntlTestProvider>
       </QueryClientProvider>,
@@ -1375,6 +1485,7 @@ describe('answered question step', () => {
     const markup = renderBurst([answered('q'), done('1', 'bash'), done('2', 'bash')], {
       working: true,
       isTrailing: true,
+      open: true,
     });
     expect(markup).toContain('Questions');
     expect(markup).toContain('2 answered');
@@ -1393,7 +1504,7 @@ describe('answered question step', () => {
 
   test('answered question trigger skeleton', () => {
     expect(rowNodes(triggerRow(renderBurst([answered('q')]), '2 answered'))).toBe(
-      '<div class="select-none text-foreground/80 hover:text-foreground flex w-full cursor-pointer items-center gap-3 text-left text-sm leading-[1.5] transition-colors" role="button" aria-expanded="false" tabindex="0"><svg class="text-muted-foreground size-4 flex-none"/><span class="font-medium">Questions</span><span class="text-muted-foreground tabular-nums">2 answered</span><svg class="text-muted-foreground size-3.5 flex-none transition-transform group-data-[state=open]/step:rotate-90"/></div>',
+      '<div class="select-none text-foreground/80 hover:text-foreground flex w-full cursor-pointer items-center gap-3 py-0.5 text-left text-sm leading-[1.5] transition-colors" role="button" aria-expanded="false" tabindex="0"><svg class="text-muted-foreground size-4 flex-none"/><span class="font-medium">Questions</span><span class="text-muted-foreground tabular-nums">2 answered</span><svg class="text-muted-foreground size-3.5 flex-none transition-transform group-data-[state=open]/step:rotate-90"/></div>',
     );
   });
 
@@ -1404,5 +1515,63 @@ describe('answered question step', () => {
       ),
     ).toBe(false);
     expect(isAnsweredQuestionCall(toolCallBlock(answered('q')))).toBe(true);
+  });
+});
+
+// The transcript holds the row the reader presses still, and finds it by `aria-expanded`
+// (`TOGGLE_SELECTOR`, use-auto-scroll.ts). A row without it jumps when it opens (KRTX-6049).
+describe('every row that opens in place says so', () => {
+  test('an apply_patch file row with a diff', () => {
+    const file = (relativePath: string) => ({ relativePath, type: 'update', before: 'a', after: 'b' });
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <IntlTestProvider locale="en" onError={() => {}}>
+          <ToolPartRenderer
+            call={toolCallBlock(
+              tool('1', 'apply_patch', {
+                status: 'completed',
+                output: 'ok',
+                input: {},
+                metadata: { files: [file('src/one.ts'), file('src/two.ts')] },
+                time: { start: 1, end: 2 },
+              }),
+            )}
+            sessionId="session-1"
+            defaultOpen
+            disableNavigation
+          />
+        </IntlTestProvider>
+      </QueryClientProvider>,
+    );
+    expect(markup.match(/<button[^>]*aria-expanded="false"/g)).toHaveLength(2);
+  });
+
+  test('a search result row, and only a row that opens', () => {
+    const row = (props: Partial<React.ComponentProps<typeof ToolListRow>>) =>
+      renderToStaticMarkup(<ToolListRow icon={null} name="queue.ts" onClick={() => {}} {...props} />);
+    expect(row({ chevron: 'collapsed' })).toContain('aria-expanded="false"');
+    expect(row({ chevron: 'expanded' })).toContain('aria-expanded="true"');
+    expect(row({})).not.toContain('aria-expanded');
+  });
+});
+
+describe('burstShowsProgress agrees with the row the burst draws', () => {
+  const compaction = { id: 'c', type: 'compaction', auto: true } as unknown as Part;
+  const thought = (text: string, end?: number) => ({ id: 't', type: 'reasoning', text, time: { start: 1, end } }) as unknown as Part;
+  test.each([
+    ['a compaction, then an open thought', [compaction, thought('Synthetic plan.')], true],
+    ['a compaction, then a thought before its first word', [compaction, thought('')], true],
+    ['a compaction, then a closed thought', [compaction, thought('Synthetic plan.', 2)], false],
+    ['a closed thought', [thought('Synthetic plan.', 2)], false],
+    ['an open thought', [thought('Synthetic plan.')], true],
+  ] as const)('%s', (_name, parts, shows) => {
+    const blocks = blocksOf([...parts], { live: true });
+    expect(burstShowsProgress(blocks, true)).toBe(shows);
+    const markup = renderToStaticMarkup(
+      <LiveStepsContext.Provider value={{ sessionId: 'session-1', label: shows ? 'Thinking' : '' }}>
+        <ActivityBurst blocks={blocks} sessionId="session-1" working isTrailing density="normal" />
+      </LiveStepsContext.Provider>,
+    );
+    expect(markup.includes('Thinking')).toBe(shows);
   });
 });

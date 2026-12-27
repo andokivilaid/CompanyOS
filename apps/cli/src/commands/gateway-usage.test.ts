@@ -4,8 +4,8 @@
  * untouched without new flags, the new query flags build the right request,
  * `--all` drains the cursor, and the three money concepts render separately.
  */
+import { cliCommand } from '../__tests__/support/cli-command.ts';
 import { describe, expect, test } from 'bun:test';
-import { join } from 'node:path';
 
 interface Captured {
   path: string;
@@ -82,7 +82,7 @@ function fakeApi(pages: Record<string, unknown>[] = []): Fake {
 }
 
 async function cli(fake: Fake, args: string[]) {
-  const proc = Bun.spawn(['bun', join(import.meta.dir, '..', 'index.ts'), 'gateway', ...args], {
+  const proc = Bun.spawn([...cliCommand, 'gateway', ...args], {
     env: {
       ...process.env,
       KORTIX_DISABLE_SANDBOX_ENV_FILE: '1',

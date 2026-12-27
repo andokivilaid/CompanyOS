@@ -45,6 +45,13 @@ import { validateOAuthAccessToken } from '../oauth/access-token';
  */
 import { lookupEmailsByUserIds } from '../accounts/core/owner-emails';
 import { appAccessSecret } from './access';
+import type { AppCallerAgent } from './caller-identity';
+
+/** The approval behind a held call's run: its execution id and the person who approved it. */
+export interface AppViewerApproval {
+  executionId: string;
+  approvedBy: string | null;
+}
 
 /** The signed identity the gate adds to every proxied request. */
 export const APP_VIEWER_HEADER = 'x-kortix-app-viewer';
@@ -106,6 +113,14 @@ export interface AppViewerContext {
   accountId: string;
   /** The App's access mode when this request was authorized. */
   accessMode: string;
+  /**
+   * The agent making the call (./caller-identity.ts), or null for a person's
+   * own request. With an agent, `userId` is the person it acts for, or the
+   * agent's service account when it acts for nobody.
+   */
+  agent?: AppCallerAgent | null;
+  /** Set on the run of a held call a person approved (an App action that asked first). */
+  approval?: AppViewerApproval | null;
   iat: number;
   exp: number;
 }
@@ -138,6 +153,8 @@ export function encodeAppViewerContext(
     projectId: input.projectId ?? null,
     accountId: input.accountId,
     accessMode: input.accessMode,
+    ...(input.agent ? { agent: input.agent } : {}),
+    ...(input.approval ? { approval: input.approval } : {}),
     iat,
     exp: iat + (input.ttlSeconds ?? VIEWER_CONTEXT_TTL_SECONDS),
   };

@@ -39,6 +39,9 @@ import { applySlackModelChoice } from './model-choice';
 import { changeChannelAgent } from '../core/settings';
 import type { SlashCtx } from './types';
 import { buildAgentPickerBlocks, loadScopedChannelAgents } from './agent-picker';
+import { sessionAgentName } from '../core/session-agent';
+import { actorForUser } from '../../iam/actor';
+import { accountKeyOfWorkspace } from '../../workspaces/rows';
 import { currentChannelSelection } from './selection';
 import { holdsSlackWorkspace, linkedSlackProject } from './link';
 import { logger } from '../../lib/logger';
@@ -196,6 +199,48 @@ async function handleQuestionAnswer(
   });
 }
 
+async function decideNativeReview(
+  reviewItemId: string,
+  projectId: string,
+  teamId: string,
+  slackUserId: string,
+  verdict: 'approve' | 'reject' | 'changes',
+  feedback: () => string | null,
+  notify: (text: string) => Promise<void>,
+) {
+  const item = await getReviewItemById(reviewItemId, projectId);
+  if (!item) {
+    await notify('That review item is no longer available.');
+    return;
+  }
+
+  // The actor must be a linked Kortix user with write access to this project.
+  // Self-approve is allowed (launcher or any manager) — there's no separation-of-
+  // duties gate. No live mapping → nudge to connect / request access.
+  const actor = await resolveSlackActor(chatUser('slack', teamId, slackUserId), { projectId: projectId, accountId: item.accountId }, PROJECT_ACTIONS.PROJECT_REVIEW_ACT);
+  if ('reason' in actor) {
+    await notify(
+      actor.reason === 'unlinked'
+        ? 'Connect your Kortix account first (`/kortix login`) to act on reviews.'
+        : "You don't have access to act on this Kortix workspace's reviews.",
+    );
+    return;
+  }
+
+  const decided = await applyVerdict(reviewItemId, projectId, {
+    verdict,
+    feedback: feedback(),
+    actingUserId: actor.userId,
+  });
+  if (decided === null) {
+    // Someone decided it first (another click, the web inbox): change nothing.
+    await notify(`*${escapeMrkdwn(item.title)}* was already decided.`);
+    return;
+  }
+
+  return item;
+}
+
 // A click on a Review Center card button (rendered by buildReviewCardBlocks,
 // action_id `review_<verb>_<id>`). Apply the human's verdict to the review item,
 // ack ephemerally, then resume the waiting session with the decision as a
@@ -269,43 +314,10 @@ async function handleReviewAction(
     }
   }
 
-  const item = await getReviewItemById(parsed.id, thread.projectId);
-  if (!item) {
-    await respondViaUrl(payload.response_url, {
-      response_type: 'ephemeral',
-      text: 'That review item is no longer available.',
-    });
-    return;
-  }
-
-  // The actor must be a linked Kortix user with write access to this project.
-  // Self-approve is allowed (launcher or any manager) — there's no separation-of-
-  // duties gate. No live mapping → nudge to connect / request access.
-  const actor = await resolveSlackActor(chatUser('slack', teamId, slackUserId), { projectId: thread.projectId, accountId: item.accountId }, PROJECT_ACTIONS.PROJECT_REVIEW_ACT);
-  if ('reason' in actor) {
-    await respondViaUrl(payload.response_url, {
-      response_type: 'ephemeral',
-      text:
-        actor.reason === 'unlinked'
-          ? 'Connect your Kortix account first (`/kortix login`) to act on reviews.'
-          : "You don't have access to act on this Kortix workspace's reviews.",
-    });
-    return;
-  }
-
-  const decided = await applyVerdict(parsed.id, thread.projectId, {
-    verdict,
-    feedback: null,
-    actingUserId: actor.userId,
-  });
-  if (decided === null) {
-    // Someone decided it first (another click, the web inbox): change nothing.
-    await respondViaUrl(payload.response_url, {
-      response_type: 'ephemeral',
-      text: `*${escapeMrkdwn(item.title)}* was already decided.`,
-    });
-    return;
-  }
+  const item = await decideNativeReview(parsed.id, thread.projectId, teamId, slackUserId, verdict, () => null,
+    async (text) => { await respondViaUrl(payload.response_url, { response_type: 'ephemeral', text }); },
+  );
+  if (!item) return;
 
   // Ephemeral ack only (NOT replace_original) — keep the card so a sibling button
   // or a re-click still works, mirroring handleQuestionAnswer.
@@ -351,43 +363,81 @@ async function handleSetSelection(
   kind: 'agent' | 'model',
   inbound: SlackInbound,
 ): Promise<void> {
-  let value: { c?: string; a?: string; m?: string };
+  let value: unknown;
   try {
-    value = JSON.parse(rawValue || '{}') as { c?: string; a?: string; m?: string };
+    value = JSON.parse(rawValue);
   } catch {
     return;
   }
+  if (!value || typeof value !== 'object') return;
+  const selected = kind === 'agent' && 'a' in value ? value.a : kind === 'model' && 'm' in value ? value.m : undefined;
+  if (typeof selected !== 'string' || !('c' in value) || typeof value.c !== 'string') return;
   const teamId = payload.team?.id ?? '';
   // From the Switch agent modal: the answer replaces the modal's content.
-  const modalId = payload.view?.id;
-  // The conversation Slack vouches for: the one clicked in, or the one Kortix
-  // opened the modal for (`private_metadata`; connectors cannot open views).
-  // Never the button's `value`: whoever posted the button wrote that.
-  const channelId = (modalId ? payload.view?.private_metadata : payload.channel?.id) ?? '';
-  if (!teamId || !channelId || (value.c && value.c !== channelId)) return;
+  const { channelId, threadTs, modalId } = clickTarget(payload);
+  if (!teamId || !channelId || value.c !== channelId) return;
   const ctx = { teamId, channelId, projectScopedProjectId: inboundProjectId(inbound) ?? undefined };
   const reply = modalId
     ? async (text: string) => {
         const token = await clickToken(teamId, inbound);
-        if (token) await updateModal(token, modalId, switchAgentModal(channelId, modalText(text)));
+        if (token) await updateModal(token, modalId, switchAgentModal(channelId, modalText(text), threadTs));
       }
     : (text: string) => respondViaUrl(payload.response_url, { response_type: 'ephemeral', replace_original: true, text });
+  const slackUserId = payload.user?.id ?? '';
+  // A pick in a thread's picker switches that thread's session, never the channel's agent.
+  if (kind === 'agent' && threadTs) {
+    const thread = await findSlackThread(inbound, teamId, threadTs);
+    await reply(thread ? await switchThreadAgent({ teamId, slackUserId, thread, agent: selected }) : '⚠️ This thread has no Kortix session yet.');
+    return;
+  }
   // A per-project app configures only channels bound to its own project.
   if (inbound.kind === 'project' && (await currentChannelProjectId(ctx)) !== inbound.projectId) {
     await reply(OTHER_PROJECT_NOTICE);
     return;
   }
-  const slackUserId = payload.user?.id ?? '';
   if (kind === 'model') {
     // One path for `/kortix model <id>` and the picker: checked as the person
     // who clicked, with this conversation's keys (channels/slack/model-choice.ts).
-    await reply(await applySlackModelChoice({ ...ctx, slackUserId, command: '/kortix' }, value.m ?? ''));
+    await reply(await applySlackModelChoice({ ...ctx, slackUserId, command: '/kortix' }, selected));
     return;
   }
-  const requested = value.a || null;
+  const requested = selected || null;
   const result = await changeChannelAgent(slackUserOf({ teamId, slackUserId }), slackSettingsChannel(ctx), requested);
   const text = agentChangeText(result, requested ?? '', '/kortix', NO_LINK_TEXT);
   await reply(`${result.ok ? '✓' : '⚠️'} ${text}`);
+}
+
+// Navigation never writes a setting. Reload the catalog for the person clicking,
+// rather than carrying agent names (or scope) in an untrusted button value.
+async function handleAgentPickerPage(payload: SlackInteractionPayload, inbound: SlackInbound): Promise<void> {
+  let value: unknown;
+  try {
+    value = JSON.parse(payload.actions?.[0]?.value ?? '');
+  } catch {
+    return;
+  }
+  if (!value || typeof value !== 'object' || !('c' in value) || !('p' in value)) return;
+  if (typeof value.p !== 'number' || !Number.isSafeInteger(value.p) || value.p < 0) return;
+  const teamId = payload.team?.id ?? '';
+  const { channelId, threadTs, modalId } = clickTarget(payload);
+  if (!teamId || !channelId || value.c !== channelId) return;
+  const thread = threadTs ? await findSlackThread(inbound, teamId, threadTs) : null;
+  if (thread && modalId) {
+    const blocks = await threadAgentPicker({ teamId, channelId, thread, slackUserId: payload.user?.id ?? '', page: value.p });
+    const token = await clickToken(teamId, inbound);
+    if (token) await updateModal(token, modalId, switchAgentModal(channelId, blocks, threadTs));
+    return;
+  }
+  const selection = await currentChannelSelection({ teamId, channelId, projectId: inboundProjectId(inbound) });
+  if (!selection || selection.foreignRow) return;
+  const agents = await loadScopedChannelAgents({ teamId, projectId: selection.projectId, slackUserId: payload.user?.id });
+  const blocks = buildAgentPickerBlocks(channelId, selection.agentName, agents, undefined, value.p);
+  if (modalId) {
+    const token = await clickToken(teamId, inbound);
+    if (token) await updateModal(token, modalId, switchAgentModal(channelId, blocks));
+  } else {
+    await respondViaUrl(payload.response_url, { response_type: 'ephemeral', replace_original: true, blocks });
+  }
 }
 
 // A `/kortix` panel "Change model/agent/project" button. Re-runs the matching
@@ -416,19 +466,25 @@ async function handleConfigOpen(
   await respondViaUrl(payload.response_url, { ...resp, replace_original: true });
 }
 
-// "Switch agent" under an agent's answer: the channel's agent picker in a
-// modal. The modal opens first, from the click's single-use `trigger_id`
-// (Slack drops it after ~3 s), then shows the agents or why it cannot: a
-// click always shows something. Its buttons are the `/kortix agents` picker's
-// (`set_agent_*`), and their answer replaces the modal's content.
+// "Switch agent" under an agent's answer: an agent picker in a modal. In a
+// thread with a session it switches that session (`threadAgentPicker`);
+// elsewhere it sets the channel's agent for new threads. The modal opens first,
+// from the click's single-use `trigger_id` (Slack drops it after ~3 s), then
+// shows the agents or why it cannot: a click always shows something. Its
+// buttons are the `/kortix agents` picker's (`set_agent_*`), and their answer
+// replaces the modal's content.
 const SWITCH_AGENT_CALLBACK = 'switch_agent';
 
-/** `channelId`: the conversation the modal configures, echoed back by Slack on every click in it. */
-function switchAgentModal(channelId: string, blocks: unknown[]): Record<string, unknown> {
+/**
+ * `channelId`: the conversation the modal configures, echoed back by Slack on
+ * every click in it. `threadTs`: the thread whose session a pick switches;
+ * without it a pick sets the channel's agent for new threads.
+ */
+function switchAgentModal(channelId: string, blocks: unknown[], threadTs?: string | null): Record<string, unknown> {
   return {
     type: 'modal',
     callback_id: SWITCH_AGENT_CALLBACK,
-    private_metadata: channelId,
+    private_metadata: threadTs ? `${channelId}:${threadTs}` : channelId,
     title: { type: 'plain_text', text: 'Switch agent' },
     close: { type: 'plain_text', text: 'Done' },
     blocks,
@@ -436,6 +492,64 @@ function switchAgentModal(channelId: string, blocks: unknown[]): Record<string, 
 }
 
 const modalText = (text: string) => [{ type: 'section', text: { type: 'mrkdwn', text } }];
+
+/** What a click acts on: the conversation Slack vouches for and, in a Kortix-opened modal, its thread. */
+function clickTarget(payload: SlackInteractionPayload): { channelId: string; threadTs: string | null; modalId: string | undefined } {
+  const modalId = payload.view?.id;
+  // A modal's `private_metadata` is what Kortix wrote when it opened the modal
+  // (connectors cannot open views). Never the button's `value`: whoever posted the button wrote that.
+  if (!modalId) return { channelId: payload.channel?.id ?? '', threadTs: null, modalId };
+  const [channelId = '', threadTs = ''] = (payload.view?.private_metadata ?? '').split(':');
+  return { channelId, threadTs: threadTs || null, modalId };
+}
+
+/**
+ * The picker for a thread's own session (KRTX-5912): a pick switches that
+ * session through the one session agent switch, keeps the conversation, and
+ * leaves the channel's agent for new threads alone.
+ */
+async function threadAgentPicker(input: {
+  teamId: string;
+  channelId: string;
+  thread: { projectId: string; sessionId: string };
+  slackUserId: string;
+  page?: number;
+}): Promise<unknown[]> {
+  const [agents, current] = await Promise.all([
+    loadScopedChannelAgents({ teamId: input.teamId, projectId: input.thread.projectId, slackUserId: input.slackUserId }),
+    sessionAgentName(input.thread.sessionId),
+  ]);
+  const where = slackChannelIsDm(input.channelId) ? 'this DM' : `<#${input.channelId}>`;
+  const lead = modalText(
+    `This thread runs *${escapeMrkdwn(current ?? 'the workspace default agent')}*. The agent you pick answers here from your next message on, and keeps the conversation. New threads in ${where} keep the channel's agent: \`/kortix agents\` changes that.`,
+  );
+  return buildAgentPickerBlocks(input.channelId, current, agents, lead, input.page ?? 0, false);
+}
+
+/** Switch a thread's session for the person who clicked, and say what happened. */
+async function switchThreadAgent(input: {
+  teamId: string;
+  slackUserId: string;
+  thread: { projectId: string; sessionId: string };
+  agent: string;
+}): Promise<string> {
+  if (!input.agent) return '⚠️ Pick a named agent for this thread.';
+  const { projectId, sessionId } = input.thread;
+  const accountId = await accountKeyOfWorkspace(projectId);
+  if (!accountId) return `⚠️ ${NO_LINK_TEXT}`;
+  const person = await resolveSlackActor(chatUser('slack', input.teamId, input.slackUserId), { projectId, accountId }, PROJECT_ACTIONS.PROJECT_SESSION_STOP);
+  if ('reason' in person) {
+    return person.reason === 'unlinked'
+      ? "⚠️ Connect your Kortix account first: `/kortix login`. A thread's agent changes only for a linked person."
+      : "⚠️ Only the session owner or a workspace manager can switch this thread's agent.";
+  }
+  const actor = actorForUser(person.userId, accountId, person.mfaVerified ? { mfaAal: 'aal2' } : {});
+  const { switchSessionAgentAs } = await import('../../projects/surface');
+  const result = await switchSessionAgentAs({ actor, projectId, sessionId, to: input.agent });
+  if (!result) return "⚠️ You can't open this thread's Kortix session.";
+  if (!result.ok) return `⚠️ ${escapeMrkdwn(result.body.error)}`;
+  return `✓ This thread now runs *${escapeMrkdwn(result.agent_name)}*. ${escapeMrkdwn(result.detail ?? '')}`.trim();
+}
 
 /** The bot token of the Kortix workspace this click belongs to. */
 async function clickToken(teamId: string, inbound: SlackInbound): Promise<string | null> {
@@ -452,9 +566,17 @@ async function handleAnswerSwitchAgent(payload: SlackInteractionPayload, inbound
   if (!teamId || !channelId || !payload.trigger_id || (action?.value && action.value !== channelId)) return;
   const token = await clickToken(teamId, inbound);
   if (!token) return;
-  const viewId = (await openModal(token, payload.trigger_id, switchAgentModal(channelId, modalText('Loading agents…'))))?.viewId;
+  // The answer's thread: its session is the conversation to switch.
+  const threadTs = payload.message?.thread_ts ?? payload.message?.ts ?? '';
+  const thread = threadTs ? await findSlackThread(inbound, teamId, threadTs) : null;
+  const viewId = (await openModal(token, payload.trigger_id, switchAgentModal(channelId, modalText('Loading agents…'), thread ? threadTs : null)))?.viewId;
   if (!viewId) return;
   try {
+    if (thread) {
+      const blocks = await threadAgentPicker({ teamId, channelId, thread, slackUserId });
+      await updateModal(token, viewId, switchAgentModal(channelId, blocks, threadTs));
+      return;
+    }
     const selection = await currentChannelSelection({ teamId, channelId, projectId: inboundProjectId(inbound) ?? undefined });
     if (!selection) {
       await updateModal(token, viewId, switchAgentModal(channelId, modalText(NO_LINK_TEXT)));
@@ -773,32 +895,11 @@ export async function handleViewSubmission(
     await notify('That review belongs to a Kortix workspace that is no longer connected to this Slack workspace.');
     return;
   }
-  const item = await getReviewItemById(meta.reviewItemId, meta.projectId);
-  if (!item) {
-    await notify('That review item is no longer available.');
-    return;
-  }
-
-  const actor = await resolveSlackActor(chatUser('slack', meta.teamId, slackUserId), { projectId: meta.projectId, accountId: item.accountId }, PROJECT_ACTIONS.PROJECT_REVIEW_ACT);
-  if ('reason' in actor) {
-    await notify(
-      actor.reason === 'unlinked'
-        ? 'Connect your Kortix account first (`/kortix login`) to act on reviews.'
-        : "You don't have access to act on this Kortix workspace's reviews.",
-    );
-    return;
-  }
-
-  const feedback = readReviewFeedback(payload.view ?? {});
-  const decided = await applyVerdict(meta.reviewItemId, meta.projectId, {
-    verdict: 'changes',
-    feedback,
-    actingUserId: actor.userId,
-  });
-  if (decided === null) {
-    await notify(`*${escapeMrkdwn(item.title)}* was already decided.`);
-    return;
-  }
+  let feedback: string | null = null;
+  const item = await decideNativeReview(meta.reviewItemId, meta.projectId, meta.teamId, slackUserId, 'changes',
+    () => (feedback = readReviewFeedback(payload.view ?? {})), notify,
+  );
+  if (!item) return;
 
   await notify(
     feedback
@@ -824,6 +925,28 @@ export async function handleViewSubmission(
   };
   const envelope: SlackEnvelope = { type: 'event_callback', team_id: meta.teamId, event };
   await spawnAgentTurn(meta.projectId, envelope, event, { ...turnScope(inbound), authorizedResume: true });
+}
+
+/**
+ * The clicked element is a link button. Slack's callback does not always carry
+ * the button's `url`, so the button is also found in the message's blocks by
+ * its `block_id` and `action_id`.
+ */
+function isLinkButton(
+  payload: SlackInteractionPayload,
+  action: NonNullable<SlackInteractionPayload['actions']>[number],
+): boolean {
+  if (action.url) return true;
+  const blockId = (action as { block_id?: string }).block_id;
+  const found = (node: unknown, inBlock: boolean, depth: number): boolean => {
+    if (depth > 12 || !node || typeof node !== 'object') return false;
+    if (Array.isArray(node)) return node.some((n) => found(n, inBlock, depth + 1));
+    const obj = node as Record<string, unknown>;
+    const here = inBlock || !blockId || obj.block_id === blockId;
+    if (here && obj.action_id === action.action_id && typeof obj.url === 'string' && obj.url) return true;
+    return Object.values(obj).some((v) => typeof v === 'object' && found(v, here, depth + 1));
+  };
+  return found(payload.message?.blocks, false, 0);
 }
 
 export async function handleBlockAction(
@@ -857,6 +980,11 @@ export async function handleBlockAction(
     return;
   }
 
+  if (action.action_id.startsWith('agent_picker_page_')) {
+    await handleAgentPickerPage(payload, inbound);
+    return;
+  }
+
   if (action.action_id.startsWith('set_agent')) {
     await handleSetSelection(payload, action.value ?? '', 'agent', inbound);
     return;
@@ -868,7 +996,7 @@ export async function handleBlockAction(
     return;
   }
 
-  // "Switch agent" under an answer: the channel's agent picker, for the clicker only.
+  // "Switch agent" under an answer: the thread's (else the channel's) agent picker, for the clicker only.
   if (action.action_id === SLACK_SWITCH_AGENT_ACTION) {
     await handleAnswerSwitchAgent(payload, inbound);
     return;
@@ -930,6 +1058,10 @@ export async function handleBlockAction(
     });
     return;
   }
+
+  // A link button ("View PR", "Open preview") opens its `url` in the browser.
+  // Slack still reports the click; it is not a choice and starts no turn.
+  if (isLinkButton(payload, action)) return;
 
   // Anything else is an agent-emitted button (typically inside a carousel card
   // or actions block from `slack send --blocks-file ...`). Route the click back

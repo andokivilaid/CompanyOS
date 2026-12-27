@@ -97,6 +97,10 @@ function run(script: string, releaseDir: string): { status: number | null; out: 
       ...process.env,
       PATH: `${bin}:${process.env.PATH ?? ''}`,
       GITLEAKS_BIN: bin,
+      // The runner's own variables: an install into the job's temp dir lands
+      // here, and a PATH entry for later steps is appended to the file.
+      RUNNER_TEMP: cwd,
+      GITHUB_PATH: join(cwd, 'github-path'),
       GITLEAKS_VERSION: VERSION,
       GITLEAKS_BASE: `file://${releaseDir}`,
     },

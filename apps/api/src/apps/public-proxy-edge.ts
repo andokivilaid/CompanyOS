@@ -1,9 +1,13 @@
 import { APP_EDGE_HEADERS, edgeSecret as sharedEdgeSecret, edgeSignature, verifyEdgeSignedRequest } from '../shared/edge-signature';
 import { appsLocalMode, resolveAppHost, type ResolvedAppHost } from './hostnames';
+import { isReservedHostname } from './domain-hostname';
+import { customDomainRouteKey } from './domain-lookup';
 const EDGE_HOST_HEADER = APP_EDGE_HEADERS.host;
 
 export interface ResolvedAppRequest extends ResolvedAppHost {
   publicHost: string;
+  /** True: the host is a custom domain the App's owner connected (`app_domains`). */
+  customDomain?: boolean;
 }
 
 /**
@@ -11,7 +15,7 @@ export interface ResolvedAppRequest extends ResolvedAppHost {
  * operator's own reverse proxy is the trust boundary and requests arrive
  * unsigned. See verifyAppEdgeRequest.
  */
-function appDirectEdgeMode(): boolean {
+export function appDirectEdgeMode(): boolean {
   return process.env.KORTIX_APPS_ALLOW_DIRECT_EDGE === 'true';
 }
 
@@ -44,6 +48,37 @@ export function resolveAppRequest(request: Request, url: URL): ResolvedAppReques
   const publicHost = edgePublicHost(request, url);
   const matched = resolveAppHost(publicHost);
   return matched ? { ...matched, publicHost } : null;
+}
+
+/**
+ * Whether `publicHost` could be a custom domain, before any database read: a
+ * public name outside this deployment's own domains (the API's own host, its
+ * internal Compose name and an IP address never are). Behind the Apps Worker
+ * (Kortix Cloud) the request must also carry the Worker's valid signature.
+ * Behind the operator's own proxy (direct edge) the real Host decides.
+ */
+function customDomainCandidate(request: Request, url: URL, publicHost: string): boolean {
+  if (!publicHost.includes('.') || publicHost.endsWith('.localhost')) return false;
+  if (/^[\d.]+$/.test(publicHost) || publicHost.startsWith('[')) return false;
+  if (isReservedHostname(publicHost)) return false;
+  if (appDirectEdgeMode()) return true;
+  // Behind the Worker: an unsigned or forged claim never reaches the database.
+  return Boolean(request.headers.get(EDGE_HOST_HEADER)) && verifyAppEdgeRequest(request, url, false, publicHost);
+}
+
+/**
+ * The App a request is for: an App host (`resolveAppRequest`), or a custom
+ * domain connected to an App. Only the `http` service is served on a custom
+ * domain. Throws when the domain table cannot be read, so a custom domain
+ * answers 503 instead of falling through to the API's own routes.
+ */
+export async function resolveServedAppRequest(request: Request, url: URL): Promise<ResolvedAppRequest | null> {
+  const matched = resolveAppRequest(request, url);
+  if (matched) return matched;
+  const publicHost = edgePublicHost(request, url);
+  if (!customDomainCandidate(request, url, publicHost)) return null;
+  const routeKey = await customDomainRouteKey(publicHost);
+  return routeKey ? { routeKey, local: false, service: 'http', publicHost, customDomain: true } : null;
 }
 
 function edgeSecret(): string {

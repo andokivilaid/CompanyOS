@@ -151,6 +151,8 @@ function isExpectedResponse(status: number, data: any, message: string): boolean
       (data?.code === MODEL_NOT_SERVABLE_CODE ||
         data?.code === PROVISION_IN_FLIGHT_CODE ||
         data?.code === SANDBOX_STATE_CHANGE_IN_PROGRESS_CODE ||
+        // A create sent again under the id it minted: the caller opens the session it already made.
+        data?.code === 'session_already_exists' ||
         // A stale save: the editor that sent it shows the conflict.
         data?.code === 'version_conflict' ||
         // A goal write on a stale revision: the goal page refreshes and says what changed.
@@ -158,7 +160,12 @@ function isExpectedResponse(status: number, data: any, message: string): boolean
         // A state a GitHub owner fixes, not a defect: the host shows the fix.
         data?.code === REPOSITORY_DISCONNECTED_CODE ||
         // No workspace yet: the host shows "Create a workspace or join one".
-        data?.code === NO_WORKSPACE_CODE)) ||
+        data?.code === NO_WORKSPACE_CODE ||
+        // A workspace that keeps its config in git: the config version views show that state.
+        data?.code === 'config_volume_off' ||
+        // A background scope read could not read the repository: the session page
+        // already shows the repository failure, so a toast would only repeat it.
+        data?.code === 'AGENT_GRANT_UNRESOLVED')) ||
     (status === 503 &&
       (data?.code === ANALYTICS_UNAVAILABLE_CODE ||
         data?.code === ACCOUNTS_LIST_UNAVAILABLE_CODE ||
@@ -175,6 +182,14 @@ function isExpectedResponse(status: number, data: any, message: string): boolean
 function isReadNotFound(status: number, method: string | undefined): boolean {
   const m = (method ?? 'GET').toUpperCase();
   return status === 404 && (m === 'GET' || m === 'HEAD');
+}
+
+/** A host without DOM events (React Native) gets nothing here; it uses `onAccessRemedy`. */
+function dispatchWindowEvent(type: 'kortix:mfa-required' | 'kortix:sso-required'): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  try {
+    window.dispatchEvent(new CustomEvent(type));
+  } catch {}
 }
 
 export async function handleErrorResponse<T>(
@@ -208,15 +223,16 @@ export async function handleErrorResponse<T>(
     try {
       platformConfig().onAccessRemedy?.(remedyCode);
     } catch {}
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      try {
-        window.dispatchEvent(
-          new CustomEvent(
-            remedyCode === 'account_mfa_required' ? 'kortix:mfa-required' : 'kortix:sso-required',
-          ),
-        );
-      } catch {}
-    }
+    dispatchWindowEvent(
+      remedyCode === 'account_mfa_required' ? 'kortix:mfa-required' : 'kortix:sso-required',
+    );
+  }
+  // A platform-admin route refused a session that did not pass TOTP (aal1, or
+  // a token that cannot carry a second factor). The same step-up dialog fixes
+  // it. Browser event only: `onAccessRemedy`'s code type is public, and the
+  // admin surfaces run only in the web app.
+  if (response.status === 403 && data?.code === 'admin_mfa_required') {
+    dispatchWindowEvent('kortix:mfa-required');
   }
   if (response.status === 431) {
     error = new RequestTooLargeError(431, {

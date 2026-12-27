@@ -21,7 +21,7 @@ export type TraceFields = Partial<GatewayTrace> & { status: number; ok: boolean 
  * Measured on dev-api 2026-09-27, a managed call's total latency could not be
  * attributed to either side without them.
  */
-export type TracePoint = 'admitted' | 'routed' | 'resolved' | 'billed' | 'dispatch' | 'upstream_response';
+export type TracePoint = 'admitted' | 'routed' | 'resolved' | 'billed' | 'dispatch' | 'upstream_response' | 'first_audio';
 
 export type TraceEmitter = ((fields: TraceFields) => void) & {
   mark: (point: TracePoint) => void;
@@ -104,6 +104,7 @@ export function createTraceEmitter(
     const segments: Record<string, number | undefined> = {
       prep_ms: marks.dispatch - startMs,
       upstream_response_ms: between(marks.dispatch, marks.upstream_response),
+      first_audio_ms: between(startMs, marks.first_audio),
       admit_ms: between(startMs, marks.admitted),
       route_ms: between(marks.admitted, marks.routed),
       resolve_ms: between(marks.routed, marks.resolved),

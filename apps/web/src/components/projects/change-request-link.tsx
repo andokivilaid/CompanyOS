@@ -29,6 +29,6 @@ export function ChangeRequestLink({ workspaceId, crRef }: { workspaceId: string;
   useEffect(() => {
     if (crId) router.replace(changeRequestReviewPath(workspaceId, crId, new URLSearchParams(search)) + window.location.hash);
   }, [crId, workspaceId, search, router]);
-  if (cr.isError) return <ErrorState size="sm" title={t('openError')} action={<Button variant="outline" size="sm" disabled={cr.isFetching} aria-busy={cr.isFetching} onClick={() => void cr.refetch()}>{common('retry')}</Button>} />;
+  if (cr.isError) return <ErrorState size="sm" title={t('openError')} action={<Button variant="outline" disabled={cr.isFetching} aria-busy={cr.isFetching} onClick={() => void cr.refetch()}>{common('retry')}</Button>} />;
   return <ProjectPendingScreen fill="pane" />;
 }

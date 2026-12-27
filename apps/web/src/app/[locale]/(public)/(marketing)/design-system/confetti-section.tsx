@@ -63,7 +63,7 @@ export function ConfettiSection() {
         {SAMPLES.map((sample) => (
           <div
             key={sample.id}
-            className="border-border bg-popover flex items-center gap-3 rounded-md border px-4 py-3"
+            className="border-border bg-popover flex items-center gap-3 rounded-lg border px-4 py-3"
           >
             <EntityAvatar label={sample.name} emoji={sample.emoji} glyph={sample.glyph} />
             <div className="min-w-0 flex-1">
@@ -72,7 +72,6 @@ export function ConfettiSection() {
             </div>
             <Button
               variant="outline"
-              size="sm"
               className="duration-normal shrink-0 transition-colors active:scale-[0.96]"
               onClick={() =>
                 setBursts((current) => ({ ...current, [sample.id]: (current[sample.id] ?? 0) + 1 }))

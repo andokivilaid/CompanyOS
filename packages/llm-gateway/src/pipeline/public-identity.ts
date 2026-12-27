@@ -1,5 +1,6 @@
 import type { UpstreamDescriptor } from '../domain';
 import { requestTooLarge } from './error-response';
+import type { ModelIdentity } from './model-fallback';
 
 // A descriptor with `publicProvider` serves a model that users know by the
 // gateway's own name (Kortix-managed models). Nothing a client or a
@@ -105,9 +106,14 @@ export function publicUpstreamError(status: number, upstreamText: string, model:
  * `model` is the routed model, `provider` is removed, and an in-band `error`
  * is replaced by its classified public error.
  */
-export function publicPayload(payload: Record<string, unknown>, model: string): Record<string, unknown> {
+export function publicPayload(
+  payload: Record<string, unknown>,
+  model: string,
+  identity?: ModelIdentity,
+): Record<string, unknown> {
   const { provider: _provider, ...rest } = payload;
   if ('model' in rest) rest.model = model;
+  if (identity) rest.kortix = identity;
   if (rest.error && typeof rest.error === 'object') {
     const upstream = rest.error as { code?: unknown; status?: unknown };
     const code = Number(upstream.code ?? upstream.status);
@@ -118,10 +124,21 @@ export function publicPayload(payload: Record<string, unknown>, model: string): 
 }
 
 /** Remove upstream comments and rewrite every `data: {…}` line for the public stream. */
-export function publicSseLines(text: string, model: string): string {
+export function publicSseLines(text: string, model: string, identity?: ModelIdentity): string {
   return text.replace(/^:[^\r\n]*(?:\r?\n|$)/gm, '').replace(/^data: (\{.*\})\r?$/gm, (line, json: string) => {
     try {
-      return `data: ${JSON.stringify(publicPayload(JSON.parse(json) as Record<string, unknown>, model))}`;
+      return `data: ${JSON.stringify(publicPayload(JSON.parse(json) as Record<string, unknown>, model, identity))}`;
+    } catch {
+      return line;
+    }
+  });
+}
+
+/** Add the fallback's model identity to every `data: {…}` chunk of an own-provider stream. */
+export function tagSseLines(text: string, identity: ModelIdentity): string {
+  return text.replace(/^data: (\{.*\})\r?$/gm, (line, json: string) => {
+    try {
+      return `data: ${JSON.stringify({ ...(JSON.parse(json) as Record<string, unknown>), kortix: identity })}`;
     } catch {
       return line;
     }

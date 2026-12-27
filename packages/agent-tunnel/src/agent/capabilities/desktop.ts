@@ -29,7 +29,7 @@ async function explainFailure(cua: CuaDriver, err: unknown, onMissing: () => voi
   if (missing.length > 0) {
     onMissing();
     throw new DesktopPermissionMissingError(
-      `computer_desktop_permission_missing: macOS has not given ${await cua.permissionOwner()} ${missing.join(' and ')} on this computer.`,
+      `computer_desktop_permission_missing: macOS has not given Kortix ${missing.join(' and ')} on this computer.`,
     );
   }
   throw err;
@@ -39,8 +39,10 @@ async function explainFailure(cua: CuaDriver, err: unknown, onMissing: () => voi
  * Desktop is one grant ("Screen & keyboard"): an approved desktop permission
  * allows every driver tool. The tool list belongs to the installed driver.
  */
-export function createDesktopCapability(options: { onPermissionMissing?: () => void } = {}): Capability {
-  const cua = new CuaDriver();
+export function createDesktopCapability(
+  options: { onPermissionMissing?: () => void; driver?: CuaDriver } = {},
+): Capability {
+  const cua = options.driver ?? new CuaDriver();
   const methods = new Map<string, RpcHandler>();
   const onMissing = options.onPermissionMissing ?? (() => {});
 

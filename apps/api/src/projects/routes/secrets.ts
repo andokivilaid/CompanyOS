@@ -5,6 +5,7 @@
  * The create handler's validation ladder lives in
  * lib/secret-write-input.ts.
  */
+import { actingWriterId } from '../../iam/acting-writer';
 import { randomUUID } from 'node:crypto';
 import { isMyKortixAgentName } from '@kortix/shared';
 import { PROJECT_ACTIONS } from '../../iam';
@@ -30,11 +31,13 @@ import {
 import { propagateProjectSecretsToActiveSandboxes } from '../lib/sandbox-env-sync';
 import { isGatewayManagedEnv } from '../../llm-gateway/sandbox-credentials';
 import { seedProjectDefaultModelOnConnect } from '../../llm-gateway/models/seed-default';
+import { analyticsProviderId } from '../../llm-gateway/models/provider-registry';
 import { verifyAndRecordAccountKey } from '../../llm-gateway/provider-verify';
 import { deleteWorkspaceProviderKeys, writeWorkspaceProviderKey } from '../../secrets/llm-credential-move';
+import { myKortixDeliversHandles, resolveSecretDelivery } from '../../secrets/strategy';
+import { getSessionAgentContext } from '../../repositories/model-preferences';
 import { createRoute, z } from '@hono/zod-openapi';
-import { featureDisabledBody } from '../../feature-flags/gate';
-import { resolveFeatureFlag } from '../../feature-flags/registry';
+import { MANIFEST_FILENAME } from '@kortix/manifest-schema';
 import { projectSecrets } from '@kortix/db';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
@@ -62,7 +65,9 @@ import {
   summarizeDeliverySync,
 } from '../lib/secret-writes';
 import { SECRET_DELIVERY_NEEDS_PERSON, resolveSecretWriteInput } from '../lib/secret-write-input';
+import { secretIsEnvDelivered, secretValueWriteRefusalFor } from '../lib/secret-env-budget';
 import { callerKortixSessionId } from '../../middleware/caller-session';
+import { unreadConfigOf } from '../lib/project-resources';
 import { loadConnectionSharing } from '../lib/connection-sharing';
 import {
   clearSecretAudience,
@@ -74,6 +79,7 @@ import {
 
 import { registerSecretRateLimitRoutes } from './secret-rate-limit';
 import { registerSecretPersonalRoutes } from './secret-personal';
+import { registerSecretServiceAccountRoutes } from './secret-service-account';
 import { registerSecretSyncRoutes } from './secret-sync';
 import { capturePersonEvent } from './product-events';
 import { workspaceIdParam } from '../../shared/route-params';
@@ -107,6 +113,7 @@ export function registerSecretsRoutes(): void {
   registerSecretRateLimitRoutes();
   registerSecretPersonalRoutes();
   registerSecretSyncRoutes();
+  registerSecretServiceAccountRoutes();
 
   // GET /v1/projects/:projectId/secrets
   // Readable by any project member: returns each secret IDENTIFIER as the
@@ -120,6 +127,9 @@ export function registerSecretsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/secrets',
+      operationId: 'secrets.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SECRET_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['secrets'],
       summary: 'List project secrets (names only, no values)',
       ...auth,
@@ -148,7 +158,7 @@ export function registerSecretsRoutes(): void {
           ...errors(404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const started = performance.now();
     const stages: Record<string, number> = {};
@@ -205,6 +215,15 @@ export function registerSecretsRoutes(): void {
       });
     }
 
+    // `env` is lines of kortix.yaml: a caller who may not read it gets none of them, and one status and no error whatever it holds.
+    const unreadConfig = await unreadConfigOf(loaded.actor, projectId, loaded.row);
+    if (unreadConfig?.file(loaded.row.manifestPath ?? MANIFEST_FILENAME)) {
+      required = [];
+      optional = [];
+      manifestStatus = 'loaded';
+      manifestError = null;
+    }
+
     stages.manifest = Math.round(performance.now() - started);
 
     // Per-agent secrets scoping: a scoped agent token only sees the IDENTIFIERS
@@ -250,11 +269,44 @@ export function registerSecretsRoutes(): void {
         actorUserId: loaded.userId,
       }).then((subject) => loadSecretReach({ projectId, accountId: loaded.row.accountId, subject })),
     ]);
+    // What the calling session's env sync decides for each secret
+    // (`materializeSecretDelivery`). Without it a session listed an egress
+    // secret as usable while its grant (`secrets: all`) withheld it, and the
+    // agent saw an empty KORTIX_SECRET_CAPABILITIES with no reason.
+    // The session's own agent and the token's agent must both be My Kortix.
+    const myKortixSession =
+      !!agentGrant && !!callerSessionId && isMyKortixAgentName(agentGrant.agent)
+        ? myKortixDeliversHandles((await getSessionAgentContext(callerSessionId))?.agentName, agentGrant.agent)
+        : false;
+    const withheldReason = (identifier: string, strategy: Parameters<typeof resolveSecretDelivery>[0]['strategy']) => {
+      if (!agentGrant || !callerSessionId) return null;
+      const delivery = resolveSecretDelivery({
+        identifier,
+        strategy,
+        agentGrantEnv: agentGrant.env ?? 'all',
+        sessionAllowlist: null,
+        sessionId: callerSessionId,
+        unscopedGrantDeliversHandles: myKortixSession,
+      });
+      return delivery.emit === 'nothing' && delivery.reason !== 'no_session' && delivery.reason !== 'session_allowlist_excludes'
+        ? delivery.reason
+        : null;
+    };
+    // Which agents hold a secret is a line of each agent's file: one the caller may not read is left out.
+    // Nobody left to name: null, not "no agent".
+    const unread = unreadConfig?.agent;
+    const holdersSeen = (agents: (typeof viewItems)[number]['agents']) => {
+      if (!unread || !Array.isArray(agents) || agents.length === 0) return agents;
+      const seen = agents.filter((name) => !unread(name));
+      return seen.length > 0 ? seen : null;
+    };
     const items = viewItems
       .map((item) => ({
         ...item,
+        agents: holdersSeen(item.agents),
         shared_with: item.secret_id ? (sharing.get(item.secret_id) ?? []) : [],
         usable: !item.secret_id || reachOf(item.secret_id) !== 'out',
+        withheld_reason: withheldReason(item.identifier, item.strategy),
       }))
       .filter((item) => item.usable || (canManageShared && !callerSessionId));
 
@@ -296,6 +348,9 @@ export function registerSecretsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/secrets',
+      operationId: 'secrets.set',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SECRET_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['secrets'],
       summary: 'Set a project secret',
       description:
@@ -330,11 +385,11 @@ export function registerSecretsRoutes(): void {
           },
         },
       responses: {
-          200: json(SecretWriteResultSchema, 'The created secret'),
-          ...errors(400, 404, 409),
+          200: json(SecretWriteResultSchema.or(z.object({ identifier: z.string(), name: z.string(), strategy: z.string(), consumer: z.string(), configured: z.boolean(), stored_in: z.string(), secret_resource_id: z.string(), provider_id: z.string(), delivery_sync: z.null(), verification: z.object({}).passthrough().nullable() })), 'The created secret'),
+          ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const body = await readJsonObject(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -355,7 +410,7 @@ export function registerSecretsRoutes(): void {
     // a name the gateway reads.
     // A write with no consumer to an existing provider key row (the web
     // secrets manager, an agent) is the same provider key write.
-    const redirectProviderKey = async (): Promise<Response | null> => {
+    const redirectProviderKey = async () => {
       if (sharedWith.value && sharedWith.value.length > 0) {
         return c.json({
           error: 'A provider key is shared from Models → Providers, not with shared_with.',
@@ -368,7 +423,7 @@ export function registerSecretsRoutes(): void {
       if (!moved) return null;
       void propagateProjectSecretsToActiveSandboxes(projectId, { refreshModels: true });
       if (moved.created) {
-        capturePersonEvent(c, loaded, projectId, 'provider_configured', { provider: moved.providerId, method: 'api_key' });
+        capturePersonEvent(c, loaded, projectId, 'provider_configured', { provider: analyticsProviderId(moved.providerId), method: 'api_key' });
       }
       // The same check the Models panel's save runs, answered with the save:
       // a key the provider refuses is saved, and the caller says so.
@@ -412,6 +467,7 @@ export function registerSecretsRoutes(): void {
         name: projectSecrets.name,
         strategy: projectSecrets.strategy,
         consumer: projectSecrets.consumer,
+        strategyLocked: projectSecrets.strategyLocked,
       })
       .from(projectSecrets)
       .where(and(
@@ -420,24 +476,23 @@ export function registerSecretsRoutes(): void {
         isNull(projectSecrets.ownerUserId),
       ))
       .limit(1);
+    if (existing?.strategyLocked && existing.consumer === 'connector' && existing.strategy === 'runtime') return c.json({ error: 'App-only credential cannot be overwritten; disable the previous service account, delete this secret, then create a new credential.', code: 'secret_strategy_locked' }, 409);
     if (!existing && value === null) {
       return c.json({ error: 'value is required' }, 400);
+    }
+    // A website login holds `{ username, password }` for the sandbox browser
+    // (projects/lib/browser-logins.ts). A plain value or a delivery change here
+    // would break it or move it into the env: a person enters it again
+    // through a login link instead.
+    if (existing?.consumer === 'browser') {
+      return c.json({
+        error: `${identifier} is a website login. Enter it again through a login link: kortix secrets request ${identifier} --login --site <host>`,
+        code: 'browser_login_read_only',
+      }, 409);
     }
     if (existing?.consumer === 'llm_gateway' && explicitConsumer === undefined && explicitStrategy === undefined && value !== null) {
       const redirected = await redirectProviderKey();
       if (redirected) return redirected;
-    }
-    // Network-Enforced Secrets is an experimental feature (`secrets_egress`).
-    // With the flag off a project cannot MOVE a secret into egress delivery — a
-    // new egress secret, or an existing non-egress one switched to it. A secret
-    // that is already egress keeps serving and stays editable, so turning the
-    // flag off never strands one. Runtime/broker/denied are unaffected.
-    if (
-      explicitStrategy === 'egress' &&
-      existing?.strategy !== 'egress' &&
-      !resolveFeatureFlag(loaded.row.metadata, 'secrets_egress')
-    ) {
-      return c.json(featureDisabledBody('secrets_egress'), 403);
     }
     // An identifier is a stable handle to ONE secret — redefining its underlying
     // KEY via upsert would silently retarget every agent grant that references
@@ -446,6 +501,22 @@ export function registerSecretsRoutes(): void {
       return c.json({
         error: `identifier "${identifier}" already exists with key "${existing!.name}" — delete it first to reuse the identifier with a different key`,
       }, 409);
+    }
+
+    // A value the sandbox environment cannot carry would make every spawn in
+    // the workspace's sandboxes fail. Refuse it here, with its size.
+    if (value !== null) {
+      const refusal = await secretValueWriteRefusalFor({
+        projectId,
+        label: identifier,
+        name,
+        value,
+        envDelivered: secretIsEnvDelivered(
+          explicitStrategy ?? existing?.strategy,
+          explicitConsumer !== undefined ? explicitConsumer : existing?.consumer,
+        ),
+      });
+      if (refusal) return c.json(refusal, 400);
     }
 
     // A NEW secret narrowed to an audience: write the audience first, under the
@@ -487,7 +558,7 @@ export function registerSecretsRoutes(): void {
                 ...(explicitConsumer !== undefined ? { consumer: explicitConsumer } : {}),
                 ...(explicitPolicy ? { egressPolicy: explicitPolicy } : {}),
                 ...(explicitHandlePrefix ? { handlePrefix: explicitHandlePrefix } : {}),
-                createdBy: loaded.userId,
+                createdBy: actingWriterId(loaded),
                 rotatedAt: now,
                 updatedAt: now,
               })
@@ -596,7 +667,8 @@ export function registerSecretsRoutes(): void {
       if (providerKey) {
         // A gateway-managed env var is one of our provider keys (ANTHROPIC_API_KEY → anthropic).
         capturePersonEvent(c, loaded, projectId, 'provider_configured', {
-          provider: name.replace(/_(API_KEY|KEY|TOKEN)$/, '').toLowerCase(),
+          // A custom provider's key name is customer text: it goes as `custom`.
+          provider: analyticsProviderId(name.replace(/_(API_KEY|KEY|TOKEN)$/, '').toLowerCase()),
           method: 'api_key',
         });
       }
@@ -623,6 +695,9 @@ export function registerSecretsRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/secrets/{name}',
+      operationId: 'secrets.delete',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SECRET_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['secrets'],
       summary: 'Delete a project secret',
       ...auth,
@@ -634,7 +709,7 @@ export function registerSecretsRoutes(): void {
           ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const identifier = c.req.param('name')?.trim();
     const loaded = await loadProjectForUser(c, projectId, 'read');

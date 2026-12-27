@@ -3,6 +3,7 @@ import { WORKSPACE_ACCOUNT_FAMILIES } from '@kortix/shared/workspace-routes';
 
 import type { Auth } from './auth.ts';
 import { secureRemoteBase } from './config.ts';
+import { throwIfHeld } from '../held-change.ts';
 import { withKortixScope } from './sdk.ts';
 import { rememberTokenIdentity, type AccountsMeBody } from './token-identity.ts';
 
@@ -29,10 +30,46 @@ export class ApiError extends SdkApiError {
    *  DIFFERENT credential (inside a sandbox, the injected session token), and
    *  naming that sent the customer looking at the wrong token row. */
   credential?: ApiErrorCredential;
+  /** The response's `Retry-After`, in ms; null when it sent none. */
+  retryAfterMs: number | null = null;
   constructor(status: number, message: string, body: unknown = null) {
     super(message, { status, details: body });
     this.body = body;
   }
+}
+
+/** A `Retry-After` value (delta-seconds or an HTTP date) in ms from now, or null. */
+function retryAfterMs(response: unknown): number | null {
+  const value = (response as { headers?: { get?: (name: string) => string | null } } | null | undefined)?.headers?.get?.('retry-after');
+  if (!value) return null;
+  const seconds = Number(value);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) ? Math.max(0, ms) : null;
+}
+
+/**
+ * A write a workspace rule holds for a person's approval: the API answered
+ * 202 `pending_approval`. Kortix runs the call once after approval, so it is
+ * neither a success nor a failure to retry. `surfaceApiError` prints the link
+ * and exits 3 (EXIT_PENDING_APPROVAL).
+ */
+export class PendingApprovalError extends ApiError {
+  executionId: string | null;
+  approvalUrl: string | null;
+  constructor(body: { execution_id?: unknown; approval_url?: unknown; operation?: unknown }) {
+    super(202, `Held for a person's approval${typeof body.operation === 'string' ? ` (${body.operation})` : ''}.`, body);
+    this.executionId = typeof body.execution_id === 'string' ? body.execution_id : null;
+    this.approvalUrl = typeof body.approval_url === 'string' ? body.approval_url : null;
+  }
+}
+
+/** An answer, or PendingApprovalError when a rule held it. */
+function heldOr<T>(data: T): T {
+  const body = data as { status?: unknown; execution_id?: unknown } | null;
+  if (body && typeof body === 'object' && body.status === 'pending_approval' && typeof body.execution_id === 'string') {
+    throw new PendingApprovalError(body);
+  }
+  return data;
 }
 
 export interface ApiClient {
@@ -126,12 +163,21 @@ function unwrap<T>(res: { data?: T; error?: unknown; success: boolean }): T {
   throw cliError(res.error);
 }
 
+/** {@link unwrap} for a write: a held config change (`held-change.ts`) throws `HeldChangeError`. */
+function unwrapWrite<T>(res: { data?: T; error?: unknown; success: boolean }): T {
+  const data = unwrap(res);
+  throwIfHeld(data);
+  return data;
+}
+
 function cliError(err: unknown): ApiError {
   if (err instanceof Error) {
-    const carrier = err as Error & { status?: unknown; details?: unknown; data?: unknown };
+    const carrier = err as Error & { status?: unknown; details?: unknown; data?: unknown; response?: unknown };
     const status = typeof carrier.status === 'number' ? carrier.status : 0;
     const body = carrier.details ?? carrier.data ?? null;
-    return new ApiError(status, err.message, body);
+    const error = new ApiError(status, err.message, body);
+    error.retryAfterMs = retryAfterMs(carrier.response);
+    return error;
   }
   return new ApiError(0, String(err ?? 'request failed'));
 }
@@ -254,24 +300,31 @@ async function requestOnce<T>(
       switch (method) {
         case 'GET': {
           const data = unwrap<T>(await backendApi.get<T>(endpoint, options));
+          // `ok: false` tells a read a rule held from the record of a held call that a read returns.
+          if ((data as { ok?: unknown } | null)?.ok === false) heldOr(data);
           captureIdentity(endpoint, opts.auth.token, data);
           return data;
         }
+        // A write the API held for a person saved nothing: a held config change
+        // (202 `held: true`) and a call a rule holds for approval (202
+        // `pending_approval`) each throw, so no command prints success.
         case 'POST':
-          return unwrap<T>(await backendApi.post<T>(endpoint, body, options));
+          return heldOr(unwrapWrite<T>(await backendApi.post<T>(endpoint, body, options)));
         case 'PUT':
-          return unwrap<T>(await backendApi.put<T>(endpoint, body, options));
+          return heldOr(unwrapWrite<T>(await backendApi.put<T>(endpoint, body, options)));
         case 'PATCH':
-          return unwrap<T>(await backendApi.patch<T>(endpoint, body, options));
+          return heldOr(unwrapWrite<T>(await backendApi.patch<T>(endpoint, body, options)));
         case 'DELETE':
           // Bounded per-attempt deadline (not the 600s ceiling) so a stalled
           // delete aborts inside the caller's contract window and the SDK replays
           // it. See CLI_DELETE_TIMEOUT_MS.
-          return unwrap<T>(
-            await backendApi.delete<T>(endpoint, {
-              ...options,
-              timeout: CLI_DELETE_TIMEOUT_MS,
-            }),
+          return heldOr(
+            unwrapWrite<T>(
+              await backendApi.delete<T>(endpoint, {
+                ...options,
+                timeout: CLI_DELETE_TIMEOUT_MS,
+              }),
+            ),
           );
       }
     });

@@ -6,6 +6,7 @@
 
 import { TunnelErrorCode, TunnelRelayError } from 'agent-tunnel';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { z } from 'zod';
 import { tunnelConnections } from '@kortix/db';
 import { config } from '../config';
 import { db } from '../shared/db';
@@ -32,6 +33,8 @@ export interface ReportedComputerAccess {
   keepAwakeSupported?: boolean;
   pendingRequest?: { capability: string; requestedAt: string; change?: ComputerAccessChange } | null;
   desktopPermissions?: { accessibility: boolean; screenRecording: boolean } | null;
+  /** The owner's sessions linked to the machine now, and their ports on its `localhost`. */
+  links?: z.infer<typeof reportedLinks>;
 }
 
 /** How long a machine holds a relayed change for its owner (agent-tunnel ACCESS_HOLD_MS). */
@@ -47,6 +50,24 @@ function isoOrNull(value: unknown): string | null | undefined {
   const at = new Date(value);
   return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
 }
+
+const reportedLinks = z
+  .array(z.object({
+  sessionId: z.string().min(1).max(128),
+  projectId: z.string().min(1).max(128),
+  sessionTitle: z.string().max(200),
+  ports: z
+    .array(
+      z.object({
+        port: z.number().int().min(1).max(65535),
+        local: z.number().int().min(1).max(65535),
+        name: z.string().max(64).optional().catch(undefined),
+        web: z.literal(true).optional(),
+      }),
+    )
+    .max(200),
+  }))
+  .max(100);
 
 /** A change from a request body or a report: only known fields, each with its type. Null if anything is wrong. */
 export function parseAccessChange(value: unknown): ComputerAccessChange | null {
@@ -85,6 +106,8 @@ export function parseAccessState(params: unknown): ReportedComputerAccess | null
   else if (isRecord(desktop) && typeof desktop.accessibility === 'boolean' && typeof desktop.screenRecording === 'boolean') {
     state.desktopPermissions = { accessibility: desktop.accessibility, screenRecording: desktop.screenRecording };
   }
+  const links = reportedLinks.safeParse(params.links);
+  if (links.success) state.links = links.data;
   return state;
 }
 
@@ -185,15 +208,19 @@ export async function changeComputerAccess(
 
   const reported = parseAccessState(result);
   if (!reported) return { ok: false, status: 502, kind: 'error', message: 'The computer answered with an unreadable access state.' };
-  // The answer carries no macOS permissions: keep the last report of them.
-  const access = { ...reported, desktopPermissions: computerAccessView(row.machineInfo)?.desktopPermissions ?? null };
   // The agent reports the change too; storing its answer now means the next read already shows it.
-  await db
+  // The answer carries no macOS permissions and no links. It merges into the row as it is now:
+  // the owner may have taken 20 s to confirm, and the agent can have reported newer ones since.
+  const info = sql`coalesce(${tunnelConnections.machineInfo}, '{}'::jsonb)`;
+  const [stored] = await db
     .update(tunnelConnections)
     .set({
-      machineInfo: sql`coalesce(${tunnelConnections.machineInfo}, '{}'::jsonb) || ${JSON.stringify({ access })}::jsonb`,
+      machineInfo: sql`jsonb_set(${info}, '{access}', coalesce(${info}->'access', '{}'::jsonb) || ${JSON.stringify(reported)}::jsonb)`,
       updatedAt: new Date(),
     })
-    .where(eq(tunnelConnections.tunnelId, tunnelId));
-  return { ok: true, access: { ...access, controllable: true } };
+    .where(eq(tunnelConnections.tunnelId, tunnelId))
+    .returning({ machineInfo: tunnelConnections.machineInfo });
+  const access = computerAccessView(stored?.machineInfo);
+  if (!access) return { ok: false, status: 404, kind: 'not_found', message: 'Tunnel connection not found' };
+  return { ok: true, access };
 }

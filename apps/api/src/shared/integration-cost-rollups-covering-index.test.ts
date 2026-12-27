@@ -141,11 +141,26 @@ test('the account-led LLM cost scans are index-only on idx_gateway_logs_account_
     ['cost-summary grouped scan', costLlmGroupedQuery({ accountId }, window)],
     ['cost-summary prior-window scan', costLlmPriorQuery({ accountId }, window)],
     ['cost-by-project scan', costByProjectLlmQuery(accountId, window)],
+    // A caller who reads only some projects: member spend narrows to them.
+    ['cost-summary grouped scan, member spend narrowed', costLlmGroupedQuery({ accountId }, window, new Set([crypto.randomUUID()]))],
   ] as const) {
     const plan = await explainAnalyzed(query);
     expect(plan, name).toContain('Index Only Scan');
     expect(plan, name).toContain('idx_gateway_logs_account_time_covering');
     expect(heapFetches(plan), `${name}: the visibility map is clean, the scan must not touch the heap`).toBe(0);
+  }
+});
+
+test('a member_id read narrowed to readable projects stays index-only', async () => {
+  const narrowed = { accountId, memberId: crypto.randomUUID(), projectIds: new Set([crypto.randomUUID()]) };
+  for (const [name, query] of [
+    ['cost-summary grouped scan, member_id narrowed', costLlmGroupedQuery(narrowed, window, narrowed.projectIds)],
+    ['cost-summary prior-window scan, member_id narrowed', costLlmPriorQuery(narrowed, window)],
+  ] as const) {
+    const plan = await explainAnalyzed(query);
+    // The planner may take the account or the project covering index: both hold every column read.
+    expect(plan, name).toContain('Index Only Scan');
+    expect(heapFetches(plan), `${name}: the scan must not touch the heap`).toBe(0);
   }
 });
 

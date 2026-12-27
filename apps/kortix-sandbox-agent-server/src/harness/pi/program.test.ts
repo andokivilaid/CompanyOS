@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { getEventListeners } from 'node:events'
 import { join } from 'node:path'
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import { PROGRAM_REPLY_MAX_BYTES, programPrompt, programStep, type ProgramRun } from './program'
@@ -87,6 +88,27 @@ describe('programStep', () => {
     const { message } = await step(failed)
     expect(message.errorMessage).toContain('workspace setup failed at `pnpm install`')
     expect(() => readFileSync(join(failed.cwd, 'ran'))).toThrow()
+  })
+
+  test('Stop interrupts a custom setup callback wait and removes its abort listener', async () => {
+    const controller = new AbortController()
+    const program = run('touch ran', { setup: () => ({ state: 'running', started_at: '', ended_at: null, steps: [], log: '/synthetic/setup.log' }) })
+    const pending = step(program, [user('go')], controller.signal)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(1)
+    controller.abort()
+    const { message } = await pending
+    expect(message.stopReason).toBe('aborted')
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    expect(() => readFileSync(join(program.cwd, 'ran'))).toThrow()
+  })
+
+  test('an already aborted turn never waits for setup or launches its command', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const program = run('touch ran', { setup: () => ({ state: 'running', started_at: '', ended_at: null, steps: [], log: '/synthetic/setup.log' }) })
+    expect((await step(program, [user('go')], controller.signal)).message.stopReason).toBe('aborted')
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    expect(() => readFileSync(join(program.cwd, 'ran'))).toThrow()
   })
 
   test('a run past its timeout is stopped and the turn fails, naming the limit', async () => {

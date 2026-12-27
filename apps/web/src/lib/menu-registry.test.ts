@@ -184,15 +184,15 @@ describe('graduated capability entries are not shadowed by Customize', () => {
   });
 
   test('Connectors and Skills navigate to standalone pages', () => {
-    expect(skillsItem!.href).toBe('/workspaces/{projectId}/admin/skills');
-    expect(connectorsItem!.href).toBe('/workspaces/{projectId}/admin/connectors');
+    expect(skillsItem!.href).toBe('/workspaces/{projectId}/settings/skills');
+    expect(connectorsItem!.href).toBe('/workspaces/{projectId}/settings/connectors');
   });
 
   // The Connectors page hosts `PoliciesPanel` behind `?rules=1`, so this entry
   // opens the Global rules sheet instead of merely landing near it.
   test('proj-connectors-policies deep-links into Global rules', () => {
     expect(policiesItem).toBeDefined();
-    expect(policiesItem!.href).toBe('/workspaces/{projectId}/admin/connectors?rules=1');
+    expect(policiesItem!.href).toBe('/workspaces/{projectId}/settings/connectors?rules=1');
     expect(policiesItem!.label).not.toContain('Customize');
   });
 });

@@ -1,18 +1,36 @@
-// Real-PostgreSQL tests for the preview proxy's lifecycle writes
-// (`sandbox-proxy/backend.ts`: `markSandboxUsed`, `markSandboxErrored`).
+// Real-PostgreSQL tests for what the preview proxy writes on the lifecycle
+// rows. A failed forward writes no status: a box the provider calls not running
+// is stopped, and the next open resumes it. `markSandboxUsed`
+// (`sandbox-proxy/backend.ts`) is the one status writer.
 //
-// Both writers read the sandbox row, then write it. They used to write
+// The writer reads the sandbox row, then writes it. It used to write
 // `WHERE sandbox_id = ?` / `WHERE session_id = ?` only, so:
 //   - a delete that archived the row between the read and the heal got
 //     `archived -> active` (a deleted session's box revived);
 //   - every proxied request flipped the session to `running`, over a
-//     `parkTurnError` park, a `failed` dead-letter, or a restart claim;
-//   - `markSandboxErrored` overwrote a restart owner's `provisioning` row.
-// Each writer is now a named transition (status-transitions.ts). The races
-// are reproduced with a second connection that holds the row lock.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+//     `parkTurnError` park, a `failed` dead-letter, or a restart claim.
+// It is now a named transition (status-transitions.ts). The races are
+// reproduced with a second connection that holds the row lock.
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { PgClient } from './helpers/pg-client';
 import { interleave } from './helpers/interleave';
+import { PlatinumSandboxNotRunningError } from '../shared/platinum';
+
+// The provider of a stopped box: it refuses to expose a port. Everything else,
+// the proxy's retry loop and its database writes, is real.
+const realProviders = await import('../platform/providers');
+let exposeRefusals = 0;
+mock.module('../platform/providers', () => ({
+  ...realProviders,
+  getProvider: (name: string) => ({
+    name,
+    routeIngress: (request: { port: number }) => ({ effectivePort: request.port }),
+    resolveIngress: async () => {
+      exposeRefusals += 1;
+      throw new PlatinumSandboxNotRunningError();
+    },
+  }),
+}));
 
 const ACCOUNT_ID = '00000000-0000-4000-a000-0000000f5a01';
 const PROJECT_ID = '00000000-0000-4000-a000-0000000f5a02';
@@ -136,22 +154,24 @@ describe('preview proxy lifecycle writes are guarded transitions (real PostgreSQ
     );
     expect(row.rows[0]).toEqual({ status: 'running', fresh: true });
   });
-
-  test('markSandboxErrored never overwrites a restart claim that landed after its read', async () => {
-    const externalId = await seed({ sandbox: 'active', session: 'running' });
-    const { markSandboxErrored } = await import('../sandbox-proxy/backend');
-    await interleave(
-      (tx) => tx.query(`UPDATE kortix.session_sandboxes SET status = 'provisioning' WHERE sandbox_id = $1`, [SANDBOX_ID]),
-      () => markSandboxErrored(externalId),
-      'session_sandboxes',
+  test('a request the provider refuses because the box is not running leaves both rows alone', async () => {
+    const { forwardToSandbox } = await import('../sandbox-proxy/forward');
+    const { __setProxyRetryDelaysForTests, __resetProxyRetryDelaysForTests } = await import(
+      '../sandbox-proxy/preview-retry-budget'
     );
-    expect((await statuses()).sandbox).toBe('provisioning');
-  });
-
-  test('markSandboxErrored still marks an active box error', async () => {
-    const externalId = await seed({ sandbox: 'active', session: 'running' });
-    const { markSandboxErrored } = await import('../sandbox-proxy/backend');
-    await markSandboxErrored(externalId);
-    expect((await statuses()).sandbox).toBe('error');
+    // Idle-stopped at the provider, not yet reaped here: the row reads active, its deadline passed.
+    const externalId = await seed({ sandbox: 'active', session: 'running', deadlineInMs: -1_000 });
+    exposeRefusals = 0;
+    __setProxyRetryDelaysForTests([1, 1, 1]);
+    try {
+      const res = await forwardToSandbox(
+        externalId, 3000, { kind: 'public_share' }, 'GET', '/', '', new Headers(), undefined, 'http://app.local',
+      );
+      expect(res.status).toBe(502);
+    } finally {
+      __resetProxyRetryDelaysForTests();
+    }
+    expect(exposeRefusals).toBeGreaterThan(0);
+    expect(await statuses()).toEqual({ sandbox: 'active', session: 'running' });
   });
 });

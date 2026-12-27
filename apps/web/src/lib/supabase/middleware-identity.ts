@@ -43,8 +43,8 @@ export const SESSION_LIVENESS_TTL_MS = 30_000;
  * rotates the single-use refresh token on a response surface whose Set-Cookie
  * may not reach the browser (KRTX-2111), so the middleware declines instead:
  * `cookieIdentityPlan` returns `stale`, the request bounces to /auth, and the
- * browser client — the one writer that always sees its own rotation — repairs
- * the session there.
+ * page's own `GET /api/auth/session` — the one refresh whose Set-Cookie always
+ * reaches the browser — repairs the session there.
  */
 export const SESSION_REFRESH_MARGIN_MS = 90_000;
 
@@ -102,8 +102,8 @@ function isVerdict(error: unknown): boolean {
  * deleting the cookie there throws away the one credential that could have
  * restored the session (KRTX-2111: the reported hard sign-out after a fresh
  * magic-link sign-in). A session the middleware cannot verify is bounced to
- * /auth, where the browser client either refreshes it or, if it really is
- * dead, signs out cleanly.
+ * /auth, where `GET /api/auth/session` either refreshes it or, if it really
+ * is dead, expires the cookie.
  */
 export function isDeadSessionAuthError(error: unknown): boolean {
   if (!error) return false;
@@ -131,7 +131,7 @@ export function isDeadSessionAuthError(error: unknown): boolean {
  * `stale` — the token is expired or inside the margin: do NOT create the auth
  * client at all. Any auth-js read could rotate the single-use refresh token
  * server-side and lose the rotated cookie (KRTX-2111). Resolve as no identity
- * and bounce; the browser client repairs the session on /auth.
+ * and bounce; `GET /api/auth/session` repairs the session on /auth.
  *
  * `absent` — no readable session cookie: same bounce, without the client.
  */

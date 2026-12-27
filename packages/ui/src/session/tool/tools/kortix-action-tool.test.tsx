@@ -331,3 +331,53 @@ describe('KortixActionTool — malformed output falls back to the generic card',
     expect(text).toContain('3 agents');
   });
 });
+
+describe('KortixActionTool connector and schedule pictures', () => {
+  test('a connect link for one app draws the Connect row with that app logo and the link', () => {
+    const result = {
+      ok: true,
+      tool: 'kortix_connectors',
+      action: 'connect',
+      card: {
+        title: 'Connect Example',
+        subtitle: 'Read example data',
+        status: 'needs_you',
+        rows: [],
+        changes: [],
+        links: [{ label: 'Connect Example', href: 'https://auth.example.test/connect?state=xyz', external: true }],
+      },
+    };
+    const html = render(<KortixActionTool call={done('kortix_connectors', result, { action: 'connect', app: 'example' })} />);
+    expect(html).toContain('data-testid="session-connect-row"');
+    expect(html).toContain('logos.composio.dev/api/example');
+    expect(html).toMatch(/<a [^>]*href="https:\/\/auth\.example\.test\/connect\?state=xyz"[^>]*target="_blank"/);
+    expect(textOf(html)).toContain('Read example data');
+  });
+
+  test('a weekly schedule draws the week strip and drops the When line it repeats', () => {
+    const result = {
+      ok: true,
+      tool: 'kortix_schedules',
+      action: 'create',
+      card: {
+        title: 'Created schedule',
+        status: 'done',
+        rows: [],
+        links: [],
+        changes: [
+          { field: 'Name', before: null, after: 'Digest' },
+          { field: 'When', before: null, after: 'Mon–Fri, 09:00 UTC' },
+        ],
+      },
+    };
+    const html = render(
+      <KortixActionTool call={done('kortix_schedules', result, { action: 'create', cron: '0 9 * * 1-5', timezone: 'UTC' })} />,
+    );
+    const text = textOf(html);
+    expect(text).toContain('09:00');
+    expect(text).toContain('Digest');
+    expect(text).not.toContain('Mon–Fri, 09:00 UTC');
+    // A new schedule's settings are all new: no NEW badge on each line.
+    expect(text).not.toContain('New');
+  });
+});

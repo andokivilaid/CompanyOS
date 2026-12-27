@@ -119,7 +119,7 @@ export function MediaCard({ className, children }: { className?: string; childre
   return (
     <div
       className={cn(
-        'relative isolate flex w-full items-center justify-center overflow-hidden rounded-[4px] bg-paper px-5 py-10 md:aspect-[628/560] md:p-12',
+        'relative isolate flex w-full items-center justify-center overflow-hidden rounded-sm bg-paper px-5 py-10 md:aspect-[628/560] md:p-12',
         className,
       )}
     >
@@ -131,7 +131,7 @@ export function MediaCard({ className, children }: { className?: string; childre
 
 /** The brand surface with the laid-paper weave: the frame behind product UI. */
 export function BrandFrame({ className, children }: { className?: string; children?: React.ReactNode }) {
-  return <div className={cn('pattern-laid relative isolate overflow-hidden rounded-[4px]', className)}>{children}</div>;
+  return <div className={cn('pattern-laid relative isolate overflow-hidden rounded-sm', className)}>{children}</div>;
 }
 
 /** A centred section title in the display serif. */
@@ -168,7 +168,7 @@ export function Photo({ tone, className, children }: { tone: 'stone' | 'night' |
     moss: 'radial-gradient(60% 80% at 30% 40%, rgb(108 192 154 / 0.25), transparent 70%), radial-gradient(50% 60% at 85% 75%, rgb(16 35 58 / 0.6), transparent 70%), linear-gradient(120deg, #0e1a16, #24372f 50%, #0b1411)',
   } as const;
   return (
-    <div className={cn('relative isolate overflow-hidden rounded-[4px]', className)} style={{ backgroundImage: tones[tone] }}>
+    <div className={cn('relative isolate overflow-hidden rounded-sm', className)} style={{ backgroundImage: tones[tone] }}>
       {/* Vertical streaks: a slow shutter past window mullions. */}
       <div
         aria-hidden

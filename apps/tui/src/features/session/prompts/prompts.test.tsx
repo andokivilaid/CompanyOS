@@ -57,6 +57,35 @@ const question = {
 } as unknown as QuestionRequest;
 
 describe('<PermissionPrompt/>', () => {
+  test('e opens a note, Enter denies with it; Esc leaves the note and answers nothing', async () => {
+    const replies: [string, PermissionReply, string | undefined][] = [];
+    const { captureCharFrame, flush, mockInput, renderer } = await testRender(
+      <PermissionPrompt
+        permission={permission}
+        focused
+        width={70}
+        toolCall={{ name: 'bash', input: { command: 'git push --force' } }}
+        onReply={(id, reply, message) => replies.push([id, reply, message])}
+      />,
+      SIZE,
+    );
+    await flush();
+    await act(async () => mockInput.pressKey('e'));
+    await flush();
+    expect(captureCharFrame()).toContain('Enter deny with this note');
+    await pressEscape(mockInput, flush);
+    expect(replies).toEqual([]);
+    expect(captureCharFrame()).toContain('e deny with a note');
+    await act(async () => mockInput.pressKey('e'));
+    await flush();
+    await act(async () => mockInput.typeText('push to a new branch instead'));
+    await act(async () => mockInput.pressEnter());
+    await flush();
+    expect(replies).toEqual([[permission.id, 'reject', 'push to a new branch instead']]);
+    renderer.destroy();
+  });
+
+
   test('shows the tool and every argument, and y allows once', async () => {
     const replies: [string, PermissionReply][] = [];
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(

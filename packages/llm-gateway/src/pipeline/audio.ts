@@ -1,3 +1,4 @@
+import { checkUploadType, UPLOAD_SNIFF_BYTES, type UploadRejectionCode } from '@kortix/shared/upload-types';
 import type {
   AdmitResult,
   AuthedPrincipal,
@@ -6,7 +7,7 @@ import type {
   TokenCounts,
   UpstreamDescriptor,
 } from '../domain';
-import { GatewayResolutionError } from '../errors';
+import { GatewayResolutionError, resolutionErrorStatus } from '../errors';
 import type { FetchImpl } from '../http';
 import { upstreamHeaders } from '../http/call-upstream';
 import { trimTrailingSlash } from '../transports/ai-sdk/model';
@@ -67,7 +68,7 @@ type Input =
   | { operation: 'speech'; body: Record<string, unknown> };
 
 /** `model` is read before every other field, so admission can resolve it while another field is wrong. */
-type Parsed = { model: string; input: Input } | { model: string; error: string };
+type Parsed = { model: string; input: Input } | { model: string; error: string; code?: UploadRejectionCode };
 
 /** The refusal that ends a request past its own time budget. */
 const AUDIO_STOP = { code: 'audio_timeout', message: 'The audio request timed out.' };
@@ -107,6 +108,12 @@ async function transcriptionInput(req: AudioRequest): Promise<Parsed> {
   if (typeof model !== 'string' || !model) return { model: '', error: '`model` is required.' };
   const file = form.get('file');
   if (!(file instanceof Blob)) return { model, error: '`file` is required.' };
+  const typed = checkUploadType({
+    surface: 'audio_clip',
+    filename: file instanceof File ? file.name : '',
+    head: new Uint8Array(await file.slice(0, UPLOAD_SNIFF_BYTES).arrayBuffer()),
+  });
+  if (!typed.ok) return { model, error: typed.message, code: typed.code };
   const format = form.get('response_format') ?? 'json';
   if (!TRANSCRIPTION_FORMATS.includes(format as TranscriptionFormat)) {
     return { model, error: '`response_format` must be json, verbose_json or text.' };
@@ -226,7 +233,7 @@ async function resolve(run: Run, prefetched: AdmitResult | null): Promise<Upstre
     candidates = answered ?? (await run.hooks.resolveUpstream(run.principal, run.model));
   } catch (error) {
     if (error instanceof GatewayResolutionError) {
-      return { status: 400, code: error.code, message: error.message, suggestion: error.suggestion };
+      return { status: resolutionErrorStatus(error.code), code: error.code, message: error.message, suggestion: error.suggestion };
     }
     run.logger.error(`[gateway] ${run.id}: audio resolution unavailable — ${error instanceof Error ? error.message : String(error)}`);
     return { status: 502, code: 'routing_unavailable', message: 'Model routing is unavailable', suggestion: 'Retry the request.' };
@@ -281,6 +288,7 @@ async function recordUsage(run: Run, cost: { upstreamCost: number; finalCost: nu
       requestId: run.id,
       operation: `audio.${run.operation}`,
       ...(principal.billingHold ? { billingHoldUsd: principal.billingHold.amountUsd } : {}),
+      budgetReservationId: principal.budgetReservationId,
     });
   } catch (error) {
     run.logger.error(`[gateway] ${run.id}: audio usage was not recorded — ${error instanceof Error ? error.message : String(error)}`);
@@ -369,6 +377,7 @@ async function speak(run: Run, input: Extract<Input, { operation: 'speech' }>): 
     return refuse(run, stopped(run, AUDIO_STOP) ?? upstreamError(`${run.model} stopped before any audio.`));
   }
   if (first.done) return refuse(run, upstreamError(`${run.model} returned no audio.`));
+  run.emit.mark('first_audio');
   void recordUsage(run, cost);
   let ended = false;
   const end = (fields: TraceFields) => {
@@ -460,7 +469,12 @@ export async function handleAudioRequest(runtime: HandlerRuntime, req: AudioRequ
   };
   emit.mark('admitted');
   if ('error' in parsed) {
-    return refuse(run, { status: 400, code: 'invalid_request', message: parsed.error, suggestion: 'Fix the request body and retry.' });
+    return refuse(run, {
+      status: parsed.code ? 415 : 400,
+      code: parsed.code ?? 'invalid_request',
+      message: parsed.error,
+      suggestion: parsed.code ? 'Send a WebM, Ogg, MP4/M4A, MP3, WAV or FLAC recording.' : 'Fix the request body and retry.',
+    });
   }
   const resolved = await resolve(run, prefetched);
   if (!('baseUrl' in resolved)) return refuse(run, resolved);

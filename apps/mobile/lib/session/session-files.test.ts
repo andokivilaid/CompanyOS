@@ -248,8 +248,25 @@ describe('appendFileMention', () => {
 });
 
 describe('previewsInline', () => {
-  test('text, code, pages and images preview in the sheet', () => {
+  test('text, code, pages, images, Office, zip, SQLite and media preview in the sheet: every type web renders', () => {
     for (const name of [
+      'a.pdf',
+      'a.PDF',
+      'a.docx',
+      'a.xlsx',
+      'a.xls',
+      'a.pptx',
+      'a.ppt',
+      'a.zip',
+      'a.jar',
+      'a.apk',
+      'a.db',
+      'a.sqlite',
+      'a.mp4',
+      'a.mov',
+      'a.m4v',
+      'a.mp3',
+      'a.wav',
       'a.md',
       'a.html',
       'a.csv',
@@ -264,25 +281,8 @@ describe('previewsInline', () => {
     }
   });
 
-  test('documents, decks, sheets, archives and media do not: nothing is fetched for them', () => {
-    for (const name of [
-      'a.pdf',
-      'a.PDF',
-      'a.ppt',
-      'a.pptx',
-      'a.key',
-      'a.doc',
-      'a.docx',
-      'a.xls',
-      'a.xlsx',
-      'a.zip',
-      'a.tar',
-      'a.gz',
-      'a.mp4',
-      'a.mov',
-      'a.mp3',
-      'a.wav',
-    ]) {
+  test('legacy and non-Microsoft Office files and non-zip archives do not: nothing is fetched for them', () => {
+    for (const name of ['a.doc', 'a.odt', 'a.key', 'a.odp', 'a.ods', 'a.tar', 'a.gz', 'a.tgz', 'a.rar', 'a.7z', 'a.exe']) {
       expect(previewsInline(name)).toBe(false);
     }
   });

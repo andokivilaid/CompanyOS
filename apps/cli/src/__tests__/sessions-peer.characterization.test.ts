@@ -1,5 +1,6 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 /**
  * Characterization of `kortix sessions message|reachable|inbound` (KRTX-4293):
@@ -8,7 +9,6 @@ import { join, resolve } from 'node:path';
  */
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const PROJECT = 'proj-peer-characterization';
 const SELF = '3f2a1b9c-1111-4111-8111-111111111111';
 const REVIEWER = '9a8b7c6d-3333-4333-8333-333333333333';
@@ -92,7 +92,7 @@ async function runCli(args: string[], env: Record<string, string | undefined> = 
   };
   for (const [key, value] of Object.entries(merged)) if (value === undefined) delete merged[key];
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: CLI_ROOT,
     env: merged as Record<string, string>,
     stdin: 'ignore',

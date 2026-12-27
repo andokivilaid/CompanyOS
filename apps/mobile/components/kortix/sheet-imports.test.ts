@@ -11,13 +11,19 @@ import { join, relative } from 'node:path';
  * (`import type { BottomSheetModal }`, the ref type). Parts come from
  * `@/components/kortix/sheet-parts`.
  *
- * `app/_layout.tsx` mounts `BottomSheetModalProvider`. Test files mock gorhom
- * and are not checked.
+ * `app/_layout.tsx` mounts `BottomSheetModalProvider`, and so does
+ * `components/settings/SettingsSheet.tsx`: the Settings sheet is a native modal
+ * above the app root, and its own provider keeps the sheets its pages open
+ * inside it. Test files mock gorhom and are not checked.
  */
 
 const MOBILE_ROOT = join(import.meta.dir, '..', '..');
 const SOURCE_DIRS = ['app', 'components', 'lib', 'hooks', 'stores', 'contexts', 'api', 'types', 'modules'];
-const ALLOWED = new Set(['app/_layout.tsx']);
+/** Files that may import gorhom values, and the only names each may import: the provider. */
+const ALLOWED = new Map<string, string[]>([
+  ['app/_layout.tsx', ['BottomSheetModalProvider']],
+  ['components/settings/SettingsSheet.tsx', ['BottomSheetModalProvider']],
+]);
 /**
  * Files another change owns while this rule lands. Each still renders a gorhom
  * part inside a sheet and so throws in the iOS native sheet: migrate it to
@@ -70,8 +76,9 @@ export function gorhomValueImports(source: string): string[] {
 function violations(files: SourceFile[]): Map<string, string[]> {
   const found = new Map<string, string[]>();
   for (const file of files) {
-    if (file.path.startsWith('components/kortix/') || ALLOWED.has(file.path)) continue;
-    const names = gorhomValueImports(file.source);
+    if (file.path.startsWith('components/kortix/')) continue;
+    const allowed = ALLOWED.get(file.path) ?? [];
+    const names = gorhomValueImports(file.source).filter((name) => !allowed.includes(name));
     if (names.length > 0) found.set(file.path, names);
   }
   return found;

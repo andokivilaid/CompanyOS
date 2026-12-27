@@ -23,8 +23,10 @@ function rowsFor(fields: Record<string, unknown>): Array<Record<string, unknown>
   if ('endReason' in fields) return rows.recent;
   return rows.boxes;
 }
-function chain(result: Array<Record<string, unknown>>) {
+function chain(result: Array<Record<string, unknown>>, fields: Record<string, unknown>) {
   const builder: Record<string, unknown> = {
+    as: () => fields,
+    innerJoinLateral: () => builder,
     where: () => builder,
     orderBy: () => builder,
     limit: (n: number) => { result = result.slice(0, n); return builder; },
@@ -34,8 +36,7 @@ function chain(result: Array<Record<string, unknown>>) {
 }
 mock.module('../../shared/db', () => ({
   db: {
-    select: (fields: Record<string, unknown>) => ({ from: () => chain(rowsFor(fields)) }),
-    selectDistinctOn: (_on: unknown, fields: Record<string, unknown>) => ({ from: () => chain(rowsFor(fields)) }),
+    select: (fields: Record<string, unknown>) => ({ from: () => chain(rowsFor(fields), fields) }),
   },
 }));
 mock.module('../session-lifecycle/inbox-turn-recovery', () => ({
@@ -51,7 +52,7 @@ const liveBox = {
   status: 'active',
   sandboxId: 'sandbox-1',
   externalId: 'ext-1',
-  provider: 'daytona',
+  provider: 'platinum',
   metadata: {
     activeTurns: {
       'token-live': { token: 'token-live', state: 'delivering', runtimeSessionId: null, messageId: null, startedAtMs: startedAt.getTime() },

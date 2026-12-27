@@ -8,12 +8,12 @@ h1 = RankedItem("Option A", "Closest to the venue", "4.7 stars", null, "https://
 h2 = RankedItem("Option B", "Quietest rooms")
 tip = Callout("info", "Book by Friday", "Tip")`;
 
-/** Tabs whose labels are too long, a Callout over 400 characters, and 3 valid Tables. Placeholders. */
+/** Tabs with no labels, a Callout with no body, and 3 valid Tables. Placeholders. */
 export const BROKEN_TABS = `root = Stack([tabs])
 tabs = Tabs([t1, t2])
-t1 = Tab("${'L'.repeat(31)}", [note, a])
-t2 = Tab("${'M'.repeat(31)}", [b, c])
-note = Callout("info", "${'x'.repeat(401)}")
+t1 = Tab("", [note, a])
+t2 = Tab("", [b, c])
+note = Callout("info", "")
 a = Table(["k"], [["1"]])
 b = Table(["k"], [["2"]])
 c = Table(["k"], [["3"]])`;

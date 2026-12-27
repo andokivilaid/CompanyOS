@@ -1,6 +1,7 @@
 'use client';
 
-import { CheckIcon, CopyIcon } from '@phosphor-icons/react';
+import { CheckIcon } from '@phosphor-icons/react';
+import { Copy } from '@kortix/ui/icons';
 
 import { Button } from '@kortix/ui/button';
 import { useCopy } from '@kortix/ui/internal/hooks/use-copy';
@@ -9,7 +10,7 @@ import { useCopy } from '@kortix/ui/internal/hooks/use-copy';
 export function CopyBlock({ text, copyLabel }: { text: string; copyLabel: string }) {
   const { copy, copied } = useCopy();
   return (
-    <div className="bg-muted flex items-start rounded-md border">
+    <div className="bg-muted flex items-start rounded-lg border">
       <pre className="scrollbar-hide min-w-0 flex-1 overflow-x-auto py-2.5 pl-3 font-mono text-xs leading-relaxed">
         <code>{text}</code>
       </pre>
@@ -19,12 +20,12 @@ export function CopyBlock({ text, copyLabel }: { text: string; copyLabel: string
         size="icon"
         onClick={() => copy(text)}
         aria-label={copyLabel}
-        className="m-1 size-7 shrink-0"
+        className="m-1 shrink-0"
       >
         {copied ? (
           <CheckIcon className="text-kortix-green size-3.5" />
         ) : (
-          <CopyIcon className="size-3.5" />
+          <Copy className="size-3.5" />
         )}
       </Button>
     </div>

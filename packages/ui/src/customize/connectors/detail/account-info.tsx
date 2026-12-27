@@ -23,12 +23,12 @@ export function AccountInfo({ projectId, displayName }: { projectId: string; dis
   const projectName = projectDetailQuery.data?.project?.name ?? '';
 
   return (
-    <HoverCard openDelay={150}>
+    <HoverCard>
       <HoverCardTrigger asChild>
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon"
           className="text-muted-foreground"
           aria-label={t('accountInfoLabel')}
         >

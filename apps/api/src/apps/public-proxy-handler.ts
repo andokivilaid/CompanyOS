@@ -9,10 +9,10 @@ import { AppHostingProvider } from './hosting';
 import { enqueueCurrentAppRuntime } from './deployment-worker';
 import { authorizeAppRequest, authorizeServiceRequest, resolveAppViewerUserId, bindAppViewerSession, appViewerEndpointResponse,
   appTokenResponse, appViewerContextHeader } from './public-proxy-access';
-import { resolveAppRequest, verifyAppEdgeRequest } from './public-proxy-edge';
-import { appPublicStatusResponse, publicDeploymentStatus, appPublicUnavailableResponse, appProviderStoppedResponse, appColdStartUpstreamResponse } from './public-proxy-status';
+import { resolveServedAppRequest, verifyAppEdgeRequest } from './public-proxy-edge';
+import { appPublicStatusResponse, publicDeploymentStatus, appPublicUnavailableResponse, appColdStartUpstreamResponse } from './public-proxy-status';
 import { loadPublicAppState, loadPublicApp, ensureAppRuntimeRunning, appRuntimeNeedsWake, releaseServes } from './public-proxy-runtime';
-import { appUpstreamHeaders, appPublicResponseHeaders } from './public-proxy-headers';
+import { appUpstreamHeaders, appPublicResponseHeaders, kortixPageOnOwnDomain, ownDomainHost } from './public-proxy-headers';
 import { serveStaticDeployment } from './static-site';
 import { APP_API_PROXY_PREFIX, appApiProxyResponse } from './public-proxy-api';
 const ACTIVITY_LEASE_MS = 60_000;
@@ -83,8 +83,18 @@ async function routeAppPublicRequest(
   forwardApi?: (request: Request) => Promise<Response>,
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  const matched = resolveAppRequest(request, url);
+  const matched = await resolveServedAppRequest(request, url);
   if (!matched) return null;
+  // On the owner's own domain Kortix frames nothing (appPublicResponseHeaders).
+  const ownDomain = matched.customDomain === true;
+  const page = (response: Response) => (ownDomain ? kortixPageOnOwnDomain(response) : response);
+  // A URL parser reads `//host/...` (or `/\host/...`) as another host, so a
+  // redirect built from such a path would leave the App. No App path starts
+  // so: refuse it, as the Apps router does. This also covers a custom domain
+  // and a self-host, where no Worker sits in front of the API.
+  if (/^\/[\/\\]/.test(url.pathname)) {
+    return page(Response.json({ error: 'Invalid App path' }, { status: 400 }));
+  }
   if (!verifyAppEdgeRequest(request, url, matched.local, matched.publicHost)) {
     return Response.json({ error: 'Invalid App edge signature' }, { status: 403 });
   }
@@ -96,7 +106,7 @@ async function routeAppPublicRequest(
   }
   const gateApp = { ...state.app, agentPrincipal: state.agentPrincipal };
   const accessResponse = await authorizeServiceRequest(request, url, gateApp, state.service?.access ?? 'app');
-  if (accessResponse) return accessResponse;
+  if (accessResponse) return page(accessResponse);
   // An external App's Kortix host is a stable link to its site.
   if (state.app.externalUrl) return Response.redirect(state.app.externalUrl, 302);
   const sessionViewer = resolveAppViewerUserId(request, url, gateApp);
@@ -131,6 +141,7 @@ async function routeAppPublicRequest(
       deploymentId: state.deployment.deploymentId,
       spa: (state.deployment.runtimeSpec as { spa?: boolean }).spa === true,
       publicApp: state.app.accessMode === 'public',
+      ownDomain,
     });
   }
   const viewer = await appViewerContextHeader(request, url, state.app);
@@ -140,7 +151,7 @@ async function routeAppPublicRequest(
     !releaseServes(state.deployment, state.app.activeDeploymentId) ||
     !state.runtime
   ) {
-    return appPublicStatusResponse(request, state.app, publicDeploymentStatus(state.deployment));
+    return page(appPublicStatusResponse(request, state.app, publicDeploymentStatus(state.deployment)));
   }
   const loaded = { app: state.app, deployment: state.deployment, runtime: state.runtime };
   const hosting = new AppHostingProvider();
@@ -165,6 +176,9 @@ export async function proxyRunningApp(
   coldStart: boolean,
   servicePort?: number,
 ): Promise<Response> {
+  // Read from the host itself, so every caller (the bindings mount too) gets it.
+  const ownDomain = ownDomainHost(publicHost);
+  const page = (response: Response) => (ownDomain ? kortixPageOnOwnDomain(response) : response);
   let runtime: typeof loaded.runtime;
   try {
     runtime = await ensureAppRuntimeRunning(loaded, hosting);
@@ -172,17 +186,17 @@ export async function proxyRunningApp(
     // An unfunded account or an account at its App-concurrency cap is a paused
     // App, not a broken one. Say so instead of showing an endless spinner.
     if (error instanceof AppAccountUnfundedError) {
-      return appPublicStatusResponse(request, loaded.app, { status: 'unfunded' });
+      return page(appPublicStatusResponse(request, loaded.app, { status: 'unfunded' }));
     }
     if (error instanceof AppLimitError && error.code === 'app_concurrency_limit') {
-      return appPublicStatusResponse(request, loaded.app, { status: 'capacity' });
+      return page(appPublicStatusResponse(request, loaded.app, { status: 'capacity' }));
     }
-    return appPublicUnavailableResponse(request, loaded.app);
+    return page(appPublicUnavailableResponse(request, loaded.app));
   }
   await recordAppActivity(loaded.app, runtime.runtimeId, new Date());
 
   const replayableRequest = request.method === 'GET' || request.method === 'HEAD';
-  const fetchUpstream = async () => {
+  const sendUpstream = async () => {
     const ingress = await hosting.ingress(runtime.provider as SandboxProviderName, runtime.externalId, 'http', servicePort);
     const upstreamUrl = ingressTargetUrl(ingress, `${url.pathname}${url.search}`);
     return fetch(upstreamUrl, {
@@ -192,6 +206,18 @@ export async function proxyRunningApp(
       redirect: 'manual',
       duplex: 'half',
     } as RequestInit);
+  };
+  // The provider token comes from a 5-minute cache. When the provider edge
+  // itself refuses it (a revoked or re-exposed port), drop it and send a GET
+  // or HEAD once more with a fresh one. A write's body is already spent; it
+  // fails once and the next request gets the fresh token.
+  const fetchUpstream = async () => {
+    const upstream = await sendUpstream();
+    if (!providerEdgeRefusedToken(upstream)) return upstream;
+    await hosting.forgetIngress(runtime.externalId, servicePort);
+    if (!replayableRequest) return upstream;
+    await upstream.body?.cancel().catch(() => {});
+    return sendUpstream();
   };
   const recoverProviderRuntime = async (forceProviderStart: boolean) => {
     runtime = await ensureAppRuntimeRunning({
@@ -206,60 +232,65 @@ export async function proxyRunningApp(
   const startingResponse = async () => {
     await db.update(appRuntimes).set({ activityLeaseUntil: null, updatedAt: new Date() })
       .where(eq(appRuntimes.runtimeId, runtime.runtimeId));
-    return appPublicUnavailableResponse(request, loaded.app);
+    return page(appPublicUnavailableResponse(request, loaded.app));
   };
 
   const { upstream, recoveredProvider, starting } = await fetchWithRecovery(
-    fetchUpstream, recoverProviderRuntime, startingResponse, () => runtime.provider as SandboxProviderName,
+    fetchUpstream, recoverProviderRuntime, startingResponse,
     replayableRequest, coldStart,
+    async () => (await hosting.providerStatus(runtime.provider as SandboxProviderName, runtime.externalId)) === 'stopped',
   );
   if (starting) return starting;
-  return respondFromUpstream(request, loaded, runtime, upstream, coldStart || recoveredProvider);
+  return respondFromUpstream(request, loaded, runtime, upstream, coldStart || recoveredProvider, ownDomain);
 }
 
-async function fetchWithRecovery(
+/**
+ * A 404 the provider edge answered itself (Platinum marks it with
+ * `x-pt-edge-verdict`: `bad-token`, `port-not-exposed`): the App never saw the
+ * request. An App's own 404 carries no verdict; the edge strips it from guests.
+ */
+export function providerEdgeRefusedToken(upstream: Response): boolean {
+  return upstream.status === 404 && upstream.headers.has('x-pt-edge-verdict');
+}
+
+/** Bounded backoff for dropped connections while a machine is already warm. */
+const WARM_RETRY_DELAYS_MS = [250, 500, 750];
+
+export async function fetchWithRecovery(
   fetchUpstream: () => Promise<Response>,
   recoverProviderRuntime: (force: boolean) => Promise<void>,
   startingResponse: () => Promise<Response>,
-  provider: () => SandboxProviderName,
   replayableRequest: boolean,
   coldStart: boolean,
+  providerStopped: () => Promise<boolean> = async () => false,
 ): Promise<{ upstream: Response; recoveredProvider: boolean; starting?: never } | { starting: Response; upstream?: never; recoveredProvider?: never }> {
   let upstream: Response;
   let recoveredProvider = false;
   try {
     upstream = await fetchUpstream();
   } catch {
-    try {
-      await recoverProviderRuntime(false);
-      recoveredProvider = true;
-      if (!replayableRequest) return { starting: await startingResponse() };
-      upstream = await fetchUpstream();
-    } catch {
-      return { starting: await startingResponse() };
+    let retried: Response | null = null;
+    if (!coldStart && replayableRequest) {
+      for (const delay of WARM_RETRY_DELAYS_MS) {
+        await Bun.sleep(delay);
+        retried = await fetchUpstream().catch(() => null);
+        if (retried) break;
+      }
     }
-  }
-
-  // 400 is Daytona's shape for a runtime it can no longer reach.
-  if (upstream.status === 400) {
-    const body = await upstream.clone().text().catch(() => '');
-    if (appProviderStoppedResponse(provider(), upstream.status, body)) {
-      await upstream.body?.cancel().catch(() => {});
-      if (coldStart) return { starting: await startingResponse() };
+    if (retried) {
+      upstream = retried;
+    } else if (!coldStart && !await providerStopped().catch(() => false)) {
+      // A transport failure is not proof of a stopped VM. Do not start a
+      // wake (or clear the activity lease) for a running or unknown machine.
+      return { upstream: Response.json({ error: 'App upstream unavailable', code: 'app_upstream_unavailable' }, { status: 502 }), recoveredProvider: false };
+    } else {
       try {
-        await recoverProviderRuntime(true);
+        await recoverProviderRuntime(false);
         recoveredProvider = true;
         if (!replayableRequest) return { starting: await startingResponse() };
         upstream = await fetchUpstream();
       } catch {
         return { starting: await startingResponse() };
-      }
-      if (upstream.status === 400 || upstream.status >= 502) {
-        const retryBody = await upstream.clone().text().catch(() => '');
-        if (appProviderStoppedResponse(provider(), upstream.status, retryBody)) {
-          await upstream.body?.cancel().catch(() => {});
-          return { starting: await startingResponse() };
-        }
       }
     }
   }
@@ -273,6 +304,7 @@ async function respondFromUpstream(
   runtime: LoadedApp['runtime'],
   upstream: Response,
   waking: boolean,
+  ownDomain: boolean,
 ): Promise<Response> {
   const coldStartResponse = appColdStartUpstreamResponse(
     request,
@@ -284,10 +316,10 @@ async function respondFromUpstream(
     await upstream.body?.cancel().catch(() => {});
     await db.update(appRuntimes).set({ activityLeaseUntil: null, updatedAt: new Date() })
       .where(eq(appRuntimes.runtimeId, runtime.runtimeId));
-    return coldStartResponse;
+    return ownDomain ? kortixPageOnOwnDomain(coldStartResponse) : coldStartResponse;
   }
 
-  const responseHeaders = appPublicResponseHeaders(upstream.headers);
+  const responseHeaders = appPublicResponseHeaders(upstream.headers, { ownDomain });
   for (const name of ['connection', 'keep-alive', 'transfer-encoding', 'upgrade']) {
     responseHeaders.delete(name);
   }

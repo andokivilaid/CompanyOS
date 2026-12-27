@@ -20,7 +20,7 @@ function fakeSessionRow(sessionId: string): ProjectSessionRow {
     projectId: 'proj-1',
     branchName: 'session/test',
     baseRef: 'main',
-    sandboxProvider: 'daytona',
+    sandboxProvider: 'platinum',
     sandboxId: null,
     sandboxUrl: null,
     runtimeSessionId: null,
@@ -36,6 +36,7 @@ function fakeSessionRow(sessionId: string): ProjectSessionRow {
     initiatorId: null,
     spaceId: null,
     groupId: null,
+    reachedByOthersAt: null,
     secretsAllowlist: null,
     requiredConnectors: null,
     connectorBindingsInheritUnbound: false,
@@ -70,6 +71,7 @@ mock.module('../channels/slack/link', () => ({
 
 mock.module('../shared/db', () => ({
   withDbTransaction: <T,>(action: () => Promise<T>): Promise<T> => action(),
+  afterDbCommit: () => false,
   db: { select: () => makeChain(), insert: () => makeChain(), update: () => makeChain(), delete: () => makeChain() },
   hasDatabase: () => true,
 }));
@@ -80,7 +82,6 @@ mock.module('../iam', () => ({
   assertAuthorized: async () => {},
   filterAccessibleObjects: async (_actor: unknown, _p: string, _t: string, ids: readonly string[]) => accessibleAgents ? [...ids] : [],
   unscopedResourceIds: async (_p: string, _t: string, ids: readonly string[]) => [...ids],
-  hasAnyResourceGrants: async () => false,
 }));
 
 const realGit = await import('../projects/git');
@@ -209,6 +210,7 @@ mock.module('../channels/slack-api', () => ({
   joinChannel: async () => true,
   openDmChannel: async () => 'D1',
   postBlocks: async () => 'ts',
+  postBlocksResult: async () => ({ ok: true, ts: 'ts' }),
   postEphemeral: async (_token: string, channel: string, user: string, text: string, _blocks?: unknown[], threadTs?: string) => {
     ephemerals.push({ channel, user, text, threadTs });
     return true;
@@ -223,6 +225,7 @@ mock.module('../channels/slack-api', () => ({
   startStream: async () => 'ts',
   stopStream: async () => {},
   updateBlocks: async () => {},
+  updateBlocksResult: async () => ({ ok: true, ts: 'ts' }),
   updateMessage: async () => {},
 }));
 
@@ -449,6 +452,51 @@ describe('Slack authorization matrix — project access and session visibility',
     expect(deliverCalls).toBe(1);
     expect(createSessionCalls).toBe(0);
     expect(ephemerals).toEqual([]);
+  });
+});
+
+describe('spawnAgentTurn — a message is an event only once its sender is admitted', () => {
+  test('a linked member: the message is recorded once, as that person, before the session starts', async () => {
+    config.SLACK_REQUIRE_USER_IDENTITY = true;
+    try {
+      dbResults = [
+        [project], // project account lookup
+        [{ userId: 'user-1' }], // Slack identity exists
+        [{ userId: 'user-1' }], // account membership hit
+        [], // no existing chat thread
+        [project], // createOrJoinThreadSession project lookup
+        [{ eventId: 'claim' }], // claimThreadCreate won
+        [], // re-check chat_threads -> none
+        [], // channel selection -> default policy
+        [], // remember owner participant
+      ];
+      const admitted: Array<string | null> = [];
+      await spawnAgentTurn('proj-1', envelope, { type: 'app_mention', channel: 'C1', ts: '130.1', user: 'U1', text: '<@B1> do it' } as any, {
+        onAdmitted: async (userId) => void admitted.push(userId),
+      });
+      expect(admitted).toEqual(['user-1']);
+      expect(createSessionCalls).toBe(1);
+    } finally {
+      config.SLACK_REQUIRE_USER_IDENTITY = false;
+    }
+  });
+
+  test('an unlinked sender: refused, and never an event (no handler can start from it)', async () => {
+    config.SLACK_REQUIRE_USER_IDENTITY = true;
+    try {
+      dbResults = [
+        [project], // project account lookup
+        [], // resolveSlackActor identity lookup → unlinked
+      ];
+      const admitted: Array<string | null> = [];
+      await spawnAgentTurn('proj-1', envelope, { type: 'app_mention', channel: 'C1', ts: '131.1', user: 'U9', text: '<@B1> run this' } as any, {
+        onAdmitted: async (userId) => void admitted.push(userId),
+      });
+      expect(admitted).toEqual([]);
+      expect(createSessionCalls).toBe(0);
+    } finally {
+      config.SLACK_REQUIRE_USER_IDENTITY = false;
+    }
   });
 });
 

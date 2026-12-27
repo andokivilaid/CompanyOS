@@ -155,7 +155,12 @@ export const OPTIMISTIC_ABORT_MAX_MS = 15_000;
 
 /** This tab's own record that a prompt went out. */
 export interface SendReceipt {
-  /** The submission's tab-local name — never sent anywhere. */
+  /**
+   * The wire id the prompt was sent under. The server names the prompt's turn by it
+   * (`message_id`), and a turn frame that shows that turn active, `completed` or `failed` releases
+   * the receipt. A `/` command and the first prompt of a new session carry a tab-local label
+   * instead, which no frame names.
+   */
   messageId: string;
   /**
    * The user-message turn that owns the working indicator while this receipt
@@ -248,7 +253,9 @@ export interface WorkingStreamInput {
  * status frame, a health probe, an inbox read. Each can be dropped, throttled
  * or aged out, and when one is, the projection has historically had to guess.
  * This one is not an observer. Content arriving is not a report that the
- * runtime is working — it IS the runtime working, and no report outranks it.
+ * runtime is working — it IS the runtime working, and no report outranks it,
+ * except word that it ended: a wire idle frame, or a server read issued after
+ * the content that finds no turn open.
  *
  * Reported with a screen recording (sampleco, 2026-08-23): a tool row with a
  * live spinner and text growing on screen, and a composer showing its send
@@ -381,7 +388,7 @@ import { decideWorking } from './working-project';
  *     taken at an instant, and an SSE frame from after that instant knows more.
  *  2. The server holds durable inbox rows for this session → working. A prompt
  *     is accepted long before it is a turn: the row has to be drained, the box
- *     may have to resume (18.9s Daytona / 24.5s Platinum, measured), and only
+ *     may have to resume (24.5s on Platinum, measured), and only
  *     then does `beginSandboxTurn` run. "No turn is running" and "nothing of
  *     yours is in flight" stopped being the same statement when the inbox
  *     landed.

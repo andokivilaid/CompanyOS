@@ -1,13 +1,18 @@
+import { assembleCostSummary } from './cost-summary';
+import type { CostSummary } from './cost-summary';
+export { buildCostSeries } from './cost-summary';
+export type { CostSeriesPoint, CostSummaryTotals, CostModelRow, CostModelDayPoint, CostMemberRow, CostMemberDayPoint, CostSummary } from './cost-summary';
 import { drainCostReadQueries } from './cost-read-guard';
 import { numberValue, isoValue } from './cost-values';
-import { gatewayRequestLogs, projectSessions, sandboxComputeSessions, storageCharges } from '@kortix/db';
-import { and, eq, gte, lt, sql } from 'drizzle-orm';
+import { appDeployments, appRuntimes, apps, gatewayRequestLogs, projectSessions, sandboxComputeSessions, storageCharges } from '@kortix/db';
+import { type AnyColumn, type SQL, and, eq, gte, lt, sql } from 'drizzle-orm';
 
 import type { CostSort, CostWindow } from './cost-window';
 import { db } from './db';
-import { kortixBilledSpendSql, providerBilledSpendSql } from './llm-spend';
+import { kortixBilledSpendSql, providerBilledSpendSql, rowKortixBilledSpendSql, rowProviderBilledSpendSql } from './llm-spend';
 import { billedComputeSecondsExpression } from './session-costs';
 import { projectsView } from '../workspaces/rows';
+import { qualifiedColumn } from './sql-qualified-column';
 
 export interface ProjectCostRow {
   project_id: string;
@@ -153,7 +158,35 @@ export interface CostLlmScope {
   accountId: string;
   projectId?: string;
   sessionId?: string;
+  /** One member's spend: the rows whose `actor_user_id` is this user. */
+  memberId?: string;
+  /** Only these projects' rows, and the rows with no project; undefined = every row. */
+  projectIds?: ReadonlySet<string>;
 }
+
+/**
+ * `column` is one of `projectIds`, or NULL: spend with no project belongs to
+ * no project a caller could be denied, so it always counts. Without the
+ * `is null` arm, `= any(...)` is NULL for such a row and drops it.
+ */
+function inProjectsOrNone(column: AnyColumn | SQL, projectIds: ReadonlySet<string>): SQL {
+  const ids = [...projectIds].map((id) => sql`${id}`);
+  return sql`(${column} is null or ${column} = any(array[${sql.join(ids, sql`, `)}]::uuid[]))`;
+}
+
+/**
+ * The project of a compute row, for the narrowed queries only. A session's
+ * compute finds it through `project_sessions` (LEFT-joined by every narrowed
+ * query). A Kortix App's compute row has no session: its project is the
+ * app's, through `app_runtime_id`. NULL = compute with no project.
+ */
+const COMPUTE_PROJECT_ID = sql`coalesce(${qualifiedColumn(projectSessions.projectId)}, (
+  select ${apps.projectId}
+    from ${appRuntimes}
+    join ${appDeployments} on ${appDeployments.deploymentId} = ${appRuntimes.deploymentId}
+    join ${apps} on ${apps.appId} = ${appDeployments.appId}
+   where ${appRuntimes.runtimeId} = ${qualifiedColumn(sandboxComputeSessions.appRuntimeId)}
+))`;
 
 function llmScopeWhere(scope: CostLlmScope, w: CostWindow) {
   const conditions = [
@@ -164,6 +197,10 @@ function llmScopeWhere(scope: CostLlmScope, w: CostWindow) {
   ];
   if (scope.projectId) conditions.push(eq(gatewayRequestLogs.projectId, scope.projectId));
   if (scope.sessionId) conditions.push(eq(gatewayRequestLogs.sessionId, scope.sessionId));
+  // actor_user_id is in the covering index's INCLUDE list, so the filter keeps
+  // the scan index-only.
+  if (scope.memberId) conditions.push(eq(gatewayRequestLogs.actorUserId, scope.memberId));
+  if (scope.projectIds) conditions.push(inProjectsOrNone(gatewayRequestLogs.projectId, scope.projectIds));
   return and(...conditions);
 }
 
@@ -175,47 +212,102 @@ function llmScopeWhere(scope: CostLlmScope, w: CostWindow) {
 // an aggregate reads must live in that index's INCLUDE list, or the scan
 // heap-fetches every wide request/response row in the window).
 
-export function costByProjectLlmQuery(accountId: string, window: CostWindow, projectId?: string) {
-  return db
+export function costByProjectLlmQuery(accountId: string, window: CostWindow, projectId?: string, memberId?: string) {
+  // One row per session first, as in `costLlmGroupedQuery`: counting distinct
+  // sessions over the raw requests sorts every one of them.
+  const s = db
     .select({
       projectId: gatewayRequestLogs.projectId,
-      llmCost: kortixBilledSpendSql,
-      llmKortixCost: kortixBilledSpendSql,
-      llmProviderCost: providerBilledSpendSql,
-      sessionCount: sql<number>`count(distinct ${gatewayRequestLogs.sessionId})::int`,
-      lastAt: sql<Date | null>`max(${gatewayRequestLogs.createdAt})`,
+      sessionId: gatewayRequestLogs.sessionId,
+      kortixCost: sql<string>`sum(${rowKortixBilledSpendSql})`.as('kortix_cost'),
+      providerCost: sql<string>`sum(${rowProviderBilledSpendSql})`.as('provider_cost'),
+      lastAt: sql<Date>`max(${gatewayRequestLogs.createdAt})`.as('last_at'),
     })
     .from(gatewayRequestLogs)
     .where(
       and(
-        llmScopeWhere({ accountId, projectId }, window),
+        llmScopeWhere({ accountId, projectId, memberId }, window),
         sql`${gatewayRequestLogs.projectId} is not null`,
       ),
     )
-    .groupBy(gatewayRequestLogs.projectId);
-}
-
-export function costLlmGroupedQuery(scope: CostLlmScope, w: CostWindow) {
+    .groupBy(gatewayRequestLogs.projectId, gatewayRequestLogs.sessionId)
+    .as('per_session');
+  const kortixCost = sql<number>`coalesce(sum(${s.kortixCost}), 0)::float8`;
   return db
     .select({
-      setId: LLM_SET_ID,
+      projectId: s.projectId,
+      llmCost: kortixCost,
+      llmKortixCost: kortixCost,
+      llmProviderCost: sql<number>`coalesce(sum(${s.providerCost}), 0)::float8`,
+      sessionCount: sql<number>`count(${s.sessionId})::int`,
+      lastAt: sql<Date | null>`max(${s.lastAt})`,
+    })
+    .from(s)
+    .groupBy(s.projectId);
+}
+
+/**
+ * `memberProjectIds` narrows only the member columns (`memberCost`): the
+ * totals, series and models keep every project of the scope.
+ */
+export function costLlmGroupedQuery(scope: CostLlmScope, w: CostWindow, memberProjectIds?: ReadonlySet<string>) {
+  // Collapse each session's requests first: a session makes dozens of calls
+  // with one model, and every set below counts distinct sessions, which sorts
+  // whatever rows it is given once per set. The sums stay exact numerics
+  // until the outer cast.
+  const s = db
+    .select({
       provider: gatewayRequestLogs.provider,
       model: gatewayRequestLogs.resolvedModel,
-      day: LLM_DAY_EXPRESSION,
+      day: sql<Date>`date_trunc('day', ${gatewayRequestLogs.createdAt} at time zone 'UTC')`.as('day'),
       projectId: gatewayRequestLogs.projectId,
-      llmCost: kortixBilledSpendSql,
-      llmKortixCost: kortixBilledSpendSql,
-      llmProviderCost: providerBilledSpendSql,
-      requestCount: sql<number>`count(*)::int`,
-      sessionCount: sql<number>`count(distinct ${gatewayRequestLogs.sessionId})::int`,
+      actorUserId: gatewayRequestLogs.actorUserId,
+      sessionId: gatewayRequestLogs.sessionId,
+      kortixCost: sql<string>`sum(${rowKortixBilledSpendSql})`.as('kortix_cost'),
+      providerCost: sql<string>`sum(${rowProviderBilledSpendSql})`.as('provider_cost'),
+      requests: sql<string>`count(*)`.as('requests'),
     })
     .from(gatewayRequestLogs)
     .where(llmScopeWhere(scope, w))
     .groupBy(
+      gatewayRequestLogs.provider, gatewayRequestLogs.resolvedModel, sql`3`,
+      gatewayRequestLogs.projectId, gatewayRequestLogs.actorUserId, gatewayRequestLogs.sessionId,
+    )
+    .as('per_session');
+  const kortixCost = sql<number>`coalesce(sum(${s.kortixCost}), 0)::float8`;
+  return db
+    .select({
+      // Which grouping set a row belongs to (see COMPUTE_SET_ID).
+      setId: sql<string>`case
+        when grouping(${s.provider}) = 0 and grouping(${s.day}) = 0 then 'model_day'
+        when grouping(${s.actorUserId}) = 0 then 'member_day'
+        when grouping(${s.provider}) = 0 then 'model'
+        when grouping(${s.day}) = 0 then 'day'
+        when grouping(${s.projectId}) = 0 then 'project'
+        else 'totals'
+      end`,
+      provider: s.provider,
+      model: s.model,
+      day: sql<string>`to_char(${s.day}, 'YYYY-MM-DD')`,
+      projectId: s.projectId,
+      actorUserId: s.actorUserId,
+      llmCost: kortixCost,
+      memberCost: memberProjectIds
+        ? sql<number>`coalesce(sum(${s.kortixCost}) filter (where ${inProjectsOrNone(sql`${s.projectId}`, memberProjectIds)}), 0)::float8`
+        : kortixCost,
+      llmKortixCost: kortixCost,
+      llmProviderCost: sql<number>`coalesce(sum(${s.providerCost}), 0)::float8`,
+      requestCount: sql<number>`coalesce(sum(${s.requests}), 0)::int`,
+      sessionCount: sql<number>`count(distinct ${s.sessionId})::int`,
+    })
+    .from(s)
+    .groupBy(
       sql`grouping sets (
-        (${gatewayRequestLogs.provider}, ${gatewayRequestLogs.resolvedModel}),
-        (${LLM_DAY_EXPRESSION}),
-        (${gatewayRequestLogs.projectId}),
+        (${s.provider}, ${s.model}),
+        (${s.day}, ${s.provider}, ${s.model}),
+        (${s.day}, ${s.actorUserId}),
+        (${s.day}),
+        (${s.projectId}),
         ()
       )`,
     );
@@ -269,6 +361,8 @@ export async function listCostByProject(input: {
   projectId?: string;
   /** The projects the caller may read; undefined = every project. */
   visibleProjectIds?: ReadonlySet<string>;
+  /** One member's spend: LLM and compute they started. Storage has no member, so it is left out. */
+  memberId?: string;
   window: CostWindow;
   sort: CostSort;
   limit: number;
@@ -276,29 +370,40 @@ export async function listCostByProject(input: {
 }): Promise<ProjectCostPage> {
   const { accountId, window } = input;
 
+  // One row per session, so its project is looked up once.
+  const compute = db
+    .select({
+      sessionId: sandboxComputeSessions.sessionId,
+      cost: sql<string>`sum(${sandboxComputeSessions.costUsd})`.as('cost'),
+      lastAt: sql<string>`max(${sandboxComputeSessions.lastBilledAt})`.as('last_at'),
+    })
+    .from(sandboxComputeSessions)
+    .where(
+      and(
+        eq(sandboxComputeSessions.accountId, accountId),
+        input.memberId ? eq(sandboxComputeSessions.actorUserId, input.memberId) : undefined,
+        // startedAt is declared mode:'string', so the bounds are ISO strings.
+        // Never last_billed_at — its only index is partial (WHERE state =
+        // 'active'), built for the biller, not for windowed reporting.
+        gte(sandboxComputeSessions.startedAt, window.from.toISOString()),
+        lt(sandboxComputeSessions.startedAt, window.to.toISOString()),
+      ),
+    )
+    .groupBy(sandboxComputeSessions.sessionId)
+    .as('per_session');
   const storageDays = storageDayRange(window);
   const [llmRows, computeRows, projectRows, storageRows] = await drainCostReadQueries([
-    costByProjectLlmQuery(accountId, window, input.projectId),
+    costByProjectLlmQuery(accountId, window, input.projectId, input.memberId),
     db
       .select({
         projectId: projectSessions.projectId,
-        computeCost: sql<number>`coalesce(sum(${sandboxComputeSessions.costUsd}), 0)::float8`,
-        sessionCount: sql<number>`count(distinct ${sandboxComputeSessions.sessionId})::int`,
-        lastAt: sql<string | null>`max(${sandboxComputeSessions.lastBilledAt})`,
+        computeCost: sql<number>`coalesce(sum(${compute.cost}), 0)::float8`,
+        sessionCount: sql<number>`count(*)::int`,
+        lastAt: sql<string | null>`max(${compute.lastAt})`,
       })
-      .from(sandboxComputeSessions)
-      .innerJoin(projectSessions, eq(projectSessions.sessionId, sandboxComputeSessions.sessionId))
-      .where(
-        and(
-          eq(sandboxComputeSessions.accountId, accountId),
-          input.projectId ? eq(projectSessions.projectId, input.projectId) : undefined,
-          // startedAt is declared mode:'string', so the bounds are ISO strings.
-          // Never last_billed_at — its only index is partial (WHERE state =
-          // 'active'), built for the biller, not for windowed reporting.
-          gte(sandboxComputeSessions.startedAt, window.from.toISOString()),
-          lt(sandboxComputeSessions.startedAt, window.to.toISOString()),
-        ),
-      )
+      .from(compute)
+      .innerJoin(projectSessions, eq(projectSessions.sessionId, compute.sessionId))
+      .where(input.projectId ? eq(projectSessions.projectId, input.projectId) : undefined)
       .groupBy(projectSessions.projectId),
     db
       .select({ projectId: projectsView.projectId, name: projectsView.name })
@@ -319,6 +424,8 @@ export async function listCostByProject(input: {
         and(
           eq(storageCharges.accountId, accountId),
           input.projectId ? eq(storageCharges.projectId, input.projectId) : undefined,
+          // Storage belongs to a volume, not to a person.
+          input.memberId ? sql`false` : undefined,
           gte(storageCharges.usageDay, storageDays.fromDay),
           lt(storageCharges.usageDay, storageDays.toDayExclusive),
           sql`${storageCharges.projectId} is not null`,
@@ -353,20 +460,6 @@ export async function listCostByProject(input: {
   };
 }
 
-export interface CostSeriesPoint {
-  day: string;
-  llm_cost: number;
-  compute_cost: number;
-  /** Volume storage charged for the UTC day. */
-  storage_cost: number;
-  total_cost: number;
-}
-
-interface DailyCostRow {
-  day: string;
-  cost: number | string;
-}
-
 // The equally long window immediately before `window`: [from - span, from).
 // Half-open like every CostWindow. Pure so the boundary math (month/day
 // crossings, single-day windows) is unit-testable without a database.
@@ -378,75 +471,6 @@ export function previousWindow(window: CostWindow): CostWindow {
   };
 }
 
-// Gap days are emitted as zero, not omitted. A chart that silently skips
-// empty days compresses time and makes a spike look like a trend.
-export function buildCostSeries(
-  llmDays: DailyCostRow[],
-  computeDays: DailyCostRow[],
-  window: CostWindow,
-  storageDays: DailyCostRow[] = [],
-): CostSeriesPoint[] {
-  const llmByDay = new Map(llmDays.map((row) => [row.day, numberValue(row.cost)]));
-  const computeByDay = new Map(computeDays.map((row) => [row.day, numberValue(row.cost)]));
-  const storageByDay = new Map(storageDays.map((row) => [row.day, numberValue(row.cost)]));
-
-  const points: CostSeriesPoint[] = [];
-  const cursor = new Date(
-    Date.UTC(window.from.getUTCFullYear(), window.from.getUTCMonth(), window.from.getUTCDate()),
-  );
-
-  while (cursor.getTime() < window.to.getTime()) {
-    const day = cursor.toISOString().slice(0, 10);
-    const llmCost = llmByDay.get(day) ?? 0;
-    const computeCost = computeByDay.get(day) ?? 0;
-    const storageCost = storageByDay.get(day) ?? 0;
-    points.push({
-      day,
-      llm_cost: llmCost,
-      compute_cost: computeCost,
-      storage_cost: storageCost,
-      total_cost: Number((llmCost + computeCost + storageCost).toFixed(10)),
-    });
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
-  }
-
-  return points;
-}
-
-export interface CostSummaryTotals {
-  llm_cost: number;
-  /** Alias of `llm_cost`, retained for the additive payee breakdown. */
-  llm_kortix_cost: number;
-  /** Provider-side BYOK spend. Excluded from `llm_cost` and `total_cost`. */
-  llm_provider_cost: number;
-  compute_cost: number;
-  /** Volume storage charged in the window (storage_charges), included in total_cost. */
-  storage_cost: number;
-  total_cost: number;
-  request_count: number;
-  compute_seconds: number;
-  /** GiB-hours of volume storage behind storage_cost. */
-  storage_gib_hours: number;
-  session_count: number;
-  project_count: number;
-}
-
-export interface CostModelRow {
-  provider: string;
-  model: string;
-  cost: number;
-  request_count: number;
-}
-
-export interface CostSummary {
-  totals: CostSummaryTotals;
-  previous: { total_cost: number };
-  series: CostSeriesPoint[];
-  models: CostModelRow[];
-}
-
-// UTC day bucket for the LLM daily series, keyed off created_at (Date-mode).
-const LLM_DAY_EXPRESSION = sql<string>`to_char(date_trunc('day', ${gatewayRequestLogs.createdAt} at time zone 'UTC'), 'YYYY-MM-DD')`;
 // UTC day bucket for the compute daily series, keyed off started_at. The
 // underlying column is timestamptz regardless of the client-side string
 // mode, so `at time zone 'UTC'` on the raw column is valid the same way.
@@ -458,19 +482,14 @@ const COMPUTE_DAY_EXPRESSION = sql<string>`to_char(date_trunc('day', ${sandboxCo
  * `grouping(expr)` is 1 when `expr` is NOT a grouping column of the row's
  * set — decided by the GROUP BY, never by the data. Each set below has
  * exactly one expression with `grouping() = 0`, except the grand total
- * (none), so one CASE labels every row. Dispatching on the null shape of
+ * (none) and the by-day breakdowns (model by day, member by day: two
+ * grouping columns each, tested first), so one CASE labels every row. Dispatching on the null shape of
  * the projected columns instead would silently misroute the day a provider
  * or a day expression ever returns NULL — the label must come from the
  * query plan, not from the data.
  */
-const LLM_SET_ID = sql<string>`case
-  when grouping(${gatewayRequestLogs.provider}) = 0 then 'model'
-  when grouping(${LLM_DAY_EXPRESSION}) = 0 then 'day'
-  when grouping(${gatewayRequestLogs.projectId}) = 0 then 'project'
-  else 'totals'
-end`;
-
 const COMPUTE_SET_ID = sql<string>`case
+  when grouping(${sandboxComputeSessions.actorUserId}) = 0 then 'member_day'
   when grouping(${COMPUTE_DAY_EXPRESSION}) = 0 then 'day'
   when grouping(${projectSessions.projectId}) = 0 then 'project'
   else 'totals'
@@ -485,10 +504,23 @@ export async function getCostSummary(input: {
   accountId: string;
   projectId?: string;
   sessionId?: string;
+  /** One member's spend: LLM and compute they started. Storage has no member, so it is left out. */
+  memberId?: string;
+  /** The members the caller may see: `members` and `member_series` list only them. Undefined = everyone. */
+  memberUserIds?: ReadonlySet<string>;
+  /**
+   * The projects the caller may read. Member spend (the `members` rows and
+   * series, and every figure of a `memberId` read) counts only these and
+   * the spend with no project. A Kortix App's compute belongs to the app's
+   * project. Undefined = every project. The account-wide figures never narrow.
+   */
+  memberProjectIds?: ReadonlySet<string>;
   window: CostWindow;
 }): Promise<CostSummary> {
-  const { accountId, projectId, sessionId, window } = input;
-  const llmScope: CostLlmScope = { accountId, projectId, sessionId };
+  const { accountId, projectId, sessionId, memberId, memberProjectIds, window } = input;
+  // A memberId read is member spend through and through: narrow all of it.
+  const scopeProjectIds = memberId ? memberProjectIds : undefined;
+  const llmScope: CostLlmScope = { accountId, projectId, sessionId, memberId, projectIds: scopeProjectIds };
 
   // Compute rows carry no project_id of their own — reaching it means
   // joining project_sessions (session_id is its primary key, as in
@@ -512,6 +544,8 @@ export async function getCostSummary(input: {
     ];
     if (sessionId) conditions.push(eq(sandboxComputeSessions.sessionId, sessionId));
     if (projectId) conditions.push(eq(projectSessions.projectId, projectId));
+    if (memberId) conditions.push(eq(sandboxComputeSessions.actorUserId, memberId));
+    if (scopeProjectIds) conditions.push(inProjectsOrNone(COMPUTE_PROJECT_ID, scopeProjectIds));
     return and(...conditions);
   };
 
@@ -530,6 +564,15 @@ export async function getCostSummary(input: {
         .select({ cost: sql<number>`coalesce(sum(${sandboxComputeSessions.costUsd}), 0)::float8` })
         .from(sandboxComputeSessions)
         .innerJoin(projectSessions, eq(projectSessions.sessionId, sandboxComputeSessions.sessionId))
+        .where(computeScope(w));
+    }
+    // A member_id read narrowed to readable projects: a LEFT join keeps the
+    // compute with no project_sessions row (its project_id reads NULL).
+    if (scopeProjectIds) {
+      return db
+        .select({ cost: sql<number>`coalesce(sum(${sandboxComputeSessions.costUsd}), 0)::float8` })
+        .from(sandboxComputeSessions)
+        .leftJoin(projectSessions, eq(projectSessions.sessionId, sandboxComputeSessions.sessionId))
         .where(computeScope(w));
     }
     return db
@@ -558,18 +601,24 @@ export async function getCostSummary(input: {
     ];
     if (projectId) conditions.push(eq(storageCharges.projectId, projectId));
     if (sessionId) conditions.push(eq(storageCharges.sessionId, sessionId));
+    // Storage belongs to a volume, not to a person.
+    if (memberId) conditions.push(sql`false`);
     return and(...conditions);
   };
 
   const [llmGroupRows, llmPriorRows, computeGroupRows, computePriorRows, storageDayRows, storagePriorRows] = await drainCostReadQueries([
-    costLlmGroupedQuery(llmScope, window),
+    costLlmGroupedQuery(llmScope, window, memberProjectIds),
     costLlmPriorQuery(llmScope, previous),
     db
       .select({
         setId: COMPUTE_SET_ID,
         day: COMPUTE_DAY_EXPRESSION,
         projectId: projectSessions.projectId,
+        actorUserId: sandboxComputeSessions.actorUserId,
         computeCost: sql<number>`coalesce(sum(${sandboxComputeSessions.costUsd}), 0)::float8`,
+        memberCost: memberProjectIds
+          ? sql<number>`coalesce(sum(${sandboxComputeSessions.costUsd}) filter (where ${inProjectsOrNone(COMPUTE_PROJECT_ID, memberProjectIds)}), 0)::float8`
+          : sql<number>`coalesce(sum(${sandboxComputeSessions.costUsd}), 0)::float8`,
         computeSeconds: sql<number>`coalesce(sum(${billedComputeSecondsExpression}), 0)::float8`,
         sessionCount: sql<number>`count(distinct ${sandboxComputeSessions.sessionId})::int`,
       })
@@ -578,6 +627,7 @@ export async function getCostSummary(input: {
       .where(computeScope(window))
       .groupBy(
         sql`grouping sets (
+          (${COMPUTE_DAY_EXPRESSION}, ${sandboxComputeSessions.actorUserId}),
           (${COMPUTE_DAY_EXPRESSION}),
           (${projectSessions.projectId}),
           ()
@@ -600,127 +650,5 @@ export async function getCostSummary(input: {
       .where(storageScope(previous)),
   ]);
 
-  // Split the grouped rows by their set label. The grand-total row is the
-  // one row whose set has no grouping column; an empty window still returns
-  // it (aggregate without GROUP BY), while every grouped set returns none —
-  // the same shapes the per-query version produced.
-  const llmTotals = llmGroupRows.find((row) => row.setId === 'totals');
-  const computeTotals = computeGroupRows.find((row) => row.setId === 'totals');
-
-  const llmDailyRows: DailyCostRow[] = [];
-  const computeDailyRows: DailyCostRow[] = [];
-  for (const row of llmGroupRows) {
-    if (row.setId === 'day' && row.day) llmDailyRows.push({ day: row.day, cost: row.llmCost });
-  }
-  for (const row of computeGroupRows) {
-    if (row.setId === 'day' && row.day) computeDailyRows.push({ day: row.day, cost: row.computeCost });
-  }
-
-  // The true union of distinct project ids across both sources, not just
-  // the LLM side's count: a project can have compute spend and zero
-  // gateway_request_logs rows in the window (a session whose compute
-  // started inside the window but whose LLM calls fell outside it, or a
-  // project on BYO keys with no gateway rows at all), and listCostByProject
-  // above already treats such a project as real (mergeProjectCostRows's
-  // compute loop calls ensure(row.projectId) same as the LLM loop). The
-  // grouping sets produce this as the rows of each source's project set;
-  // the compute side's LEFT JOIN adds a NULL group for unassigned spend,
-  // which the `row.projectId` guard drops the same way the ungrouped
-  // version's INNER JOIN never saw those rows at all.
-  const projectIds = new Set<string>();
-  for (const row of llmGroupRows) {
-    if (row.setId === 'project' && row.projectId) projectIds.add(row.projectId);
-  }
-  for (const row of computeGroupRows) {
-    if (row.setId === 'project' && row.projectId) projectIds.add(row.projectId);
-  }
-  for (const row of storageDayRows) {
-    for (const id of row.projectIds ?? []) projectIds.add(id);
-  }
-
-  // Cost descending, then provider/model descending as a deterministic
-  // tie-break — the same rule the ungrouped version ordered by in SQL.
-  // ponytail: the tie-break compares code units, not the DB collation —
-  // identical for the ASCII provider/model slugs; move the ordering back
-  // into SQL (a per-set LIMIT can't live inside GROUPING SETS) if a
-  // non-ASCII model name ever needs exact SQL tie order.
-  const models = llmGroupRows
-    .filter((row) => row.setId === 'model')
-    .map((row) => {
-      // provider and resolved_model are the grouping columns of the 'model'
-      // set and both are NOT NULL, so null here means the set marker or the
-      // schema drifted. An empty string is a real value (a prod row had
-      // provider = '' on 2026-10-17): test for null, never truthiness.
-      if (row.provider === null || row.model === null) {
-        throw new Error(`model grouping-set row without provider/model: ${JSON.stringify(row)}`);
-      }
-      return {
-        provider: row.provider,
-        model: row.model,
-        cost: numberValue(row.llmCost),
-        request_count: numberValue(row.requestCount),
-      };
-    })
-    .sort((left, right) => {
-      const byCost = right.cost - left.cost;
-      if (byCost) return byCost;
-      if (left.provider !== right.provider) return left.provider < right.provider ? 1 : -1;
-      if (left.model === right.model) return 0;
-      return left.model < right.model ? 1 : -1;
-    })
-    .slice(0, 10);
-
-  const llmCost = numberValue(llmTotals?.llmCost);
-  const computeCost = numberValue(computeTotals?.computeCost);
-  const storageCost = storageDayRows.reduce((sum, row) => sum + numberValue(row.cost), 0);
-
-  const totals: CostSummaryTotals = {
-    llm_cost: llmCost,
-    llm_kortix_cost: numberValue(llmTotals?.llmKortixCost),
-    llm_provider_cost: numberValue(llmTotals?.llmProviderCost),
-    compute_cost: computeCost,
-    storage_cost: Number(storageCost.toFixed(10)),
-    total_cost: Number((llmCost + computeCost + storageCost).toFixed(10)),
-    request_count: numberValue(llmTotals?.requestCount),
-    compute_seconds: numberValue(computeTotals?.computeSeconds),
-    storage_gib_hours: storageDayRows.reduce((sum, row) => sum + numberValue(row.gibHours), 0),
-    // The larger of the two sources' distinct session counts — NOT the true
-    // union: a session with LLM-only spend and a different session with
-    // compute-only spend both go uncounted by Math.max the same way they
-    // would under- or over-count with either side alone. This follows
-    // mergeProjectCostRows's established convention above (same
-    // approximation, same tradeoff) rather than diverging with a more
-    // accurate but novel calculation.
-    session_count: Math.max(
-      numberValue(llmTotals?.sessionCount),
-      numberValue(computeTotals?.sessionCount),
-    ),
-    // The true union of distinct project ids across both sources, not just
-    // the LLM side's count: a project can have compute spend and zero
-    // gateway_request_logs rows in the window (a session whose compute
-    // started inside the window but whose LLM calls fell outside it, or a
-    // project on BYO keys with no gateway rows at all), and listCostByProject
-    // above already treats such a project as real (mergeProjectCostRows's
-    // compute loop calls ensure(row.projectId) same as the LLM loop). This is
-    // a separate, non-money query (projectIds), so it does not touch the
-    // total_cost completeness constraint documented on computeScope above —
-    // that constraint binds the money queries, not a distinct-id count.
-    project_count: projectIds.size,
-  };
-
-  const previousTotalCost = Number(
-    (numberValue(llmPriorRows[0]?.cost) + numberValue(computePriorRows[0]?.cost) + numberValue(storagePriorRows[0]?.cost)).toFixed(10),
-  );
-
-  return {
-    totals,
-    previous: { total_cost: previousTotalCost },
-    series: buildCostSeries(
-      llmDailyRows,
-      computeDailyRows,
-      window,
-      storageDayRows.map((row) => ({ day: row.day, cost: row.cost })),
-    ),
-    models,
-  };
+  return assembleCostSummary(window, llmGroupRows, llmPriorRows, computeGroupRows, computePriorRows, storageDayRows, storagePriorRows, input.memberUserIds);
 }

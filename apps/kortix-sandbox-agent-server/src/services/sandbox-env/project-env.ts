@@ -1,3 +1,7 @@
+import { withholdUndeliverableEnv } from '@kortix/api-contract/secret-env-value'
+
+import { logger } from '@/lib/log/logger'
+
 const SECRET_NAME_REGEX = /^[A-Z_][A-Z0-9_]{0,63}$/
 
 type ProjectEnvSnapshot = {
@@ -28,6 +32,17 @@ function normalizeEnv(input: Record<string, unknown>): Record<string, string> {
     if (name.startsWith('KORTIX_')) continue
     if (typeof rawValue !== 'string') continue
     env[name] = rawValue
+  }
+  // reconcileProjectEnv copies this env into the daemon's own process.env, and
+  // every child inherits it. One value with a NUL byte or over the execve
+  // limits made every spawn in the sandbox fail (Bun: "must be a string
+  // without null bytes", printing the value; Linux: E2BIG). The API withholds
+  // these too; this holds for an API that does not. Names only, never values.
+  const withheld = withholdUndeliverableEnv(env)
+  if (withheld.length > 0) {
+    logger.warn('[project-env] withheld values the sandbox environment cannot carry', {
+      withheld: withheld.map(({ name, issue, bytes }) => ({ name, issue, bytes })),
+    })
   }
   return Object.fromEntries(Object.entries(env).sort(([a], [b]) => a.localeCompare(b)))
 }

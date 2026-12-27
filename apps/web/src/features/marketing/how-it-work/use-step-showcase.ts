@@ -1,27 +1,34 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-/** Start the CLI movie when the showcase scrolls into view. */
-export function useStepShowcaseStart(start: () => void) {
-  const rootRef = useRef<HTMLDivElement>(null);
+/**
+ * Reveal once, cycle only while on screen.
+ *
+ * `drawn` LATCHES so the panel builds itself a single time. `visible` does not,
+ * because the cycle is an interval, and an interval still firing for a panel
+ * nobody is looking at is a timer leak with a repaint attached to it.
+ */
+export function usePanelActivity() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [drawn, setDrawn] = useState(false);
 
   useEffect(() => {
-    const el = rootRef.current;
+    const el = ref.current;
     if (!el) return;
     const io = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          io.disconnect();
-          start();
-        }
+      (entries) => {
+        // One report can hold a leave and a return: the last entry is the current state.
+        const onScreen = entries.at(-1)?.isIntersecting ?? false;
+        setVisible(onScreen);
+        if (onScreen) setDrawn(true);
       },
-      { threshold: 0.35 },
+      { threshold: 0.3 },
     );
     io.observe(el);
     return () => io.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return rootRef;
+  return { ref, visible, drawn };
 }

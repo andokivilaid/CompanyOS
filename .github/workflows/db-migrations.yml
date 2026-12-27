@@ -16,7 +16,9 @@ name: DB Migrations
 #                      the retro-lint report over the pre-existing corpus.
 #   3. immutability  — already-merged migrations may not be edited (the
 #                      checksum guarantee, enforced at PR time)
-#   4. sequence      — new migrations must sort after every merged migration
+#   4. sequence      — new migrations must sort after every merged migration,
+#                      and no migration on the commit may be dated more than
+#                      5 min ahead of UTC (scripts/check-migration-order.sh)
 #   5. shadow-db     — every migration applies cleanly to a FRESH database
 #                      (prevents "the files don't reproduce reality"), and
 #                      kortix.ts declares exactly what that database holds:
@@ -33,6 +35,7 @@ on:
     branches: [dev]
     paths:
       - 'packages/db/**'
+      - 'scripts/check-migration-order.sh'
       - '.github/workflows/db-migrations.yml'
   # Only into `prod`: the release pull request is the one gate. The pull
   # request into `staging` runs nothing; Promote merges it (2026-10-16).
@@ -40,12 +43,18 @@ on:
     branches: [prod]
     paths:
       - 'packages/db/**'
+      - 'scripts/check-migration-order.sh'
       - '.github/workflows/db-migrations.yml'
   workflow_dispatch:
 
+# A push to dev never cancels the run of the push before it: the "Migrations are
+# sequential" job checks the order of each push's own range only (AGENTS.md:
+# push runs queue). GitHub keeps one pending run per group, so a third push
+# while one run is in progress still replaces the second push's queued run.
+# Pull request and manual runs still cancel a stale run.
 concurrency:
   group: db-migrations-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -108,30 +117,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - name: New migrations must come after every merged migration
-        run: |
-          set -euo pipefail
-          BASE='${{ github.event.pull_request.base.sha || github.event.before }}'
-          # Highest 17-digit timestamp already merged (depth-1; _archive is
-          # 14-digit, excluded). Matches both .sql and .concurrent.ts.
-          BASE_MAX=$(git ls-tree -r --name-only "$BASE" -- packages/db/migrations \
-            | sed -n 's#.*/\([0-9]\{17\}\)_.*\.\(sql\|concurrent\.ts\)$#\1#p' | sort -n | tail -1 || true)
-          # Migrations ADDED by this PR (both file shapes — see MIGRATIONS.md).
-          ADDED=$(git diff --no-renames --diff-filter=A --name-only "$BASE...HEAD" -- 'packages/db/migrations/*.sql' 'packages/db/migrations/*.concurrent.ts' || true)
-          bad=0
-          for f in $ADDED; do
-            ts=$(basename "$f" | sed -n 's#^\([0-9]\{17\}\)_.*#\1#p')
-            if [ -z "$ts" ]; then
-              echo "::error file=$f::Migration filename has no 17-digit UTC timestamp prefix (old format / hand-written). Use \`pnpm migrate:create\` or \`pnpm migrate:generate\`."
-              bad=1; continue
-            fi
-            if [ -n "${BASE_MAX:-}" ] && [ "$ts" -le "$BASE_MAX" ]; then
-              echo "::error file=$f::Out-of-sequence migration: timestamp $ts is not after the latest merged migration ($BASE_MAX). Regenerate it with a current timestamp so it sorts last."
-              bad=1
-            fi
-          done
-          if [ "$bad" -ne 0 ]; then exit 1; fi
-          echo "OK — every new migration's timestamp comes after the latest merged one."
+      # One implementation: the pre-commit and pre-push hooks run the same
+      # script. --merged checks the clock on EVERY migration in this commit's
+      # tree, so it needs no base: a cancelled run or a force-push cannot hide a
+      # future stamp, and the job stays red while one is on dev. It checks the
+      # order of the migrations added since BASE. An empty BASE (a manual run)
+      # skips the order check; a BASE missing from the clone fails the job.
+      # MIGRATION_ORDER_APPLIED: on dev and on the release pull request a
+      # database may have applied these files, so the job says to wait and
+      # never to rename. A manual run of another branch gets advice for a file
+      # only that branch has, too.
+      - name: New migrations sort after every merged one, and none is dated ahead of UTC
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          MIGRATION_ORDER_APPLIED: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
+        run: sh scripts/check-migration-order.sh --merged "$BASE"
 
   shadow-db:
     name: Applies cleanly to a fresh DB

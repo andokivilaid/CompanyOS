@@ -70,7 +70,7 @@ async function fixture(
       (sandbox_id, session_id, account_id, project_id, external_id, provider, status, metadata)
     values
       (${sessionId}::uuid, ${sessionId}, ${project.account_id}::uuid, ${project.project_id}::uuid,
-       ${`sbx_wake_${sessionId.slice(0, 8)}`}, 'daytona', 'stopped', '{}'::jsonb)`);
+       ${`sbx_wake_${sessionId.slice(0, 8)}`}, 'platinum', 'stopped', '{}'::jsonb)`);
   created.push(sessionId);
   return sessionId;
 }
@@ -176,7 +176,7 @@ describe('the pre-delivery wake', () => {
       opened = true;
       return { stage: 'ready', sandbox: null, runtime_session_id: null };
     };
-    expect(await deliver(sessionId)).toBe('no-session');
+    expect(await deliver(sessionId)).toBe('target-gone');
     expect(opened).toBe(false);
     expect((await statuses(sessionId)).session).toBe('stopped');
   });

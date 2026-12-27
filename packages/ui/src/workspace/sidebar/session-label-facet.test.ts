@@ -18,4 +18,15 @@ describe('resolveLabelFacetOptions', () => {
       { value: 'gone', count: 0 },
     ]);
   });
+
+  test('hides internal system labels (artifact:*, agent-chat) unless already selected', () => {
+    const sessions = [
+      { labels: ['artifact:54169695-e272-4957', 'agent-chat', 'Research'] },
+    ];
+    expect(resolveLabelFacetOptions(sessions, [])).toEqual([{ value: 'Research', count: 1 }]);
+    expect(resolveLabelFacetOptions(sessions, ['artifact:54169695-e272-4957'])).toEqual([
+      { value: 'artifact:54169695-e272-4957', count: 1 },
+      { value: 'Research', count: 1 },
+    ]);
+  });
 });

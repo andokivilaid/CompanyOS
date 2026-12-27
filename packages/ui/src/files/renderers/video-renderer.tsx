@@ -27,6 +27,8 @@ interface VideoRendererProps {
   autoPlay?: boolean;
   loop?: boolean;
   onDownload?: () => void;
+  /** Owns a load failure (a stream falls back to a Blob read) instead of the error state. */
+  onError?: () => void;
 }
 
 function formatTime(seconds: number): string {
@@ -60,6 +62,7 @@ export function VideoRenderer({
   autoPlay = false,
   loop = false,
   onDownload,
+  onError,
 }: VideoRendererProps) {
   const tHardcodedUi = useTranslations('hardcodedUi');
   // `null` outside a <PreviewFitProvider> — see image-renderer.tsx for why
@@ -158,6 +161,10 @@ export function VideoRenderer({
         networkState: videoElement.networkState,
       });
     }
+    if (onError) {
+      onError();
+      return;
+    }
     setHasError(true);
     setIsLoading(false);
   };
@@ -232,7 +239,7 @@ export function VideoRenderer({
     return (
       <div
         className={cn(
-          'relative overflow-hidden rounded-2xl bg-black/5 dark:bg-black/20',
+          'relative overflow-hidden rounded-3xl bg-black/5 dark:bg-black/20',
           className,
         )}
       >
@@ -272,7 +279,7 @@ export function VideoRenderer({
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-12 w-12 rounded-full bg-white/90 shadow-lg hover:bg-white dark:bg-black/90 dark:hover:bg-black"
+                className="h-12 w-12 rounded-full bg-white/90 shadow-md hover:bg-white dark:bg-black/90 dark:hover:bg-black"
                 onClick={togglePlay}
               >
                 {isPlaying ? <Pause className="h-6 w-6" /> : <Play className="ml-0.5 h-6 w-6" />}
@@ -360,7 +367,6 @@ export function VideoRenderer({
             <div className="flex items-center justify-end gap-2">
               <Button
                 variant="ghost"
-                size="sm"
                 className="w-8 p-0 text-white hover:bg-white/20"
                 onClick={() => setShowInfo(!showInfo)}
               >
@@ -369,7 +375,6 @@ export function VideoRenderer({
               {onDownload && (
                 <Button
                   variant="ghost"
-                  size="sm"
                   className="w-auto gap-1.5 px-2.5 text-white hover:bg-white/20"
                   onClick={onDownload}
                 >
@@ -382,7 +387,7 @@ export function VideoRenderer({
 
           {/* Video info overlay */}
           {showInfo && videoInfo && (
-            <div className="absolute top-14 right-4 z-10 min-w-[180px] rounded-2xl bg-black/80 p-4 text-sm text-white">
+            <div className="absolute top-14 right-4 z-10 min-w-[180px] rounded-3xl bg-black/80 p-4 text-sm text-white">
               <div className="space-y-2">
                 <div className="flex justify-between gap-6">
                   <span className="text-white/60">
@@ -426,7 +431,6 @@ export function VideoRenderer({
             <div className="flex items-center gap-3">
               <Button
                 variant="ghost"
-                size="sm"
                 className="w-9 p-0 text-white hover:bg-white/20"
                 onClick={togglePlay}
               >
@@ -435,7 +439,6 @@ export function VideoRenderer({
 
               <Button
                 variant="ghost"
-                size="sm"
                 className="w-9 p-0 text-white hover:bg-white/20"
                 onClick={handleRestart}
               >
@@ -453,7 +456,6 @@ export function VideoRenderer({
               <div className="flex items-center gap-2">
                 <Button
                   variant="ghost"
-                  size="sm"
                   className="w-9 p-0 text-white hover:bg-white/20"
                   onClick={toggleMute}
                 >
@@ -477,7 +479,6 @@ export function VideoRenderer({
               {/* Fullscreen */}
               <Button
                 variant="ghost"
-                size="sm"
                 className="w-9 p-0 text-white hover:bg-white/20"
                 onClick={toggleFullscreen}
               >

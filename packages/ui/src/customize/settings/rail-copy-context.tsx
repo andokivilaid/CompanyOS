@@ -7,22 +7,10 @@ import type { SettingsTab } from './settings-tabs';
 import type { RailGroup, RailItem } from './type';
 
 export interface SettingsRailChromeCopy {
-  settings: string;
-  backToApp: string;
-  close: string;
   docs: string;
-  search: string;
-  searchNoResults: string;
 }
 
-export const DEFAULT_SETTINGS_RAIL_CHROME_COPY: SettingsRailChromeCopy = {
-  settings: 'Preferences',
-  backToApp: 'Back to app',
-  close: 'Close',
-  docs: 'Docs',
-  search: 'Search preferences',
-  searchNoResults: 'No matches',
-};
+const DEFAULT_SETTINGS_RAIL_CHROME_COPY: SettingsRailChromeCopy = { docs: 'Docs' };
 
 interface SettingsRailCopyValue {
   groups: readonly RailGroup[];

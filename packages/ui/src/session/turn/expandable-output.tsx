@@ -5,13 +5,8 @@ import { cn } from '../../lib/utils';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 
 /**
- * Height (px) a collapsed body is held at.
- *
- * Deliberately a number rather than a `max-h-[18rem]` class: the same value has
- * to be the *start* of the expand transition, and `max-height: auto` does not
- * animate. The end of that transition is a measured pixel height, so the start
- * has to be a pixel height too or the two ends aren't interpolatable and the
- * panel snaps open instead of growing.
+ * Height (px) a collapsed body is held at. A number, not a `max-h-*` class: the
+ * measured content is compared with it (`canExpand`).
  */
 export const COLLAPSED_MAX_HEIGHT = 288;
 
@@ -95,7 +90,7 @@ export function ExpandableRegion({
   canExpand: boolean;
   expanded: boolean;
   onToggle: () => void;
-  /** Measured by the container; the clamp animates to this height plus {@link CONTROL_ROOM}. */
+  /** Measured by the container; the clamp opens to this height plus {@link CONTROL_ROOM}. */
   contentRef?: React.RefObject<HTMLDivElement | null>;
   contentHeight: number;
   collapsedMaxHeight?: number;
@@ -138,14 +133,11 @@ export function ExpandableRegion({
       {/* The clamp. Collapsed is the default and the only state the reader does
           not choose: `expanded` starts false in `ExpandableOutput` and the
           toggle's onClick is its only writer, so nothing here ever opens on its
-          own. */}
+          own. No height transition: it takes its height in one layout, so the
+          transcript holds the reader's place once (`use-auto-scroll.ts`). */}
       <div
         id={regionId}
-        className={cn(
-          'overflow-hidden transition-[max-height] duration-300 ease-[cubic-bezier(0.2,0,0,1)]',
-          'motion-reduce:transition-none',
-          open && 'pb-12',
-        )}
+        className={cn('overflow-hidden', open && 'pb-12')}
         style={{ maxHeight }}
       >
         <div ref={contentRef} className={cn('min-w-0', contentClassName)}>
@@ -155,10 +147,8 @@ export function ExpandableRegion({
 
       {canExpand && (
         <>
-          {/* Cross-faded on opacity rather than unmounted, so it dissolves over
-              the same 300ms the clamp grows. Unmounting it would cut the fade
-              on frame one and leave the body visibly snapping to full contrast
-              while it is still mid-height. */}
+          {/* Cross-faded on opacity rather than unmounted, so the last lines come
+              to full contrast instead of snapping to it. */}
           <div
             aria-hidden
             className={cn(
@@ -173,7 +163,6 @@ export function ExpandableRegion({
           <Button
             type="button"
             variant="secondary"
-            size="sm"
             aria-expanded={open}
             aria-controls={regionId}
             onClick={onToggle}
@@ -194,13 +183,35 @@ export function ExpandableRegion({
   );
 }
 
+// One shared ResizeObserver for every mounted ExpandableOutput instead of O(N) instances.
+const expandableResizeCallbacks = new WeakMap<Element, (height: number) => void>();
+let sharedExpandableResizeObserver: ResizeObserver | null = null;
+
+function observeExpandableResize(el: Element, cb: (height: number) => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  if (!sharedExpandableResizeObserver) {
+    sharedExpandableResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const observed = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+        expandableResizeCallbacks.get(entry.target)?.(observed);
+      }
+    });
+  }
+  expandableResizeCallbacks.set(el, cb);
+  sharedExpandableResizeObserver.observe(el);
+  return () => {
+    expandableResizeCallbacks.delete(el);
+    sharedExpandableResizeObserver?.unobserve(el);
+  };
+}
+
 /**
  * A body that clamps to {@link COLLAPSED_MAX_HEIGHT}, fades out at the bottom,
  * and opens from a centred `Expand` toggle sitting on that fade.
  *
  * Measures the content box instead of comparing `scrollHeight` to `clientHeight`
  * because one number has to do two jobs: decide whether the affordance appears
- * at all, and give the clamp a concrete pixel height to animate to. A
+ * at all, and give the clamp a concrete pixel height to open to. A
  * `ResizeObserver` keeps it correct when late work changes the height — web
  * fonts landing, a markdown image decoding, the column being resized.
  */
@@ -232,19 +243,17 @@ export function ExpandableOutput({
     // Functional update, so an unchanged height is the SAME value and React
     // bails out of the render entirely — see `nextContentHeight` for why a
     // zero-height observation has to be rejected rather than stored.
-    const measure = () => {
-      const observed = el.getBoundingClientRect().height;
+    const applyHeight = (observed: number) => {
       setContentHeight((previous) => nextContentHeight(previous, observed));
     };
 
     // First read after the next frame, so layout has settled.
-    const rafId = requestAnimationFrame(measure);
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
+    const rafId = requestAnimationFrame(() => applyHeight(el.getBoundingClientRect().height));
+    const unobserve = observeExpandableResize(el, applyHeight);
 
     return () => {
       cancelAnimationFrame(rafId);
-      ro.disconnect();
+      unobserve();
     };
   }, []);
 

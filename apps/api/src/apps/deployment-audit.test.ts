@@ -7,7 +7,6 @@
  * `app-deployments` tick) and the member who started it as initiator.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import type { AuditEventInput } from '../shared/audit';
 import { auditDeploymentOutcome, deploymentOutcomeEvent } from './deployment-audit';
 
@@ -65,13 +64,5 @@ describe('deployment outcome audit', () => {
     expect(recorded.map((event) => event.action)).toEqual(['app.deployment.activated']);
     expect(recorded[0]!.metadata).toEqual({ deployment_id: REF.deploymentId, previous_deployment_id: null });
   });
-});
-
-// driveAppDeployment needs the hosting provider, artifacts and snapshots to
-// run, so the wiring is pinned on its source: both outcomes call the helper.
-test('the deployment worker audits activation and terminal failure', () => {
-  const worker = readFileSync(new URL('./deployment-worker.ts', import.meta.url), 'utf8');
-  expect(worker).toContain("auditDeploymentOutcome(auditRef, { outcome: 'activated', previousDeploymentId: previous })");
-  expect(worker).toContain("auditDeploymentOutcome(ref, { outcome: 'failed', errorCode, attempt })");
 });
 

@@ -36,16 +36,17 @@
  * target with the git backend (and, for CR, sandbox/session) wired. Gated flows
  * are green-or-skipped locally and exercise the real path on dev-api.
  */
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { Client as PgClient } from 'pg';
 import { serveFixtureRepoLocally } from '../fixtures/local-git';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { flow } from '../core/flow';
 import { isKe2eRetryableError } from '../core/client';
 import { assert } from '../core/expect';
 import { waitFor } from '../core/poll';
 import { CliSandbox, throwIfCliInfraFailure, type CliResult } from '../fixtures/cli';
+import { dbSsl } from "../fixtures/db-ssl";
 
 /** The workspace a checkout is linked to: `git config kortix.workspace`, or '' when unlinked. */
 function linkedWorkspace(cwd: string): string {
@@ -88,7 +89,7 @@ flow('SHIP-DEFAULT', {
   const project = await ctx.fixtures.project({ managedGit: true });
   const pat = await ctx.fixtures.pat({ name: ctx.fixtures.name('ship-default') });
   const sb = new CliSandbox('ship-default');
-  const db = new PgClient({ connectionString: ctx.env.databaseUrl ?? undefined });
+  const db = new PgClient({ connectionString: ctx.env.databaseUrl ?? undefined, ssl: dbSsl(ctx.env.databaseUrl) });
   let gitServer: Awaited<ReturnType<typeof serveFixtureRepoLocally>> = null;
   try {
     await db.connect();
@@ -111,6 +112,84 @@ flow('SHIP-DEFAULT', {
       const checkout = Bun.spawnSync(['git', 'checkout', 'default-proof'], { cwd: join(sb.cwd, 'readback') });
       check('checkout pushed branch', checkout.exitCode === 0, 0, checkout.exitCode);
       check('second push persisted', sb.readFile('readback/DEFAULT-PROOF.md') === 'second ship', 'second ship', sb.readFile('readback/DEFAULT-PROOF.md'));
+    });
+  } finally {
+    const server = gitServer;
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await db.end();
+    sb.dispose();
+  }
+});
+
+// ─────────── CLONE-1 — a session clone pushes as the session ────────────────
+
+/** Run git in a checkout with the CLI sandbox's env, so the clone's credential helper runs as the CLI would.
+ *  Async on purpose: the local fixture git server runs in this process, and a sync spawn would block it. */
+async function gitIn(cwd: string, args: string[], env: Record<string, string>): Promise<{ exitCode: number; all: string }> {
+  const proc = Bun.spawn(['git', ...args], { cwd, env: { ...env, GIT_TERMINAL_PROMPT: '0' }, stdout: 'pipe', stderr: 'pipe' });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+  ]);
+  return { exitCode, all: `${stdout}\n${stderr}` };
+}
+
+flow('CLONE-1', {
+  domain: 'cli',
+  timeoutMs: 300_000,
+  requires: ['database'],
+  routes: ['POST /v1/accounts/tokens', 'GET /v1/me', 'GET /v1/workspaces/:projectId',
+    'GET /v1/git/:project/info/refs', 'POST /v1/git/:project/git-upload-pack',
+    'POST /v1/git/:project/git-receive-pack'],
+}, async (ctx) => {
+  const project = await ctx.fixtures.project({ managedGit: true });
+  const pat = await ctx.fixtures.pat({ name: ctx.fixtures.name('clone-session') });
+  const sb = new CliSandbox('clone-session');
+  const db = new PgClient({ connectionString: ctx.env.databaseUrl ?? undefined, ssl: dbSsl(ctx.env.databaseUrl) });
+  let gitServer: Awaited<ReturnType<typeof serveFixtureRepoLocally>> = null;
+  // A session sandbox: the CLI config names the host `cloud` with no stored login, and the
+  // session's identity is the injected KORTIX_TOKEN on the session's API base.
+  const sandboxEnv = { KORTIX_TOKEN: pat, KORTIX_API_URL: ctx.env.apiUrl };
+  const cloudHost = { url: sb.baseEnv().KORTIX_DEFAULT_API_BASE, token: '', user_id: '', user_email: '', account_id: '', logged_in_at: new Date(0).toISOString() };
+  try {
+    await db.connect();
+    gitServer = await serveFixtureRepoLocally(ctx, db, project.id, 'CLONE-1');
+    mkdirSync(dirname(sb.configFile), { recursive: true });
+    writeFileSync(sb.configFile, JSON.stringify({ active: 'cloud', hosts: { cloud: cloudHost } }));
+    const repo = join(sb.cwd, 'repo');
+
+    await ctx.step('in a session, workspaces clone links the signed-out host cloud and installs the Kortix Git helper', async () => {
+      checkExit('clone exit 0', await sb.run(['workspaces', 'clone', project.id, 'repo'], { env: sandboxEnv }), 0);
+      check('clone linked to the workspace', linkedWorkspace(repo) === project.id, project.id, linkedWorkspace(repo));
+      const host = (await gitIn(repo, ['config', '--local', '--get', 'kortix.host'], sb.baseEnv())).all.trim();
+      check('link names host cloud', host === 'cloud', 'cloud', host);
+      const helpers = (await gitIn(repo, ['config', '--local', '--get-regexp', '^credential\\..*\\.helper$'], sb.baseEnv())).all;
+      check('repo-local Kortix Git helper', helpers.includes('git-credential'), 'git-credential', helpers);
+    });
+
+    await ctx.step('in a session, git push through the clone helper succeeds as KORTIX_TOKEN; ls-remote reads the branch back', async () => {
+      const env = { ...sb.baseEnv(), ...sandboxEnv };
+      writeFileSync(join(repo, 'CLONE-PROOF.md'), 'pushed from a session clone\n');
+      await gitIn(repo, ['add', 'CLONE-PROOF.md'], env);
+      const commit = await gitIn(repo, ['-c', 'commit.gpgsign=false', 'commit', '-qm', 'clone proof'], env);
+      check('local commit', commit.exitCode === 0, 0, commit.all);
+      const push = await gitIn(repo, ['push', 'origin', 'HEAD:refs/heads/clone-1-session'], env);
+      check('session push exit 0', push.exitCode === 0, 0, push.all.replaceAll(pat, '[redacted]'));
+      check('no login prompt', !push.all.includes('needs login'), 'no "needs login"', push.all.replaceAll(pat, '[redacted]'));
+      const refs = await gitIn(repo, ['ls-remote', '--heads', 'origin', 'clone-1-session'], env);
+      check('pushed branch reads back', refs.all.includes('refs/heads/clone-1-session'), 'refs/heads/clone-1-session', refs.all);
+    });
+
+    await ctx.step('outside a session (no KORTIX_TOKEN), the same clone still asks for kortix login --host cloud; after login it pushes', async () => {
+      const laptop = sb.baseEnv();
+      const refused = await gitIn(repo, ['push', 'origin', 'HEAD:refs/heads/clone-1-laptop'], laptop);
+      check('signed-out push refused', refused.exitCode !== 0, 'non-zero', refused.exitCode);
+      check('names kortix login --host cloud', refused.all.includes('Kortix Git needs login. Run: kortix login --host cloud'),
+        'Kortix Git needs login. Run: kortix login --host cloud', refused.all);
+      checkExit('login', await sb.login(pat, { noProject: true, account: ctx.P.accountId }), 0);
+      const pushed = await gitIn(repo, ['push', 'origin', 'HEAD:refs/heads/clone-1-laptop'], laptop);
+      check('signed-in push exit 0', pushed.exitCode === 0, 0, pushed.all.replaceAll(pat, '[redacted]'));
+      const refs = await gitIn(repo, ['ls-remote', '--heads', 'origin', 'clone-1-laptop'], laptop);
+      check('laptop branch reads back', refs.all.includes('refs/heads/clone-1-laptop'), 'refs/heads/clone-1-laptop', refs.all);
     });
   } finally {
     const server = gitServer;
@@ -792,6 +871,174 @@ flow(
         checkExit('merge exit 0', merge, 0);
       });
     } finally {
+      sb.dispose();
+    }
+  },
+);
+
+// ─────────────── CR-22 — kortix cr revert (Config Volume P1.7) ──────────────
+
+/** Strip terminal colors so a line compares as text. */
+const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '');
+
+flow(
+  'CR-22',
+  {
+    domain: 'cli',
+    requires: ['database'],
+    timeoutMs: 600_000,
+    routes: [
+      'GET /v1/workspaces/:projectId/change-requests',
+      'GET /v1/workspaces/:projectId/change-requests/:crId',
+      'POST /v1/workspaces/:projectId/change-requests',
+      'POST /v1/workspaces/:projectId/change-requests/:crId/merge',
+      'POST /v1/workspaces/:projectId/change-requests/:crId/revert',
+    ],
+  },
+  async (ctx) => {
+    if (ctx.env.target !== 'local') return; // the commits are pushed straight to the bare repository
+    const { execFileSync } = await import('node:child_process');
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const project = await ctx.fixtures.project({ managedGit: true });
+    const pat = await ctx.fixtures.pat({ name: ctx.fixtures.name('cli-cr22') });
+    const owner = ctx.client.as(ctx.P.OWNER);
+    const sb = new CliSandbox('cr22');
+    const db = new PgClient({ connectionString: ctx.env.databaseUrl ?? undefined, ssl: dbSsl(ctx.env.databaseUrl) });
+    const work = mkdtempSync(join(tmpdir(), 'ke2e-cr22-'));
+    const git = (...a: string[]) => execFileSync('git', a, { cwd: work, stdio: 'pipe' }).toString().trim();
+    const commit = (files: Record<string, string>, message: string) => {
+      for (const [file, content] of Object.entries(files)) writeFileSync(join(work, file), content);
+      git('add', '-A');
+      git('-c', 'user.name=KE2E', '-c', 'user.email=ke2e@example.test', 'commit', '-qm', message);
+      return git('rev-parse', 'HEAD');
+    };
+    let base = 'main';
+    const mainTip = () => {
+      git('fetch', '-q', 'origin', base);
+      return git('rev-parse', `origin/${base}`);
+    };
+    const onMain = (file: string): string | null => {
+      git('fetch', '-q', 'origin', base);
+      try {
+        return execFileSync('git', ['show', `origin/${base}:${file}`], { cwd: work, stdio: 'pipe' }).toString();
+      } catch {
+        return null;
+      }
+    };
+    const fromMain = (branch: string) => {
+      git('fetch', '-q', 'origin', base);
+      git('checkout', '-q', '-B', branch, `origin/${base}`);
+    };
+    const cr = (...args: string[]) => sb.run(['cr', ...args, '--workspace', project.id]);
+    /** Push a branch with `files`, open it with the CLI and merge it with the CLI. Returns the request number. */
+    const pushOpenMerge = async (branch: string, files: Record<string, string>): Promise<string> => {
+      fromMain(branch);
+      commit(files, `ke2e ${branch}`);
+      git('push', '-q', 'origin', branch);
+      const opened = await cr('open', '--head', branch, '--title', `ke2e ${branch}`);
+      checkExit(`open ${branch} exit 0`, opened, 0);
+      const number = plain(opened.stdout).match(/CR #(\d+)/)?.[1];
+      if (!number) throw new Error(`open printed no CR number: ${opened.all.slice(0, 500)}`);
+      const merged = await cr('merge', number);
+      checkExit(`merge #${number} exit 0`, merged, 0);
+      check(`merge #${number} prints Merged`, plain(merged.stdout).includes(`Merged CR #${number}`), `Merged CR #${number}`, merged.stdout.slice(0, 300));
+      return number;
+    };
+    const revertRecord = async (number: string) => {
+      const list = await owner.get('/v1/workspaces/:projectId/change-requests', { params: { projectId: project.id }, query: { status: 'all' } });
+      const row = list.json<{ change_requests: Array<{ cr_id: string; number: number; revert?: { commit_sha: string } }> }>().change_requests.find((c) => String(c.number) === number);
+      if (!row) throw new Error(`the API lists no change request #${number}`);
+      const read = await owner.get('/v1/workspaces/:projectId/change-requests/:crId', { params: { projectId: project.id, crId: row.cr_id } });
+      read.status(200);
+      return read.json<{ change_request: { status: string; revert?: { commit_sha: string; reverted_by: string } } }>().change_request;
+    };
+    try {
+      await db.connect();
+      checkExit('login', await sb.login(pat, { noProject: true, account: ctx.P.accountId }), 0);
+      let seedReadme = '';
+      await ctx.step('clone the workspace repository and read README.md on main', async () => {
+        const { rows } = await db.query('SELECT repo_url, default_branch FROM kortix.projects WHERE project_id = $1', [project.id]);
+        base = String(rows[0]?.default_branch || 'main');
+        git('clone', '-q', '--branch', base, String(rows[0]?.repo_url), '.');
+        seedReadme = onMain('README.md') ?? '';
+        if (!seedReadme) throw new Error('main has no README.md to change');
+      });
+
+      let docs = '';
+      await ctx.step('kortix cr open and cr merge land a branch that edits README.md and adds notes.md → exit 0; main has both changes', async () => {
+        docs = await pushOpenMerge('ke2e-cr22-docs', { 'README.md': `${seedReadme}\nA line the revert takes back.\n`, 'notes.md': 'notes\n' });
+        if (onMain('notes.md') !== 'notes\n') throw new Error('main lacks notes.md after the merge');
+      });
+
+      let laterSha = '';
+      await ctx.step('a later, unrelated commit lands on main (later.txt)', async () => {
+        fromMain(base);
+        laterSha = commit({ 'later.txt': 'later\n' }, 'later: unrelated');
+        git('push', '-q', 'origin', base);
+        if (mainTip() !== laterSha) throw new Error('main is not at the later commit');
+      });
+
+      let revertSha = '';
+      await ctx.step('kortix cr revert <n> → exit 0 and one line naming the request, the commit and main; main is one new commit on the later commit, README.md as before, notes.md gone, later.txt stays', async () => {
+        const r = await cr('revert', docs);
+        checkExit('revert exit 0', r, 0);
+        const record = await revertRecord(docs);
+        revertSha = record.revert?.commit_sha ?? '';
+        check('the API records the revert', record.status === 'merged' && revertSha !== '', 'merged + revert.commit_sha', record);
+        const line = plain(r.stdout).split('\n').map((l) => l.trim()).filter(Boolean);
+        check('stdout is exactly the revert line', JSON.stringify(line) === JSON.stringify([`✓ Reverted CR #${docs} on ${base} with commit ${revertSha.slice(0, 7)}.`]), [`✓ Reverted CR #${docs} on ${base} with commit ${revertSha.slice(0, 7)}.`], line);
+        check('main is at the revert commit', mainTip() === revertSha, revertSha, mainTip());
+        check('the revert commit sits on the later commit', git('rev-parse', `${revertSha}^@`) === laterSha, laterSha, git('rev-parse', `${revertSha}^@`));
+        check('README.md is as before the merge', onMain('README.md') === seedReadme, 'seed README.md', onMain('README.md'));
+        check('notes.md is gone', onMain('notes.md') === null, null, onMain('notes.md'));
+        check('later.txt stays', onMain('later.txt') === 'later\n', 'later\n', onMain('later.txt'));
+      });
+
+      await ctx.step('a second kortix cr revert <n> → exit 1, code CR_ALREADY_REVERTED on stderr, stdout empty; main unchanged', async () => {
+        const r = await cr('revert', docs);
+        check('exit 1', r.exitCode === 1, 1, { exitCode: r.exitCode, output: r.all.slice(0, 1_000) });
+        check('stderr names the code', plain(r.stderr).includes('code: CR_ALREADY_REVERTED'), 'code: CR_ALREADY_REVERTED', r.stderr.slice(0, 1_000));
+        check('stdout empty', r.stdout.trim() === '', '', r.stdout);
+        check('main unchanged', mainTip() === revertSha, revertSha, mainTip());
+      });
+
+      await ctx.step('cr ls --status all and cr show label the request reverted with its short commit', async () => {
+        const ls = await cr('ls', '--status', 'all');
+        checkExit('ls exit 0', ls, 0);
+        const row = plain(ls.stdout).split('\n').find((l) => l.includes(`#${docs} `)) ?? '';
+        check('ls row says reverted by <commit>', row.includes('↩ reverted') && row.includes(`reverted by ${revertSha.slice(0, 7)}`), `↩ reverted … reverted by ${revertSha.slice(0, 7)}`, row);
+        const show = await cr('show', docs);
+        checkExit('show exit 0', show, 0);
+        const text = plain(show.stdout);
+        check('show says reverted by <commit>', text.includes('↩ reverted') && text.includes(`Merged into ${base}, then reverted by commit ${revertSha.slice(0, 7)}.`), 'reverted line', text.slice(0, 600));
+      });
+
+      await ctx.step('a merged request adds conflict.txt and a later commit edits it: cr revert → exit 1, code CR_REVERT_CONFLICT, conflict.txt listed; main unchanged', async () => {
+        const conflict = await pushOpenMerge('ke2e-cr22-conflict', { 'conflict.txt': 'first\n' });
+        fromMain(base);
+        const edited = commit({ 'conflict.txt': 'first\nsecond\n' }, 'edit conflict.txt');
+        git('push', '-q', 'origin', base);
+        const r = await cr('revert', conflict);
+        check('exit 1', r.exitCode === 1, 1, { exitCode: r.exitCode, output: r.all.slice(0, 1_000) });
+        check('stderr names the code', plain(r.stderr).includes('code: CR_REVERT_CONFLICT'), 'code: CR_REVERT_CONFLICT', r.stderr.slice(0, 1_000));
+        check('stderr lists conflict.txt', /^\s+conflict\.txt$/m.test(plain(r.stderr)), 'conflict.txt line', r.stderr.slice(0, 1_000));
+        check('main unchanged', mainTip() === edited, edited, mainTip());
+        check('the request has no revert record', (await revertRecord(conflict)).revert === undefined, undefined, 'revert record');
+      });
+
+      await ctx.step('cr revert <n> --json → exit 0 and the response body: revert.commit_sha is main\'s tip', async () => {
+        const extra = await pushOpenMerge('ke2e-cr22-extra', { 'extra.txt': 'extra\n' });
+        const r = await cr('revert', extra, '--json');
+        checkExit('exit 0', r, 0);
+        const body = JSON.parse(plain(r.stdout)) as { change_request: { status: string }; revert: { commit_sha: string; base_sha_after: string } };
+        check('status stays merged', body.change_request.status === 'merged', 'merged', body.change_request.status);
+        check('revert.commit_sha is main\'s tip', body.revert.commit_sha === mainTip() && body.revert.base_sha_after === mainTip(), mainTip(), body.revert);
+        check('extra.txt is gone', onMain('extra.txt') === null, null, onMain('extra.txt'));
+      });
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+      await db.end();
       sb.dispose();
     }
   },

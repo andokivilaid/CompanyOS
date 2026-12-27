@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,6 @@ import KORTIX_TOOL_SOURCES from '../kortix-tools.generated.json' with { type: 'j
  * `tools ls` and `tools eject`, as a user or an agent in a session runs them.
  * Every Kortix tool is always registered; `tools:` maps a name to a module.
  */
-const cli = join(import.meta.dir, '../index.ts');
 const dirs: string[] = [];
 // One CLI process per call; under `--parallel=4` a cold start can take seconds.
 const SPAWN_TEST_MS = 60_000;
@@ -38,7 +38,7 @@ function kortix(cwd: string, ...args: string[]) {
     KORTIX_CONFIG_FILE: join(cwd, '.kortix-test-config.json'),
   };
   delete env.KORTIX_TOKEN;
-  const result = Bun.spawnSync([process.execPath, cli, ...args], { cwd, env, timeout: 30_000 });
+  const result = Bun.spawnSync([...cliCommand, ...args], { cwd, env, timeout: 30_000 });
   const plain = (bytes: Buffer) => bytes.toString().replace(/\x1b\[[0-9;]*m/g, '');
   return { code: result.exitCode, stdout: plain(result.stdout), stderr: plain(result.stderr) };
 }
@@ -46,7 +46,7 @@ function kortix(cwd: string, ...args: string[]) {
 const read = (cwd: string, path: string) => readFileSync(join(cwd, path), 'utf8');
 const issues = (cwd: string) => JSON.parse(kortix(cwd, 'validate', '--json').stdout).issues as Array<{ path: string; message: string; severity: string }>;
 
-const HEAD = 'default_agent: kortix\nagents:\n  kortix:\n    mode: primary\n    tools: all\n';
+const HEAD = 'default_agent: kortix\nagents:\n  kortix:\n    primary: true\n    tools: all\n';
 /** A tools map with its comments. */
 const TOOLS = `# ─── Tools ───
 tools:

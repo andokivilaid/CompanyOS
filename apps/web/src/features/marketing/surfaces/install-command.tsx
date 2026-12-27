@@ -2,6 +2,7 @@
 
 import { getEnv } from '@/lib/env-config';
 import { CopyButton } from '@kortix/ui/markdown';
+import { InteractionProvider } from '@kortix/ui/interaction-provider';
 import { useDeploymentCliInstallCommand } from '@kortix/ui/internal/lib/use-deployment-cli-install-command';
 
 /**
@@ -13,12 +14,14 @@ import { useDeploymentCliInstallCommand } from '@kortix/ui/internal/lib/use-depl
 export function InstallCommand() {
   const command = useDeploymentCliInstallCommand(getEnv().VERSION);
   return (
-    <div className="bg-card flex max-w-full items-center gap-2 rounded-md border py-1 pr-1 pl-4">
+    <div className="bg-card flex max-w-full items-center gap-2 rounded-lg border py-1 pr-1 pl-4">
       <code className="text-foreground min-w-0 font-mono text-sm break-all select-all">
         <span className="text-muted-foreground select-none">$ </span>
         {command}
       </code>
-      <CopyButton code={command} className="shrink-0" />
+      <InteractionProvider>
+        <CopyButton code={command} className="shrink-0" />
+      </InteractionProvider>
     </div>
   );
 }

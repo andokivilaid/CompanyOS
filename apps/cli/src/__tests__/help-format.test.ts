@@ -67,12 +67,12 @@ describe('formatHelp', () => {
 
 describe('help tagged template', () => {
   test('applies formatHelp and interpolates values', () => {
-    const providers = ['pipedream', 'mcp'];
+    const providers = ['composio', 'mcp'];
     const rendered = stripAnsi(help`Usage: kortix x <sub>
 
 Providers: ${providers.join('|')}
 `);
     expect(rendered).toContain('Usage: kortix x');
-    expect(rendered).toContain('Providers: pipedream|mcp');
+    expect(rendered).toContain('Providers: composio|mcp');
   });
 });

@@ -15,7 +15,7 @@ export function BoundaryDiagram(): ReactNode {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const { yours } = getLocalizedSelfHostedContent(tI18nComplete);
   return (
-    <div className="border-border bg-card rounded-sm border p-5 sm:p-8">
+    <div className="border-border bg-card rounded-md border p-5 sm:p-8">
       <div className="grid gap-4 lg:grid-cols-[1fr_auto_1fr] lg:items-stretch lg:gap-0">
         <BoundaryColumn label={yours.onbox.label} items={yours.onbox.items} emphasis dashed={false} />
 
@@ -25,7 +25,7 @@ export function BoundaryDiagram(): ReactNode {
             aria-hidden
             className="bg-border absolute inset-y-0 left-1/2 hidden w-px lg:block"
           />
-          <span className="border-border bg-card text-muted-foreground relative rounded-sm border px-2.5 py-1 font-mono text-[10px] tracking-widest uppercase">
+          <span className="border-border bg-card text-muted-foreground relative rounded-md border px-2.5 py-1 font-mono text-[10px] tracking-widest uppercase">
             {tI18nComplete.raw('text20ebc2fbf331')}
           </span>
         </div>

@@ -87,7 +87,10 @@ describe('syncProjectConnectors summary agrees with listConnectors', () => {
     const result = await syncProjectConnectors(PROJECT, ACCOUNT);
     const list = await dbConnectorRouterDeps.listConnectors(PROJECT, USER_A);
     expect(result.synced).toBe(list.length);
-    expect(list).toHaveLength(0);
+    // Kortix Toolbox is a built-in connector of every workspace, manifest or
+    // not. (`kortix` is too, but only once app.ts installs the route registry,
+    // which this test process never does: the sweep leaves it for later.)
+    expect(list.map((view) => view.slug)).toEqual(['kortix_toolbox']);
   });
 
   test('a declared connector counts, and the count equals the list on every sync', async () => {
@@ -124,7 +127,7 @@ describe('syncProjectConnectors summary agrees with listConnectors', () => {
     expect(result.synced).toBe(list.length);
     // The declared connector is listed exactly once; the machineless
     // computer connector stays invisible to both.
-    expect(list.map((view) => view.slug).sort()).toEqual(['qa-mcp']);
+    expect(list.map((view) => view.slug).sort()).toEqual(['kortix_toolbox', 'qa-mcp']);
 
     // Idempotent second sync — the reported mismatch was 2/2.
     const again = await syncProjectConnectors(PROJECT, ACCOUNT);
@@ -136,6 +139,6 @@ describe('syncProjectConnectors summary agrees with listConnectors', () => {
     const result = await syncProjectConnectors(PROJECT, ACCOUNT);
     const list = await dbConnectorRouterDeps.listConnectors(PROJECT, USER_A);
     expect(result.synced).toBe(list.length);
-    expect(list.map((view) => view.slug).sort()).toEqual(['computer', 'qa-mcp']);
+    expect(list.map((view) => view.slug).sort()).toEqual(['computer', 'kortix_toolbox', 'qa-mcp']);
   });
 });

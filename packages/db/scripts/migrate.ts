@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 /**
  * Thin adapter around node-pg-migrate's programmatic `runner()`.
@@ -18,6 +19,8 @@ import { join } from 'node:path';
  *   bun scripts/migrate.ts down [--count=N]   roll back N (default 1)
  *   bun scripts/migrate.ts fake               mark pending as applied without running (baseline)
  *   bun scripts/migrate.ts bootstrap          fresh-DB: install non-kortix prereqs, then `up`
+ *                                             (loopback or supabase-db only; add --allow-remote
+ *                                             for a deliberate remote target)
  *   bun scripts/migrate.ts local-up           loopback-only; tolerate cross-worktree ledger order
  *   bun scripts/migrate.ts preview-up         preview-only; tolerate persistent branch ledger order
  *
@@ -26,7 +29,8 @@ import { join } from 'node:path';
  */
 import { runner } from 'node-pg-migrate';
 import { LEDGER_TABLE, ledgerExists } from './migration-ledger';
-import { requiresTls } from '../src/tls';
+import { SUPABASE_ROOT_CAS } from '../src/supabase-ca';
+import { requiresTls, verifiedSupabaseUrl } from '../src/tls';
 import { withClient } from '../src/with-client';
 import { repairLocalAuditV2Ledger } from './local-audit-v2-ledger-repair';
 import { repairEarlyAppliedMigrations } from './early-applied-migration-repair';
@@ -38,7 +42,7 @@ import {
 import { withMigrationRetry } from './migration-retry';
 import { materializeMigrationRuntimeDirectory } from './migration-runtime-overrides';
 import { readMigrationStatus } from './migration-status';
-import { RUNNER_TRANSACTION_MODE, migrationBootstrapsPrerequisites, migrationCheckOrder } from './migration-target';
+import { RUNNER_TRANSACTION_MODE, assertBootstrapTarget, migrationBootstrapsPrerequisites, migrationCheckOrder } from './migration-target';
 
 const MIGRATIONS_DIR = join(import.meta.dir, '..', 'migrations');
 const BOOTSTRAP_SQL = join(import.meta.dir, '..', 'drizzle', '0000_bootstrap.sql');
@@ -203,12 +207,21 @@ async function selfHostBootstrapIfFresh(databaseUrl: string): Promise<void> {
   });
 }
 
+/** The pinned Supabase roots as a PEM file, because pg reads `sslrootcert` from disk. */
+function writeSupabaseCaFile(): string {
+  const file = join(mkdtempSync(join(tmpdir(), 'kortix-supabase-ca-')), 'root.pem');
+  writeFileSync(file, SUPABASE_ROOT_CAS.join(''));
+  return file;
+}
+
 async function main() {
   const [cmd = 'up', ...rest] = process.argv.slice(2);
-  // pg connects in plaintext unless the URL asks for TLS. `no-verify`: Supabase
-  // certificates chain to Supabase's own CA, which Node does not trust.
+  // pg connects in plaintext unless the URL asks for TLS. Supabase certificates
+  // chain to Supabase's own root CAs, which Node does not trust: pin them, so
+  // the runner checks the server it writes the schema to (CASA 4.1.2).
   const resolvedUrl = resolveUrl(rest);
-  const databaseUrl = requiresTls(resolvedUrl) ? `${resolvedUrl}${resolvedUrl.includes('?') ? '&' : '?'}sslmode=no-verify` : resolvedUrl;
+  const databaseUrl = requiresTls(resolvedUrl) ? verifiedSupabaseUrl(resolvedUrl, writeSupabaseCaFile()) : resolvedUrl;
+  assertBootstrapTarget(cmd, databaseUrl, rest.includes('--allow-remote'));
   const checkOrder = migrationCheckOrder(cmd, databaseUrl, process.env.KORTIX_PREVIEW_MIGRATION);
   const countArg = rest.find((a) => a.startsWith('--count='))?.slice('--count='.length);
   const runtimeMigrations = materializeMigrationRuntimeDirectory(MIGRATIONS_DIR);

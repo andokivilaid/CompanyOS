@@ -220,9 +220,11 @@ export async function listAccountMembers(accountId: string) { /* … */ }
 - Deprecate only where the new name is an exact equivalent. `getProject` stays
   current: it is one database read, and `getWorkspace` also reads the settings.
 - `src/deprecated-exports.test.ts` (`WORKSPACE_EQUIVALENTS`) asserts each tag.
-- `Removed in the next major.` survives only on the older removal list in that
-  test (`TRANSCRIPT_SHARE_EXPORTS`, the retired billing routes): names whose
+- `Removed in the next major.` survives only on older tags of names whose
   server route no longer exists. Never write it on a new tag.
+- A major that removes names lists them in that test
+  (`REMOVED_V1_TRANSCRIPT_EXPORTS`, the session-log major), which fails when
+  one of them is exported again.
 
 A rename without an alias is not a refactor, it is a breaking change wearing a
 refactor's clothes.
@@ -480,8 +482,8 @@ broken change, not a partial one. `apps/mobile` runs `useSession` from
 `@kortix/sdk/react`: a browser global used unguarded in that import graph
 (`document`, `window.location`, `sessionStorage`, `crypto.randomUUID`) is a
 crash on a phone. A host with no DOM events reports foreground, online and a
-manual retry through `notifyHostSignal`; it observes the stream for sounds,
-haptics and a live-updates indicator through `subscribeRuntimeStream`.
+manual retry through `notifyHostSignal`; it observes the stream for sounds and
+haptics through `subscribeRuntimeStream`.
 
 > **Do not add a second reconnect loop.** Before the seam existed, mobile kept
 > 856 lines reimplementing reconnect/backoff/heartbeat/coalescing beside the

@@ -189,12 +189,17 @@ const Switch = forwardRef<HTMLButtonElement, SwitchProps>(
                 'data-[state=unchecked]:bg-foreground/45 group-enabled/switch:group-hover/switch:data-[state=unchecked]:bg-foreground/55',
               )}
               initial={false}
-              // Motion value binding for drag, not a colour or layout style.
-              style={{ x: motionX }}
+              // Fixed base size + GPU-composited scaleX/scaleY avoids per-frame layout recalc.
+              style={{
+                x: motionX,
+                width: THUMB_SIZE,
+                height: THUMB_SIZE,
+                transformOrigin: '0 0',
+              }}
               animate={{
                 y: thumbY,
-                width: thumbWidth,
-                height: thumbHeight,
+                scaleX: thumbWidth / THUMB_SIZE,
+                scaleY: thumbHeight / THUMB_SIZE,
               }}
               transition={hasMounted.current ? spring.moderate : { duration: 0 }}
             />,

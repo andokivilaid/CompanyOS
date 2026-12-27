@@ -8,7 +8,7 @@
  * and the rendered thing on the right. Parallel blocks read as a table, and
  * the explanation sits behind the info icon (`InfoHint`, a hover card) instead
  * of a description paragraph under every title. The rule is in
- * `.agents/skills/kortix-design-system/SKILL.md`, "Spec grammar".
+ * `.agents/skills/kortix-design-system/references/patterns.md`.
  *
  * Nothing here holds a value: colors, spacing and type come from the tokens.
  */
@@ -40,7 +40,7 @@ export function InfoHint({
   const [open, setOpen] = useState(false);
   const contentId = useId();
   return (
-    <HoverCard open={open} onOpenChange={setOpen} openDelay={150} closeDelay={100}>
+    <HoverCard open={open} onOpenChange={setOpen}>
       <HoverCardTrigger asChild>
         <button
           type="button"
@@ -61,7 +61,7 @@ export function InfoHint({
             if (event.detail === 0) setOpen(true);
           }}
           className={cn(
-            'text-muted-foreground hover:text-foreground focus-visible:ring-ring duration-fast inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-colors focus-visible:ring-1 focus-visible:outline-none',
+            'text-muted-foreground hover:text-foreground focus-visible:ring-ring duration-fast inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors focus-visible:ring-1 focus-visible:outline-none',
             className,
           )}
         >
@@ -161,7 +161,7 @@ export function DemoContainer({
   return (
     <div
       className={cn(
-        'bg-background border-border max-w-full min-w-0 rounded-md border p-5',
+        'bg-background border-border max-w-full min-w-0 rounded-lg border p-5',
         className,
       )}
     >
@@ -195,7 +195,7 @@ export function SpecCell({
   return (
     <div
       className={cn(
-        'bg-background border-border flex min-w-0 flex-col overflow-hidden rounded-md border',
+        'bg-background border-border flex min-w-0 flex-col overflow-hidden rounded-lg border',
         className,
       )}
     >

@@ -115,8 +115,10 @@ RUN uv pip install --python /home/kortix/.local/bin/python3 --break-system-packa
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \\
     AGENT_BROWSER_EXECUTABLE_PATH=/home/kortix/.local/bin/chromium \\
     AGENT_BROWSER_ARGS=--no-sandbox,--disable-dev-shm-usage,--test-type,--disable-infobars \\
+    AGENT_BROWSER_IDLE_TIMEOUT_MS=0 \\
+    AGENT_BROWSER_NO_VERSION_CHECK=1 \\
     PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=1800000
-RUN pnpm add -g --allow-build=agent-browser "agent-browser@0.27.0" \\
+RUN pnpm add -g --allow-build=agent-browser "agent-browser@0.43.0" \\
     && agent-browser --version \\
     && for pw_try in 1 2 3 4 5; do \\
         pnpm dlx playwright@1.60.0 install --with-deps --no-shell chromium && break; \\
@@ -139,15 +141,18 @@ RUN pnpm add -g --allow-build=agent-browser "agent-browser@0.27.0" \\
     && chromium --version \\
     && env -u AGENT_BROWSER_EXECUTABLE_PATH agent-browser doctor 2>&1 | grep -qE 'pass.+chrome-linux64/chrome'
 
+RUN printf %s eyJwbHVnaW5zIjpbeyJuYW1lIjoia29ydGl4IiwiY29tbWFuZCI6Ii91c3IvbG9jYWwvYmluL2tvcnRpeCIsImFyZ3MiOlsic2VjcmV0cyIsImJyb3dzZXItcGx1Z2luIl0sImNhcGFiaWxpdGllcyI6WyJjcmVkZW50aWFsLnJlYWQiXX1dfQ== | base64 -d > /home/kortix/.agent-browser/config.json \\
+    && agent-browser plugin list 2>&1 | grep -q kortix
+
 RUN pnpm add -g "@firecrawl/anydoc@0.1.6" \\
     && command -v anydoc \\
     && test "$(anydoc --version)" = "0.1.6"
 
 RUN case "$(uname -m)" in x86_64) claude_arch=x64 ;; aarch64|arm64) claude_arch=arm64 ;; *) echo "unsupported Claude Code architecture: $(uname -m)" >&2; exit 1 ;; esac \\
     && sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/kortix/claude /opt/kortix/claude/bin \\
-    && npm install --prefix /opt/kortix/claude --no-save --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-agent-sdk-linux-\${claude_arch}@0.3.316" \\
+    && npm install --prefix /opt/kortix/claude --no-save --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-agent-sdk-linux-\${claude_arch}@0.3.354" \\
     && ln -sf "/opt/kortix/claude/node_modules/@anthropic-ai/claude-agent-sdk-linux-\${claude_arch}/claude" /opt/kortix/claude/bin/claude \\
-    && /opt/kortix/claude/bin/claude --version | grep -q "^2.1.316 "
+    && /opt/kortix/claude/bin/claude --version | grep -q "^2.1.354 "
 
 USER root
 COPY kortix-agent.gz /tmp/kortix-agent.gz
@@ -313,8 +318,10 @@ RUN uv pip install --python /home/kortix/.local/bin/python3 --break-system-packa
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \\
     AGENT_BROWSER_EXECUTABLE_PATH=/home/kortix/.local/bin/chromium \\
     AGENT_BROWSER_ARGS=--no-sandbox,--disable-dev-shm-usage,--test-type,--disable-infobars \\
+    AGENT_BROWSER_IDLE_TIMEOUT_MS=0 \\
+    AGENT_BROWSER_NO_VERSION_CHECK=1 \\
     PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=1800000
-RUN pnpm add -g --allow-build=agent-browser "agent-browser@0.27.0" \\
+RUN pnpm add -g --allow-build=agent-browser "agent-browser@0.43.0" \\
     && agent-browser --version \\
     && for pw_try in 1 2 3 4 5; do \\
         pnpm dlx playwright@1.60.0 install --with-deps --no-shell chromium && break; \\
@@ -337,15 +344,18 @@ RUN pnpm add -g --allow-build=agent-browser "agent-browser@0.27.0" \\
     && chromium --version \\
     && env -u AGENT_BROWSER_EXECUTABLE_PATH agent-browser doctor 2>&1 | grep -qE 'pass.+chrome-linux64/chrome'
 
+RUN printf %s eyJwbHVnaW5zIjpbeyJuYW1lIjoia29ydGl4IiwiY29tbWFuZCI6Ii91c3IvbG9jYWwvYmluL2tvcnRpeCIsImFyZ3MiOlsic2VjcmV0cyIsImJyb3dzZXItcGx1Z2luIl0sImNhcGFiaWxpdGllcyI6WyJjcmVkZW50aWFsLnJlYWQiXX1dfQ== | base64 -d > /home/kortix/.agent-browser/config.json \\
+    && agent-browser plugin list 2>&1 | grep -q kortix
+
 RUN pnpm add -g "@firecrawl/anydoc@0.1.6" \\
     && command -v anydoc \\
     && test "$(anydoc --version)" = "0.1.6"
 
 RUN case "$(uname -m)" in x86_64) claude_arch=x64 ;; aarch64|arm64) claude_arch=arm64 ;; *) echo "unsupported Claude Code architecture: $(uname -m)" >&2; exit 1 ;; esac \\
     && sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/kortix/claude /opt/kortix/claude/bin \\
-    && npm install --prefix /opt/kortix/claude --no-save --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-agent-sdk-linux-\${claude_arch}@0.3.316" \\
+    && npm install --prefix /opt/kortix/claude --no-save --ignore-scripts --no-audit --no-fund "@anthropic-ai/claude-agent-sdk-linux-\${claude_arch}@0.3.354" \\
     && ln -sf "/opt/kortix/claude/node_modules/@anthropic-ai/claude-agent-sdk-linux-\${claude_arch}/claude" /opt/kortix/claude/bin/claude \\
-    && /opt/kortix/claude/bin/claude --version | grep -q "^2.1.316 "
+    && /opt/kortix/claude/bin/claude --version | grep -q "^2.1.354 "
 
 USER root
 COPY kortix-agent.gz /tmp/kortix-agent.gz

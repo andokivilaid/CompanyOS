@@ -222,8 +222,9 @@ describe('pi turn lifecycle: Stop is bounded', () => {
     // for the turn to be busy, not for a fixed 50 ms (a loaded CI runner missed it).
     const callsBefore = gateway.calls()
     expect((await prompt(r, 'call the hang tool')).status).toBe(204)
-    await waitFor(() => gateway.calls() > callsBefore)
-    await waitFor(() => rt.busy())
+    // 15 s, not 5: on a loaded release runner the busy wait passed 5 s once.
+    await waitFor(() => gateway.calls() > callsBefore, 15_000)
+    await waitFor(() => rt.busy(), 15_000)
 
     const startedAt = Date.now()
     expect((await r.user(`/session/${rt.rootId}/abort`, { method: 'POST' })).status).toBe(200)
@@ -237,7 +238,7 @@ describe('pi turn lifecycle: Stop is bounded', () => {
     expect(next.busy()).toBe(false)
     await settle(r, 'are you there?')
     expect(next.busy()).toBe(false)
-  })
+  }, 40_000)
 })
 
 describe('pi turn lifecycle: a failed start at boot', () => {

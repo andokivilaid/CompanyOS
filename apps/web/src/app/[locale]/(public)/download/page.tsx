@@ -2,11 +2,7 @@ import { ConsentGate } from '@/components/consent-gate';
 import { DownloadCloseButton } from '@/features/marketing/download/close-button';
 import { localizedDownloadContent } from '@/features/marketing/download/content';
 import type { DesktopOs } from '@kortix/ui/internal/lib/detect-os';
-import {
-  DESKTOP_ORDER,
-  detectPlatform,
-  normalizePlatform,
-} from '@kortix/ui/internal/lib/detect-os';
+import { DESKTOP_ORDER } from '@kortix/ui/internal/lib/detect-os';
 import { DownloadOptions } from '@/features/marketing/download/download-options';
 import {
   formatSize,
@@ -14,22 +10,21 @@ import {
   pickDesktopAsset,
 } from '@/features/marketing/download/releases';
 import { getTranslations } from '@/i18n/get-translations';
+import { localeStaticParams } from '@/i18n/static-params';
 import { localizedMarketingMetadata } from '@/lib/seo/metadata';
 import type { Metadata } from 'next';
-import { headers } from 'next/headers';
+
+// Prerendered once per locale like every marketing page, so a click opens it at
+// once. The release fetch revalidates every 10 minutes (releases.ts); the
+// visitor's platform is picked in the browser (DownloadOptions).
+export const generateStaticParams = localeStaticParams;
 
 export function generateMetadata(): Promise<Metadata> {
   return localizedMarketingMetadata('/download');
 }
 
-export default async function DownloadPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ platform?: string }>;
-}) {
-  const [headerList, params, release, tI18nComplete] = await Promise.all([
-    headers(),
-    searchParams,
+export default async function DownloadPage() {
+  const [release, tI18nComplete] = await Promise.all([
     getDesktopRelease(),
     getTranslations('hardcodedUi.i18nComplete'),
   ]);
@@ -58,12 +53,7 @@ export default async function DownloadPage({
         <p className="text-muted-foreground mx-auto mt-3 max-w-md text-balance">{hero.sub}</p>
       </header>
 
-      <DownloadOptions
-        detected={
-          normalizePlatform(params.platform) ?? detectPlatform(headerList.get('user-agent'))
-        }
-        sizes={sizes}
-      />
+      <DownloadOptions sizes={sizes} />
     </main>
   );
 }

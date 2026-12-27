@@ -322,7 +322,7 @@ describe("loadingToast — promise chaining", () => {
 });
 
 describe("toast options — actions, entity, compact", () => {
-  test("actions render as xs ghost buttons, with meta after them", () => {
+  test("actions render as sm ghost buttons, with meta after them", () => {
     reset();
     successToast("Trigger created", {
       actions: [
@@ -399,5 +399,7 @@ describe("undoToast", () => {
       /<button[^>]*hover:bg-kortix-blue\/15[^>]*>Undo<\/button>/,
     );
     expect(html).toContain('aria-label="Close notification"');
+    // No icon of its own: the success disc, never an empty slot.
+    expect(html).toContain("text-kortix-green");
   });
 });

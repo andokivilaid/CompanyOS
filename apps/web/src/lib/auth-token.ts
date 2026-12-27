@@ -4,23 +4,23 @@
  * Provides Supabase JWT authentication for all requests.
  *
  * `getSupabaseAccessToken()` is the unified getter: returns the Supabase JWT.
- * Use it anywhere you need to authenticate against the sandbox proxy.
+ * Use it anywhere you need to authenticate against the sandbox proxy. The
+ * token comes from the in-memory browser session (`lib/auth/browser-session.ts`);
+ * the session cookie itself is HttpOnly and never read here.
  *
  * **Deduplication**: Multiple callers (SSE, health check, session fetch, etc.)
- * all call getSupabaseAccessToken() on page load simultaneously. Without
- * deduplication, each triggers its own getSession() → refreshSession() chain,
- * causing 5+ parallel Supabase auth roundtrips that take seconds. The inflight
- * promise ensures only ONE auth call runs at a time; all others piggyback.
+ * all call getSupabaseAccessToken() on page load simultaneously. The inflight
+ * promise ensures only ONE session read runs at a time; all others piggyback.
  *
  * **Caching**: The resolved token is cached for TOKEN_CACHE_TTL (30s). Within
  * that window, subsequent calls return instantly. After TTL, the next call
  * refreshes from Supabase.
  */
 
-import { createClient } from '@/lib/supabase/client';
+import { getBrowserSession } from '@/lib/auth/browser-session';
 import { sleep } from '@kortix/shared/guards';
 
-/** Max retries for token acquisition (getSession + refreshSession fallback) */
+/** Max retries for token acquisition when the session route does not answer */
 const TOKEN_MAX_RETRIES = 2;
 /** Base delay between retries (ms) — doubles each attempt */
 const TOKEN_RETRY_BASE_DELAY = 300;
@@ -58,9 +58,11 @@ let inflight: Promise<string | null> | null = null;
  *  onto it (see `getSupabaseAccessToken`) — a piggybacker must run the same
  *  epoch check as the caller that started the fetch, not skip it. */
 let inflightEpoch = 0;
+/** `Date.now()` when `inflight` started; read by {@link pendingTokenReadMs}. */
+let inflightStartedAt = 0;
 
 /**
- * Test-only seam for the real Supabase fetch (`fetchToken`, defined below).
+ * Test-only seam for the real session read (`fetchToken`, defined below).
  * Production code always leaves this pointed at the real implementation —
  * only `__setFetchTokenForTests` ever reassigns it, so a test can resolve or
  * reject a fetch on its own schedule to exercise the race above without
@@ -69,7 +71,7 @@ let inflightEpoch = 0;
  */
 let fetchTokenImpl: (force: boolean) => Promise<string | null> = (force) => fetchToken(force);
 
-/** Set by a 401: the next real fetch skips the stored session and refreshes it. */
+/** Set by a 401: the next real fetch asks the server to refresh the session. */
 let forceRefreshNext = false;
 
 /**
@@ -109,6 +111,7 @@ export async function getSupabaseAccessToken(): Promise<string | null> {
     // time it resolves, and this call's result is stale relative to
     // whatever that write established.
     inflightEpoch = authEpoch;
+    inflightStartedAt = Date.now();
     const force = forceRefreshNext;
     forceRefreshNext = false;
     inflight = fetchTokenImpl(force);
@@ -138,6 +141,15 @@ export async function getSupabaseAccessToken(): Promise<string | null> {
     // a redundant third fetch instead of joining the newer one.
     if (inflight === pending) inflight = null;
   }
+}
+
+/**
+ * How long the token read every API request is waiting on has been pending, in
+ * ms; 0 when none is. `screen_stalled` reports it: a long wait means its
+ * requests never left the browser.
+ */
+export function pendingTokenReadMs(now = Date.now()): number {
+  return inflight ? now - inflightStartedAt : 0;
 }
 
 /**
@@ -208,7 +220,7 @@ export function setBootstrapAuthToken(token: string | null): void {
 
 /**
  * The SDK's 401 hook (`getToken.invalidate`). Drops the rejected token and
- * makes the next read a forced Supabase refresh. Single flight: once the cache
+ * makes the next read a forced server-side refresh. Single flight: once the cache
  * holds a different token (or a refresh is already in flight and the cache is
  * empty) a late 401 on the old token changes nothing.
  */
@@ -252,72 +264,25 @@ export function __resetAuthTokenCacheForTests(): void {
 }
 
 /**
- * Decode a JWT's `exp` claim and report whether it's expired — or within
- * `skewSeconds` of expiring. Returns false when the token can't be parsed: let
- * the server be the judge rather than discard a token we simply can't read.
+ * Internal: read the access token from the in-memory browser session
+ * (`lib/auth/browser-session.ts`), which asks `GET /api/auth/session` when it
+ * holds nothing fresh. The session cookie is HttpOnly: the server refreshes,
+ * the browser never sees the refresh token.
+ *
+ * `force` (the API rejected the token though its `exp` is in the future, so it
+ * was rotated or revoked server-side) asks the server for a refresh.
  */
-function isJwtExpired(token: string, skewSeconds = 30): boolean {
-  try {
-    const payload = token.split('.')[1];
-    if (!payload) return false;
-    const json = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-    if (typeof json.exp !== 'number') return false;
-    return Date.now() / 1000 >= json.exp - skewSeconds;
-  } catch {
-    return false;
-  }
-}
-
-/** Internal: actually fetch the token from Supabase with retries. */
 async function fetchToken(force = false): Promise<string | null> {
-  const supabase = createClient();
-
-  // The API rejected the stored session's token (rotated or revoked server
-  // side) though its `exp` is still in the future: only a refresh replaces it.
-  if (force) {
-    try {
-      const {
-        data: { session: refreshed },
-      } = await supabase.auth.refreshSession();
-      if (refreshed?.access_token) return refreshed.access_token;
-    } catch {
-      // Fall through to the normal read: the session may be gone.
-    }
-  }
-
   for (let attempt = 0; attempt <= TOKEN_MAX_RETRIES; attempt++) {
     try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      // A present, non-expired token is good to use directly.
-      if (session?.access_token && !isJwtExpired(session.access_token)) {
-        return session.access_token;
-      }
-
-      // getSession() returns the STORED session even when its access_token
-      // has already expired — it does not refresh here. Handing that dead
-      // token to a caller produces a 401; on surfaces with no 401-recovery
-      // (e.g. the PTY WebSocket) that becomes an endless 1006 reconnect loop.
-      // So an expired-but-present session must be refreshed explicitly. With
-      // no stored session there is nothing to refresh: refreshSession() can
-      // only fail with AuthSessionMissingError (Better Stack 18213af0).
-      if (session && attempt <= 1) {
-        const {
-          data: { session: refreshed },
-        } = await supabase.auth.refreshSession();
-        if (refreshed?.access_token) return refreshed.access_token;
-      }
+      const session = await getBrowserSession({ force: force && attempt === 0 });
+      return session?.access_token ?? null;
     } catch {
-      // Network error or Supabase internal failure — retry after delay
+      // The session route did not answer: the session is unknown, not gone.
     }
-
-    // Don't delay after the last attempt
     if (attempt < TOKEN_MAX_RETRIES) {
-      await new Promise((r) => setTimeout(r, TOKEN_RETRY_BASE_DELAY * 2 ** attempt));
+      await sleep(TOKEN_RETRY_BASE_DELAY * 2 ** attempt);
     }
   }
-
   return null;
 }

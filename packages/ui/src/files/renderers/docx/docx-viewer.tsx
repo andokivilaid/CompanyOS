@@ -326,7 +326,7 @@ function DocxFileActionsMenu({
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
+          size="icon"
           className="transition-transform active:scale-[0.96]"
           aria-label={tI18nComplete.raw('text9cccb4f00efb')}
         >
@@ -415,9 +415,9 @@ function DocxPageNumberControl({
           aria-label={tI18nComplete.raw('text05fa2e3b0a10')}
           inputMode="numeric"
           pattern="[0-9]*"
-          size="sm"
+          size="md"
           value={draftPage}
-          className="mx-1 w-14 min-w-14 rounded-md [&_[data-slot=input]]:text-center"
+          className="mx-1 w-14 min-w-14 rounded-lg [&_[data-slot=input]]:text-center"
           onBlur={() => setIsEditing(false)}
           onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
             const nextValue = event.target.value;
@@ -435,7 +435,6 @@ function DocxPageNumberControl({
         <Button
           type="button"
           variant="ghost"
-          size="sm"
           className="font-normal"
           aria-label={tI18nComplete('text8b5b847c92d6', { value0: displayPage })}
           disabled={controlsDisabled || !pageCount}
@@ -504,14 +503,14 @@ function DocxToolbar({
   const canZoomOut = zoomScale > ZOOM_OPTIONS[0];
 
   return (
-    <div className="bg-background flex min-h-12 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+    <div data-viewer-toolbar="" className="bg-background flex min-h-12 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
       <TooltipProvider>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <ToolbarTooltip label={tI18nComplete.raw('text3bba69274a7d')}>
             <Button
               type="button"
               variant="ghost"
-              size="icon-sm"
+              size="icon"
               className="transition-transform active:scale-[0.96]"
               aria-label={tI18nComplete.raw('text3bba69274a7d')}
               disabled={controlsDisabled}
@@ -534,7 +533,7 @@ function DocxToolbar({
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-sm"
+                size="icon"
                 className="transition-transform active:scale-[0.96]"
                 disabled={controlsDisabled || !canZoomOut}
                 aria-label={tI18nComplete.raw('textbc7b631a689b')}
@@ -552,7 +551,7 @@ function DocxToolbar({
               modal={false}
             >
               <SelectTrigger
-                size="sm"
+                size="md"
                 variant="secondary"
                 className="border-none tabular-nums"
                 aria-label={tI18nComplete.raw('text3926ced4e6c4')}
@@ -571,7 +570,7 @@ function DocxToolbar({
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-sm"
+                size="icon"
                 className="transition-transform active:scale-[0.96]"
                 disabled={controlsDisabled || !canZoomIn}
                 aria-label={tI18nComplete.raw('text0e47f09a748f')}
@@ -640,7 +639,7 @@ function DocxSidebarThumbnail({
         type: DOCX_MIME_TYPE,
       }}
       previewAspectRatio={previewAspectRatio}
-      previewClassName="rounded-md bg-white"
+      previewClassName="rounded-lg bg-white"
       previewContent={
         <canvas
           ref={canvasRef}
@@ -652,7 +651,7 @@ function DocxSidebarThumbnail({
       isLoading={isLoading}
       hasError={hasError}
       className={cn(
-        'duration-normal w-[92px] rounded-md border-0 shadow-xs ring-0 transition-shadow',
+        'duration-normal w-[92px] rounded-lg border-0 shadow-xs ring-0 transition-shadow',
         isActive && 'shadow-sm',
       )}
     />
@@ -796,7 +795,7 @@ function DocxThumbnailSidebarList({
     >
       {isLoadingDocument ? (
         <div className="p-4">
-          <div className="bg-background mx-auto h-28 w-20 overflow-hidden rounded-md shadow-xs">
+          <div className="bg-background mx-auto h-28 w-20 overflow-hidden rounded-lg shadow-xs">
             <div className="bg-muted h-full animate-pulse" />
           </div>
           <div className="bg-muted mx-auto mt-3 h-3 w-10 rounded-full" />
@@ -835,7 +834,7 @@ function DocxThumbnailSidebarList({
                   aria-setsize={pageCount}
                   data-docx-viewer-thumbnail-option={thumbnail.pageNumber}
                   className={cn(
-                    'hover:bg-sidebar-accent flex h-auto w-full flex-col items-center gap-2 rounded-md p-2 text-xs transition-shadow outline-none select-none',
+                    'hover:bg-sidebar-accent flex h-auto w-full flex-col items-center gap-2 rounded-lg p-2 text-xs transition-shadow outline-none select-none',
                     thumbnail.pageNumber === activePage && 'bg-sidebar-accent text-foreground',
                     thumbnail.pageNumber !== activePage && 'text-muted-foreground',
                     thumbnail.pageNumber === activePage && DOCX_THUMBNAIL_FOCUS_RING_CLASS,
@@ -1371,7 +1370,7 @@ function DocxViewerContent({
         >
           {!url && !activeUploadedDocxFile ? (
             <div className="grid h-full min-h-96 place-items-center p-6 text-center">
-              <div className="bg-background max-w-md rounded-lg border p-4 text-sm shadow-xs">
+              <div className="bg-background max-w-md rounded-xl border p-4 text-sm shadow-xs">
                 <div className="font-medium">{tI18nComplete.raw('text53c247b8cf06')}</div>
                 <div className="text-muted-foreground mt-1">
                   {tI18nComplete.raw('text46800e585f61')} <code>src</code>{' '}
@@ -1384,7 +1383,6 @@ function DocxViewerContent({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
                   className="mt-4"
                   onClick={() => fileInputRef.current?.click()}
                 >
@@ -1395,7 +1393,7 @@ function DocxViewerContent({
             </div>
           ) : loadError ? (
             <div className="grid h-full min-h-96 place-items-center p-6 text-center">
-              <div className="bg-background text-destructive max-w-md rounded-lg border p-4 text-sm shadow-xs">
+              <div className="bg-background text-destructive max-w-md rounded-xl border p-4 text-sm shadow-xs">
                 <div className="font-medium">{tI18nComplete.raw('text2a5502b48b14')}</div>
                 <div className="text-muted-foreground mt-1">{loadError}</div>
               </div>

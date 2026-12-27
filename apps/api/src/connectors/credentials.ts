@@ -3,6 +3,7 @@ import {
   connectorConnections,
   connectors,
   connectionCredentials,
+  connectionOAuthSessions,
 } from '@kortix/db';
 import type { OAuth2ClientCredentials } from '@kortix/api-contract';
 /**
@@ -15,7 +16,7 @@ import type { OAuth2ClientCredentials } from '@kortix/api-contract';
  * `userId: null`). Values are encrypted with the project key and resolved
  * server-side only.
  */
-import { and, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { decryptNamedProjectSecret, encryptProjectSecret } from '../projects/secrets';
 import { db } from '../shared/db';
 import { completeConnection, connectConnection } from './connection-status';
@@ -27,6 +28,7 @@ import {
   type OAuth2AccessToken,
 } from './oauth2';
 import { DEFAULT_MEMBER_LABEL, DEFAULT_SLOT_KEY } from './connection-identity';
+import { takeRequestingSession } from './connect-request';
 import { resolveStoredDelegatedCredential } from './oauth2-delegated';
 
 /* ─── credentials (split per user) ────────────────────────────────────────── */
@@ -69,7 +71,9 @@ function decryptCredential(row: CredentialRow, valueEnc: string): string {
 async function resolveCredentialRow(
   row: CredentialRow,
   runtime: OAuth2CredentialRuntime = {},
+  purpose?: 'git-hosting',
 ): Promise<string | null> {
+  if (row.slug.startsWith('git-hosting-') && purpose !== 'git-hosting') throw new Error('Platform Git credentials cannot be used by connectors');
   if (row.kind !== 'oauth2_client_credentials' && row.kind !== 'oauth2_delegated') {
     return decryptCredential(row, row.valueEnc);
   }
@@ -218,8 +222,9 @@ export async function credentialExists(
  * (`credentialExists`) would call a link nobody has acted on connected.
  *
  * An account is recorded in one of two places, and both are read:
- * - a `connection_credentials` row (Pipedream, API keys, OAuth2), stamped
- *   `updated_at` on every write;
+ * - a `connection_credentials` row (API keys, OAuth2), stamped
+ *   `updated_at` on every write. A signed-in account's token is also rewritten
+ *   by a refresh, so that one counts by the sign-in itself (`landedSignInId`);
  * - for Composio, the connection row itself: `metadata.connected_account_id`
  *   (or `is_no_auth`), stamped `updated_at` by connect and finalize. A row
  *   whose authorization is still open has neither and does not count.
@@ -258,7 +263,21 @@ export async function connectorAccountLandedSince(
       .where(
         and(
           eq(connectionCredentials.connectorId, connectorId),
-          gte(connectionCredentials.updatedAt, since),
+          or(
+            and(ne(connectionCredentials.kind, 'oauth2_delegated'), gte(connectionCredentials.updatedAt, since)),
+            exists(
+              db
+                .select({ id: connectionOAuthSessions.sessionId })
+                .from(connectionOAuthSessions)
+                .where(
+                  and(
+                    eq(connectionOAuthSessions.connectionId, connectionCredentials.connectionId),
+                    eq(connectionOAuthSessions.status, 'active'),
+                    gte(connectionOAuthSessions.createdAt, since),
+                  ),
+                ),
+            ),
+          ),
           or(and(isNull(connectionCredentials.connectionId), legacyOwner), reachable),
         ),
       )
@@ -296,6 +315,15 @@ export function connectionSignedIn(
     meta.is_no_auth === true ||
     meta.is_no_auth === 'true'
   );
+}
+
+/**
+ * Can the gateway call through this Composio account now? Its rule
+ * (`connectorUsable`, gateway.ts): a recorded Composio account, or a toolkit
+ * that needs none. A started sign-in that was never recorded is not signed in.
+ */
+export function composioAccountSignedIn(metadata: Record<string, unknown> | null | undefined): boolean {
+  return connectionSignedIn(metadata ?? null, false);
 }
 
 /** Which of these accounts hold a credential row. One query. */
@@ -451,6 +479,7 @@ export async function resolveConnectionCredentialValue(
   input: {
     connectorId: string;
     connectionId: string;
+    purpose?: 'git-hosting';
   },
   runtime: OAuth2CredentialRuntime = {},
 ): Promise<string | null> {
@@ -472,7 +501,7 @@ export async function resolveConnectionCredentialValue(
     )
     .limit(1);
   if (!row) return null;
-  return resolveCredentialRow(row, runtime);
+  return resolveCredentialRow(row, runtime, input.purpose);
 }
 
 export async function connectionCredentialExists(input: {
@@ -492,6 +521,7 @@ export async function connectionCredentialExists(input: {
   return !!row;
 }
 
+/** Store/replace one account's credential. Resolves to the session whose sign-in request it settled, if one was open. */
 export async function upsertConnectionCredential(input: {
   projectId: string;
   connectorId: string;
@@ -504,12 +534,14 @@ export async function upsertConnectionCredential(input: {
    * By default the write is an in-flight completion (an OAuth callback, a
    * device poll, a hosted-connect finalize): a revoke that landed after
    * `startedAt`, or any revoke when `startedAt` is unset, wins
-   * (`ConnectionRevokedError`, nothing is stored).
+   * (`ConnectionRevokedError`, nothing is stored). A session that asked after
+   * `startedAt` keeps waiting for its own sign-in; unset (a pasted secret), the
+   * credential settles its request.
    */
   startedAt?: Date;
   /** A person sets this credential at request time (a pasted secret): it (re)connects a revoked account. */
   connectNow?: boolean;
-}): Promise<void> {
+}): Promise<string | null> {
   const [connection] = await db
     .select({ connectionId: connectorConnections.connectionId })
     .from(connectorConnections)
@@ -523,7 +555,7 @@ export async function upsertConnectionCredential(input: {
     .limit(1);
   if (!connection) throw new Error('Connection not found');
   const valueEnc = encryptProjectSecret(input.projectId, input.value);
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     // The status first: it locks the row, so a revoke cannot land between the
     // check and the credential write. A new credential is no longer the one
     // the upstream rejected, and the account is no longer revoked.
@@ -545,6 +577,7 @@ export async function upsertConnectionCredential(input: {
       targetWhere: sql`${connectionCredentials.connectionId} is not null`,
       set: { valueEnc, kind: input.kind ?? 'secret', updatedAt: new Date() },
     });
+    return takeRequestingSession(input.connectionId, { exec: tx, startedAt: input.startedAt });
   });
 }
 
@@ -726,6 +759,9 @@ export async function ensureDefaultConnection(input: {
   ) {
     throw new Error('Email accounts are added by adding an inbox, not by a credential');
   }
+  if (connector.providerType === 'channel' && (connector.config as Record<string, unknown> | null)?.platform === 'phone') {
+    throw new Error('Phone accounts are added by adding a number, not by a credential');
+  }
 
   // Its own row: labelled `connector.name` on create, or marked as its slot
   // once finalize relabelled it to the authorized identity or someone renamed it.
@@ -823,6 +859,7 @@ export async function upsertCredential(opts: {
     .update(connectorConnections)
     .set({ metadata: sql`${connectorConnections.metadata} - 'credential_rejected_at'` })
     .where(eq(connectorConnections.connectionId, connectionId));
+  await takeRequestingSession(connectionId);
   // Reflect "connected" in the connector status.
   await db
     .update(connectors)

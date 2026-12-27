@@ -1,7 +1,7 @@
 'use client';
 
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
-import { Seal } from '@/features/marketing/kit/seal';
+import { TrustBadges } from '@/features/marketing/kit/trust-badges';
 import {
   CpuIcon,
   HandPalmIcon,
@@ -12,9 +12,7 @@ import {
 } from '@phosphor-icons/react/dist/ssr';
 import Link from 'next/link';
 
-// Claims follow kortix-brand/references/verbal/claims.md: SOC 2 Type I is
-// verified; Type II is not mentioned (D17). GDPR is a posture we run. No ISO,
-// no HIPAA: Kortix holds neither. Each cell is a claims.md row: Permissions,
+// Each cell is a claims.md row: Permissions,
 // Approval gates, Audit, One sandbox per session, Secrets, Connector
 // credentials, SSO, Models, Hosting.
 const CELLS = [
@@ -75,21 +73,7 @@ export function TrustBand() {
               </li>
             ))}
             <li className="bg-muted flex flex-col items-start justify-between gap-6 p-5 sm:col-span-2 sm:flex-row sm:items-center lg:col-span-3 lg:p-6">
-              <div className="flex items-center gap-5">
-                <Seal
-                  name="SOC 2"
-                  detail="Type I"
-                  note="Verified"
-                  ornament="double"
-                  className="text-foreground size-20 shrink-0"
-                />
-                <div>
-                  <p className="text-base font-medium">SOC 2 Type I verified</p>
-                  <p className="text-muted-foreground mt-1 text-sm">
-                    GDPR operated. Open source, so your team can read every line.
-                  </p>
-                </div>
-              </div>
+              <TrustBadges />
               <MarketingButton size="md" className="hit-area-y-1 shrink-0" asChild>
                 <Link href="/security">Security at Kortix</Link>
               </MarketingButton>

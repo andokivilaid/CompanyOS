@@ -2,6 +2,7 @@ import { expect, jest, mock, test } from 'bun:test';
 import { act, create } from 'react-test-renderer';
 import { NextIntlClientProvider } from '@/i18n/use-translations';
 import messages from '../../../../../translations/en.json';
+import { inputOtpMock } from '@/test-utils/input-otp-mock';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 Object.defineProperty(globalThis, 'window', {
@@ -21,17 +22,21 @@ let ssoProbes = 0;
 let ssoProbeMode: 'fail' | 'url' = 'fail';
 mock.module('@/lib/supabase/client', () => ({
   fetchSamlEnabled: async () => true,
-  createClient: () => ({
-    auth: {
-      signInWithSSO: async () => {
-        ssoProbes += 1;
-        if (ssoProbeMode === 'url') {
-          return { data: { url: 'https://idp.example.test/sso' }, error: null };
-        }
-        return { data: null, error: { message: 'SAML provider unavailable' } };
-      },
-    },
-  }),
+}));
+// POST /api/auth/authorize-url: the server probes the domain for a SAML provider.
+mock.module('@/lib/auth/session-api', () => ({
+  AuthRouteError: class extends Error {},
+  authorizeUrl: async () => {
+    ssoProbes += 1;
+    if (ssoProbeMode === 'url') return 'https://idp.example.test/sso';
+    throw new Error('SAML provider unavailable');
+  },
+  endServerSession: async () => ({ error: null }),
+}));
+mock.module('@/lib/auth/browser-session', () => ({
+  adoptBrowserSession: () => {},
+  getBrowserSession: async () => null,
+  invalidateBrowserSession: () => {},
 }));
 let emailFailure: string | null = null;
 let emailFailureStatus: number | null = null;
@@ -59,6 +64,7 @@ mock.module('@/lib/env-config', () => ({
 }));
 const uiToastMock = () => ({ errorToast: () => {} });
 mock.module('@kortix/ui/toast', uiToastMock);
+mock.module('@kortix/ui/input-otp', inputOtpMock);
 const { default: AuthPage } = await import('./page');
 
 test('unavailable SSO falls back to email and keeps a refusal visible until the address changes', async () => {
@@ -103,14 +109,13 @@ test('unavailable SSO still permits the supported email sign-in link', async () 
   expect(ssoProbes).toBe(1);
   // The mode-less eligible answer renders the KRTX-3504 neutral link copy —
   // true for a new account and an existing one alike (no account-history leak).
-  expect(text).toContain('Enter the code sent to');
-  // KRTX-2096: the link step also presents the six-digit code form, so the
-  // emailed code works even when the link itself never reaches the browser.
-  expect(text).toContain('one-time-code');
+  expect(text).toContain('Open the link we sent to');
+  // The email carries a link only: the step renders no code form.
+  expect(text).not.toContain('one-time-code');
   await act(async () => root.unmount());
 });
 
-// The SSO interstitial's "Email me a code" fires the same send-magic
+// The SSO interstitial's "Email me a link" fires the same send-magic
 // action as the password form's button — a refused send must cool it down
 // there too, not leave it re-firing the doomed action on every click.
 test('a rate-limited send cools the SSO interstitial link button down', async () => {
@@ -135,7 +140,7 @@ test('a rate-limited send cools the SSO interstitial link button down', async ()
       .findAllByProps({ type: 'button' })
       .find((button) => {
         const children = button.props.children;
-        return typeof children === 'string' && children.includes('Email me a code');
+        return typeof children === 'string' && children.includes('Email me a link');
       });
     if (!linkButton) throw new Error('SSO interstitial link button did not render');
     await act(async () => linkButton.props.onClick());

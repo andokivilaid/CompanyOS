@@ -12,9 +12,9 @@
  * undo them.
  */
 
-import type { MapOptions } from 'maplibre-gl';
+import type { FitBoundsOptions, MapOptions } from 'maplibre-gl';
 import { useIsDark } from '../../../hooks/use-is-dark';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 
 import { MarkdownImage } from '../../unified-markdown';
 import { Button } from '../../../primitives/button';
@@ -105,7 +105,7 @@ function MapPin({ place }: { place: MapPlace }) {
         ) : (
           <span className="bg-foreground border-background block size-3.5 rounded-full border-2 shadow-md" />
         )}
-        <span className="bg-background/80 text-foreground absolute top-full mt-1 max-w-36 truncate rounded-sm px-1 text-xs font-medium whitespace-nowrap">
+        <span className="bg-background/80 text-foreground absolute top-full mt-1 max-w-36 truncate rounded-md px-1 text-xs font-medium whitespace-nowrap">
           {place.label}
         </span>
       </button>
@@ -122,7 +122,7 @@ function PlaceCard({ place }: { place: MapPlace }) {
   const tel = telLink(place.phone);
   const facts = [place.value, place.kind].filter(Boolean).join(' · ');
   const action = (href: string, label: string, primary = false) => (
-    <Button size="sm" variant={primary ? 'default' : 'outline'} className="flex-1 rounded-full" asChild>
+    <Button variant={primary ? 'default' : 'outline'} className="flex-1 rounded-full" asChild>
       <a href={href} target={href.startsWith('tel:') ? undefined : '_blank'} rel="noopener noreferrer">
         {label}
       </a>
@@ -132,7 +132,7 @@ function PlaceCard({ place }: { place: MapPlace }) {
     <MarkerPopup anchor="bottom" focusAfterOpen={false} className="w-80 max-w-none p-3">
       <div className="flex gap-3">
         {place.image ? (
-          <div className="bg-muted size-16 shrink-0 overflow-hidden rounded-lg [&>span]:size-full [&_img]:size-full [&_img]:rounded-none [&_img]:object-cover [&_img]:outline-0">
+          <div className="bg-muted size-16 shrink-0 overflow-hidden rounded-xl [&>span]:size-full [&_img]:size-full [&_img]:rounded-none [&_img]:object-cover [&_img]:outline-0">
             <MarkdownImage src={place.image} alt="" flush compact />
           </div>
         ) : null}
@@ -151,6 +151,35 @@ function PlaceCard({ place }: { place: MapPlace }) {
   );
 }
 
+/**
+ * Keeps every pin in view when the chat gets narrower or wider (a side panel opens, a window resizes): MapLibre
+ * keeps the center and the zoom, so the outer pins would leave the frame. It stops at the reader's first own move.
+ */
+function KeepInFrame({ bounds, options }: { bounds: [[number, number], [number, number]]; options: FitBoundsOptions }) {
+  const { map } = useMap();
+  const key = JSON.stringify([bounds, options]);
+  useEffect(() => {
+    if (!map) return;
+    const [box, fit] = JSON.parse(key) as [[[number, number], [number, number]], FitBoundsOptions];
+    let moved = false;
+    const onMove = (event: { originalEvent?: unknown }) => {
+      if (event.originalEvent) moved = true;
+    };
+    const onResize = () => {
+      if (!moved) map.fitBounds(box, { ...fit, duration: 0 });
+    };
+    map.on('movestart', onMove);
+    map.on('resize', onResize);
+    return () => {
+      map.off('movestart', onMove);
+      map.off('resize', onResize);
+    };
+  }, [map, key]);
+  return null;
+}
+
+const subscribeNoop = () => () => {};
+
 export default function GenuiMapCanvas({
   places,
   route,
@@ -167,8 +196,10 @@ export default function GenuiMapCanvas({
 }) {
   const t = useTranslations('genui');
   const isDark = useIsDark();
-  // No document in a server render (the share page): the client computes it when it hydrates.
-  const [routeColor] = useState(() => (route && typeof document !== 'undefined' ? routeRgb() : null));
+  const isClient = useSyncExternalStore(subscribeNoop, () => true, () => false);
+  const hasRoute = Boolean(route);
+  // No document in a server render (the share page): compute after hydration.
+  const routeColor = useMemo(() => (hasRoute && isClient ? routeRgb() : null), [hasRoute, isClient]);
 
   // Frame every place and every route point.
   // MapLibre reads the view once, at creation; `map.tsx` mounts this only once the block settles.
@@ -194,6 +225,7 @@ export default function GenuiMapCanvas({
       {...canvasOptions(t)}
     >
       <MapControls labels={{ zoomIn: t('zoomIn'), zoomOut: t('zoomOut') }} />
+      {view.bounds ? <KeepInFrame bounds={view.bounds} options={view.fitBoundsOptions} /> : null}
       {route && routeColor ? <MapRoute coordinates={route} color={routeColor} /> : null}
       {places.map((place) => (
         <MapMarker key={place.id} longitude={place.lng} latitude={place.lat} label={place.label}>

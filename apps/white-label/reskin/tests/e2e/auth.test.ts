@@ -148,3 +148,30 @@ describe('wrapper-mode auth', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('wrapper-mode auth without DEMO_PASSWORD', () => {
+  let app: AppInstance;
+
+  beforeAll(async () => {
+    resetUsersStore();
+    app = await startApp(wrapperEnv({ DEMO_PASSWORD: undefined }));
+  }, APP_SETUP_TIMEOUT_MS);
+
+  afterAll(async () => {
+    await app?.stop();
+    resetUsersStore();
+  });
+
+  test('login is refused when DEMO_PASSWORD is unset', async () => {
+    const res = await fetch(`${app.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: uniqueEmail('nopw'), password: 'any-password' }),
+    });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    const data = (await res.json()) as { error?: string; token?: string };
+    expect(data.token).toBeUndefined();
+    expect(data.error).toContain('DEMO_PASSWORD');
+  });
+});

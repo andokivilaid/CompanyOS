@@ -98,9 +98,10 @@ export function wireMessageId(): string {
 /**
  * Put ONE prompt in a session's inbox. Resolving means the prompt is DURABLE,
  * not that the agent has seen it. The overrides carry the session's persisted
- * agent + model exactly as the dashboard captures them at submit time — a
- * prompt delivered without them lets the runtime fall back to a model Kortix
- * sandboxes do not provision.
+ * model — a prompt delivered without it lets the runtime fall back to a model
+ * Kortix sandboxes do not provision — and `agent` only when the caller asks to
+ * switch the session to it (KRTX-5912): the server switches first, or refuses
+ * and queues nothing.
  */
 export async function queueSessionPrompt(
   client: ApiClient,
@@ -109,6 +110,7 @@ export async function queueSessionPrompt(
   text: string,
   /** Ignored by the API: every prompt steers a running turn or starts one. */
   delivery?: 'steer',
+  agent?: string,
 ): Promise<CreateSessionPromptResult> {
   const defaults = sessionPromptDefaults(session);
   const body: Record<string, unknown> = {
@@ -122,12 +124,7 @@ export async function queueSessionPrompt(
     delivery: 'steer',
     placement: 'composer',
   };
-  if (defaults.agent || defaults.model) {
-    body.overrides = {
-      ...(defaults.agent ? { agent: defaults.agent } : {}),
-      ...(defaults.model ? { model: defaults.model } : {}),
-    };
-  }
+  if (defaults.model || agent) body.overrides = { ...(defaults.model ? { model: defaults.model } : {}), ...(agent ? { agent } : {}) };
   return client.post<CreateSessionPromptResult>(
     `/workspaces/${projectId}/sessions/${session.session_id}/prompts`,
     body,

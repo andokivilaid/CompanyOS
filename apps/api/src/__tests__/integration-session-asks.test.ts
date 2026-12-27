@@ -10,9 +10,12 @@
  * - an expired ask waits on nobody;
  * - a hidden worker's ask shows on the root session a person opens.
  */
+import type { SessionAsk } from '../projects/lib/session-asks';
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { projectSessions, sessionPendingPermissions } from '@kortix/db';
+import { connectorCalls, projectSessions, sessionColleagueAccess, sessionPendingPermissions, sessionPendingQuestions } from '@kortix/db';
 import { eq } from 'drizzle-orm';
+import { runWithContext } from '../lib/request-context';
+import { stageSnapshot } from '../lib/server-timing';
 
 const { db } = await import('../shared/db');
 const { clearOpenQuestions, recordPendingQuestion } = await import('../projects/lib/pending-questions');
@@ -97,6 +100,32 @@ describe('permission asks', () => {
     expect(await takeApprovedCall(await seedSession(), HASH)).toBeNull();
   });
 
+  test('"Allow for session" on a parked call covers the next call of that kind, reworded or not', async () => {
+    const reworded = 'b'.repeat(64);
+    const sessionId = await seedSession();
+    const ask = await askPermission(sessionId, 'perm_always');
+    await decidePendingPermission({ id: ask.id, decision: 'always', decidedBy: null });
+    // Only the kind the person allowed, in the session they allowed it for.
+    expect(await takeApprovedCall(sessionId, reworded, 'edit')).toBeNull();
+    expect(await takeApprovedCall(await seedSession(), reworded, 'bash')).toBeNull();
+    expect(await takeApprovedCall(sessionId, reworded, 'bash')).toEqual({ decision: 'always', permission: 'bash' });
+    expect(await takeApprovedCall(sessionId, reworded, 'bash')).toBeNull();
+
+    // "Allow once" stays bound to the exact call.
+    const once = await seedSession();
+    await decidePendingPermission({ id: (await askPermission(once, 'perm_once_exact')).id, decision: 'once', decidedBy: null });
+    expect(await takeApprovedCall(once, reworded, 'bash')).toBeNull();
+    expect(await takeApprovedCall(once, HASH, 'bash')).toEqual({ decision: 'once', permission: 'bash' });
+
+    // An old unused one opens nothing but its exact call.
+    const stale = await seedSession();
+    const old = await askPermission(stale, 'perm_always_old');
+    await decidePendingPermission({ id: old.id, decision: 'always', decidedBy: null });
+    await db.update(sessionPendingPermissions).set({ decidedAt: new Date(Date.now() - 2 * 60 * 60_000).toISOString() }).where(eq(sessionPendingPermissions.id, old.id));
+    expect(await takeApprovedCall(stale, reworded, 'bash')).toBeNull();
+    expect(await takeApprovedCall(stale, HASH, 'bash')).toEqual({ decision: 'always', permission: 'bash' });
+  });
+
   test('a denial is never consumed by a re-run', async () => {
     const sessionId = await seedSession();
     const ask = await askPermission(sessionId, 'perm_reject');
@@ -127,6 +156,26 @@ describe('permission asks', () => {
       .where(eq(sessionPendingPermissions.id, ask.id));
     expect(await sessionHasLiveAsk(worker)).toBe(false);
   });
+
+  test('connector approvals of any number of workers find their root sessions in one read', async () => {
+    const read = async (workers: number) => {
+      const pairs: [string, string][] = [];
+      for (let i = 0; i < workers; i++) {
+        const root = await seedSession();
+        const worker = await seedSession(await seedSession(root));
+        await db.insert(connectorCalls).values({ accountId: project.account_id, projectId: project.project_id, sessionId: worker, actionPath: 'calendar.list', status: 'pending_approval', expiresAt: null });
+        pairs.push([worker, root]);
+      }
+      return runWithContext('GET', '/asks', async () => {
+        const asks = await listOpenAsks({ projectId: project.project_id, sessionIds: pairs.map(([worker]) => worker) });
+        expect(asks.map((a) => [a.session_id, a.surface_session_id]).sort()).toEqual(pairs.sort());
+        return stageSnapshot().db?.count;
+      });
+    };
+    const one = await read(1);
+    expect(one).toBeGreaterThan(0);
+    expect(await read(4)).toBe(one);
+  });
 });
 
 describe('live wait policy', () => {
@@ -136,5 +185,45 @@ describe('live wait policy', () => {
     expect(liveWaitMsFor({ origin: 'user', metadata: { source: 'trigger:nightly' }, parentSessionId: null })).toBe(0);
     expect(liveWaitMsFor({ origin: 'user', metadata: { unattended: true }, parentSessionId: null })).toBe(0);
     expect(liveWaitMsFor({ origin: 'user', metadata: {}, parentSessionId: 'parent' })).toBe(0);
+  });
+});
+
+
+describe('ask wire projections', () => {
+  test('all four variants preserve exact keys, defaults, newest-first order and limit boundaries', async () => {
+    const sessionId = await seedSession();
+    const base = { accountId: project.account_id, projectId: project.project_id, sessionId };
+    const times = [1, 2, 3, 4].map((day) => `2026-11-0${day}T00:00:00.000Z`);
+    const expiresAt = askExpiresAt();
+    const [question] = await db.insert(sessionPendingQuestions).values({ ...base, requestId: 'wire_question', questions: { untrusted: true }, askedAt: times[0], expiresAt: null }).returning();
+    const [permission] = await db.insert(sessionPendingPermissions).values({ ...base, requestId: 'wire_permission', tool: 'bash', permission: 'bash', patterns: {}, args: null, argsHash: HASH, askedAt: times[1], expiresAt: null }).returning();
+    const [approval] = await db.insert(connectorCalls).values({ ...base, actionPath: 'calendar.list', status: 'pending_approval', createdAt: new Date('2026-11-03T00:00:00.000Z'), expiresAt: null }).returning();
+    const [access] = await db.insert(sessionColleagueAccess).values({ ...base, title: 'Synthetic colleague', connectors: [], secrets: [], accessHash: HASH, askedAt: times[3], expiresAt }).returning();
+    if (!question || !permission || !approval || !access) throw new Error('Synthetic ask insert returned no row');
+    const envelope = { session_id: sessionId, surface_session_id: sessionId, agent_name: 'default' };
+    const expected: SessionAsk[] = [
+      { ...envelope, id: `access:${access.id}`, kind: 'access', request_id: access.id, title: 'A colleague for "Synthetic colleague" needs ', asked_at: times[3], expires_at: expiresAt, access: { colleague: 'Synthetic colleague', connectors: [], secrets: [] } },
+      { ...envelope, id: `approval:${approval.executionId}`, kind: 'approval', request_id: approval.executionId, title: 'calendar.list', asked_at: times[2], expires_at: null, approval: { action: 'calendar.list' } },
+      { ...envelope, id: `permission:${permission.id}`, kind: 'permission', request_id: 'wire_permission', title: 'Run bash', asked_at: times[1], expires_at: null, permission: { tool: 'bash', permission: 'bash', patterns: [], args: null } },
+      { ...envelope, id: `question:${question.id}`, kind: 'question', request_id: 'wire_question', title: 'The agent asks you a question', asked_at: times[0], expires_at: null, question: { questions: { untrusted: true } } },
+    ];
+    const input = { projectId: project.project_id, sessionIds: [sessionId] };
+    expect(await listOpenAsks(input)).toEqual(expected);
+    expect(await listOpenAsks({ ...input, limit: 2 })).toEqual(expected.slice(0, 2));
+    expect(await listOpenAsks({ ...input, limit: 0 })).toEqual(expected.slice(0, 1));
+    expect(await listOpenAsks({ ...input, sessionIds: [] })).toEqual([]);
+  });
+
+  test('two kinds asked on the same day sort by time, newest first, and every asked_at is ISO 8601', async () => {
+    const sessionId = await seedSession();
+    const base = { accountId: project.account_id, projectId: project.project_id, sessionId };
+    // The question is asked four hours after the colleague access, on the same day.
+    const [question] = await db.insert(sessionPendingQuestions).values({ ...base, requestId: 'same_day_question', questions: { untrusted: true }, askedAt: '2026-11-05T12:00:00.000Z', expiresAt: null }).returning();
+    const [access] = await db.insert(sessionColleagueAccess).values({ ...base, title: 'Synthetic colleague', connectors: [], secrets: [], accessHash: HASH, askedAt: '2026-11-05T08:00:00.000Z', expiresAt: askExpiresAt() }).returning();
+    const asks = await listOpenAsks({ projectId: project.project_id, sessionIds: [sessionId] });
+    expect(asks.map((ask) => [ask.id, ask.asked_at])).toEqual([
+      [`question:${question!.id}`, '2026-11-05T12:00:00.000Z'],
+      [`access:${access!.id}`, '2026-11-05T08:00:00.000Z'],
+    ]);
   });
 });

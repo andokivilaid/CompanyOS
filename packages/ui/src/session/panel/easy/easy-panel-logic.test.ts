@@ -25,8 +25,8 @@ import {
   runtimeSandboxHealth,
   sandboxRecents,
   shouldArmLoadTimeout,
-  shouldAutoExpandOutputs,
   shouldAutoOpenPayoff,
+  shownArtifactToOpenWhileRunning,
   shouldKeepProbingPort,
   stepForCallId,
 } from './easy-panel-logic';
@@ -558,28 +558,6 @@ describe('preview timing constants', () => {
   });
 });
 
-describe('shouldAutoExpandOutputs', () => {
-  it('opens exactly on the running -> idle transition when there is content', () => {
-    expect(shouldAutoExpandOutputs(true, false, 1)).toBe(true);
-  });
-
-  it('does not open while still running', () => {
-    expect(shouldAutoExpandOutputs(true, true, 3)).toBe(false);
-  });
-
-  it('does not open on every render once already idle (no transition this tick)', () => {
-    expect(shouldAutoExpandOutputs(false, false, 3)).toBe(false);
-  });
-
-  it('does not open when a run finishes with nothing to show', () => {
-    expect(shouldAutoExpandOutputs(true, false, 0)).toBe(false);
-  });
-
-  it('does not open when a run is just starting (idle -> running)', () => {
-    expect(shouldAutoExpandOutputs(false, true, 3)).toBe(false);
-  });
-});
-
 describe('deriveIsRunning', () => {
   // ─── BUG 4 — between one tool call completing and the next being emitted,
   // the model streams assistant text and NO tool part is running/pending, so
@@ -604,6 +582,29 @@ describe('deriveIsRunning', () => {
 
   it('is false only when neither signal says the run is active', () => {
     expect(deriveIsRunning(false, false)).toBe(false);
+  });
+});
+
+describe('shownArtifactToOpenWhileRunning', () => {
+  const deck = { callID: 'c1', name: 'Deck', kind: 'artifact', url: 'https://app.example/artifacts/a1', shown: true, fresh: 'new' } as unknown as OutputItem;
+  const base = { isRunning: true, detailOpen: false, interactedThisRun: false, files: [deck], opened: new Set<string>() };
+
+  test('opens an artifact the agent shows while it still works (a deck that grows slide by slide)', () => {
+    expect(shownArtifactToOpenWhileRunning(base)).toBe(deck);
+  });
+
+  test('never when the run is over, a detail is open, the person opened something, or it opened before', () => {
+    expect(shownArtifactToOpenWhileRunning({ ...base, isRunning: false })).toBeNull();
+    expect(shownArtifactToOpenWhileRunning({ ...base, detailOpen: true })).toBeNull();
+    expect(shownArtifactToOpenWhileRunning({ ...base, interactedThisRun: true })).toBeNull();
+    expect(shownArtifactToOpenWhileRunning({ ...base, opened: new Set([deck.url as string]) })).toBeNull();
+  });
+
+  test('only a shown artifact of this run, never a file or an old one', () => {
+    const file = { callID: 'c2', name: 'a.pdf', path: '/a.pdf', kind: 'file', shown: true, fresh: 'new' } as unknown as OutputItem;
+    expect(shownArtifactToOpenWhileRunning({ ...base, files: [file] })).toBeNull();
+    expect(shownArtifactToOpenWhileRunning({ ...base, files: [{ ...deck, fresh: undefined }] })).toBeNull();
+    expect(shownArtifactToOpenWhileRunning({ ...base, files: [{ ...deck, shown: undefined }] })).toBeNull();
   });
 });
 

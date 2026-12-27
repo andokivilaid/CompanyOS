@@ -190,6 +190,27 @@ export function recordPlatformLogout(options: HostRequestOptions): Promise<unkno
   return requestJson('/auth/logout', options, { method: 'POST', body: {} });
 }
 
+export interface MobileHandoffIssueInput {
+  refreshToken: string;
+  state: string;
+  /** The visitor's forwarded address, so the API rate limit keys per visitor. */
+  forwardedFor?: string | null;
+}
+
+export function issueMobileHandoffCode(
+  input: MobileHandoffIssueInput,
+  options: HostRequestOptions,
+): Promise<{ code: string }> {
+  const forwardedFor = input.forwardedFor?.trim();
+  const headers = new Headers(options.headers);
+  if (forwardedFor) headers.set('x-forwarded-for', forwardedFor);
+  return requestJson<{ code: string }>(
+    '/auth/mobile-handoff/issue',
+    { ...options, headers },
+    { method: 'POST', body: { refresh_token: input.refreshToken, state: input.state } },
+  );
+}
+
 export interface OAuthConsentRequest {
   client_id?: string;
   client_name?: string;
@@ -217,7 +238,8 @@ export function getOAuthConsentRequest(
 /**
  * Approve or deny a pending OAuth request. `workspaceId` binds the grant: the
  * issued token reaches that workspace only, like a workspace key. Without it
- * the token acts as the person in every workspace (older consent screens).
+ * the token acts as the person in every workspace and may create workspaces
+ * (the consent screen's All my workspaces choice).
  */
 export function submitOAuthConsent(
   input: { requestId: string; approved: boolean; workspaceId?: string },
@@ -311,7 +333,7 @@ export function startConnectorSetupLink(
 }
 
 /**
- * Persist the connection the hosted Pipedream page just made, and tell the
+ * Persist the connection the hosted sign-in page just made, and tell the
  * session that asked for it. The hosted page cannot call back into us, so the
  * client that opened it polls this until `connected` is true. Idempotent: a
  * repeat call on an already-connected connector returns `true` without
@@ -373,13 +395,16 @@ export function submitConnectorAppForm(
 }
 
 export interface SecretSetupLinkInfo {
-  /** Signed delivery scope. Absent on older servers. */
-  scope?: 'runtime' | 'connector';
+  /** Signed delivery scope. Absent on older servers. `browser` asks for a
+   *  website login: submit it with `submitBrowserLoginSetupLink`. */
+  scope?: 'runtime' | 'connector' | 'browser';
   project_name: string;
   fields: Array<{
     name: string;
     label: string | null;
     description: string | null;
+    /** `browser` scope: the hosts the login may be typed on. */
+    sites?: string[];
   }>;
   expires_at: string;
   /** The person whose session asked for the values, when that is a member of
@@ -423,6 +448,29 @@ export interface SecretSetupLinkSubmitResult {
    * a person must widen the grant before the agent can read it.
    */
   withheld?: SecretSetupLinkWithheld[];
+}
+
+/** A website login typed into a `browser` setup link. */
+export interface SecretSetupLinkLogin {
+  username: string;
+  password: string;
+}
+
+/**
+ * Submit the website logins a `browser` setup link asks for, keyed by login
+ * name. The sandbox browser types them; the agent never sees them.
+ */
+export function submitBrowserLoginSetupLink(
+  token: string,
+  logins: Record<string, SecretSetupLinkLogin>,
+  options: HostRequestOptions,
+  /** `only_requester`: only the person who asked may use the logins. */
+  audience?: { only_requester?: boolean },
+): Promise<SecretSetupLinkSubmitResult> {
+  return requestJson(`/setup-links/secret/${encodeURIComponent(token)}`, options, {
+    method: 'POST',
+    body: { logins, ...(audience?.only_requester ? { only_requester: true } : {}) },
+  });
 }
 
 export function submitSecretSetupLink(
@@ -479,9 +527,16 @@ export interface PublicArtifact {
   artifact_id: string;
   title: string;
   description: string | null;
-  type: 'doc' | 'html';
+  /** `file`: a document (.pptx, .xlsx, .csv, .pdf, .docx) to open in a file viewer, not to frame. */
+  type: 'doc' | 'html' | 'file';
+  /** What it is (`slides`, `sheet`, `doc`, `pdf`, `page`). Older servers omit it. */
+  kind?: 'slides' | 'sheet' | 'doc' | 'pdf' | 'page';
+  /** The entry file's name in `content_url` (a file artifact's document). Older servers omit it. */
+  entry?: string;
+  /** The names at the top of the artifact's folder (a deck and its PDF copy, a doc's Markdown); a folder ends in `/`. Older servers omit it. */
+  files?: string[];
   updated_at: string;
-  /** The page itself, served as a CSP sandbox: embed it in an iframe. */
+  /** The page itself, served as a CSP sandbox: embed it in an iframe. A file artifact's files sit under it. */
   content_url: string;
 }
 
@@ -600,4 +655,26 @@ export async function getPublicTemplate<T>(
   _signal?: AbortSignal,
 ): Promise<T> {
   throw retiredEndpointError('getPublicTemplate');
+}
+
+/** The API derives the destination from the signed-in user's identity. */
+export async function uploadProfileAvatar(
+  bytes: ArrayBuffer,
+  options: HostRequestOptions,
+): Promise<{ publicUrl: string }> {
+  const headers = requestHeaders(options, false);
+  headers.set('Content-Type', 'application/octet-stream');
+  const response = await fetch(`${platformApiBase(options.backendUrl)}/auth/avatar`, {
+    method: 'PUT', headers, body: bytes, signal: options.signal,
+  });
+  const body = await parseResponseBody(response);
+  if (!response.ok) throw new HostBoundaryError(errorMessage(response, body), response.status, body);
+  if (!body || typeof body !== 'object' || !('publicUrl' in body) || typeof body.publicUrl !== 'string') {
+    throw new HostBoundaryError('Missing avatar URL', response.status, body);
+  }
+  return { publicUrl: body.publicUrl };
+}
+
+export function deleteProfileAvatar(options: HostRequestOptions): Promise<{ ok: boolean }> {
+  return requestJson('/auth/avatar', options, { method: 'DELETE' });
 }

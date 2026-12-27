@@ -29,7 +29,7 @@ function ListRows() {
       {ROWS.map((name) => (
         <li
           key={name}
-          className="bg-popover border-border flex items-center gap-3 rounded-md border px-3 py-2"
+          className="bg-popover border-border flex items-center gap-3 rounded-lg border px-3 py-2"
         >
           <span className="flex size-5 shrink-0 items-center justify-center">
             <SolidCheckIcon className="text-kortix-green size-3.5" />
@@ -76,7 +76,6 @@ function ActionDemo() {
 
   return (
     <Button
-      size="sm"
       variant="secondary"
       onClick={run}
       disabled={phase === 'pending'}
@@ -123,7 +122,7 @@ export function StatesSection() {
               title="No sessions yet"
               description="Sessions you start will show up here."
               action={
-                <Button variant="outline" size="sm" className="gap-1.5">
+                <Button variant="outline" className="gap-1.5">
                   <PlusIcon className="size-3.5 shrink-0" />
                   New session
                 </Button>
@@ -139,7 +138,7 @@ export function StatesSection() {
               title="Could not load sessions"
               description="The request timed out."
               action={
-                <Button variant="outline" size="sm" className="gap-1.5">
+                <Button variant="outline" className="gap-1.5">
                   <ArrowsClockwiseIcon className="size-3.5 shrink-0" />
                   Try again
                 </Button>
@@ -169,25 +168,25 @@ export function StatesSection() {
       >
         <SpecGrid className="sm:grid-cols-4">
           <SpecCell label="Idle" contentClassName="min-h-24">
-            <Button size="sm" variant="secondary">
+            <Button variant="secondary">
               <PlusIcon className="size-3.5 shrink-0" />
               Save
             </Button>
           </SpecCell>
           <SpecCell label="Pending" contentClassName="min-h-24">
-            <Button size="sm" variant="secondary" disabled aria-busy>
+            <Button variant="secondary" disabled aria-busy>
               <Loading className="size-3.5 shrink-0" />
               Save
             </Button>
           </SpecCell>
           <SpecCell label="Done" contentClassName="min-h-24">
-            <Button size="sm" variant="secondary">
+            <Button variant="secondary">
               <SolidCheckIcon className="text-kortix-green size-3.5 shrink-0" />
               Save
             </Button>
           </SpecCell>
           <SpecCell label="Disabled" contentClassName="min-h-24">
-            <Button size="sm" variant="secondary" disabled>
+            <Button variant="secondary" disabled>
               <PlusIcon className="size-3.5 shrink-0" />
               Save
             </Button>

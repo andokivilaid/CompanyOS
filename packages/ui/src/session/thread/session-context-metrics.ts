@@ -1,4 +1,4 @@
-import { PROVIDER_LABELS } from '@kortix/llm-catalog';
+import { PROVIDER_LABELS } from '@kortix/llm-catalog/lite';
 import { sessionLogThreadMetrics, type ModelPricingLookup, type SessionLogMessage, type SessionLogThread, type SessionLogThreadMetrics } from '@kortix/sdk';
 import type { ProviderListResponse } from '@kortix/sdk/react';
 

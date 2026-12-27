@@ -18,14 +18,14 @@
  * tradeoff every mobile drawer in this feature already accepts.
  */
 
-import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '../../primitives/drawer';
+import { SessionMobileModal } from './session-mobile-modal';
 import { BrowserPanel } from '../../browser/browser-panel';
 import { ArtifactPanelPreview } from '../../artifacts/artifact-session';
 import { parseArtifactUrl } from '../../artifacts/frame-policy';
-import { CloseButton } from './easy/detail-view';
 import { SessionAuditPanel } from './session-audit-panel';
 import { SessionRemindersPanel } from './session-reminders-panel';
 import { SessionDesktop } from './session-desktop';
+import { SessionCloudBrowser } from './session-cloud-browser';
 import { SessionFilesExplorer } from './session-files-explorer';
 import { SessionTerminalPanel } from '../../terminal/session-terminal-panel';
 import { SessionBootStatus } from '../status/session-starting-loader';
@@ -36,7 +36,8 @@ import { sessionPreviewTabId } from '../../internal/stores/session-browser-store
 import {
   AlarmIcon,
   FolderOpenIcon,
-  GlobeIcon,
+  AppWindowIcon,
+  BrowserIcon,
   MonitorIcon,
   ScrollIcon,
   TerminalWindowIcon,
@@ -45,11 +46,12 @@ import {
 
 const TOOL_META: Record<QuickView, { label: string; Icon: Icon }> = {
   terminal: { label: 'Terminal', Icon: TerminalWindowIcon },
-  browser: { label: 'Browser', Icon: GlobeIcon },
+  browser: { label: 'Browser', Icon: AppWindowIcon },
   files: { label: 'Files', Icon: FolderOpenIcon },
   audit: { label: 'Audit', Icon: ScrollIcon },
-  reminders: { label: 'Loops', Icon: AlarmIcon },
+  reminders: { label: 'Triggers', Icon: AlarmIcon },
   desktop: { label: 'Desktop', Icon: MonitorIcon },
+  'cloud-browser': { label: 'Agent browser', Icon: BrowserIcon },
 };
 
 export function MobileToolDrawer({
@@ -74,17 +76,14 @@ export function MobileToolDrawer({
     (view === 'terminal' || view === 'browser' || view === 'files' || view === 'desktop');
 
   return (
-    <Drawer open={view !== null} onOpenChange={(next) => !next && closeMobileTool()}>
-      <DrawerContent className="flex h-[95dvh] max-h-[95dvh] min-h-[95dvh] flex-col overflow-hidden p-0">
-        <DrawerHeader className="shrink-0 px-4 py-3 text-left">
-          <DrawerTitle className="flex items-center justify-between gap-2 text-base">
-            <span className="flex items-center gap-2.5">
-              {meta && <meta.Icon className="text-muted-foreground size-4 shrink-0" />}
-              {meta?.label}
-            </span>
-            <CloseButton onClose={closeMobileTool} variant="ghost" />
-          </DrawerTitle>
-        </DrawerHeader>
+    <SessionMobileModal
+      open={view !== null}
+      onClose={closeMobileTool}
+      title={meta?.label}
+      icon={meta && <meta.Icon />}
+      // An Artifact and the Agent browser draw their own header with their name and close: a second row above it is noise.
+      hideHeader={!!artifactUrl || view === 'cloud-browser'}
+    >
         <div className="min-h-0 flex-1 overflow-hidden">
           {booting && <SessionBootStatus projectId={projectId} sessionId={projectSessionId} />}
           {!booting && view === 'terminal' && (
@@ -94,7 +93,7 @@ export function MobileToolDrawer({
               projectSessionId={projectSessionId}
             />
           )}
-          {artifactUrl && <ArtifactPanelPreview key={artifactUrl} url={artifactUrl} onClose={closeMobileTool} />}
+          {artifactUrl && <ArtifactPanelPreview key={artifactUrl} url={artifactUrl} onClose={closeMobileTool} sessionId={projectSessionId} />}
           {!booting && view === 'browser' && !artifactUrl && (
             <BrowserPanel
               tabId={sessionPreviewTabId(sessionId)}
@@ -117,6 +116,9 @@ export function MobileToolDrawer({
               onClose={closeMobileTool}
             />
           )}
+          {view === 'cloud-browser' && projectId && projectSessionId && (
+            <SessionCloudBrowser projectId={projectId} projectSessionId={projectSessionId} onClose={closeMobileTool} />
+          )}
           {view === 'audit' && (
             <SessionAuditPanel projectId={projectId} projectSessionId={projectSessionId} />
           )}
@@ -126,7 +128,6 @@ export function MobileToolDrawer({
             </div>
           )}
         </div>
-      </DrawerContent>
-    </Drawer>
+    </SessionMobileModal>
   );
 }

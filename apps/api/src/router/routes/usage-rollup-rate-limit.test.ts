@@ -20,7 +20,7 @@ const ORIGINAL_ENV = {
   SUPABASE_URL: process.env.SUPABASE_URL,
   KORTIX_USAGE_ROLLUPS_PER_MIN: process.env.KORTIX_USAGE_ROLLUPS_PER_MIN,
 };
-process.env.ALLOWED_SANDBOX_PROVIDERS = 'daytona';
+process.env.ALLOWED_SANDBOX_PROVIDERS = 'platinum';
 process.env.FRONTEND_URL = 'https://app.test.kortix.local';
 process.env.INTERNAL_KORTIX_ENV = 'dev';
 process.env.SUPABASE_URL = 'https://supabase.test.kortix.local';
@@ -52,6 +52,8 @@ mock.module('../../iam/authorize', () => ({
   ...realAuthorize,
   assertAuthorized: async () => {},
   authorize: async () => ({ allowed: true }),
+  // The rollups ask which projects the caller reads: every one, with no database.
+  listAccessible: async () => ({ mode: 'all' }),
 }));
 mock.module('../../projects/lib/access', () => ({ ...realAccess }));
 mock.module('../../iam/directory-visibility', () => ({

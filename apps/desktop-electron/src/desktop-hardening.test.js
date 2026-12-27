@@ -83,6 +83,15 @@ describe('window state restoration', () => {
       maximized: false,
     });
   });
+
+  it('normalizes persisted zoomFactor with 0.94 default and [0.5, 3] clamp', () => {
+    expect(windowState.normalizeZoomFactor?.(undefined)).toBe(0.94);
+    expect(windowState.normalizeZoomFactor?.(0)).toBe(0.94);
+    expect(windowState.normalizeZoomFactor?.(Number.NaN)).toBe(0.94);
+    expect(windowState.normalizeZoomFactor?.(0.2)).toBe(0.5);
+    expect(windowState.normalizeZoomFactor?.(5)).toBe(3);
+    expect(windowState.normalizeZoomFactor?.(1.1)).toBe(1.1);
+  });
 });
 
 describe('popup navigation policy', () => {
@@ -207,16 +216,17 @@ describe('native theme persistence', () => {
   });
 
   it('chooses a launch background without drawing a theme flash', () => {
-    // No stored palettes = the defaults, Kortix light / Kortix dark.
-    expect(themeState.backgroundForTheme?.('light', true)).toBe('#F0F0F0');
+    // No stored palettes = the defaults, Pure light / Kortix dark.
+    expect(themeState.backgroundForTheme?.('light', true)).toBe('#FFFFFF');
     expect(themeState.backgroundForTheme?.('dark', false)).toBe('#090909');
-    expect(themeState.backgroundForTheme?.('system', false)).toBe('#F0F0F0');
+    expect(themeState.backgroundForTheme?.('system', false)).toBe('#FFFFFF');
     expect(themeState.backgroundForTheme?.('system', true)).toBe('#090909');
   });
 
   it('matches the canvas of the stored light or dark palette', () => {
-    const choice = { light: 'pure-light', dark: 'pure-dark' };
-    expect(themeState.backgroundForTheme?.('light', true, choice)).toBe('#FFFFFF');
+    const choice = { light: 'light', dark: 'pure-dark' };
+    // An explicit Kortix light choice keeps its own canvas.
+    expect(themeState.backgroundForTheme?.('light', true, choice)).toBe('#F0F0F0');
     expect(themeState.backgroundForTheme?.('dark', false, choice)).toBe('#0A0A0A');
     // Generated Kortix themes resolve from kortix-theme-backgrounds.json.
     expect(themeState.backgroundForTheme?.('light', false, { light: 'catppuccin-latte' })).toBe(
@@ -246,14 +256,14 @@ describe('native theme persistence', () => {
       dark: 'dark',
     });
     expect(themeState.normalizeChoice?.(undefined)).toEqual({
-      light: 'light',
+      light: 'pure-light',
       dark: 'dark',
     });
     // Prototype keys are not palettes.
-    expect(themeState.normalizeChoice?.({ light: 'toString' }).light).toBe('light');
+    expect(themeState.normalizeChoice?.({ light: 'toString' }).light).toBe('pure-light');
     // The legacy `jellybean` id aliases to its terminal-theme replacement.
     expect(themeState.normalizeChoice?.({ dark: 'jellybean' })).toEqual({
-      light: 'light',
+      light: 'pure-light',
       dark: 'jellybeans-default',
     });
     // A generated terminal-theme id is a known palette.
@@ -328,6 +338,58 @@ describe('Electron integration wiring', () => {
     expect(mainSource).toContain("webContents.on('will-prevent-unload'");
     expect(mainSource).toContain(
       'if (!authInfo.isProxy && !isAppOriginChallenge(authInfo))',
+    );
+  });
+
+  it('acquires the single-instance lock before loading Sentry or updater', () => {
+    const lockIdx = mainSource.indexOf('app.requestSingleInstanceLock()');
+    expect(lockIdx).toBeGreaterThan(-1);
+    expect(lockIdx).toBeLessThan(mainSource.indexOf("require('./crash-telemetry')"));
+    expect(lockIdx).toBeLessThan(mainSource.indexOf("require('./updater')"));
+  });
+
+  it('wires updater window getters synchronously before menu creation and serializes state files', () => {
+    const configureIdx = mainSource.indexOf('configureAutoUpdater(');
+    expect(configureIdx).toBeGreaterThan(-1);
+    expect(configureIdx).toBeLessThan(mainSource.indexOf('function buildMenu()'));
+    expect(mainSource).toContain('createSerializedFileWriter(statePath)');
+    expect(mainSource).toContain('createSerializedFileWriter(themePath)');
+  });
+});
+
+function parseFlatPlist(xml) {
+  const entries = new Map();
+  const entry = /<key>([^<]+)<\/key>\s*(?:<(true|false)\s*\/>|<string>([^<]*)<\/string>)/g;
+  for (const [, key, bool, text] of xml.matchAll(entry)) {
+    entries.set(key, bool ? bool === 'true' : text);
+  }
+  return entries;
+}
+
+describe('macOS hardened-runtime entitlements', () => {
+  const entitlements = parseFlatPlist(
+    readFileSync(join(__dirname, '..', 'build', 'entitlements.mac.plist'), 'utf8'),
+  );
+  const builderConfig = readFileSync(join(__dirname, '..', 'electron-builder.yml'), 'utf8');
+
+  it('keeps macOS library validation and DYLD environment filtering enforced', () => {
+    expect(entitlements.has('com.apple.security.cs.disable-library-validation')).toBe(false);
+    expect(entitlements.has('com.apple.security.cs.allow-dyld-environment-variables')).toBe(false);
+  });
+
+  it('keeps the JIT and feature entitlements a signed build needs', () => {
+    expect(entitlements.get('com.apple.security.cs.allow-jit')).toBe(true);
+    expect(entitlements.get('com.apple.security.cs.allow-unsigned-executable-memory')).toBe(true);
+    expect(entitlements.get('com.apple.security.automation.apple-events')).toBe(true);
+    expect(entitlements.get('com.apple.security.device.audio-input')).toBe(true);
+    expect(entitlements.get('com.apple.security.network.client')).toBe(true);
+  });
+
+  it('signs every macOS binary with the hardened runtime and this entitlements file', () => {
+    expect(builderConfig).toMatch(/^\s*hardenedRuntime:\s*true\s*$/m);
+    expect(builderConfig).toMatch(/^\s*entitlements:\s*build\/entitlements\.mac\.plist\s*$/m);
+    expect(builderConfig).toMatch(
+      /^\s*entitlementsInherit:\s*build\/entitlements\.mac\.plist\s*$/m,
     );
   });
 });

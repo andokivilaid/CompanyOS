@@ -1,10 +1,7 @@
 import * as P from '../rest/projects-client';
 import type { SessionModel } from './session-shared';
 export function bindSessionDefaults(projectId: string, sessionId: string) {
-  let _persistedPromptDefaults: Promise<{
-    model?: SessionModel;
-    agent?: string;
-  }> | null = null;
+  let _persistedPromptDefaults: Promise<{ model?: SessionModel }> | null = null;
 
   /**
    * Resolve the server-owned prompt defaults once per handle.
@@ -14,10 +11,7 @@ export function bindSessionDefaults(projectId: string, sessionId: string) {
    * current project-session model. Read the persisted Kortix session so the
    * first SDK prompt cannot inherit stale snapshot configuration.
    */
-  async function persistedPromptDefaults(): Promise<{
-    model?: SessionModel;
-    agent?: string;
-  }> {
+  async function persistedPromptDefaults(): Promise<{ model?: SessionModel }> {
     if (!_persistedPromptDefaults) {
       _persistedPromptDefaults = P.getWorkspaceSession(projectId, sessionId, {
         showErrors: false,
@@ -31,8 +25,7 @@ export function bindSessionDefaults(projectId: string, sessionId: string) {
                 modelID: modelReference.slice(separator + 1),
               }
             : undefined;
-        const agent = projectSession.agent_name?.trim() || undefined;
-        return { model, agent };
+        return { model };
       });
     }
     try {

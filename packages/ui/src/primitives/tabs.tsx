@@ -49,7 +49,7 @@ const tabsTriggerTextVariants = cva('font-medium', {
   variants: {
     size: {
       default: 'text-sm',
-      xs: 'text-xs rounded-sm',
+      xs: 'text-xs rounded-md',
       sm: 'text-xs',
       md: 'text-sm',
       lg: 'text-sm',
@@ -99,8 +99,8 @@ const tabsListUnderlineBaseClasses =
 type TabsListType = 'default' | 'underline' | 'secondary' | 'segmented';
 
 /**
- * Segmented track + chip. Radii are concentric: the track is `rounded-md` (8px)
- * with 2px of padding, so the chip is `rounded-sm` (6px). The chip lifts with a
+ * Segmented track + chip. Radii are concentric: the track is `rounded-lg` (8px)
+ * with 2px of padding, so the chip is `rounded-md` (6px). The chip lifts with a
  * hairline ring plus `shadow-xs` — raised, not bordered, so it reads as the
  * selected thing in both themes.
  *
@@ -109,8 +109,8 @@ type TabsListType = 'default' | 'underline' | 'secondary' | 'segmented';
  * a pixel rounds differently on each side — 1px of track on one end and none on
  * the other at 1x. A whole 2px leaves exactly 1px on every side.
  */
-const tabsSegmentedTrackClasses = 'bg-muted rounded-md p-[2px]';
-const tabsSegmentedChipClasses = 'bg-popover ring-border rounded-sm shadow-xs ring-1';
+const tabsSegmentedTrackClasses = 'bg-muted rounded-lg p-[2px]';
+const tabsSegmentedChipClasses = 'bg-popover ring-border rounded-md shadow-xs ring-1';
 
 function resolveTabsTriggerSize(
   sizeProp: TabsTriggerSize | undefined,
@@ -377,13 +377,13 @@ function TabsTrigger({
       data-variant={variant}
       value={value}
       className={cn(
-        "focus-visible:ring-kortix-blue duration-normal ease-default inline-flex flex-1 cursor-pointer items-center justify-center rounded-[calc(var(--radius)-2.5px)] border border-transparent whitespace-nowrap transition-[color,background-color,border-color,box-shadow] focus-visible:ring-[0.6px] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 data-disabled:pointer-events-none data-disabled:opacity-50 motion-reduce:transition-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "focus-visible:ring-kortix-blue duration-normal ease-default inline-flex flex-1 cursor-pointer items-center justify-center rounded-md border border-transparent whitespace-nowrap transition-[color,background-color,border-color,box-shadow] focus-visible:ring-[0.6px] focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 data-disabled:pointer-events-none data-disabled:opacity-50 motion-reduce:transition-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         tabsTriggerTextVariants({ size }),
         tabsTriggerPaddingVariants({ size }),
         isUnderlineList || isSegmentedList ? 'h-full' : tabsTriggerHeightVariants({ size }),
         // Segmented: the chip sits inside the track's padding, so the trigger
         // fills the track and takes the chip's concentric radius.
-        isSegmented && 'rounded-sm',
+        isSegmented && 'rounded-md',
         // Without the sliding indicator the active trigger paints the chip itself.
         isSegmented &&
           !useSlidingIndicator &&
@@ -408,7 +408,7 @@ function TabsTrigger({
         isOutline &&
           'data-[state=active]:text-foreground data-[state=inactive]:text-muted-foreground hover:data-[state=inactive]:bg-foreground/5 hover:data-[state=inactive]:text-foreground data-[state=active]:border-border relative z-10 bg-transparent data-[state=active]:bg-transparent data-[state=inactive]:bg-transparent',
         isSecondary &&
-          'data-[state=active]:bg-secondary data-[state=active]:text-foreground data-[state=inactive]:text-muted-foreground hover:data-[state=inactive]:bg-hover rounded-sm data-[state=inactive]:bg-transparent',
+          'data-[state=active]:bg-secondary data-[state=active]:text-foreground data-[state=inactive]:text-muted-foreground hover:data-[state=inactive]:bg-hover rounded-md data-[state=inactive]:bg-transparent',
         isVertical && 'w-full justify-start text-left',
         className,
       )}

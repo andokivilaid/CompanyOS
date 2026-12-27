@@ -13,7 +13,10 @@ import {
   refundToolReservation,
   injectApiKey,
 } from './helpers';
+import { accountDataBoundary } from '../../../accounts/data-boundary-core';
+import { serveInsideEuBoundary } from './eu-boundary';
 import { boundFirecrawlRequest } from './firecrawl-budget';
+import { serveWebFallback } from './web-fallback';
 
 // === Core Proxy Handler ===
 //
@@ -30,15 +33,15 @@ import { boundFirecrawlRequest } from './firecrawl-budget';
 
 // Firecrawl forwards a caller-supplied `url` body field to its own fetcher.
 // Reject loopback / link-local (cloud metadata) / private / non-http(s) targets
-// here, before the credit reservation and the upstream hop, so SSRF protection
-// never depends on the upstream service or on the caller's credit balance.
+// before the credit reservation and the upstream hop, so SSRF protection never
+// depends on the upstream service or on the caller's credit balance. Both
+// callers run it: the HTTP route and `callKortixProxy` (Kortix Toolbox).
 async function assertSafeFirecrawlTarget(
-  c: any,
   service: ProxyServiceConfig,
   method: string,
+  body: ArrayBuffer | string | undefined | null,
 ): Promise<void> {
   if (service.name !== 'firecrawl' || method.toUpperCase() !== 'POST') return;
-  const body = await getRequestBody(c, method);
   if (!body) return;
   let url: unknown;
   try {
@@ -69,15 +72,21 @@ export async function handleProxy(c: any, service: ProxyServiceConfig, prefix: s
   const queryString = new URL(c.req.url).search;
   const method = c.req.method;
 
-  await assertSafeFirecrawlTarget(c, service, method);
+  await assertSafeFirecrawlTarget(service, method, await getRequestBody(c, method));
 
   const auth = await tryAuthenticate(c);
 
   if (auth.isKortixUser && auth.accountId && !auth.isPassthrough) {
-    // Mode 1: Kortix-owned key — inject our key, bill the tool price
+    // Mode 1: Kortix-owned key — inject our key, bill the tool price.
+    // callKortixProxy keeps an EU data boundary account inside the EU.
     return handleKortixProxy(c, service, subPath, queryString, method, auth.accountId);
   } else if (auth.isPassthrough && auth.accountId) {
-    // Mode 2: User's own key — passthrough, billed the tool price.
+    // Mode 2: User's own key — passthrough, billed the tool price. With the
+    // EU data boundary on, the account's own key does not reach the US
+    // service either (eu-boundary.ts).
+    if (await accountDataBoundary(auth.accountId)) {
+      return serveInsideEuBoundary(service, subPath, method, await getRequestBody(c, method), auth.accountId);
+    }
     return handleKortixPassthrough(c, service, subPath, queryString, method, auth.accountId);
   } else {
     // Mode 3: No Kortix token — pure passthrough, no billing.
@@ -201,17 +210,25 @@ const TOOL_LABELS: Record<string, string> = {
   firecrawl: 'Reading web pages',
 };
 
-async function platformKeyRefusal(service: ProxyServiceConfig, response: Response): Promise<Response | null> {
+type PlatformKeyRefusal = {
+  response: Response;
+  status: number;
+  reason: string;
+};
+
+/**
+ * The refusal answer, without logging it: the caller logs an error only when
+ * the refusal is what the user receives. When the web fallback serves the
+ * request instead, the provider's refusal is expected and is recorded by the
+ * fallback's info line (KRTX-5993).
+ */
+async function platformKeyRefusal(service: ProxyServiceConfig, response: Response): Promise<PlatformKeyRefusal | null> {
   if (!PLATFORM_ACCOUNT_REFUSALS.has(response.status)) return null;
   const reason = (await response.text().catch(() => ''))
     .slice(0, 300)
     .replace(/https?:\/\/\S+/g, '<url>')
     .replace(/\s+/g, ' ')
     .trim();
-  appLogger.error(`[PROXY] ${service.name} refused Kortix's key: upstream ${response.status}`, {
-    upstream_status: response.status,
-    upstream_reason: reason || '(no body)',
-  });
   const tool = TOOL_LABELS[service.name] ?? `The ${service.name} tool`;
   const cause =
     response.status === 401
@@ -220,7 +237,7 @@ async function platformKeyRefusal(service: ProxyServiceConfig, response: Respons
   const headers = new Headers({ 'Content-Type': 'application/json' });
   const retryAfter = response.headers.get('retry-after');
   if (retryAfter) headers.set('Retry-After', retryAfter);
-  return new Response(
+  const refusal = new Response(
     JSON.stringify({
       error: 'tool_unavailable',
       service: service.name,
@@ -229,6 +246,7 @@ async function platformKeyRefusal(service: ProxyServiceConfig, response: Respons
     }),
     { status: 503, headers },
   );
+  return { response: refusal, status: response.status, reason: reason || '(no body)' };
 }
 
 // === Kortix User: match allowed route, inject our key, bill with route-specific pricing ===
@@ -241,6 +259,21 @@ async function handleKortixProxy(
   method: string,
   accountId: string,
 ) {
+  return callKortixProxy({ service, accountId, method, subPath, queryString, headers: buildForwardHeaders(c), body: await getRequestBody(c, method) });
+}
+
+/** A Kortix account's call with Kortix's key, billed to `accountId`: the route above, and Kortix Toolbox in-process. */
+export async function callKortixProxy(input: {
+  service: ProxyServiceConfig;
+  accountId: string;
+  method: string;
+  subPath: string;
+  queryString?: string;
+  headers?: Headers;
+  body: ArrayBuffer | string | undefined;
+}): Promise<Response> {
+  const { service, accountId, method, subPath } = input;
+  const queryString = input.queryString ?? '';
   const matchedRoute = matchAllowedRoute(method, subPath, service.allowedRoutes);
   if (!matchedRoute) {
     throw new HTTPException(403, {
@@ -248,22 +281,30 @@ async function handleKortixProxy(
     });
   }
 
+  const requestBody = input.body;
+  await assertSafeFirecrawlTarget(service, method, requestBody);
+  // An account with the EU data boundary on never reaches these US services:
+  // search runs on Staan, pages are read from the EU, and the rest is refused
+  // (eu-boundary.ts). Here, so the HTTP route and Kortix Toolbox both pass it.
+  if (await accountDataBoundary(accountId)) {
+    return serveInsideEuBoundary(service, subPath, method, requestBody, accountId);
+  }
   const kortixKey = service.getKortixApiKey();
   if (!kortixKey) {
+    const fallback = await serveWebFallback(service, subPath, requestBody, 'no key');
+    if (fallback) return fallback;
     throw new HTTPException(503, {
       message: `${service.name} not configured`,
     });
   }
 
   const targetUrl = `${service.targetBaseUrl}${subPath}${queryString}`;
-  const headers = buildForwardHeaders(c);
+  const headers = new Headers(input.headers);
   // Strip Kortix-specific and auth headers — upstream gets injected key only
   headers.delete('x-kortix-token');
   headers.delete('x-api-key');
   headers.delete('authorization');
-  let body = await getRequestBody(c, method);
-
-  body = injectApiKey(service, headers, body);
+  let body = injectApiKey(service, headers, requestBody);
   body = boundFirecrawlRequest(service, method, subPath, body, headers);
   // Route-specific billing overrides service default.
   const billingToolName = matchedRoute.billingToolName || service.billingToolName;
@@ -278,7 +319,16 @@ async function handleKortixProxy(
   );
 
   const response = await forwardUpstream(service, method, subPath, targetUrl, headers, body, toolReservation);
-  return (await platformKeyRefusal(service, response)) ?? response;
+  const refusal = await platformKeyRefusal(service, response);
+  if (!refusal) return response;
+  // The provider refuses Kortix's account: serve the fallback (KRTX-5162).
+  const fallback = await serveWebFallback(service, subPath, requestBody, `upstream ${refusal.status}`);
+  if (fallback) return fallback;
+  appLogger.error(`[PROXY] ${service.name} refused Kortix's key: upstream ${refusal.status}`, {
+    upstream_status: refusal.status,
+    upstream_reason: refusal.reason,
+  });
+  return refusal.response;
 }
 
 // === Kortix user with own key: passthrough, billed the tool price ===

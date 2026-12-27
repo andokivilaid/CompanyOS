@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { formatRelative, formatRelativeTime } from './format-relative';
+import { formatRelative } from './format-relative';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -144,11 +144,5 @@ describe('formatRelative date fallback', () => {
 
   test('never falls back when maxRelativeDays is null', () => {
     expect(formatRelative(ago(100 * DAY), { maxRelativeDays: null })).toBe('100d ago');
-  });
-});
-
-describe('formatRelative aliases', () => {
-  test('formatRelativeTime is the same function', () => {
-    expect(formatRelativeTime).toBe(formatRelative);
   });
 });

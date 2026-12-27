@@ -104,7 +104,7 @@ export function LoopsScreen({
             .reminders.create({ prompt: input.prompt, ...parsed.schedule });
           await loops.refetch();
         },
-        'Loop created.',
+        'Trigger created.',
       );
     },
     [projectId, sessionId, run, loops.refetch, onToast],
@@ -113,11 +113,11 @@ export function LoopsScreen({
   const toggle = useCallback(
     (row: LoopRow) => {
       const enable = row.state !== 'active';
-      if (row.state === 'done') return onToast('This loop already ran. Create a new one.', 'error');
+      if (row.state === 'done') return onToast('This trigger already ran. Create a new one.', 'error');
       run(
         enable ? 'resuming…' : 'pausing…',
         () => loops.update.mutateAsync({ reminderId: row.id, enabled: enable }),
-        enable ? 'Loop resumed.' : 'Loop paused.',
+        enable ? 'Trigger resumed.' : 'Trigger paused.',
       );
     },
     [loops.update, run, onToast],
@@ -125,12 +125,12 @@ export function LoopsScreen({
 
   const runNow = useCallback(
     (row: LoopRow) =>
-      run('running…', () => loops.run.mutateAsync(row.id), 'Loop sent to the session.'),
+      run('running…', () => loops.run.mutateAsync(row.id), 'Trigger sent to the session.'),
     [loops.run, run],
   );
 
   const remove = useCallback(
-    (row: LoopRow) => run('deleting…', () => loops.remove.mutateAsync(row.id), 'Loop deleted.'),
+    (row: LoopRow) => run('deleting…', () => loops.remove.mutateAsync(row.id), 'Trigger deleted.'),
     [loops.remove, run],
   );
 
@@ -140,10 +140,10 @@ export function LoopsScreen({
 
   if (!projectId) return <text fg={theme.faint}>No workspace open. Type /workspaces to pick one.</text>;
   if (!sessionId) return <text fg={theme.faint}>Open a session first.</text>;
-  if (flag.isLoading) return <Spinner label="checking Loops" />;
+  if (flag.isLoading) return <Spinner label="checking triggers" />;
   if (!flag.enabled) {
     return (
-      <text fg={theme.faint}>Loops are off: the workspace's reminders feature is not enabled.</text>
+      <text fg={theme.faint}>Scheduled session triggers are off for this workspace.</text>
     );
   }
 

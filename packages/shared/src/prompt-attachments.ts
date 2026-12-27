@@ -30,8 +30,8 @@ export interface PromptFileReference {
  * silently, on both ends.
  *
  * `image/svg+xml`, `image/bmp`, `image/x-icon`, `image/heic` and `image/heif`
- * are all in the composer's upload allowlist (`constants/upload-limits.ts`)
- * and none of them are decodable here. They are not "unsupported": everything
+ * are all accepted uploads (the upload type policy, `./upload-types`) and none
+ * of them are decodable here. They are not "unsupported": everything
  * outside this list is materialized into `/workspace/uploads/...` and handed
  * to the agent as a `<file>` reference, which for an SVG (XML text the agent
  * can read directly) is the better of the two paths anyway.

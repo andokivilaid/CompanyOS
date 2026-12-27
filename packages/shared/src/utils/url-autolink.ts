@@ -22,7 +22,8 @@
 // content are polynomial-ReDoS bait (long runs that never reach `@`/TLD backtrack
 // across every start index). RFC caps — local-part ≤64, domain ≤255, TLD ≤24 —
 // keep every match attempt constant-work, so the whole scan stays linear.
-const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,255}\.[a-zA-Z]{2,24}/g;
+// Anchored sticky (`/y`) patterns are only ever invoked at SIMD `indexOf` anchors.
+const EMAIL_STICKY = /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,255}\.[a-zA-Z]{2,24}/y;
 
 // No lookbehind anywhere in this file: a regex literal with (?<!…) is a
 // parse-time SyntaxError on Safari <16.4 and kills every chunk importing this
@@ -37,11 +38,116 @@ const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,255}\.[a-zA-Z]{2,2
 // `RangeError: Maximum regex stack depth reached` on one 3.8k-character
 // agent reply, which froze the app (V8 never showed it). "A label does not
 // end in `-`" is checked after the match (LABEL_ENDS_IN_HYPHEN).
-const URL_PATTERN =
-  /(?:https?:\/\/(?:www\.)?|www\.)[-a-zA-Z0-9@:%._+~#=]{1,256}(?:\.[a-zA-Z0-9()]{1,6}){1,64}\b(?:[-a-zA-Z0-9()@:%_+.~#?&/=]*)|(?:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\.){1,64}(?:com|org|net|io|dev|app|ai|co|uk|de|fr|it|es|jp|cn|in|br|au|ca|us|gov|edu|xyz|info|tech|online|site|me|cc|ws|name|mobi|tv|biz|us|eu|academy|agency|blog|chat|cloud|digital|email|finance|global|health|legal|media|money|news|page|shop|store|studio|ventures|vc|world)\b(?:\/[-a-zA-Z0-9()@:%_+.~#?&/=]*)?/g;
+const URL_STICKY =
+  /(?:https?:\/\/(?:www\.)?|www\.)[-a-zA-Z0-9@:%._+~#=]{1,256}(?:\.[a-zA-Z0-9()]{1,6}){1,64}\b(?:[-a-zA-Z0-9()@:%_+.~#?&/=]*)|(?:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\.){1,64}(?:com|org|net|io|dev|app|ai|co|uk|de|fr|it|es|jp|cn|in|br|au|ca|us|gov|edu|xyz|info|tech|online|site|me|cc|ws|name|mobi|tv|biz|us|eu|academy|agency|blog|chat|cloud|digital|email|finance|global|health|legal|media|money|news|page|shop|store|studio|ventures|vc|world)\b(?:\/[-a-zA-Z0-9()@:%_+.~#?&/=]*)?/y;
+
+/** Exact lowercase bare-domain TLD set from `URL_STICKY` for SIMD `.` anchoring. */
+const BARE_TLDS = new Set([
+  'com', 'org', 'net', 'io', 'dev', 'app', 'ai', 'co', 'uk', 'de', 'fr', 'it', 'es', 'jp',
+  'cn', 'in', 'br', 'au', 'ca', 'us', 'gov', 'edu', 'xyz', 'info', 'tech', 'online', 'site',
+  'me', 'cc', 'ws', 'name', 'mobi', 'tv', 'biz', 'eu', 'academy', 'agency', 'blog', 'chat',
+  'cloud', 'digital', 'email', 'finance', 'global', 'health', 'legal', 'media', 'money',
+  'news', 'page', 'shop', 'store', 'studio', 'ventures', 'vc', 'world',
+]);
+const MAX_BARE_TLD_LEN = 8; // 'ventures'
+
+/** A full stop, colon or question mark after a URL ends the sentence, not the address. */
+function withoutSentenceEnd(url: string): string {
+  let end = url.length;
+  while (end > 0 && '.:?'.includes(url[end - 1]!)) end--;
+  return url.slice(0, end);
+}
 
 /** A bare-domain host with a label that ends in `-` (`foo-.com`) is not a host. */
 const LABEL_ENDS_IN_HYPHEN = /-\./;
+const PROTOCOL_OR_WWW_PREFIX = /^(?:https?:\/\/|www\.)/i;
+const FENCE_RE = /```[\s\S]*?```/g;
+const INLINE_CODE_RE = /`[^`\n]+`/g;
+const BLOCK_MATH_RE = /\$\$[\s\S]*?\$\$/g;
+const DEFINITION_RE = /^ {0,3}\[[^\]\n]{1,999}\]:[^\n]*/gm;
+
+function isAsciiLower(code: number): boolean {
+  return code >= 97 && code <= 122;
+}
+
+function isHostChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 48 && code <= 57) ||
+    code === 45
+  );
+}
+
+function isWordChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 48 && code <= 57) ||
+    code === 95
+  );
+}
+
+function isEmailLocalChar(code: number): boolean {
+  return isWordChar(code) || code === 46 || code === 37 || code === 43 || code === 45;
+}
+
+/**
+ * Find the next `.` at or after `from` that immediately precedes a lowercase TLD
+ * in `BARE_TLDS` at a word boundary and follows a host char. Uses native `indexOf`
+ * so plain prose with sentence periods skips in ~0.01ms.
+ */
+function findNextBareTldDot(text: string, from: number): number {
+  const len = text.length;
+  let dot = text.indexOf('.', from < 1 ? 1 : from);
+  while (dot !== -1 && dot + 2 < len) {
+    if (isAsciiLower(text.charCodeAt(dot + 1)) && isHostChar(text.charCodeAt(dot - 1))) {
+      let end = dot + 2;
+      const maxEnd = dot + 2 + MAX_BARE_TLD_LEN < len ? dot + 2 + MAX_BARE_TLD_LEN : len;
+      while (end < maxEnd && isAsciiLower(text.charCodeAt(end))) {
+        end++;
+      }
+      const tldLen = end - dot - 1;
+      if (
+        tldLen >= 2 &&
+        tldLen <= MAX_BARE_TLD_LEN &&
+        (end === len || !isWordChar(text.charCodeAt(end))) &&
+        BARE_TLDS.has(text.slice(dot + 1, end))
+      ) {
+        return dot;
+      }
+    }
+    dot = text.indexOf('.', dot + 1);
+  }
+  return -1;
+}
+
+/**
+ * Walk back from a bare-TLD `dot` over up to 64 valid `[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\.`
+ * host labels, bounded by `minBound`. Returns `-1` if no valid label precedes `dot`.
+ */
+function bareDomainStartBeforeDot(text: string, dot: number, minBound: number): number {
+  let labelEnd = dot;
+  let bestStart = -1;
+  for (let labels = 0; labels < 64; labels++) {
+    const limit = labelEnd - 63 > minBound ? labelEnd - 63 : minBound;
+    let i = labelEnd;
+    while (i > limit && isHostChar(text.charCodeAt(i - 1))) {
+      i--;
+    }
+    let start = i;
+    while (start < labelEnd && text.charCodeAt(start) === 45) {
+      start++;
+    }
+    if (start === labelEnd) break;
+    bestStart = start;
+    if (start !== i) break;
+    if (start > minBound && isHostChar(text.charCodeAt(start - 1))) break;
+    if (start <= minBound + 1 || text.charCodeAt(start - 1) !== 46) break;
+    labelEnd = start - 1;
+  }
+  return bestStart;
+}
 
 /**
  * Character scan for unescaped `$…$` inline-math spans (interior non-empty,
@@ -151,50 +257,71 @@ function angleLinkBodyStart(text: string, i: number): number {
  */
 function buildProtectedRanges(text: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
-
-  // ── Fenced code blocks  ```...``` ────────────────────────────────────────
-  const fenceRe = /```[\s\S]*?```/g;
   let m: RegExpExecArray | null;
-  while ((m = fenceRe.exec(text)) !== null) {
-    ranges.push([m.index, m.index + m[0].length - 1]);
+
+  // ── Fenced code blocks  ```...```  and Inline code  `...` ───────────────
+  if (text.includes('`')) {
+    if (text.includes('```')) {
+      FENCE_RE.lastIndex = 0;
+      while ((m = FENCE_RE.exec(text)) !== null) {
+        ranges.push([m.index, m.index + m[0].length - 1]);
+      }
+    }
+    INLINE_CODE_RE.lastIndex = 0;
+    while ((m = INLINE_CODE_RE.exec(text)) !== null) {
+      ranges.push([m.index, m.index + m[0].length - 1]);
+    }
   }
 
-  // ── Inline code  `...` ───────────────────────────────────────────────────
-  const inlineCodeRe = /`[^`\n]+`/g;
-  while ((m = inlineCodeRe.exec(text)) !== null) {
-    ranges.push([m.index, m.index + m[0].length - 1]);
+  // ── Block math  $$...$$  and Inline math  $...$ ─────────────────────────
+  if (text.includes('$')) {
+    if (text.includes('$$')) {
+      BLOCK_MATH_RE.lastIndex = 0;
+      while ((m = BLOCK_MATH_RE.exec(text)) !== null) {
+        ranges.push([m.index, m.index + m[0].length - 1]);
+      }
+    }
+    pushInlineMathRanges(text, ranges);
   }
 
-  // ── Block math  $$...$$ ──────────────────────────────────────────────────
-  const blockMathRe = /\$\$[\s\S]*?\$\$/g;
-  while ((m = blockMathRe.exec(text)) !== null) {
-    ranges.push([m.index, m.index + m[0].length - 1]);
-  }
+  // ── Markdown links  [text](url), definitions  [label]: url, open links ──
+  if (text.includes('[')) {
+    // Protect BOTH the link-text part AND the url part so we never re-process them.
+    pushMarkdownLinkRanges(text, ranges);
 
-  // ── Inline math  $...$ (not markdown-escaped \$ currency) ───────────────
-  pushInlineMathRanges(text, ranges);
+    // The target of every `[text][label]`. Wrapping its URL corrupts the
+    // definition, and each reference then renders as `text [blocked]`. Up to
+    // three spaces of indent, as in CommonMark; four makes an indented code block.
+    if (text.includes(']:')) {
+      DEFINITION_RE.lastIndex = 0;
+      while ((m = DEFINITION_RE.exec(text)) !== null) {
+        ranges.push([m.index, m.index + m[0].length - 1]);
+      }
+    }
 
-  // ── Markdown links  [text](url) ─────────────────────────────────────────
-  // Protect BOTH the link-text part AND the url part so we never re-process them.
-  pushMarkdownLinkRanges(text, ranges);
-
-  // ── Link reference definitions  [label]: https://… ──────────────────────
-  // The target of every `[text][label]`. Wrapping its URL corrupts the
-  // definition, and each reference then renders as `text [blocked]`. Up to
-  // three spaces of indent, as in CommonMark; four makes an indented code block.
-  const definitionRe = /^ {0,3}\[[^\]\n]{1,999}\]:[^\n]*/gm;
-  while ((m = definitionRe.exec(text)) !== null) {
-    ranges.push([m.index, m.index + m[0].length - 1]);
+    // A link still being written at the very end  [text](url…
+    const openLink = openMarkdownLinkAtEnd(text);
+    if (openLink) ranges.push([openLink.start, text.length - 1]);
   }
 
   // ── Bare markdown link references  <url> ────────────────────────────────
-  pushAngleLinkRanges(text, ranges);
+  if (text.includes('<')) {
+    pushAngleLinkRanges(text, ranges);
+  }
 
-  // ── A link still being written at the very end  [text](url… ─────────────
-  const openLink = openMarkdownLinkAtEnd(text);
-  if (openLink) ranges.push([openLink.start, text.length - 1]);
-
-  return ranges;
+  if (ranges.length <= 1) return ranges;
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const curr = ranges[i];
+    const prev = merged[merged.length - 1];
+    if (curr[0] <= prev[1] + 1) {
+      if (curr[1] > prev[1]) prev[1] = curr[1];
+    } else {
+      merged.push(curr);
+    }
+  }
+  return merged;
 }
 
 /** A markdown link the text ends inside of. See `openMarkdownLinkAtEnd`. */
@@ -251,10 +378,20 @@ function isInProtectedRange(
   length: number,
   ranges: Array<[number, number]>,
 ): boolean {
+  if (ranges.length === 0) return false;
   const end = index + length - 1;
-  for (const [start, rangeEnd] of ranges) {
-    // Any overlap means protected
-    if (index <= rangeEnd && end >= start) return true;
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const [start, rangeEnd] = ranges[mid];
+    if (end < start) {
+      hi = mid - 1;
+    } else if (index > rangeEnd) {
+      lo = mid + 1;
+    } else {
+      return true;
+    }
   }
   return false;
 }
@@ -266,71 +403,134 @@ function isInProtectedRange(
 export function autoLinkUrls(text: string): string {
   if (!text || typeof text !== 'string') return text;
 
+  // Fast-path: SIMD indexOf checks for every possible email/URL anchor.
+  // Plain English prose (even with sentence periods) returns immediately with
+  // zero regex executions and zero buildProtectedRanges passes.
+  const hasAt = text.includes('@');
+  let nextHttp = text.indexOf('http://');
+  let nextHttps = text.indexOf('https://');
+  let nextWww = text.indexOf('www.');
+  let bareDot = findNextBareTldDot(text, 0);
+  if (!hasAt && nextHttp === -1 && nextHttps === -1 && nextWww === -1 && bareDot === -1) {
+    return text;
+  }
+
   // Build protected ranges from the ORIGINAL text before any mutation.
   const ranges = buildProtectedRanges(text);
 
   // Collect replacements: [index, length, replacement]
   // We process emails first, then URLs, collecting all non-overlapping matches.
   const replacements: Array<{ index: number; length: number; replacement: string }> = [];
-  const covered = new Set<number>(); // track indices already claimed
+  const emailRanges: Array<[number, number]> = [];
 
-  // ── Emails ───────────────────────────────────────────────────────────────
-  EMAIL_PATTERN.lastIndex = 0;
-  let emailMatch: RegExpExecArray | null;
-  while ((emailMatch = EMAIL_PATTERN.exec(text)) !== null) {
-    const { index } = emailMatch;
-    const email = emailMatch[0];
-    if (isInProtectedRange(index, email.length, ranges)) continue;
-    // Mark indices as covered
-    for (let i = index; i < index + email.length; i++) covered.add(i);
-    replacements.push({
-      index,
-      length: email.length,
-      replacement: `[${email}](mailto:${email})`,
-    });
+  // ── Emails (anchored on '@') ─────────────────────────────────────────────
+  if (hasAt) {
+    let emailCursor = 0;
+    let at = text.indexOf('@', 0);
+    while (at !== -1) {
+      const minStart = at - 64 > emailCursor ? at - 64 : emailCursor;
+      let start = at;
+      while (start > minStart && isEmailLocalChar(text.charCodeAt(start - 1))) {
+        start--;
+      }
+      if (start < at) {
+        EMAIL_STICKY.lastIndex = start;
+        const emailMatch = EMAIL_STICKY.exec(text);
+        if (emailMatch !== null) {
+          const email = emailMatch[0];
+          emailCursor = start + email.length;
+          if (!isInProtectedRange(start, email.length, ranges)) {
+            emailRanges.push([start, start + email.length - 1]);
+            replacements.push({
+              index: start,
+              length: email.length,
+              replacement: `[${email}](mailto:${email})`,
+            });
+          }
+          at = text.indexOf('@', emailCursor);
+          continue;
+        }
+      }
+      at = text.indexOf('@', at + 1);
+    }
   }
 
-  // ── URLs ─────────────────────────────────────────────────────────────────
-  URL_PATTERN.lastIndex = 0;
-  let urlMatch: RegExpExecArray | null;
-  while ((urlMatch = URL_PATTERN.exec(text)) !== null) {
-    const { index } = urlMatch;
-    const url = urlMatch[0];
-    // Bare-domain matches (no protocol/www) directly after '/' or '@' are file
-    // paths or email tails, not links — the old (?<![/@]) lookbehind, applied here.
-    const isBareDomain = !/^(?:https?:\/\/|www\.)/i.test(url);
-    if (isBareDomain && index > 0 && (text[index - 1] === '/' || text[index - 1] === '@')) continue;
-    if (isBareDomain && LABEL_ENDS_IN_HYPHEN.test(url.split('/', 1)[0])) continue;
-    // Skip if overlaps a protected range or an already-claimed email
-    if (isInProtectedRange(index, url.length, ranges)) continue;
-    // Skip if any char in this match was already claimed by an email replacement
-    let overlapsEmail = false;
-    for (let i = index; i < index + url.length; i++) {
-      if (covered.has(i)) {
-        overlapsEmail = true;
-        break;
+  // ── URLs (anchored on earliest of http://, https://, www., bare TLD) ────
+  if (nextHttp !== -1 || nextHttps !== -1 || nextWww !== -1 || bareDot !== -1) {
+    let urlCursor = 0;
+    let bareStart = -1;
+    while (true) {
+      if (nextHttp !== -1 && nextHttp < urlCursor) {
+        nextHttp = text.indexOf('http://', urlCursor);
+      }
+      if (nextHttps !== -1 && nextHttps < urlCursor) {
+        nextHttps = text.indexOf('https://', urlCursor);
+      }
+      if (nextWww !== -1 && nextWww < urlCursor) {
+        nextWww = text.indexOf('www.', urlCursor);
+      }
+      if (bareDot !== -1 && (bareDot <= urlCursor || bareStart < urlCursor)) {
+        if (bareDot <= urlCursor) {
+          bareDot = findNextBareTldDot(text, urlCursor + 1);
+        }
+        bareStart = -1;
+        while (bareDot !== -1) {
+          bareStart = bareDomainStartBeforeDot(text, bareDot, urlCursor);
+          if (bareStart !== -1) break;
+          bareDot = findNextBareTldDot(text, bareDot + 1);
+        }
+      }
+
+      let pos = -1;
+      if (nextHttp !== -1 && (pos === -1 || nextHttp < pos)) pos = nextHttp;
+      if (nextHttps !== -1 && (pos === -1 || nextHttps < pos)) pos = nextHttps;
+      if (nextWww !== -1 && (pos === -1 || nextWww < pos)) pos = nextWww;
+      if (bareStart !== -1 && (pos === -1 || bareStart < pos)) pos = bareStart;
+      if (pos === -1) break;
+
+      URL_STICKY.lastIndex = pos;
+      const urlMatch = URL_STICKY.exec(text);
+      if (urlMatch !== null) {
+        const url = withoutSentenceEnd(urlMatch[0]);
+        urlCursor = pos + url.length;
+        // Bare-domain matches (no protocol/www) directly after '/' or '@' are file
+        // paths or email tails, not links — the old (?<![/@]) lookbehind, applied here.
+        const isBareDomain = !PROTOCOL_OR_WWW_PREFIX.test(url);
+        if (isBareDomain && pos > 0 && (text[pos - 1] === '/' || text[pos - 1] === '@')) continue;
+        if (isBareDomain && LABEL_ENDS_IN_HYPHEN.test(url.split('/', 1)[0])) continue;
+        // Skip if overlaps a protected range or an already-claimed email
+        if (isInProtectedRange(pos, url.length, ranges)) continue;
+        if (isInProtectedRange(pos, url.length, emailRanges)) continue;
+
+        let href = url;
+        if (!url.startsWith('http://') && !url.startsWith('https://')) {
+          href = `https://${url}`;
+        }
+
+        replacements.push({ index: pos, length: url.length, replacement: `[${url}](${href})` });
+      } else {
+        if (nextHttp === pos) nextHttp = text.indexOf('http://', pos + 7);
+        if (nextHttps === pos) nextHttps = text.indexOf('https://', pos + 8);
+        if (nextWww === pos) nextWww = text.indexOf('www.', pos + 4);
+        if (bareStart === pos) {
+          bareDot = findNextBareTldDot(text, bareDot + 1);
+          bareStart = -1;
+        }
       }
     }
-    if (overlapsEmail) continue;
-
-    // Skip bare domain matches that look like plain file paths (no TLD after /)
-    // Add https:// protocol if missing
-    let href = url;
-    if (!/^https?:\/\//i.test(url)) {
-      href = `https://${url.replace(/^www\./, '')}`;
-      if (url.startsWith('www.')) href = `https://${url}`;
-    }
-
-    replacements.push({ index, length: url.length, replacement: `[${url}](${href})` });
   }
 
   if (replacements.length === 0) return text;
 
-  // Apply in reverse order to preserve indices
-  replacements.sort((a, b) => b.index - a.index);
-  let result = text;
+  // Apply in forward order with chunk array join to avoid O(K * N) string copies.
+  replacements.sort((a, b) => a.index - b.index);
+  const parts: string[] = [];
+  let cursor = 0;
   for (const { index, length, replacement } of replacements) {
-    result = result.substring(0, index) + replacement + result.substring(index + length);
+    if (index > cursor) parts.push(text.slice(cursor, index));
+    parts.push(replacement);
+    cursor = index + length;
   }
-  return result;
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts.join('');
 }

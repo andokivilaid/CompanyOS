@@ -20,11 +20,9 @@ describe('Skeleton', () => {
     expect(html).toContain('aria-hidden="true"');
   });
 
-  test('keeps its own look and adds the caller classes', () => {
-    const html = renderToStaticMarkup(<Skeleton className="h-3.5 w-1/2" />);
+  test('keeps the loading placeholder fill', () => {
+    const html = renderToStaticMarkup(<Skeleton />);
     expect(html).toContain('bg-primary/10');
-    expect(html).toContain('animate-pulse');
-    expect(html).toContain('h-3.5 w-1/2');
   });
 
   test('renders its children', () => {

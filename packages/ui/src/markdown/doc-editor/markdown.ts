@@ -376,7 +376,7 @@ const escapeAttribute = (text: string) => escapeHtml(text).replace(/"/g, '&quot;
 /* ------------------------------------------------------------------------ */
 
 let schema: Schema | null = null;
-const docSchema = () => (schema ??= getSchema(docExtensions({ editable: true, placeholder: () => '' })));
+const docSchema = () => (schema ??= getSchema(docExtensions({ placeholder: () => '' })));
 
 /** TipTap's `elementFromString`: it drops whitespace-only text nodes of a newline (and two spaces). */
 function removeWhitespaces(node: Element) {
@@ -440,10 +440,12 @@ function markSoftBreaks(doc: Document) {
 /* HTML → Markdown                                                           */
 /* ------------------------------------------------------------------------ */
 
-let service: TurndownService | null = null;
+const services = new Map<boolean, TurndownService>();
 
-function turndown(): TurndownService {
-  if (service) return service;
+/** The editor's HTML → Markdown; `bareUrls`: a link that reads as its address saves bare (`autolink`). */
+function turndown(bareUrls: boolean): TurndownService {
+  const cached = services.get(bareUrls);
+  if (cached) return cached;
   const td = new TurndownService({
     headingStyle: 'atx',
     hr: '---',
@@ -497,6 +499,20 @@ function turndown(): TurndownService {
   const escape = td.escape.bind(td);
   td.escape = (text: string) => escape(text).replace(/(\w)\\_(?=\w)/g, '$1_');
   td.remove(['label']);
+  // A link that reads as its own address (a bare URL in the file) saves bare, as it was written: no
+  // space, bracket or quote, no closing punctuation, and where GFM links one (the start of a line, after
+  // a space or `(`). `toMarkdown` keeps it bare only when the file opens as the same links (a title,
+  // bold inside, the text right after it).
+  if (bareUrls) td.addRule('autolink', {
+    filter: (node) => {
+      const href = node.nodeName === 'A' ? node.getAttribute('href') : null;
+      const before = node.previousSibling;
+      const starts = !before || before.nodeName === 'BR' || (before.nodeName === 'SPAN' && (before as HTMLElement).hasAttribute('data-soft-break')) || (before.nodeType === 3 && /[\s(]$/.test(before.textContent ?? ''));
+      return !!href && starts && node.textContent === href && /^https?:\/\/[^\s<>()[\]"'`]*[^\s<>()[\]"'`.,;:!?*_~]$/.test(href);
+    },
+    // The text is the address (the filter): written as is, never escaped.
+    replacement: (_content, node) => node.textContent ?? '',
+  });
   // A video stays an HTML tag inside the Markdown: Markdown has none.
   td.keep(['video']);
   // A link card stays one line of HTML (doc-embed.tsx): a Markdown HTML block, served as written.
@@ -509,8 +525,25 @@ function turndown(): TurndownService {
     filter: (node) => node.nodeName === 'PRE' && (node as HTMLElement).hasAttribute(RAW_ATTRIBUTE),
     replacement: (_content, node) => `\n\n${node.textContent ?? ''}\n\n`,
   });
-  service = td;
+  services.set(bareUrls, td);
   return td;
+}
+
+/** Each link `markdown` opens as. */
+function linksOf(markdown: string): string[] {
+  const doc = new DOMParser().parseFromString(convertedHtml(markdown), 'text/html');
+  return Array.from(doc.querySelectorAll('a'), (a) => a.outerHTML);
+}
+
+/**
+ * HTML → Markdown with its bare URLs, unless the result opens as other links than the bracketed
+ * `[url](url)` would: a bare URL takes in the text right after it (`url)Suffix`).
+ */
+function toMarkdown(html: string): string {
+  const bare = turndown(true).turndown(html);
+  if (!/<a\s/.test(html)) return bare;
+  const bracketed = turndown(false).turndown(html);
+  return bare === bracketed || linksOf(bare).join('\n') === linksOf(bracketed).join('\n') ? bare : bracketed;
 }
 
 /** The editor's HTML, cleaned for turndown. */
@@ -561,7 +594,7 @@ function savedBlocks(html: string): SavedBlock[] | null {
   // `md` never reaches the file (a video and a link card save as their HTML).
   body.querySelectorAll(`[${MD_ATTRIBUTE}]`).forEach((el) => el.removeAttribute(MD_ATTRIBUTE));
   elements.forEach((el, i) => {
-    blocks[i].markdown = blocks[i].raw ? (el.textContent ?? '') : turndown().turndown(el.outerHTML);
+    blocks[i].markdown = blocks[i].raw ? (el.textContent ?? '') : toMarkdown(el.outerHTML);
   });
   return blocks;
 }
@@ -624,7 +657,7 @@ function plainMarkdown(html: string): string {
     el.replaceWith(p);
     p.appendChild(el);
   });
-  return `${turndown().turndown(body.innerHTML).trim()}\n`;
+  return `${toMarkdown(body.innerHTML).trim()}\n`;
 }
 
 export function htmlToMarkdown(html: string): string {

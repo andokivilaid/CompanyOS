@@ -19,6 +19,8 @@ import { normalizeString, serializeProject } from '../lib/serializers';
 import { readJsonObject } from '../../shared/http-body';
 import { rethrowDatabaseError } from '../../shared/database-errors';
 import { workspaceIdParam } from '../../shared/route-params';
+import { actorOf } from '../../middleware/actor';
+import { assertWorkspaceGitAllowed } from '../lib/workspace-git-access';
 
 export function registerProjectGitRoutes(): void {
   // POST /v1/projects/:projectId/git-token
@@ -30,6 +32,9 @@ export function registerProjectGitRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/git-token',
+      operationId: 'git_token.create',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_GITOPS_PUSH,
+      'x-kortix-exposure': 'local',
       tags: ['github'],
       summary: 'Mint a short-lived Git token for the project repository',
       ...auth,
@@ -41,7 +46,7 @@ export function registerProjectGitRoutes(): void {
           ...errors(404, 409, 503),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -61,6 +66,8 @@ export function registerProjectGitRoutes(): void {
         'A raw git push credential is never handed to a session. Push through the Kortix git origin (git_origin_url).',
       );
     }
+    // Owner decision M1 (A4.5): in view mode a raw push credential is git, so it needs manage at the root.
+    await assertWorkspaceGitAllowed(await actorOf(c, loaded.row.accountId), loaded.row);
 
     const connection = await getProjectGitConnection(projectId);
     const remote = getProjectGitRemote(loaded.row, connection);
@@ -122,6 +129,9 @@ export function registerProjectGitRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/git/connection',
+      operationId: 'git.connection.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['github'],
       summary: 'Get the project Git connection',
       ...auth,
@@ -140,7 +150,7 @@ export function registerProjectGitRoutes(): void {
         ...errors(404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -164,6 +174,9 @@ export function registerProjectGitRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/git/collaborators',
+      operationId: 'git.collaborators.add',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['github'],
       summary: 'Add a Git repository collaborator',
       ...auth,
@@ -179,7 +192,7 @@ export function registerProjectGitRoutes(): void {
           ...errors(400, 404, 409, 502),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -187,6 +200,8 @@ export function registerProjectGitRoutes(): void {
     // membership-tier, not plain write. Gate on members.manage so a member (or a
     // scoped agent via the fold) can't add external collaborators.
     await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE);
+    // Owner decision M1 (A4.5): in view mode a collaborator reads the whole repository, so the inviter needs manage at the root.
+    await assertWorkspaceGitAllowed(await actorOf(c, loaded.row.accountId), loaded.row);
 
     const body = await readJsonObject(c);
     const username = normalizeString(body.github_username ?? body.username ?? body.login);

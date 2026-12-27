@@ -19,12 +19,12 @@ import { Button } from '../../../primitives/button';
 import { ConfirmDialog } from '../../../primitives/confirm-dialog';
 import { EntityAvatar } from '../../../primitives/entity-avatar';
 import { OpenAI } from '../../../internal/icons/open-ai';
-import { SettingsSectionHeader } from '../../../primitives/settings-section-header';
-import { Skeleton } from '../../../primitives/skeleton';
+import { SETTINGS_ROW_GROUP_CLASS, SettingsEmpty } from '../../../primitives/settings-row';
+import { SettingsSubsectionHeader } from '../../../primitives/settings-subsection-header';
+import { Skeleton, SkeletonText } from '../../../primitives/skeleton';
 import { errorToast, successToast } from '../../../primitives/toast';
-import { EmptyState } from '../../../primitives/empty-state';
 import { ErrorState } from '../../../primitives/error-state';
-import { AccessList, AccessRow } from '../../../access/access';
+import { AccessRow } from '../../../access/access';
 import { useTranslations } from '../../../i18n';
 import { listOAuthGrants, revokeOAuthGrant, type OAuthGrant } from '@kortix/sdk';
 import { PlugsConnectedIcon, ProhibitIcon } from '@phosphor-icons/react';
@@ -56,7 +56,14 @@ export function connectedAppMetaParts(grant: OAuthGrant, copy: ConnectedAppMetaC
   return parts;
 }
 
-export function ConnectedApps({ relativeTime }: { relativeTime: (iso: string) => string }) {
+export function ConnectedApps({
+  relativeTime,
+  hideEmpty = false,
+}: {
+  relativeTime: (iso: string) => string;
+  /** Draw nothing until an app is approved: a page whose first job is adding one. */
+  hideEmpty?: boolean;
+}) {
   const t = useTranslations('settings.connectedApps');
   const queryClient = useQueryClient();
   const [revokeTarget, setRevokeTarget] = useState<OAuthGrant | null>(null);
@@ -78,34 +85,49 @@ export function ConnectedApps({ relativeTime }: { relativeTime: (iso: string) =>
   });
 
   const grants = grantsQuery.data ?? [];
+  if (hideEmpty && (grantsQuery.isLoading || (grantsQuery.isSuccess && grants.length === 0))) return null;
 
   return (
-    <section className="space-y-3 pt-4">
-      <SettingsSectionHeader title={t('title')} />
+    <section className="space-y-3">
+      {/* A section of the pane, so a section heading: the pane's title is the page's. */}
+      <SettingsSubsectionHeader title={t('title')} />
       {grantsQuery.isLoading ? (
-        <Skeleton className="h-14 rounded-md" />
+        // One app row in the loaded card's shape: the app tile, a name and a meta line.
+        <div className={SETTINGS_ROW_GROUP_CLASS} aria-hidden>
+          <div className="flex items-center gap-3 px-4 py-3">
+            <Skeleton className="size-8 shrink-0 rounded-lg py-0" />
+            <div className="min-w-0 flex-1">
+              <SkeletonText className="text-sm" barClassName="w-32" />
+              <SkeletonText className="text-xs" barClassName="w-48" />
+            </div>
+          </div>
+        </div>
       ) : grantsQuery.isError ? (
         <ErrorState
           size="sm"
           title={t('loadFailed')}
           description={grantsQuery.error instanceof Error ? grantsQuery.error.message : undefined}
           action={
-            <Button variant="outline" size="sm" onClick={() => grantsQuery.refetch()}>
+            <Button variant="outline" onClick={() => grantsQuery.refetch()}>
               {t('retry')}
             </Button>
           }
         />
       ) : grants.length === 0 ? (
-        <EmptyState icon={PlugsConnectedIcon} size="sm" title={t('emptyTitle')} description={t('emptyDescription')} />
+        <SettingsEmpty>{t('emptyTitle')}</SettingsEmpty>
       ) : (
-        <AccessList>
+        // The settings card, as the key list above it: it hangs 16px into the
+        // gutter and each row pads 16px, so the app marks start on the section
+        // title's left edge (the keyline).
+        <ul className={SETTINGS_ROW_GROUP_CLASS}>
           {grants.map((grant) => (
             <AccessRow
               key={grant.client_id}
+              className="rounded-none border-0 bg-transparent"
               leading={
                 isOpenAiApp(grant) ? (
                   <span
-                    className={`flex size-8 shrink-0 items-center justify-center rounded-md ${OPENAI_TILE}`}
+                    className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${OPENAI_TILE}`}
                   >
                     <OpenAI className="size-5" />
                   </span>
@@ -116,7 +138,7 @@ export function ConnectedApps({ relativeTime }: { relativeTime: (iso: string) =>
               title={grant.name}
               badges={
                 grant.self_registered ? (
-                  <Badge variant="update" size="sm">
+                  <Badge variant="update">
                     {t('unverified')}
                   </Badge>
                 ) : undefined
@@ -138,7 +160,7 @@ export function ConnectedApps({ relativeTime }: { relativeTime: (iso: string) =>
               pending={revokeMutation.isPending && revokeTarget?.client_id === grant.client_id}
             />
           ))}
-        </AccessList>
+        </ul>
       )}
 
       <ConfirmDialog

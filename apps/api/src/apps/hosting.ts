@@ -1,10 +1,12 @@
 import { createHash, createHmac } from 'node:crypto';
 import { config, type SandboxProviderName } from '../config';
+import { masterKeysForReading } from '../shared/master-key';
 import { logger } from '../lib/logger';
 import {
   getProvider,
   type ProvisionResult,
   type ResolvedSandboxIngress,
+  type SandboxIngressRequest,
   type SandboxProvider,
   type SandboxStatus,
 } from '../platform/providers';
@@ -13,6 +15,21 @@ import {
   type BuildLogTap,
   type SandboxProviderAdapter,
 } from '../snapshots/providers';
+import {
+  diagnoseAppRuntime,
+  type AppRuntimeDiagnosis,
+  type DiagnosisTarget,
+} from './runtime-diagnosis';
+
+/**
+ * A provider proxy answers 502 "upstream unreachable" when nothing listens on
+ * the control port: kortix-appd is not running. Say that, not "upstream".
+ */
+export function describeControlError(message: string): string {
+  if (!/status returned 502/.test(message) || !/unreachable|failed to connect|connection refused/i.test(message)) return message;
+  return `kortix-appd is unreachable on its control port ${APP_CONTROL_PORT}: nothing answers there, so the supervisor `
+    + `exited or never started (${message})`;
+}
 
 export const APP_CONTROL_PORT = 7331;
 export const APP_INGRESS_PORT = 8080;
@@ -31,8 +48,7 @@ export interface AppMachineSpec {
 /**
  * A Platinum App template carries these minimal defaults; each machine passes
  * its own size at create (Platinum enforces the template's as a floor), so a
- * resize never rebuilds the image. Daytona sizes the box from the
- * template, so there the template keeps the App's size.
+ * resize never rebuilds the image.
  */
 export const APP_TEMPLATE_MACHINE: AppMachineSpec = { cpuCores: 1, memoryGb: 1, diskGb: 1 };
 
@@ -98,9 +114,22 @@ interface HostingDependencies {
   runtimeProvider: (provider: SandboxProviderName) => SandboxProvider;
   fetch: typeof globalThis.fetch;
   controlSecret: string;
+  /** Master keys a rotation replaced: an App started before it holds a bearer made with one. */
+  previousControlSecrets: string[];
   sleep: (ms: number) => Promise<void>;
   stopSettleTimeoutMs: number;
+  /** HTTP ingress through the shared preview-link cache (sandbox-proxy/backend.ts). */
+  cachedIngress: (
+    sandbox: { externalId: string; provider: string },
+    request: SandboxIngressRequest,
+  ) => Promise<ResolvedSandboxIngress>;
+  forgetIngress: (externalId: string, port: number) => Promise<void>;
 }
+
+// Loaded on first use: sandbox-proxy/backend brings the session proxy's whole
+// import graph, and every module that imports hosting.ts would load it, test
+// files with narrow module stubs included.
+const previewLinks = () => import('../sandbox-proxy/backend');
 
 function defaultDependencies(): HostingDependencies {
   return {
@@ -108,8 +137,11 @@ function defaultDependencies(): HostingDependencies {
     runtimeProvider: (provider) => getProvider(provider),
     fetch: globalThis.fetch,
     controlSecret: config.API_KEY_SECRET,
+    previousControlSecrets: masterKeysForReading().slice(1),
     sleep: (ms) => Bun.sleep(ms),
     stopSettleTimeoutMs: APP_PROVIDER_STOP_SETTLE_TIMEOUT_MS,
+    cachedIngress: async (sandbox, request) => (await previewLinks()).resolveSandboxIngress(sandbox, request),
+    forgetIngress: async (externalId, port) => (await previewLinks()).invalidatePreviewLink(externalId, port),
   };
 }
 
@@ -170,10 +202,8 @@ export class AppHostingProvider {
       envVars: { ...input.envVars, KORTIX_APPD_TOKEN: token },
       ...(input.volumes && Object.keys(input.volumes).length > 0 ? { volumes: input.volumes, volumesRequired: true } : {}),
       // On-demand Apps keep the provider's idle backstop. An always-on App opts
-      // out of it on Platinum, where 0 means persistent. Daytona clamps 0 to a
-      // 1-minute stop, so there it keeps the backstop and
-      // the keep-alive pass renews it every 5 minutes (`renewLifecycle`).
-      ...(input.alwaysOn && input.provider === 'platinum' ? { autoStopInterval: 0 } : {}),
+      // out of it: on Platinum 0 means persistent.
+      ...(input.alwaysOn ? { autoStopInterval: 0 } : {}),
     });
     try {
       await provider.ensureAppRuntimeStarted(result.externalId);
@@ -215,11 +245,6 @@ export class AppHostingProvider {
   /** The provider's own answer. The database row can be wrong about it. */
   async providerStatus(provider: SandboxProviderName, externalId: string): Promise<SandboxStatus> {
     return this.dependencies.runtimeProvider(provider).getStatus(externalId);
-  }
-
-  /** Reset the provider's idle timer without waking a stopped runtime. */
-  async renewLifecycle(provider: SandboxProviderName, externalId: string): Promise<void> {
-    await this.dependencies.runtimeProvider(provider).renewLifecycle(externalId);
   }
 
   async ensureRunning(provider: SandboxProviderName, externalId: string): Promise<void> {
@@ -278,15 +303,14 @@ export class AppHostingProvider {
     try {
       await runtimeProvider.stop(externalId);
     } catch (error) {
-      // Provider stop endpoints are not consistently idempotent. Daytona, for
-      // example, rejects a second stop after it already archived the sandbox.
+      // Provider stop endpoints are not consistently idempotent (Daytona, since
+      // removed, rejected a second stop after it archived the sandbox).
       // Confirm provider truth before deciding whether the operation failed.
       let status = await runtimeProvider.getStatus(externalId).catch(() => 'unknown' as const);
       if (status === 'stopped' || status === 'removed') return;
       // A conflict can also mean the sandbox is mid-flight between provider
-      // states: Daytona rejects a stop with "Sandbox state change in progress"
-      // while a start, archive or restore is running, and its reported state
-      // still reads running at that instant. The desired state is stopped
+      // states: a stop refused while a start, archive or restore is running,
+      // with the reported state still reading running at that instant. The desired state is stopped
       // either way, so give the transition a bounded window to settle — a
       // sandbox that reports stopped or removed satisfies the request, and one
       // that stays running accepts a stop retry. Exhausting the window keeps
@@ -322,6 +346,15 @@ export class AppHostingProvider {
     return runtimeProvider.exec(externalId, command, { timeoutMs });
   }
 
+  /**
+   * Where to send a request for this machine's port, and the provider token it
+   * carries. HTTP reads the shared preview-link cache: one provider call per
+   * sandbox port per 5 minutes, shared by concurrent requests. Each request
+   * used to mint its own token (Platinum `POST /expose`), so a page with 212
+   * files made 212 provider calls and 212 revocation lookups at once, and the
+   * provider refused up to half of them. A WebSocket upgrade, one per
+   * connection, still resolves fresh.
+   */
   async ingress(
     provider: SandboxProviderName,
     externalId: string,
@@ -329,7 +362,15 @@ export class AppHostingProvider {
     /** A named service's own port; default the supervisor's ingress (the `http` service). */
     port: number = APP_INGRESS_PORT,
   ): Promise<ResolvedSandboxIngress> {
-    return this.dependencies.runtimeProvider(provider).resolveIngress(externalId, { port, transport });
+    if (transport === 'websocket') {
+      return this.dependencies.runtimeProvider(provider).resolveIngress(externalId, { port, transport });
+    }
+    return this.dependencies.cachedIngress({ externalId, provider }, { port, transport: 'http' });
+  }
+
+  /** Drop the cached HTTP ingress of a port: the provider edge refused its token. */
+  async forgetIngress(externalId: string, port: number = APP_INGRESS_PORT): Promise<void> {
+    await this.dependencies.forgetIngress(externalId, port);
   }
 
   async status(
@@ -375,6 +416,7 @@ export class AppHostingProvider {
   ): Promise<AppdStatus> {
     const deadline = Date.now() + timeoutMs;
     let lastError = 'runtime did not answer';
+    let lastRestartError: string | null = null;
     let nextRestartAt = 0;
     while (Date.now() < deadline) {
       try {
@@ -386,20 +428,73 @@ export class AppHostingProvider {
         lastError = `status=${status.status} ready=${status.ready}`;
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('kortix-appd failed')) throw error;
-        lastError = error instanceof Error ? error.message : String(error);
+        lastError = describeControlError(error instanceof Error ? error.message : String(error));
         const unauthorized = /kortix-appd status returned (?:401|403):/.test(lastError);
         if (!unauthorized && Date.now() >= nextRestartAt) {
           nextRestartAt = Date.now() + APPD_RESTART_INTERVAL_MS;
           try {
             await this.dependencies.runtimeProvider(provider).ensureAppRuntimeStarted(externalId);
+            lastRestartError = null;
           } catch (restartError) {
-            lastError = `appd restart failed: ${restartError instanceof Error ? restartError.message : String(restartError)}`;
+            // Kept apart: the next status poll overwrites lastError within 500 ms.
+            lastRestartError = restartError instanceof Error ? restartError.message : String(restartError);
           }
         }
       }
       await this.dependencies.sleep(500);
     }
-    throw new Error(`App readiness timed out after ${timeoutMs}ms (${lastError})`);
+    const restart = lastRestartError ? `; starting kortix-appd failed: ${lastRestartError.slice(0, 300)}` : '';
+    throw new Error(`App readiness timed out after ${timeoutMs}ms (${lastError}${restart})`);
+  }
+
+  /**
+   * Describe a machine that failed readiness, before it is removed: appd's
+   * status and log ring when it answers, else its bootstrap log, plus its
+   * process ids, listening ports and mounts read through the provider's file
+   * channel. Best-effort; never throws.
+   */
+  async diagnose(
+    provider: SandboxProviderName,
+    externalId: string,
+    runtimeId: string,
+    target: DiagnosisTarget,
+  ): Promise<AppRuntimeDiagnosis> {
+    const runtimeProvider = this.resolveRuntimeProvider(provider);
+    const readGuestFile = runtimeProvider?.readGuestFile?.bind(runtimeProvider);
+    return diagnoseAppRuntime({
+      status: () => this.status(provider, externalId, runtimeId),
+      logLines: async () => {
+        // The ring returns oldest first from a cursor; page to its end. The
+        // diagnosis drops Caddy's per-request lines before it keeps the tail.
+        let cursor = 0;
+        let tail: string[] = [];
+        for (let page = 0; page < 12; page++) {
+          const body = await this.logs(provider, externalId, runtimeId, cursor, 1000) as {
+            entries?: Array<{ source?: string; line?: string }>;
+            next_cursor?: number;
+          };
+          const entries = body.entries ?? [];
+          tail = [...tail, ...entries.map((entry) => `[${entry.source ?? 'app'}] ${entry.line ?? ''}`)].slice(-2_000);
+          if (entries.length < 1000 || !body.next_cursor || body.next_cursor === cursor) break;
+          cursor = body.next_cursor;
+        }
+        return tail;
+      },
+      ...(readGuestFile
+        ? {
+            readFile: async (path: string, tailBytes?: number) => {
+              // A /proc file reads back empty through a file channel (its size
+              // is 0); it is read with `cat` through the provider's exec.
+              if (path.startsWith('/proc/') && runtimeProvider?.exec) {
+                const result = await runtimeProvider.exec(externalId, ['cat', path], { timeoutMs: 10_000 });
+                if (result.exitCode !== 0) throw new Error(`cat ${path} exited ${result.exitCode}: ${result.stderr.slice(0, 200)}`);
+                return result.stdout;
+              }
+              return readGuestFile(externalId, path, tailBytes ? { tailBytes } : {});
+            },
+          }
+        : {}),
+    }, target);
   }
 
   private async controlRequest(
@@ -413,13 +508,21 @@ export class AppHostingProvider {
       path,
       transport: 'http',
     });
-    const token = appControlToken(runtimeId, this.dependencies.controlSecret);
-    return this.dependencies.fetch(`${ingress.url.replace(/\/$/, '')}${path}`, {
-      headers: {
-        ...ingress.headers,
-        Authorization: `Bearer ${token}`,
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
+    const send = (secret: string) =>
+      this.dependencies.fetch(`${ingress.url.replace(/\/$/, '')}${path}`, {
+        headers: {
+          ...ingress.headers,
+          Authorization: `Bearer ${appControlToken(runtimeId, secret)}`,
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+    let response = await send(this.dependencies.controlSecret);
+    // An App started before a master-key rotation holds the bearer made with
+    // the previous key until it is redeployed (shared/master-key.ts).
+    for (const previous of this.dependencies.previousControlSecrets) {
+      if (response.status !== 401) break;
+      response = await send(previous);
+    }
+    return response;
   }
 }

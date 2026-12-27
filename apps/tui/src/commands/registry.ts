@@ -50,6 +50,9 @@ export interface CommandSpec {
   flag?: string;
 }
 
+/** Standalone Goals: the menu entry, the help and starting a goal. `/goals` always opens existing ones. */
+export const standaloneGoalsEnabled = process.env.KORTIX_TUI_STANDALONE_GOALS_ENABLED === '1';
+
 /**
  * The commands, in menu order: what you do to the open session first, then
  * where you go, then what you pick, then what you show.
@@ -167,6 +170,27 @@ export const COMMANDS = [
     needs: 'session',
   },
   {
+    name: 'find',
+    args: '[text]',
+    description: 'Find text in this conversation: the newest match first, /find again for older ones.',
+    group: 'session',
+    needs: 'session',
+  },
+  {
+    name: 'queue',
+    aliases: ['queued'],
+    description: 'Prompts waiting for the agent: send one now, edit it, or delete it.',
+    group: 'session',
+    needs: 'session',
+  },
+  {
+    name: 'editor',
+    aliases: ['edit'],
+    description: 'Write the prompt in your editor ($VISUAL or $EDITOR).',
+    group: 'session',
+    binding: 'composer.editor',
+  },
+  {
     name: 'copy',
     description: 'Copy the last reply to the clipboard.',
     group: 'session',
@@ -228,7 +252,7 @@ export const COMMANDS = [
     description: 'Pick the model.',
     group: 'selection',
     binding: 'composer.model',
-    needs: 'session',
+    needs: 'project',
   },
   {
     name: 'effort',
@@ -236,14 +260,14 @@ export const COMMANDS = [
     description: 'Pick the thinking effort.',
     group: 'selection',
     binding: 'composer.effort',
-    needs: 'session',
+    needs: 'project',
   },
   {
     name: 'agent',
     description: 'Pick the agent.',
     group: 'selection',
     binding: 'composer.agent',
-    needs: 'session',
+    needs: 'project',
   },
   // — panels —
   {
@@ -256,14 +280,12 @@ export const COMMANDS = [
     name: 'sidebar',
     description: 'Show or hide the sidebar. The choice is remembered.',
     group: 'view',
-    binding: 'panel.sidebar',
   },
   {
     name: 'info',
     aliases: ['panel'],
     description: 'Show or hide the info panel: title, context, model, ports.',
     group: 'view',
-    binding: 'panel.info',
   },
   {
     name: 'tabs',
@@ -290,7 +312,9 @@ export const COMMANDS = [
   {
     name: 'terminal',
     aliases: ['shell'],
-    description: "Open or close a shell in this session's sandbox.",
+    args: '[full]',
+    description:
+      "Open or close a shell in this session's sandbox. `full` takes the whole terminal; Alt+J returns.",
     group: 'view',
     binding: 'panel.terminal',
     needs: 'session',
@@ -379,9 +403,9 @@ export const COMMANDS = [
     flag: 'chat',
   },
   {
-    name: 'loops',
-    aliases: ['reminders', 'schedule'],
-    description: "This session's loops: prompts that run on a schedule.",
+    name: 'triggers',
+    aliases: ['loops', 'reminders', 'schedule'],
+    description: "This session's triggers: scheduled or event-driven prompts.",
     group: 'screen',
     needs: 'session',
     flag: 'reminders',
@@ -446,6 +470,12 @@ export const COMMANDS = [
     needs: 'account',
   },
   // — app —
+  {
+    name: 'computer',
+    description:
+      'Whether this computer serves your private sessions: its files, clipboard and localhost. Connect it.',
+    group: 'app',
+  },
   {
     name: 'status',
     aliases: ['doctor', 'whoami'],
@@ -606,6 +636,7 @@ export function menuEntries(
   const entries: { entry: MenuEntry; score: number; order: number }[] = [];
   let order = 0;
   for (const spec of COMMANDS as readonly CommandSpec[]) {
+    if (spec.name === 'goals' && !standaloneGoalsEnabled) continue;
     const words = [spec.name, ...(spec.aliases ?? [])];
     const score = Math.max(...words.map((word) => matchScore(word, query)));
     order += 1;

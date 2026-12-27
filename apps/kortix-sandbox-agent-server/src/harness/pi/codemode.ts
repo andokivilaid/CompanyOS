@@ -39,16 +39,31 @@ export function codemodeExtensions(mode: CodemodeMode, create: typeof import('@e
  * direct call. pi's executor reads `ctx.tools`, `ctx.executeTool` and
  * `ctx.sessionManager.getBranch()` (`ctx.modelRegistry` only with `models`), so the context
  * has those alone. Nothing appends the `store()` writes: they last one script.
+ *
+ * pi lists the callable tools in a `codemode` system-prompt section, which its extension writes and a
+ * bare `core.Agent` never gets. With `only` the direct tools are hidden, so the tool's description
+ * carries that section (every declaration). With `on` the tools stay declared, and pi's section
+ * would be empty.
  */
 export async function childCodemodeTool(
   tools: AgentTool<any, any>[],
+  mode: Exclude<CodemodeMode, 'off'>,
   run: (call: AgentToolCall, signal?: AbortSignal) => Promise<AgentToolCallOutcome>,
 ): Promise<AgentTool<any, any>> {
   // ponytail: pi exports only the extension, which needs an AgentSession. Import the tool from the package once pi
   // exports it. Loaded here, not at import: runtime.ts imports this module on every boot.
-  const { createCodemodeTool } = await import('../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/tool.js')
+  const { createCodemodeTool, toCodemodeDeclaration } = await import('../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/tool.js')
   setEmbeddedQuickJSWasmPath(quickjsWasmPath)
-  const tool = createCodemodeTool(tools, { models: false })
+  const created = createCodemodeTool({ models: false })
+  // As pi's `createCodemodeSection` for mode `only`: every hidden direct tool inline, whatever the budget.
+  const section = mode === 'only'
+    ? (await import('@earendil-works/pi-codemode/discovery')).codemodeSection(
+        { tools: tools.map((t) => toCodemodeDeclaration(t, (t as { promptGuidelines?: string[] }).promptGuidelines)), namespaces: [] },
+        0,
+        new Set(tools.map((t) => t.name)),
+      )
+    : undefined
+  const tool = section ? { ...created, description: `${created.description}\n\n${section}` } : created
   // pi's tool takes the session context as a fifth argument; core.Agent passes four.
   const execute = tool.execute as (...args: [...Parameters<typeof tool.execute>, ExtensionToolContext]) => ReturnType<typeof tool.execute>
   const bound: typeof tool = {

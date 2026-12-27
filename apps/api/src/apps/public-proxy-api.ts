@@ -41,6 +41,25 @@ function refuse(status: number, error: string, description: string): Response {
   return Response.json({ error, error_description: description }, { status, headers: { 'cache-control': 'no-store' } });
 }
 
+/**
+ * The API's `403 account_mfa_required` says "verify your second factor and
+ * retry", which an App cannot do. The viewer's App session carries the second
+ * factor of the Kortix sign-in that opened it, for 8 h. Tell the App what ends
+ * the refusal: the viewer reopens it from Kortix after the second factor.
+ * The code stays, so callers that match it keep working.
+ */
+export const APP_VIEWER_MFA_MESSAGE =
+  'This workspace requires multi-factor authentication, and this App session does not carry it: '
+  + 'it was opened without a second factor, or its 8 h MFA window ended. '
+  + 'Open the App again from Kortix after you verify your second factor.';
+
+async function appMfaRefusal(response: Response): Promise<Record<string, unknown> | null> {
+  if (response.status !== 403 || !(response.headers.get('content-type') ?? '').includes('json')) return null;
+  const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || body.code !== 'account_mfa_required') return null;
+  return { ...body, error: APP_VIEWER_MFA_MESSAGE, reopen_required: true };
+}
+
 function crossSite(request: Request, publicHost: string): boolean {
   const site = request.headers.get('sec-fetch-site');
   if (site) return site !== 'same-origin';
@@ -102,6 +121,13 @@ export async function appApiProxyResponse(
   } as RequestInit));
   // Nothing the API sets may land as a cookie on the App's origin.
   const out = new Headers(response.headers);
+  const mfaRefusal = await appMfaRefusal(response);
+  if (mfaRefusal) {
+    out.delete('content-length');
+    out.set('content-type', 'application/json');
+    out.set('cache-control', 'private, no-store');
+    return new Response(JSON.stringify(mfaRefusal), { status: 403, headers: out });
+  }
   out.delete('set-cookie');
   // The viewer's own response. Cloudflare keys the API host on host + path, not
   // the App host, so a stored copy would reach a caller who never signed in.

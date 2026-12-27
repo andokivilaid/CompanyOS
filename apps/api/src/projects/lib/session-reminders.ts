@@ -12,13 +12,13 @@
  * (project_id, slug) key.
  */
 import { randomBytes } from 'node:crypto';
-import { projectTriggerRuntime } from '@kortix/db';
+import { accountDeletionRequests, projectTriggerRuntime } from '@kortix/db';
 import { reminderPromptText as sharedReminderPromptText } from '@kortix/shared';
 import { formatDurationSeconds, parseDurationSeconds } from '@kortix/manifest-schema';
 import { Cron } from 'croner';
-import { and, asc, count, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { REMINDER_ID_PREFIX } from '../../notifications/push-payload';
-import { db } from '../../shared/db';
+import { db, withDbTransaction } from '../../shared/db';
 import {
   nextTriggerScheduleSlot,
   triggerScheduleRevision,
@@ -26,7 +26,7 @@ import {
   validateTriggerTimezone,
 } from '../trigger-schedule';
 import type { GitTriggerSpec } from '../triggers';
-import { projectsView } from '../../workspaces/rows';
+import { accountsView, projectsView } from '../../workspaces/rows';
 
 /** A recurring reminder fires at most once per 5 minutes. Each fire is a model turn. */
 export const REMINDER_MIN_INTERVAL_SECONDS = 300;
@@ -76,10 +76,10 @@ export function parseReminderDraft(body: Record<string, unknown>, now: Date): Re
   if (has('every') && has('cron')) return { error: 'Pass every or cron, not both' };
   if (has('at') && has('in')) return { error: 'Pass at or in, not both' };
   if (has('cron') && (has('at') || has('in'))) {
-    return { error: 'A cron loop sets its own fire times; drop at/in' };
+    return { error: 'A cron trigger sets its own fire times; drop at/in' };
   }
   if (!has('every') && !has('cron') && !has('at') && !has('in')) {
-    return { error: 'Say when the loop fires: every, cron, at, or in' };
+    return { error: 'Say when the trigger fires: every, cron, at, or in' };
   }
 
   let start: Date | null = null;
@@ -230,6 +230,11 @@ export function serializeSessionReminder(row: RuntimeRow) {
     last_error: row.lastError,
     created_by: row.ownerUserId,
     created_at: spec.reminder?.createdAt ?? null,
+    // Fires while the project or account pauses every trigger ("Run just this one").
+    pause_exempt: row.pauseExemptAt != null,
+    // The row's own switches: "Run just this one" needs both off-pause (on, not auto-paused).
+    enabled: row.enabled,
+    auto_paused: row.autoPausedAt != null,
   };
 }
 
@@ -340,10 +345,10 @@ export async function insertSessionReminderWithinCaps(
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`reminders:${projectId}`}, 0))`);
     if ((await countActiveSessionReminders(projectId, sessionId, tx)) >= REMINDER_MAX_ACTIVE_PER_SESSION) {
-      return { error: `This session already has ${REMINDER_MAX_ACTIVE_PER_SESSION} active loops. Stop one first.` };
+      return { error: `This session already has ${REMINDER_MAX_ACTIVE_PER_SESSION} active triggers. Pause or remove one first.` };
     }
     if ((await countActiveProjectReminders(projectId, tx)) >= REMINDER_MAX_ACTIVE_PER_PROJECT) {
-      return { error: `This project already has ${REMINDER_MAX_ACTIVE_PER_PROJECT} active loops. Stop one first.` };
+      return { error: `This project already has ${REMINDER_MAX_ACTIVE_PER_PROJECT} active triggers. Pause or remove one first.` };
     }
     return { row: await insertSessionReminder(input, tx) };
   });
@@ -408,6 +413,97 @@ export async function setSessionReminderEnabled(row: RuntimeRow, enabled: boolea
   return updated ?? row;
 }
 
+/** The two pause switches, as the exemption write read them under lock. */
+export interface PauseSwitches {
+  accountPaused: boolean;
+  projectPaused: boolean;
+}
+
+/** Why an exemption was not set: the 409 codes, and the 403 a caller without the right for a switch gets. */
+export type PauseExemptRefusalCode =
+  | 'pause_exempt_not_paused'
+  | 'pause_exempt_workspace_closed'
+  | 'pause_exempt_row_inactive'
+  | 'pause_exempt_forbidden';
+
+export type PauseExemptWrite =
+  | { ok: true; row: RuntimeRow; switches: PauseSwitches }
+  | { ok: false; code: PauseExemptRefusalCode; message?: string };
+
+/**
+ * Let one runtime row fire while its project or account pauses every trigger
+ * ("Run just this one"), or take that back. Pausing or resuming the row keeps
+ * it; removing the row ends it, and so does the next time a pause is turned
+ * on (`clearTriggerPauseExemptions`). The route checks who may (`http-trigger-scheduling.ts`).
+ *
+ * Setting it runs in one transaction that reads the project row and then the
+ * account row `FOR SHARE`, the rows a pause (`setProjectTriggersPaused`,
+ * `setAccountAutomationsPaused`) and a close (`closeWorkspace`) lock `FOR
+ * UPDATE` before they clear exemptions. So a pause that commits first is seen
+ * here, and one that commits later clears this exemption. Refused when no
+ * switch is on (an exemption outlives no pause), when the workspace is closed,
+ * when the row is disabled or auto-paused (it fires on no switch), and when
+ * `refusal` names a switch the caller may not lift.
+ */
+export async function setTriggerPauseExempt(
+  row: RuntimeRow,
+  exempt: boolean,
+  userId: string,
+  now: Date,
+  refusal: (switches: PauseSwitches) => string | null = () => null,
+): Promise<PauseExemptWrite> {
+  const byRow = and(eq(projectTriggerRuntime.projectId, row.projectId), eq(projectTriggerRuntime.slug, row.slug));
+  if (!exempt) {
+    const [updated] = await db
+      .update(projectTriggerRuntime)
+      .set({ pauseExemptAt: null, pauseExemptBy: null, updatedAt: now })
+      .where(byRow)
+      .returning();
+    return { ok: true, row: updated ?? row, switches: { accountPaused: false, projectPaused: false } };
+  }
+  return withDbTransaction(async (): Promise<PauseExemptWrite> => {
+    const [project] = await db
+      .select({ accountId: projectsView.accountId, status: projectsView.status, metadata: projectsView.metadata })
+      .from(projectsView)
+      .where(eq(projectsView.projectId, row.projectId))
+      .for('share');
+    if (!project || project.status !== 'active') return { ok: false, code: 'pause_exempt_workspace_closed' };
+    const [account] = await db
+      .select({ pausedAt: accountsView.automationsPausedAt })
+      .from(accountsView)
+      .where(eq(accountsView.accountId, project.accountId))
+      .for('share');
+    const [closing] = await db
+      .select({ id: accountDeletionRequests.id })
+      .from(accountDeletionRequests)
+      .where(and(eq(accountDeletionRequests.accountId, project.accountId), inArray(accountDeletionRequests.status, ['pending', 'processing'])))
+      .limit(1);
+    if (closing) return { ok: false, code: 'pause_exempt_workspace_closed' };
+    const switches: PauseSwitches = {
+      accountPaused: account?.pausedAt != null,
+      projectPaused: isRecordValue(project.metadata) && project.metadata.triggers_paused === true,
+    };
+    if (!switches.accountPaused && !switches.projectPaused) return { ok: false, code: 'pause_exempt_not_paused' };
+    const refused = refusal(switches);
+    if (refused) return { ok: false, code: 'pause_exempt_forbidden', message: refused };
+    const [updated] = await db
+      .update(projectTriggerRuntime)
+      .set({
+        pauseExemptAt: sql`coalesce(${projectTriggerRuntime.pauseExemptAt}, ${now.toISOString()}::timestamptz)`,
+        pauseExemptBy: sql`coalesce(${projectTriggerRuntime.pauseExemptBy}, ${userId}::uuid)`,
+        updatedAt: now,
+      })
+      .where(and(byRow, eq(projectTriggerRuntime.enabled, true), isNull(projectTriggerRuntime.autoPausedAt)))
+      .returning();
+    if (!updated) return { ok: false, code: 'pause_exempt_row_inactive' };
+    return { ok: true, row: updated, switches };
+  });
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export async function deleteSessionReminder(projectId: string, id: string): Promise<void> {
   await db
     .delete(projectTriggerRuntime)
@@ -470,4 +566,104 @@ export async function repinSessionReminder(projectId: string, id: string, sessio
       updatedAt: now,
     })
     .where(and(eq(projectTriggerRuntime.projectId, projectId), eq(projectTriggerRuntime.slug, id), isReminderRow));
+}
+
+/**
+ * The active reminders of `sessionIds` (enabled and able to fire), earliest next fire first, at most
+ * {@link REMINDER_MAX_ACTIVE_PER_PROJECT} (a project's cap). One query on the project's key prefix.
+ */
+export async function listActiveRemindersOfSessions(projectId: string, sessionIds: readonly string[]): Promise<RuntimeRow[]> {
+  if (sessionIds.length === 0) return [];
+  return db
+    .select()
+    .from(projectTriggerRuntime)
+    .where(and(eq(projectTriggerRuntime.projectId, projectId), inArray(projectTriggerRuntime.sessionId, [...new Set(sessionIds)]), ...activeReminder))
+    .orderBy(sql`${projectTriggerRuntime.nextFireAt} asc nulls last`, asc(projectTriggerRuntime.slug))
+    .limit(REMINDER_MAX_ACTIVE_PER_PROJECT);
+}
+
+/**
+ * The one-shot reminders of `sessionIds` that fired at or after `since`, newest fire first, at most
+ * `limit`. A fired one-shot keeps its row and never fires again.
+ */
+export async function listFiredRemindersOfSessions(projectId: string, sessionIds: readonly string[], since: Date, limit: number): Promise<RuntimeRow[]> {
+  if (sessionIds.length === 0) return [];
+  return db
+    .select()
+    .from(projectTriggerRuntime)
+    .where(
+      and(
+        eq(projectTriggerRuntime.projectId, projectId),
+        inArray(projectTriggerRuntime.sessionId, [...new Set(sessionIds)]),
+        isReminderRow,
+        sql`${projectTriggerRuntime.scheduleSpec} ->> 'runAt' is not null`,
+        isNotNull(projectTriggerRuntime.lastScheduledFor),
+        gte(projectTriggerRuntime.lastFiredAt, since),
+      ),
+    )
+    .orderBy(desc(projectTriggerRuntime.lastFiredAt), asc(projectTriggerRuntime.slug))
+    .limit(limit);
+}
+
+/**
+ * Switch off every active reminder of `sessionId` (a Bot task marked done or archived). Each keeps its
+ * `next_fire_at`, and `updated_at` is the close time `now`, so a re-open turns back on exactly these
+ * (`rearmSessionReminders`). A disabled row never fires. Returns how many.
+ */
+export async function disableActiveSessionReminders(projectId: string, sessionId: string, now: Date): Promise<number> {
+  const rows = await db
+    .update(projectTriggerRuntime)
+    .set({ enabled: false, updatedAt: now })
+    .where(and(eq(projectTriggerRuntime.projectId, projectId), eq(projectTriggerRuntime.sessionId, sessionId), ...activeReminder))
+    .returning({ slug: projectTriggerRuntime.slug });
+  return rows.length;
+}
+
+/**
+ * Turn back on the reminders of `sessionId` that a close switched off (`disableActiveSessionReminders` at one
+ * of `closedAt`) and that nothing changed since, with the next fire they had (a slot that passed meanwhile
+ * fires once). Returns how many.
+ */
+export async function rearmSessionReminders(projectId: string, sessionId: string, closedAt: readonly Date[], now: Date): Promise<number> {
+  if (closedAt.length === 0) return 0;
+  const rows = await db
+    .update(projectTriggerRuntime)
+    .set({ enabled: true, updatedAt: now })
+    .where(
+      and(
+        eq(projectTriggerRuntime.projectId, projectId),
+        eq(projectTriggerRuntime.sessionId, sessionId),
+        eq(projectTriggerRuntime.enabled, false),
+        isNotNull(projectTriggerRuntime.nextFireAt),
+        inArray(projectTriggerRuntime.updatedAt, [...closedAt]),
+        isReminderRow,
+      ),
+    )
+    .returning({ slug: projectTriggerRuntime.slug });
+  return rows.length;
+}
+
+/**
+ * Move every active reminder of `fromSessionId` to `toSessionId` (a Bot chat that rotated to a new
+ * session). Each keeps its schedule, `enabled` and `next_fire_at`: the move never re-arms or fires
+ * a reminder. Paused and done reminders stay with the old session. Returns how many moved.
+ */
+export async function moveActiveSessionReminders(
+  projectId: string,
+  fromSessionId: string,
+  toSessionId: string,
+  now: Date,
+  q: Pick<typeof db, 'update'> = db,
+): Promise<number> {
+  if (fromSessionId === toSessionId) return 0;
+  const rows = await q
+    .update(projectTriggerRuntime)
+    .set({
+      sessionId: toSessionId,
+      scheduleSpec: sql`jsonb_set(${projectTriggerRuntime.scheduleSpec}, '{pinnedSessionId}', to_jsonb(${toSessionId}::text))`,
+      updatedAt: now,
+    })
+    .where(and(eq(projectTriggerRuntime.projectId, projectId), eq(projectTriggerRuntime.sessionId, fromSessionId), ...activeReminder))
+    .returning({ slug: projectTriggerRuntime.slug });
+  return rows.length;
 }

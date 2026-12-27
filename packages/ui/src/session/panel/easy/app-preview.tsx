@@ -32,7 +32,7 @@ import { usePreviewFrameUrl } from '../../../internal/hooks/use-preview-frame-ur
 import { useIsMobile } from '../../../internal/hooks';
 import { track } from '../../../lib/telemetry';
 import { focusWithoutScroll } from '../../../internal/lib/utils/focus-without-scroll';
-import { parseLocalhostUrl, toInternalUrl } from '@kortix/sdk';
+import { parseLocalhostUrl, proxyLocalhostUrl, toInternalUrl } from '@kortix/sdk';
 import { useBrowserRecentsStore } from '../../../internal/stores/browser-recents-store';
 import { type CreateSessionPublicShareInput, probePreviewPort } from '@kortix/sdk';
 import { useRuntimeConnectionStore } from '@kortix/sdk/react';
@@ -58,6 +58,7 @@ import {
   SandboxAddressBar,
 } from '../../../browser/sandbox-browser-chrome';
 import { BrowserLanding } from '../../../browser/browser-landing';
+import { BrowserLiveRow } from '../../../browser/browser-live-row';
 import { CloseButton, DetailSidebarToggle } from './detail-view';
 import {
   PREVIEW_MAX_WAIT_MS,
@@ -116,9 +117,12 @@ export function AppPreview({
   onClose,
   onSendToAgent,
   historyKey,
+  sandboxId,
 }: {
   /** The internal sandbox URL the agent handed over, e.g. http://localhost:3000. */
   url: string;
+  /** The box `url`'s localhost is in, when it is not this session's (a Bot task's own box). */
+  sandboxId?: string;
   /** Keeps the page and its Back/Forward across remounts (a switch to
    *  Terminal and back), per session. See `frame-history.ts`. */
   historyKey?: string;
@@ -140,7 +144,12 @@ export function AppPreview({
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   // The app runs on localhost *inside the sandbox*, which the browser cannot
   // reach. The proxy is what makes it openable at all.
-  const { proxyUrl } = useSandboxProxy();
+  const { proxyUrl: proxyActive, subdomainOpts } = useSandboxProxy();
+  const proxyUrl = useCallback(
+    (target: string | undefined) =>
+      sandboxId ? proxyLocalhostUrl(target, { ...subdomainOpts, sandboxId }) : proxyActive(target),
+    [sandboxId, subdomainOpts, proxyActive],
+  );
 
   // History of internal (localhost) URLs. Back/forward are real, not decorative:
   // the frame's own navigations land here through the preview bridge (D-05).
@@ -382,6 +391,15 @@ export function AppPreview({
     [load],
   );
 
+  // A landing row or Live card: a sandbox port opens at its internal address.
+  const openLandingUrl = useCallback(
+    (url: string) => {
+      const parsed = parseLocalhostUrl(url);
+      navigateTo(parsed ? toInternalUrl(parsed.port, parsed.path) : url);
+    },
+    [navigateTo],
+  );
+
   const canGoBack = frameHistory.index > 0;
   const canGoForward = frameHistory.index < frameHistory.entries.length - 1;
 
@@ -437,7 +455,7 @@ export function AppPreview({
             detail={slow ? previewSlowReason({ port }) : undefined}
             action={
               slow ? (
-                <Button variant="outline" size="sm" className="gap-1.5" onClick={reload}>
+                <Button variant="outline" className="gap-1.5" onClick={reload}>
                   {tI18nComplete.raw('textbdc090ec61e3')}
                 </Button>
               ) : undefined
@@ -457,13 +475,13 @@ export function AppPreview({
                `previewErrorReason`. */
             description={previewErrorReason({ sandbox: sandboxHealth, port })}
             action={
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={reload}>
+              <Button variant="outline" className="gap-1.5" onClick={reload}>
                 {tI18nComplete.raw('text942087cc2d41')}
               </Button>
             }
             secondaryAction={
               onSendToAgent ? (
-                <Button size="sm" className="gap-1.5" onClick={onSendToAgent}>
+                <Button className="gap-1.5" onClick={onSendToAgent}>
                   <SparklesSolid weight="fill" className="size-3.5 shrink-0" />
                   {tI18nComplete.raw('text77a860cbc585')}
                 </Button>
@@ -476,14 +494,12 @@ export function AppPreview({
           /* Landing — the project's Apps and recent ports as one timeline
              (`BrowserLanding`); a quiet search hint when there is neither. */
           <div className="flex h-full flex-col overflow-y-auto">
+            <BrowserLiveRow onOpenUrl={openLandingUrl} />
             <BrowserLanding
               projectId={projectId}
               recents={localhostRecents}
               empty={<SearchHint />}
-              onOpen={(url) => {
-                const parsed = parseLocalhostUrl(url);
-                navigateTo(parsed ? toInternalUrl(parsed.port, parsed.path) : url);
-              }}
+              onOpen={openLandingUrl}
             />
           </div>
         ) : hasPreview ? (
@@ -543,7 +559,7 @@ function AppPreviewToolbar({
   const isMobile = useIsMobile();
   return (
     <div className={cn(SESSION_BAR_CLASS, 'gap-0.5 px-2')}>
-      <DetailSidebarToggle />
+      <DetailSidebarToggle className="ml-1.5" />
       <SandboxAddressBar
         {...address}
         hasPreview={!!previewUrl}
@@ -565,7 +581,7 @@ function AppPreviewToolbar({
               track('app_opened_new_tab');
               window.open(openUrl || previewUrl, '_blank', 'noopener,noreferrer');
             }}
-            className="size-7 shrink-0 active:scale-[0.96]"
+            className="shrink-0 active:scale-[0.96]"
           >
             <ArrowSquareOutIcon className="size-3.5" />
           </Button>

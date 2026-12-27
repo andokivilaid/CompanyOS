@@ -14,7 +14,7 @@ import { requestTopUp } from '@kortix/sdk';
 export function AskOwnerForCreditsButton({
   accountId,
   variant = 'outline',
-  size = 'sm',
+  size = 'default',
   className,
 }: {
   accountId: string;

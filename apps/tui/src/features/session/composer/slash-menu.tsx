@@ -103,3 +103,62 @@ export function SlashMenu({ entries, selected, width, query }: SlashMenuProps) {
     </box>
   );
 }
+
+/** Rows the `@` menu draws for `count` paths, chrome included. */
+export function mentionMenuHeight(count: number): number {
+  return slashMenuHeight(count);
+}
+
+/** The `@` file menu: the session's files that match, in the slash menu's frame. */
+export function MentionMenu({
+  paths,
+  selected,
+  width,
+  query,
+  searching,
+}: {
+  paths: readonly string[];
+  selected: number;
+  width: number;
+  query: string;
+  searching: boolean;
+}) {
+  const inner = Math.max(width - 4, 16);
+  const rows = Math.max(Math.min(paths.length, SLASH_MENU_ROWS), 1);
+  const start = windowStart(selected, paths.length, rows);
+  const visible = paths.slice(start, start + rows);
+  return (
+    <box
+      border
+      borderStyle="rounded"
+      borderColor={theme.border}
+      title={` @ ${query} `}
+      titleColor={theme.dim}
+      bottomTitle=" ↑↓ select · Tab or Enter insert · Esc close "
+      bottomTitleAlignment="right"
+      backgroundColor={theme.bg}
+      flexDirection="column"
+      width={width}
+      paddingLeft={1}
+      paddingRight={1}
+      overflow="hidden"
+    >
+      {visible.length === 0 ? (
+        <text fg={theme.faint} wrapMode="none">
+          {searching ? 'Searching this session’s files…' : 'No file matches.'}
+        </text>
+      ) : (
+        visible.map((path, offset) => {
+          const isSelected = start + offset === selected;
+          const label = path.length > inner - 2 ? `…${path.slice(-(inner - 3))}` : path;
+          return (
+            <text key={path} wrapMode="none" height={1}>
+              <span fg={isSelected ? theme.brand : theme.faint}>{isSelected ? `${glyph.selected} ` : '  '}</span>
+              <span fg={isSelected ? theme.fg : theme.dim}>{label}</span>
+            </text>
+          );
+        })
+      )}
+    </box>
+  );
+}

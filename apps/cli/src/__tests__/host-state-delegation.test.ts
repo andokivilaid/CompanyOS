@@ -12,6 +12,7 @@
 // Black-box: every run is a real CLI process against real fake APIs with a
 // real on-disk config, the same contract as `accounts-host.test.ts`.
 
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, it, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -132,7 +133,7 @@ afterEach(() => {
 });
 
 async function run(args: string[]) {
-  const proc = Bun.spawn([process.execPath, join(import.meta.dir, '../index.ts'), ...args], {
+  const proc = Bun.spawn([...cliCommand, ...args], {
     cwd: tmp,
     env: {
       ...process.env,

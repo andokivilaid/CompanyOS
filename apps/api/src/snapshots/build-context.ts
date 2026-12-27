@@ -1,15 +1,10 @@
 /**
  * Shared build-context staging for sandbox snapshots.
  *
- * Both providers build the SAME image: the user's Dockerfile + the Kortix
- * runtime layer (agent binary + CLI + entrypoint + slack-cli +
- * agent-browser). Daytona ships this context to its build service via
- * `Image.fromDockerfile(ctx)`; Platinum ships it to `POST /v1/templates/
- * from-build`. Staging the context here — once — guarantees the produced image
- * is byte-identical across providers and keeps the artifact paths in one place.
- *
- * Extracted verbatim from the Daytona adapter (no behaviour change); see
- * snapshots/providers/daytona.ts (Daytona) + snapshots/providers/platinum.ts.
+ * The image is the user's Dockerfile + the Kortix runtime layer (agent binary
+ * + CLI + entrypoint + slack-cli + agent-browser). Platinum ships this context
+ * to `POST /v1/templates/from-build` (snapshots/providers/platinum.ts).
+ * Staging the context here keeps the artifact paths in one place.
  */
 
 import { createHash } from 'node:crypto';
@@ -42,6 +37,7 @@ import { appCaddyBinaryPath, appdBinaryPath } from '../apps/runtime-artifacts';
 import { buildStarterFiles, DEFAULT_STARTER_TEMPLATE_ID } from '../projects/starter';
 import { assertCliArtifactAttested } from './cli-artifact-attestation';
 import { buildLayeredDockerfile } from './dockerfile-layer';
+import { traceGitCall } from '../lib/git-trace';
 
 const execFileAsyncBC = promisify(execFile);
 
@@ -321,7 +317,7 @@ export async function stageBuildContext(
     // binary / the composed Dockerfile reaches the provider as a confusing remote
     // "Path does not exist", and the auto-build can't tell it's a staging miss to
     // recover from. Assert at the source so a miss is caught here AND is retryable
-    // (the daytona adapter re-stages on "staging incomplete").
+    // (the adapter re-stages on "staging incomplete").
     await assertContextComplete(contextDir, dockerfileName);
     console.info(`[snapshots] ${snapshotName}: build context staged at ${contextDir}`);
     return { contextDir, composedPath, dockerfileName };
@@ -330,15 +326,14 @@ export async function stageBuildContext(
 
 
 // ── Buildah-portability guard ──────────────────────────────────────────────
-// The SAME composed context ships to BOTH providers. Daytona builds with
-// BuildKit (supports `# syntax=docker/dockerfile:1.7` + RUN heredocs); Platinum
-// builds with podman/buildah's classic imagebuilder, which supports NEITHER — it
+// Platinum builds with podman/buildah's classic imagebuilder, which supports
+// neither BuildKit's `# syntax=docker/dockerfile:1.7` nor RUN heredocs — it
 // parses a heredoc body's first line (e.g. `import importlib`) as a Dockerfile
 // instruction and aborts EVERY build ("Unknown instruction: IMPORT"), failing
 // all Platinum sessions. This exact regression (a `<<'PY'` python verify added
-// 2026-06-27) took dev down for hours because Daytona silently tolerated it.
-// Reject it at the SOURCE with a clear error instead of an opaque remote build
-// failure minutes later — and keep the Dockerfile portable to both builders.
+// 2026-06-27) took dev down for hours because BuildKit (Daytona's builder, since
+// removed) silently tolerated it. Reject it at the SOURCE with a clear error
+// instead of an opaque remote build failure minutes later.
 async function guardBuildahPortable(composed: string): Promise<void> {
   const heredocLine = composed
     .split('\n')
@@ -348,7 +343,7 @@ async function guardBuildahPortable(composed: string): Promise<void> {
       `composed Dockerfile is not buildah-portable — it contains a RUN heredoc Platinum's ` +
         `builder cannot parse: "${heredocLine.trim().slice(0, 120)}". Use a single-line ` +
         `equivalent (e.g. \`python3 -c '...'\`). Heredocs and BuildKit-only \`# syntax\` ` +
-        `directives work on Daytona but silently break every Platinum template build.`,
+        `directives work under BuildKit but silently break every Platinum template build.`,
     );
   }
 }
@@ -547,7 +542,10 @@ async function stageScaffoldRepo(contextDir: string): Promise<void> {
     GIT_COMMITTER_NAME: 'Kortix', GIT_COMMITTER_EMAIL: 'noreply@kortix.ai',
     GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
   };
-  const g = (args: string[], cwd: string) => execFileAsyncBC('git', args, { cwd, env, timeout: 60_000 });
+  const g = (args: string[], cwd: string) => {
+    traceGitCall(args, cwd);
+    return execFileAsyncBC('git', args, { cwd, env, timeout: 60_000 });
+  };
   await g(['init', '-b', 'main'], work);
   await g(['config', 'user.name', 'Kortix'], work);
   await g(['config', 'user.email', 'noreply@kortix.ai'], work);

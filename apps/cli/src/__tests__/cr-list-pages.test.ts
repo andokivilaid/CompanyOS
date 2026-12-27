@@ -1,13 +1,13 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // KRTX-2316: `GET /change-requests` returns one page (50 by default) and a
 // `next_cursor`. `kortix cr ls` still lists every change request, and a CR
 // number resolves on any page. An older API sends one full list and no cursor.
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT = 'proj_pages';
 const TOTAL = 120;
 
@@ -113,7 +113,7 @@ async function runCli(args: string[], configFile: string) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdout: 'pipe',

@@ -19,16 +19,6 @@
  * palette's own vocabulary, and it is a total `Record<SettingsTab, string>` on
  * purpose — adding a tab to `SETTINGS_TABS` fails the typecheck here until it
  * is given search terms, so a new tab can never ship findable-by-label-only.
- *
- * **Why the two constants below are mirrored rather than imported.**
- * `ACCOUNT_SCOPED_SETTINGS_TABS` lives in `settings/settings-panel.tsx` and
- * `STANDALONE_DEFAULT_SETTINGS_TAB` in `settings/standalone-settings-route.tsx`.
- * Importing either one drags the whole settings tab tree (`ScheduleView`,
- * twenty-odd tab modules) into the command-palette chunk —
- * including on `/accounts/**`, where the palette mounts and the panel never
- * does. `settings-palette-items.test.ts`-style pinning happens instead:
- * `command-palette.test.tsx` imports the real constants and asserts these are
- * identical, so a divergence fails a test rather than shipping.
  */
 
 import { GearSixIcon } from '@phosphor-icons/react';
@@ -38,10 +28,7 @@ import type { SettingsTab } from '@kortix/ui/customize/settings/settings-tabs';
 import type { RailItem } from '@kortix/ui/customize/settings/type';
 import { matchesAllWords, paletteWords } from './palette-match';
 
-/**
- * Mirrors `ACCOUNT_SCOPED_SETTINGS_TABS` (settings-panel.tsx) — the tabs that
- * render without a project. See this file's header for why it is a mirror.
- */
+/** The person's own tabs: offered with or without a workspace open. The rest name one (`computer` pairs from it). */
 export const PALETTE_ACCOUNT_SCOPED_TABS: readonly SettingsTab[] = [
   'profile',
   'security',
@@ -56,15 +43,7 @@ export const PALETTE_ACCOUNT_SCOPED_TABS: readonly SettingsTab[] = [
   'personal-keys',
 ];
 
-/**
- * Mirrors `STANDALONE_DEFAULT_SETTINGS_TAB` (standalone-settings-route.tsx).
- * The tab a settings destination with no named tab resolves to when there is
- * no project. It equals `DEFAULT_SETTINGS_TAB` today — every tab left in the
- * overlay is user-scoped, so the "no project" case no longer picks a
- * different destination — and stays a separate constant because the two
- * answer different questions and a future project-scoped tab would split them
- * again.
- */
+/** The tab a settings destination that names none opens with no workspace open. */
 export const PALETTE_NO_PROJECT_DEFAULT_TAB: SettingsTab = 'profile';
 
 /**
@@ -207,8 +186,7 @@ export interface SettingsPaletteParams {
 /**
  * Whether the palette may offer a tab at all.
  *
- * Mirrors `isSettingsTabAllowed` (settings-panel-body.tsx): a project-scoped
- * tab is unreachable without a project.
+ * A project-scoped tab is unreachable without a project.
  */
 export function isSettingsTabOfferable(tab: SettingsTab, params: SettingsPaletteParams): boolean {
   if (tab === 'chrome' && !params.chromeOffered) return false;

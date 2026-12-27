@@ -23,7 +23,7 @@ afterAll(() => {
 
 /** Markdown → the editor → Markdown, through a real TipTap editor with the doc schema. */
 function throughEditor(markdown: string): string {
-  const editor = new Editor({ extensions: docExtensions({ editable: true, placeholder: () => '' }), content: markdownToHtml(markdown) });
+  const editor = new Editor({ extensions: docExtensions({ placeholder: () => '' }), content: markdownToHtml(markdown) });
   const out = htmlToMarkdown(editor.getHTML());
   editor.destroy();
   return out;

@@ -46,7 +46,7 @@ export function parseSchedule(input: string): ScheduleParse {
       return { ok: false, reason: `"${rest}" is not a duration. Use 30m, 2h, 1d.` };
     if (word === 'every') {
       if (seconds < MIN_EVERY_SECONDS)
-        return { ok: false, reason: 'A loop runs at most once every 5m.' };
+        return { ok: false, reason: 'A repeating trigger runs at most once every 5m.' };
       return { ok: true, schedule: { every: rest.toLowerCase() } };
     }
     return { ok: true, schedule: { in: rest.toLowerCase() } };

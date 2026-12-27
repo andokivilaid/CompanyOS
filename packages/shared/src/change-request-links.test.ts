@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { changeRequestReviewPath, normalizeChangeRequestRef } from './change-request-links';
+import { changeRequestReviewPath, changeRequestSessionPath, normalizeChangeRequestRef } from './change-request-links';
 
 const W = 'aaaaaaaa-1111-4111-8111-111111111111';
 const C = 'bbbbbbbb-2222-4222-8222-222222222222';
@@ -24,4 +24,8 @@ test.each([C, C.toUpperCase(), '233', '#233', '%23233', '000233', '2147483647'])
 
 test.each(['', '0', '-1', '1.5', '1e2', '2147483648', '9999999999999999999', 'cr:233', 'a/b', '%23abc', '#', ' 233', '%', '%2523233', '%2F233'])('rejects malformed reference %s', (ref) => {
   expect(normalizeChangeRequestRef(ref)).toBeNull();
+});
+
+test('a session link opens the request over the session that opened it', () => {
+  expect(changeRequestSessionPath(W, 'ses 1', C)).toBe(`/workspaces/${W}/sessions/ses%201?cr=${C}`);
 });

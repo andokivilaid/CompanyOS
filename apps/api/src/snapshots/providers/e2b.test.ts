@@ -56,9 +56,10 @@ mock.module('../build-context', () => ({
 }));
 
 const originalFetch = globalThis.fetch;
-const { e2bProvider } = await import('./e2b');
+const { e2bProvider, observeTemplates } = await import('./e2b');
 
 beforeEach(() => {
+  observeTemplates.invalidate();
   templateExists = false;
   builderCalls = [];
   buildCalls = [];

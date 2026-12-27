@@ -6,6 +6,7 @@ import {
   dismiss,
   dismissed,
   isIosWithoutInstallPrompt,
+  hidesInstallPrompts,
   isStandalone,
   offersInstallCard,
 } from './pwa-state';
@@ -82,5 +83,19 @@ describe('offersInstallCard', () => {
 
   test('a desktop with a mouse never gets it: the card covered app controls, and the address bar has its own Install button', () => {
     expect(offersInstallCard(false)).toBe(false);
+  });
+});
+
+describe('hidesInstallPrompts', () => {
+  test('true on the stories index and every story, with or without a locale', () => {
+    for (const path of ['/stories', '/stories/', '/stories/go-home', '/de/stories', '/de/stories/own-roof']) {
+      expect(hidesInstallPrompts(path)).toBe(true);
+    }
+  });
+
+  test('false on other pages, including ones whose name starts with "stories"', () => {
+    for (const path of ['/', '/pricing', '/storiesx', '/blog/stories', '/workspaces/abc']) {
+      expect(hidesInstallPrompts(path)).toBe(false);
+    }
   });
 });

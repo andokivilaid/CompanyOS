@@ -30,7 +30,9 @@
  *   5. Splits pending invites: the moved project's `bootstrap_grants` entries
  *      leave the source invite and form a new invite in the target.
  *   6. Moves the project through `moveProjectInTransaction` in split mode:
- *      group, custom-role and pending grants are remapped to the copies.
+ *      group, custom-role and pending grants, and the general access rows of
+ *      a custom role (`principal_type = 'role'`, Drive-style Access Plan
+ *      A2.13), are remapped to the copies.
  *
  * Every copied id is returned ({@link SplitCopiedIds}); the runner stores it
  * in `workspace_split_runs.copied_ids` and {@link reverseProjectSplit} deletes
@@ -45,6 +47,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { decryptAccountSecret, encryptAccountSecret } from '../../secrets/account-resource';
 import { OPENCODE_CONSOLE_PROVIDERS, parseOpencodeLogin } from '../../llm-gateway/credentials/opencode-console';
+import { parseGooglePlanLogin } from '../../llm-gateway/credentials/google-plan';
 import { db } from '../../shared/db';
 import { pendingPrincipalId } from '../../iam/actor';
 import { logger } from '../../lib/logger';
@@ -115,9 +118,16 @@ const accountReachRoles = (accountId: string) => sql`
    WHERE (r.account_id IS NULL AND r.scope_type = 'account' AND r.key IN ('owner', 'admin'))
       OR (r.account_id = ${accountId} AND NOT r.is_system)`;
 
-/** An unexpired grant `ra` that reaches `projectId`: on the project, or a reaching account-scope role. */
+/**
+ * An unexpired grant `ra` that reaches `projectId`: on the project, or a
+ * reaching account-scope role. A config grant (`object_type = 'config'`, a
+ * Files share of a config path) reaches nothing: the share route accepts
+ * any team of the account, and a share alone never makes its grantee a
+ * person of the workspace ({@link dropUnreachedConfigGrants}).
+ */
 const reachingGrant = (accountId: string, projectId: string) => sql`
   (ra.expires_at IS NULL OR ra.expires_at > now())
+  AND ra.object_type IS DISTINCT FROM 'config'
   AND ((ra.scope_type = 'project' AND ra.scope_id = ${projectId})
     OR (ra.scope_type = 'account' AND ra.role_id IN (${accountReachRoles(accountId)})))`;
 
@@ -168,6 +178,7 @@ export async function projectGrantCounts(tx: TransferTx, accountId: string, proj
      WHERE ra.account_id = ${accountId}
        AND (ra.expires_at IS NULL OR ra.expires_at > now())
        AND ra.principal_type IN ('user', 'group', 'service_account', 'project')
+       AND ra.object_type IS DISTINCT FROM 'config'
        AND ((ra.scope_type = 'project' AND ra.scope_id = ${projectId})
          OR (ra.scope_type = 'account' AND (
                (ra.principal_type = 'user' AND ra.principal_id IN (${reachingUsersSql(accountId, projectId)}))
@@ -279,10 +290,13 @@ async function copyDirectory(tx: TransferTx, projectId: string, fromAccountId: s
  * (`codex`/`CODEX_AUTH_JSON`) or an OpenCode Console login (the OpenCode key
  * secret holding an OAuth login instead of an API key). Two accounts holding
  * one such row would each refresh it, and the first refresh kills the other
- * copy (`refresh_token_reused`). A plain API key is static and is copied.
+ * copy (`refresh_token_reused`). A Google AI Ultra plan login (the Gemini key
+ * secret holding a login) is handled the same way: Google may rotate its
+ * refresh token. A plain API key is static and is copied.
  */
 export function isRotatingLogin(row: { provider_id: string | null; name: string }, plaintext: string): boolean {
   if (row.provider_id === 'codex' && row.name === 'CODEX_AUTH_JSON') return true;
+  if (row.provider_id === 'google') return parseGooglePlanLogin(plaintext) !== null;
   return Boolean(row.provider_id && OPENCODE_CONSOLE_PROVIDERS[row.provider_id] && parseOpencodeLogin(plaintext));
 }
 
@@ -388,7 +402,7 @@ export async function countRotatingLogins(accountId: string): Promise<number> {
   const rows = await db.execute<{ value_enc: string; provider_id: string | null; name: string }>(sql`
     SELECT value_enc, provider_id, name FROM kortix.account_secret_resources
      WHERE account_id = ${accountId} AND project_id IS NULL
-       AND provider_id IN (${sql.join(['codex', ...Object.keys(OPENCODE_CONSOLE_PROVIDERS)].map((id) => sql`${id}`), sql`, `)})`);
+       AND provider_id IN (${sql.join(['codex', 'google', ...Object.keys(OPENCODE_CONSOLE_PROVIDERS)].map((id) => sql`${id}`), sql`, `)})`);
   let n = 0;
   for (const row of rows) {
     try {
@@ -554,6 +568,26 @@ async function restoreSourceName(tx: TransferTx, accountId: string): Promise<voi
 }
 
 /**
+ * Before the copy: delete the config grants on `projectId` of a person or a
+ * team the split leaves behind (no grant that reaches the project, by
+ * {@link reachingUsersSql} and {@link reachingGroupsSql}). They would point at
+ * a person who is no member of the new account, or at a team it never
+ * copies, and count for nothing there (the config grant prune deletes them,
+ * projects/path-access-seed.ts `staleConfigGrants`). Agent and service
+ * account grants move with the project. Returns the number deleted.
+ */
+async function dropUnreachedConfigGrants(tx: TransferTx, accountId: string, projectId: string): Promise<number> {
+  const dropped = await tx.execute<{ id: string }>(sql`
+    DELETE FROM kortix.role_assignments ra
+     WHERE ra.account_id = ${accountId} AND ra.object_type = 'config' AND ra.scope_id = ${projectId}
+       AND ((ra.principal_type = 'user' AND ra.principal_id NOT IN (${reachingUsersSql(accountId, projectId)}))
+         OR (ra.principal_type = 'group' AND ra.principal_id NOT IN (${reachingGroupsSql(accountId, projectId)})))
+    RETURNING ra.assignment_id::text AS id`);
+  if (dropped.length > 0) logger.info('[workspace-split] config grants of people and teams left behind deleted', { projectId, deleted: dropped.length });
+  return dropped.length;
+}
+
+/**
  * Split `projectId` out of `fromAccountId` into the new account `toAccountId`,
  * inside the caller's transaction. Refuses unless the source still holds 2+
  * active projects (`not_legacy`). The caller copied the project's site blobs
@@ -579,6 +613,7 @@ export async function splitProjectIntoNewAccount(
     rotatingLogins: [], modelPreferences: [],
   };
   const invites = await pendingInvitesForProject(tx, projectId, fromAccountId);
+  await dropUnreachedConfigGrants(tx, fromAccountId, projectId);
   await copyDirectory(tx, projectId, fromAccountId, toAccountId, invites.map((invite) => invite.email), out);
   await copyAccountSecrets(tx, projectId, fromAccountId, toAccountId, out);
   await copyModelDefaults(tx, fromAccountId, toAccountId, out);

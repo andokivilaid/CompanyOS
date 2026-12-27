@@ -1,16 +1,16 @@
 import {
   AppWindowIcon,
+  BroadcastIcon,
   ChartBarIcon,
   DatabaseIcon,
   ListChecksIcon,
   PlayCircleIcon,
-  BookOpenTextIcon,
+  LightningIcon,
   CpuIcon,
   FoldersIcon,
   HardDrivesIcon,
   KeyIcon,
   PlugsConnectedIcon,
-  RobotIcon,
   TimerIcon,
   type Icon,
 } from '@phosphor-icons/react';
@@ -26,24 +26,29 @@ import type { AccountSection } from '../../internal/account-hub/sections';
 import type { CapabilityTab } from '../../internal/lib/capability-tab-routes';
 import { adminPath } from '../../lib/routes';
 import { type ProjectSettingsSectionKey } from './project-settings-sections';
+import { AgentIcon } from '../../icons';
 
 /**
- * The sections of Workspace settings (`/workspaces/<id>/admin/<section>`), the
+ * The sections of Workspace settings (`/workspaces/<id>/settings/<section>`), the
  * one Settings panel per workspace (design.md §3.2 C7). The order, the groups,
  * the old ids and the English labels come from one registry,
  * `@kortix/shared/workspace-settings`, which the CLI, the API emails and the
  * My Kortix prompt read too. This file adds what only the web panel needs:
  * which pane renders a section, and the library rows' capability gates.
  *
- *  1. **Workspace** — General (name, icon, workspace id, Danger zone),
- *     Security (MFA, session policy, key policy, oversight), Branding, Git,
- *     Sandbox, Feature flags, API keys, Capture (while Capture is on).
- *  2. **Library** — the global variant of each library page.
+ *  1. **Workspace** — General (name, icon, workspace id, and for an account
+ *     admin the sign-in rules, key rules, compliance and legal documents:
+ *     Security folded into it on 2026-12-04), Branding, API keys, Capture
+ *     (while Capture is on).
+ *  2. **Agents** — Agents, Models, Skills, Apps.
+ *  3. **Automation** — Triggers, Events (the event log).
+ *  4. **Data & access** — Connectors, Secrets, Drives.
+ *  5. **Infrastructure** — Sandbox, Git, Repository.
  *     **Evals** (flag `evals`) — Overview, Datasets, Tasks, Jobs.
- *  3. **People** — Members (one roster, one role per person), Groups, Roles,
+ *  6. **People** — Members (one roster, one role per person), Groups, Roles,
  *     Identity, Audit log.
- *  4. **Billing** — Plan, Usage.
- *  5. **Support** — Help.
+ *  7. **Billing** — Plan, Usage.
+ *  8. **Support** — Help.
  *
  * A key IS its URL segment (`/admin/<key>`), so renaming one breaks live links:
  * rename it in the registry, which keeps the old id as an alias.
@@ -56,6 +61,7 @@ export type ProjectAdminResourceKey = Extract<
   | 'connectors'
   | 'skills'
   | 'triggers'
+  | 'events'
   | 'evals'
   | 'eval-datasets'
   | 'eval-tasks'
@@ -72,7 +78,7 @@ export type ProjectAdminSettingsKey = Exclude<ProjectSettingsSectionKey, 'review
 /** The sections whose pane is a host pane of the workspace's account (`apps/web`). */
 export type WorkspaceAccountSectionKey = Extract<
   WorkspaceSettingsSection,
-  'security' | 'branding' | 'api-keys' | 'members' | 'groups' | 'roles' | 'identity' | 'audit' | 'help' | 'plan' | 'usage'
+  'branding' | 'api-keys' | 'members' | 'groups' | 'roles' | 'identity' | 'audit' | 'help' | 'plan' | 'usage'
 >;
 
 export type WorkspaceSettingsGroupId = WorkspaceSettingsGroup;
@@ -88,7 +94,6 @@ export const WORKSPACE_SETTINGS_GROUPS: readonly {
  * that ALSO carries an account pane (the account's GitHub connections).
  */
 export const ACCOUNT_TAB_FOR_SECTION: Partial<Record<ProjectAdminSectionKey, AccountSection>> = {
-  security: 'settings',
   git: 'git',
   branding: 'branding',
   'api-keys': 'tokens',
@@ -104,10 +109,11 @@ export const ACCOUNT_TAB_FOR_SECTION: Partial<Record<ProjectAdminSectionKey, Acc
 
 /**
  * Old account hub link (`?accountTab=`) → the workspace section that took it
- * over. Access merged into Members; the account Settings pane is Security.
+ * over. Access merged into Members; the account Settings pane (Security) is
+ * part of General since 2026-12-04.
  */
 export const SECTION_FOR_ACCOUNT_TAB: Record<AccountSection, ProjectAdminSectionKey> = {
-  settings: 'security',
+  settings: 'general',
   git: 'git',
   branding: 'branding',
   tokens: 'api-keys',
@@ -123,7 +129,6 @@ export const SECTION_FOR_ACCOUNT_TAB: Record<AccountSection, ProjectAdminSection
 };
 
 const ACCOUNT_SECTION_KEYS: readonly WorkspaceAccountSectionKey[] = [
-  'security',
   'branding',
   'api-keys',
   'members',
@@ -177,15 +182,17 @@ export interface ProjectAdminResource {
 
 /** Rail order. Icons match the agent editor's tabs (`agent-page.tsx`). */
 export const PROJECT_ADMIN_RESOURCES: readonly ProjectAdminResource[] = [
-  { key: 'agents', icon: RobotIcon, capability: 'agent', host: false, memberOpen: true },
+  { key: 'agents', icon: AgentIcon, capability: 'agent', host: false, memberOpen: true },
   { key: 'connectors', icon: PlugsConnectedIcon, capability: 'connectors', host: false },
   { key: 'secrets', icon: KeyIcon, capability: 'secrets', host: false },
-  { key: 'skills', icon: BookOpenTextIcon, capability: 'skills', host: false },
+  { key: 'skills', icon: LightningIcon, capability: 'skills', host: false },
   { key: 'drives', icon: HardDrivesIcon, capability: null, host: false, flag: 'drives' },
   { key: 'apps', icon: AppWindowIcon, capability: null, host: true },
   // Triggers: kortix.yaml triggers and runtime triggers (loops) on one page.
   // The key stays `triggers`: it is the URL segment, and live links name it.
   { key: 'triggers', icon: TimerIcon, capability: 'triggers', host: false },
+  // Events: the workspace event log, what happened and what reacted. It reads with the Triggers rule.
+  { key: 'events', icon: BroadcastIcon, capability: 'triggers', host: false },
   // Evals (flag `evals`): every member reads scores; starting a job needs project.session.start (the API's rule).
   { key: 'evals', icon: ChartBarIcon, capability: null, host: false, flag: 'evals', memberOpen: true },
   { key: 'eval-datasets', icon: DatabaseIcon, capability: null, host: false, flag: 'evals', memberOpen: true },
@@ -198,7 +205,7 @@ export const PROJECT_ADMIN_RESOURCES: readonly ProjectAdminResource[] = [
 /** Sections that no longer exist here: their links open the Agents list. */
 export const RETIRED_SECTIONS: readonly string[] = ['tools', 'extensions'];
 
-/** `/workspaces/<id>/admin` with no section opens General, else the first row the caller may open. */
+/** `/workspaces/<id>/settings` with no section opens General, else the first row the caller may open. */
 export const DEFAULT_PROJECT_ADMIN_SECTION: ProjectAdminSectionKey = 'general';
 
 export function isProjectAdminResource(key: ProjectAdminSectionKey): key is ProjectAdminResourceKey {
@@ -215,7 +222,7 @@ export function parseProjectAdminSection(
 }
 
 /**
- * The link to one section: `/workspaces/<id>/admin/<section>`. `extra` adds page
+ * The link to one section: `/workspaces/<id>/settings/<section>`. `extra` adds page
  * params (`scope=channels` for the Connectors page's Channels scope).
  */
 export function projectAdminHref(

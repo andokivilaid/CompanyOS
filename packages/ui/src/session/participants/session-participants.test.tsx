@@ -60,8 +60,8 @@ describe('MessageSenderAbove', () => {
         <p>hello</p>
       </MessageSenderAbove>,
     );
-    // A person is a `rounded-sm` tile, never a circle (Jay, 2026-10-14).
-    expect(markup).toContain('rounded-sm');
+    // A person is a `rounded-md` tile, never a circle (Jay, 2026-10-14).
+    expect(markup).toContain('rounded-md');
     expect(markup).not.toContain('rounded-full');
     // Above: the avatar comes first, then the message, in a right-aligned column.
     expect(markup.indexOf('data-slot="avatar"')).toBeLessThan(markup.indexOf('hello'));

@@ -55,6 +55,14 @@ describe('the committed catalogs', () => {
   }
 });
 
+test('Session Access recovery copy is available in every supported web locale', () => {
+  const messages = catalogFiles.map((file) =>
+    JSON.parse(readFileSync(file, 'utf8')).sessionOversight?.shareSaveUnconfirmed,
+  );
+  expect(messages.every((message) => typeof message === 'string' && message.trim().length > 0)).toBe(true);
+  expect(new Set(messages).size).toBe(catalogFiles.length);
+});
+
 describe('findKeyOrderChanges', () => {
   test('adding and removing keys is not a reorder', () => {
     expect(findKeyOrderChanges({ a: 1, b: 2, c: 3 }, { a: 1, x: 0, c: 3, d: 4 })).toEqual([]);

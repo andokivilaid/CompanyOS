@@ -1,6 +1,8 @@
 'use client';
 
+import { BillingGateExitConfirmation } from '@/features/billing/billing-gate-exit-confirmation';
 import { FreeGrantNotice } from '@/features/billing/free-grant-notice';
+import { SignupTrialModal } from '@/features/billing/signup-trial-offer';
 import { PlanChanger } from '@/features/billing/plan-card';
 import { PricingPlanCard } from '@/features/billing/pricing-plan-card';
 import type { PricingPlan } from '@/features/billing/pricing-plans';
@@ -12,6 +14,7 @@ import { useUpgradeModalHost } from '@/features/billing/use-upgrade-modal-host';
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
 import { CreditLadder } from '@/features/marketing/pricing/credit-ladder';
 import { useLocale, useTranslations } from '@/i18n/use-translations';
+import { track } from '@/lib/track';
 import {
   type AccountState,
   type BillingState,
@@ -19,15 +22,19 @@ import {
   canOfferTopup,
   resolvedPlan,
 } from '@kortix/sdk';
+import { useWorkspace } from '@kortix/sdk/react';
 import { Button } from '@kortix/ui/button';
 import Hint from '@kortix/ui/hint';
 import { Copy } from '@kortix/ui/icons';
 import { useAccountMembers } from '@kortix/ui/internal/account-hub/use-account-members';
 import {
+  agentHoursForCredits,
   ENTRY_TIER_USD,
+  FREE_MONTHLY_CREDITS,
   formatWholeUsd,
   tierForMonthlyUsd,
 } from '@kortix/ui/internal/billing/compute-pricing';
+import { formatCredits } from '@kortix/shared';
 import {
   invalidateAccountState,
   useAccountState,
@@ -44,7 +51,10 @@ import {
   BillingAccountProvider,
   useBillingAccountId,
 } from '@kortix/ui/internal/stores/billing-account-context';
-import { useUpgradeDialogStore } from '@kortix/ui/internal/stores/upgrade-dialog-store';
+import {
+  type UpgradeTrigger,
+  useUpgradeDialogStore,
+} from '@kortix/ui/internal/stores/upgrade-dialog-store';
 import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@kortix/ui/item';
 import Loading from '@kortix/ui/loading';
 import {
@@ -65,7 +75,9 @@ import {
   UserPlusIcon as UserPlus,
 } from '@phosphor-icons/react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useParams } from 'next/navigation';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { ComputeBillingDetails } from './compute-billing-explainer';
 
 export interface UpgradePlansModalProps {
   open: boolean;
@@ -82,6 +94,12 @@ export interface UpgradePlansModalProps {
   /** True while account state is doing its first load — the credit view shows
    *  a skeleton instead of a misleading 0 until the real value lands. */
   accountLoading?: boolean;
+  /** What opened the modal, for `billing_modal_shown` / `billing_modal_clicked`. */
+  trigger?: UpgradeTrigger;
+  /** The blocked account, when the opener named one (analytics only). */
+  accountId?: string;
+  /** Open the top-up view on its auto top-up settings. */
+  autoTopup?: boolean;
 }
 
 /**
@@ -105,7 +123,152 @@ export function billingModalLayout(opts: {
   return opts.hasSubscription ? 'plan-first' : 'plans';
 }
 
-export function UpgradePlansModal({
+/** What the person sees first, as reported by `billing_modal_shown`. */
+export type BillingModalView =
+  | 'trial'
+  | 'plans'
+  | 'subscribe'
+  | 'raise'
+  | 'plan'
+  | 'topup'
+  | 'payment_failed'
+  | 'member';
+
+/**
+ * The view the modal opens on: the same decisions `UpgradePlansModal` and
+ * `CreditTopUpModal` make, in one place. `null` while the account state that
+ * decides it is still loading.
+ */
+export function billingModalView(opts: {
+  layout: ReturnType<typeof billingModalLayout>;
+  accountState: AccountState | undefined;
+  billingState: BillingState | null;
+}): BillingModalView | null {
+  if (opts.layout === 'plans') return 'plans';
+  const state = opts.accountState;
+  if (!state) return null;
+  if (!canManageBilling(state)) return 'member';
+  if (opts.layout === 'plan-first') return 'plan';
+  if (opts.billingState === 'payment_failed') return 'payment_failed';
+  if (canOfferTopup(state)) return 'topup';
+  return accountHasLiveSubscription(state) ? 'raise' : 'subscribe';
+}
+
+export type ReportModalClick = (action: string, extra?: { amount_usd?: number }) => void;
+
+/**
+ * `billing_modal_shown` once per open, when the view is known, and the reporter
+ * for `billing_modal_clicked`. Our own names and ids only (product-analytics
+ * rule 1).
+ */
+function useBillingModalAnalytics(opts: {
+  open: boolean;
+  view: BillingModalView | null;
+  trigger?: UpgradeTrigger;
+  billingState: BillingState | null;
+  accountId?: string;
+}): ReportModalClick {
+  const { open, view, trigger, billingState, accountId } = opts;
+  const shown = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      shown.current = false;
+      return;
+    }
+    if (shown.current || view === null) return;
+    shown.current = true;
+    track('billing_modal_shown', {
+      view,
+      trigger: trigger ?? 'unknown',
+      billing_state: billingState ?? 'unknown',
+      ...(accountId ? { account_id: accountId } : {}),
+    });
+  }, [open, view, trigger, billingState, accountId]);
+  return useCallback<ReportModalClick>(
+    // Most actions leave the page (Stripe Checkout, the Stripe portal).
+    (action, extra) =>
+      track(
+        'billing_modal_clicked',
+        {
+          action,
+          view: view ?? 'unknown',
+          trigger: trigger ?? 'unknown',
+          billing_state: billingState ?? 'unknown',
+          ...(accountId ? { account_id: accountId } : {}),
+          ...(extra?.amount_usd !== undefined ? { amount_usd: extra.amount_usd } : {}),
+        },
+        { beforeNavigation: true },
+      ),
+    [view, trigger, billingState, accountId],
+  );
+}
+
+// Explicitly classify every opener: voluntary billing visits never confirm dismissal.
+const BILLING_GATE_TRIGGERS: Record<UpgradeTrigger, boolean> = {
+  send_gate: true,
+  session_blocked: true,
+  session_gate_card: true,
+  turn_error_card: true,
+  new_session: true,
+  new_session_refused: true,
+  api_402: true,
+  api_error: true,
+  no_model_toast: true,
+  model_gate: true,
+  voice_call: true,
+  dictation: true,
+  download: true,
+  sidebar_upgrade: false,
+  sidebar_balance: false,
+  free_pitch: false,
+  command_palette: false,
+};
+
+export function UpgradePlansModal(props: UpgradePlansModalProps) {
+  const [confirmExit, setConfirmExit] = useState(false);
+  const [wasOpen, setWasOpen] = useState(props.open);
+  if (wasOpen !== props.open) {
+    setWasOpen(props.open);
+    setConfirmExit(false);
+  }
+  // Live state wins over the hint captured when the gate opened. Unknown is
+  // not unsubscribed; a successful programmatic close bypasses this callback.
+  const unsubscribed = props.accountState
+    ? !accountHasLiveSubscription(props.accountState)
+    : props.hasSubscription !== undefined
+      ? !props.hasSubscription
+      : props.billingState === 'no_subscription';
+  const eligible = !!props.trigger && BILLING_GATE_TRIGGERS[props.trigger] && unsubscribed;
+  const confirming = props.open && eligible && confirmExit;
+
+  return (
+    <UpgradePlansModalContent
+      {...props}
+      onOpenChange={(next) => {
+        if (!next && eligible) setConfirmExit(true);
+        else props.onOpenChange(next);
+      }}
+      overlayClassName={confirming ? 'bg-transparent backdrop-blur-none' : undefined}
+      exitConfirmation={
+        <BillingGateExitConfirmation
+          open={confirming}
+          onContinue={() => setConfirmExit(false)}
+          onLeave={() => {
+            setConfirmExit(false);
+            props.onOpenChange(false);
+          }}
+        />
+      }
+    />
+  );
+}
+
+interface BillingExitOverlayProps {
+  exitConfirmation?: ReactNode;
+  overlayClassName?: string;
+}
+
+function UpgradePlansModalContent({
   open,
   onOpenChange,
   accountState,
@@ -113,7 +276,12 @@ export function UpgradePlansModal({
   hasSubscription,
   billingState,
   accountLoading,
-}: UpgradePlansModalProps) {
+  trigger,
+  accountId,
+  autoTopup,
+  exitConfirmation,
+  overlayClassName,
+}: UpgradePlansModalProps & BillingExitOverlayProps) {
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const t = useTranslations('billing.credits.modal');
   const plans = useUpgradePlans();
@@ -129,6 +297,36 @@ export function UpgradePlansModal({
       billingModalNeedsTopUp(accountState, resolvedState) || reason === 'insufficient_credits',
     hasSubscription: hasSub,
   });
+  // The signup trial leads where the person may still start it (KRTX-5516):
+  // their first workspace has no Free credits while the trial is on. It needs
+  // a workspace to return to, the one on screen, and its account.
+  const routeProjectId = useParams<{ id?: string }>()?.id ?? null;
+  const trialTerms = accountState?.signup_trial ?? null;
+  const routeWorkspace = useWorkspace(trialTerms && !accountId ? routeProjectId : null);
+  const trialAccountId = accountId ?? routeWorkspace.data?.account_id ?? null;
+  const showTrial = !!trialTerms && !!routeProjectId && !!trialAccountId;
+  const reportClick = useBillingModalAnalytics({
+    open,
+    view: showTrial ? 'trial' : billingModalView({ layout, accountState, billingState: resolvedState }),
+    trigger,
+    billingState: resolvedState,
+    accountId,
+  });
+
+  if (showTrial && trialTerms && routeProjectId && trialAccountId) {
+    return (
+      <SignupTrialModal
+        open={open}
+        onOpenChange={onOpenChange}
+        terms={trialTerms}
+        projectId={routeProjectId}
+        accountId={trialAccountId}
+        onStart={() => reportClick('start_trial')}
+        exitConfirmation={exitConfirmation}
+        overlayClassName={overlayClassName}
+      />
+    );
+  }
 
   if (layout !== 'plans') {
     return (
@@ -139,6 +337,10 @@ export function UpgradePlansModal({
         billingState={resolvedState}
         accountLoading={accountLoading}
         leadWithTopUp={layout === 'topup-first'}
+        autoTopup={autoTopup}
+        reportClick={reportClick}
+        exitConfirmation={exitConfirmation}
+        overlayClassName={overlayClassName}
       />
     );
   }
@@ -151,8 +353,8 @@ export function UpgradePlansModal({
 
   return (
     <Modal open={open} onOpenChange={onOpenChange}>
-      <ModalContent variant="base" className="gap-0 space-y-0 p-0 lg:max-w-4xl">
-        <ModalHeader className="space-y-2 px-6 pt-7 pb-6 md:px-8">
+      <ModalContent variant="base" className="gap-0 space-y-0 p-0 lg:max-w-4xl" overlayClassName={overlayClassName}>
+        <ModalHeader className="space-y-2 px-6 pt-7 pb-3 md:px-8">
           <ModalTitle className="text-2xl font-medium tracking-tight text-balance">
             {t('title')}
           </ModalTitle>
@@ -160,6 +362,11 @@ export function UpgradePlansModal({
             {t('description')}
           </ModalDescription>
         </ModalHeader>
+        {/* The notice shares the title's side padding, so every line of the
+            header starts on one edge. */}
+        <div className="px-6 pb-6 md:px-8">
+          <ComputerUsageNotice />
+        </div>
 
         {/* The /pricing plans band: hairlines top and bottom, one between the columns. */}
         <ModalBody className="p-0">
@@ -168,9 +375,13 @@ export function UpgradePlansModal({
               <UpgradePlanCard
                 key={plan.id}
                 plan={plan}
-                onContinueFree={() => onOpenChange(false)}
+                onContinueFree={() => {
+                  reportClick('continue_free');
+                  onOpenChange(false);
+                }}
                 ownerRequired={ownerRequired}
                 mayManageBilling={mayManageBilling}
+                reportClick={reportClick}
               />
             ))}
           </div>
@@ -182,7 +393,10 @@ export function UpgradePlansModal({
             <button
               type="button"
               disabled={sales.isPending}
-              onClick={sales.talk}
+              onClick={() => {
+                reportClick('talk_to_sales');
+                sales.talk();
+              }}
               className="text-foreground underline-offset-4 hover:underline"
             >
               {tI18nHardcoded.raw('i18nComplete.text604abea32b49')}
@@ -205,6 +419,7 @@ export function UpgradePlansModal({
             </Item>
           )}
         </div>
+        {exitConfirmation}
       </ModalContent>
     </Modal>
   );
@@ -220,11 +435,13 @@ function UpgradePlanCard({
   onContinueFree,
   ownerRequired,
   mayManageBilling,
+  reportClick,
 }: {
   plan: PricingPlan;
   onContinueFree: () => void;
   ownerRequired: boolean;
   mayManageBilling: boolean;
+  reportClick: ReportModalClick;
 }) {
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const tAccess = useTranslations('billing.access');
@@ -243,6 +460,7 @@ function UpgradePlanCard({
       <PricingPlanCard
         plan={plan}
         badgeOverride={tPlan('currentPlan')}
+        priceSlot={plan.id === 'free' ? <FreePriceRow /> : undefined}
         action={
           <MarketingButton
             type="button"
@@ -288,7 +506,11 @@ function UpgradePlanCard({
             variant="primary"
             className="group hit-area-y-1 w-full"
             disabled={isPending || !mayManageBilling || !valid}
-            onClick={() => valid && change(monthlyUsd)}
+            onClick={() => {
+              if (!valid) return;
+              reportClick('subscribe', { amount_usd: monthlyUsd });
+              change(monthlyUsd);
+            }}
           >
             {isPending ? (
               <>
@@ -312,7 +534,49 @@ function UpgradePlanCard({
   );
 }
 
-interface CreditTopUpModalProps {
+const COMPACT_NUMBER_FORMATS = new Map<string, Intl.NumberFormat>();
+function getCompactNumberFormat(locale: string): Intl.NumberFormat {
+  let formatter = COMPACT_NUMBER_FORMATS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { notation: 'compact' });
+    COMPACT_NUMBER_FORMATS.set(locale, formatter);
+  }
+  return formatter;
+}
+
+/**
+ * Free's price row, in the credits ladder's layout: the credits on the left,
+ * the price and the agent hours on the right. Both columns then read the same
+ * way, row by row.
+ */
+function FreePriceRow() {
+  const t = useTranslations('billing.credits.tiers');
+  const locale = useLocale();
+  const compact = getCompactNumberFormat(locale).format(FREE_MONTHLY_CREDITS);
+  const label = t('credits', { credits: compact });
+  // A locale that puts the unit first keeps the whole label at one size.
+  const unit = label.startsWith(compact) ? label.slice(compact.length).trim() : null;
+  const hours = formatCredits(agentHoursForCredits(FREE_MONTHLY_CREDITS), { locale });
+  return (
+    <div className="flex items-end justify-between gap-4">
+      <p className="flex shrink-0 items-baseline">
+        <span className="text-foreground text-3xl tracking-tight tabular-nums">
+          {unit === null ? label : compact}
+        </span>
+        {unit ? <span className="text-muted-foreground ml-1.5 text-sm">{unit}</span> : null}
+      </p>
+      <div className="flex min-w-0 flex-col items-end gap-0.5">
+        <p className="flex items-baseline gap-1">
+          <span className="text-foreground text-lg tabular-nums">{formatWholeUsd(0, locale)}</span>
+          <span className="text-muted-foreground text-sm">{t('perMonth')}</span>
+        </p>
+        <p className="text-muted-foreground text-xs tabular-nums">{t('hoursShort', { hours })}</p>
+      </div>
+    </div>
+  );
+}
+
+interface CreditTopUpModalProps extends BillingExitOverlayProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   accountState?: AccountState;
@@ -320,6 +584,9 @@ interface CreditTopUpModalProps {
   accountLoading?: boolean;
   /** Out of credits or payment failed: the fix leads. */
   leadWithTopUp: boolean;
+  /** Open the auto top-up settings under the slider. */
+  autoTopup?: boolean;
+  reportClick: ReportModalClick;
 }
 
 /**
@@ -342,6 +609,10 @@ function CreditTopUpModal({
   billingState,
   accountLoading,
   leadWithTopUp,
+  autoTopup,
+  reportClick,
+  exitConfirmation,
+  overlayClassName,
 }: CreditTopUpModalProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const t = useTranslations('billing.credits.modal');
@@ -379,7 +650,10 @@ function CreditTopUpModal({
   // on the plan, as before.
   const showTopUp = canTopUp && leadWithTopUp && !showPlan;
   const paymentFailed = leadWithTopUp && billingState === 'payment_failed' && !topUpInstead;
-  const openPortal = () => createPortal.mutate({ return_url: window.location.href });
+  const openPortal = (action: 'update_card' | 'portal') => {
+    reportClick(action);
+    createPortal.mutate({ return_url: window.location.href });
+  };
   // One line under the title, naming the one way forward.
   const line = isMember
     ? t('memberBody')
@@ -387,44 +661,59 @@ function CreditTopUpModal({
       ? copy.description
       : showTopUp
         ? t('addLine')
-        : accountHasLiveSubscription(accountState)
-          ? t('raiseLine')
-          : t('subscribeLine');
+        : accountState?.subscription?.status === 'trialing'
+          ? t('convertLine')
+          : accountHasLiveSubscription(accountState)
+            ? t('raiseLine')
+            : t('subscribeLine');
   // An auto top-up saved before one-off top-ups left this plan never charges
   // again (auto-topup.ts). Say so once, where the user would expect it to run.
   const autoTopupRetired = !canTopUp && !!accountState?.auto_topup?.enabled;
 
   return (
     <Modal open={open} onOpenChange={onOpenChange}>
-      <ModalContent className="gap-0 space-y-0 p-0 sm:max-w-md">
+      <ModalContent className="gap-0 space-y-0 p-0 lg:max-w-md" overlayClassName={overlayClassName}>
         <ModalHeader className="gap-1.5 px-6 pt-6 pb-6">
           <ModalTitle className="pr-8 text-lg font-medium tracking-tight">{copy.title}</ModalTitle>
           <ModalDescription className="text-sm text-pretty">{line}</ModalDescription>
         </ModalHeader>
+        <div className="px-6 pb-4">
+          <ComputerUsageNotice />
+        </div>
 
         {!accountState && accountLoading ? (
           // Who is looking decides the view (member, payment failed, slider).
           // Hold one neutral block at the slider's height until the state says.
           <div className="space-y-6 px-6 pb-6" aria-hidden>
-            <Skeleton className="h-28 w-full rounded-md" />
-            <Skeleton className="h-10 w-full rounded-md" />
+            <Skeleton className="h-28 w-full rounded-lg" />
+            <Skeleton className="h-10 w-full rounded-lg" />
           </div>
         ) : isMember ? (
-          <MemberBlockedView />
+          <MemberBlockedView onCopyLink={() => reportClick('copy_owner_link')} />
         ) : paymentFailed ? (
           <PaymentFailedView
             portalPending={createPortal.isPending}
-            onUpdateCard={openPortal}
-            onTopUpInstead={canTopUp ? () => setTopUpInstead(true) : undefined}
+            onUpdateCard={() => openPortal('update_card')}
+            onTopUpInstead={
+              canTopUp
+                ? () => {
+                    reportClick('top_up_instead');
+                    setTopUpInstead(true);
+                  }
+                : undefined
+            }
           />
         ) : showTopUp ? (
           <div className="pb-2">
-            <TopupControls state={accountState} variant="hero" />
+            <TopupControls state={accountState} variant="hero" autoTopupOpen={autoTopup} />
             {!isEnterprise ? (
               <div className="flex justify-center border-t px-6 py-3">
                 <button
                   type="button"
-                  onClick={() => setShowPlan(true)}
+                  onClick={() => {
+                    reportClick('switch_to_monthly');
+                    setShowPlan(true);
+                  }}
                   className="text-foreground text-xs underline-offset-4 hover:underline"
                 >
                   {t('switchToMonthly')}
@@ -438,10 +727,11 @@ function CreditTopUpModal({
               <PlanChanger
                 state={accountState}
                 variant={leadWithTopUp ? 'ladder' : 'card'}
-                className={leadWithTopUp ? undefined : 'bg-popover rounded-md border'}
+                onAction={(kind, monthlyUsd) => reportClick(kind, { amount_usd: monthlyUsd })}
+                className={leadWithTopUp ? undefined : 'bg-popover rounded-lg border'}
               />
             ) : (
-              <Skeleton className="h-40 w-full rounded-md" />
+              <Skeleton className="h-40 w-full rounded-lg" />
             )}
             {autoTopupRetired ? (
               <p className="text-muted-foreground text-center text-xs text-balance">
@@ -459,16 +749,16 @@ function CreditTopUpModal({
             <Button
               type="button"
               variant="ghost"
-              size="sm"
               className="text-muted-foreground hover:text-foreground gap-1.5"
               disabled={createPortal.isPending}
-              onClick={openPortal}
+              onClick={() => openPortal('portal')}
             >
               {createPortal.isPending ? <Loading className="size-4 shrink-0" /> : null}
               {tI18nComplete.raw('text7ea27c63aff1')}
             </Button>
           </div>
         ) : null}
+        {exitConfirmation}
       </ModalContent>
     </Modal>
   );
@@ -492,7 +782,7 @@ function PaymentFailedView({
   const t = useTranslations('billing.credits.modal');
   return (
     <div className="space-y-4 px-6 pb-6" data-testid="billing-payment-failed">
-      <div className="bg-popover flex items-start gap-3 rounded-md border px-4 py-3">
+      <div className="bg-popover flex items-start gap-3 rounded-lg border px-4 py-3">
         <span aria-hidden className="bg-kortix-red mt-2 size-1.5 shrink-0 rounded-full" />
         <p className="text-foreground text-sm">{t('paymentFailedHint')}</p>
       </div>
@@ -530,7 +820,7 @@ function PaymentFailedView({
  * them. The directory read answers only the caller for a member without
  * `member.read`; then the list hides and the sentence stands alone.
  */
-function MemberBlockedView() {
+function MemberBlockedView({ onCopyLink }: { onCopyLink: () => void }) {
   const t = useTranslations('billing.credits.modal');
   const accountId = useBillingAccountId();
   const members = useAccountMembers(accountId ?? undefined);
@@ -544,6 +834,7 @@ function MemberBlockedView() {
 
   const copyLink = async () => {
     if (!accountId) return;
+    onCopyLink();
     // Open billing over the workspace home, not over the member's own page
     // (often a session): keep the locale and `/workspaces/<id>`, drop the rest.
     const base =
@@ -564,10 +855,10 @@ function MemberBlockedView() {
     <div className="space-y-4 px-6 pb-6" data-testid="topup-ask-owner">
       {members.isPending && accountId ? (
         <div className="space-y-1.5" aria-hidden>
-          <Skeleton className="h-10 w-full rounded-md" />
+          <Skeleton className="h-10 w-full rounded-lg" />
         </div>
       ) : owners.length > 0 ? (
-        <ul className="bg-popover divide-y rounded-md border">
+        <ul className="bg-popover divide-y rounded-lg border">
           {owners.slice(0, 3).map((owner) => (
             <li key={owner.user_id} className="flex items-center gap-2.5 px-3 py-2">
               <UserAvatar email={owner.email!} size="sm" colorKey={owner.user_id} />
@@ -612,8 +903,16 @@ export function GlobalUpgradeModal() {
 }
 
 function GlobalUpgradeModalContent() {
-  const { isOpen, closeUpgradeDialog, accountId, reason, hasSubscription, billingState } =
-    useUpgradeDialogStore();
+  const {
+    isOpen,
+    closeUpgradeDialog,
+    accountId,
+    reason,
+    hasSubscription,
+    billingState,
+    trigger,
+    autoTopup,
+  } = useUpgradeDialogStore();
   const { data: accountState, isLoading: accountLoading } = useAccountState({ accountId });
   const queryClient = useQueryClient();
 
@@ -634,7 +933,22 @@ function GlobalUpgradeModalContent() {
         hasSubscription={hasSubscription}
         billingState={billingState}
         accountLoading={accountLoading}
+        trigger={trigger}
+        accountId={accountId}
+        autoTopup={autoTopup}
       />
     </BillingAccountProvider>
+  );
+}
+
+function ComputerUsageNotice() {
+  const t = useTranslations('billing.pricing.computer');
+  return (
+    <div className="text-muted-foreground space-y-1 text-xs">
+      <p>
+        {t('session')} {t('separate')}
+      </p>
+      <ComputeBillingDetails flush />
+    </div>
   );
 }

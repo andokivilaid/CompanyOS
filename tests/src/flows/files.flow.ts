@@ -6,6 +6,7 @@
  * commit list to exercise commits/:sha and commits/:sha/diff.
  */
 import { flow } from "../core/flow";
+import { dbSsl } from "../fixtures/db-ssl";
 
 flow(
   "FILE-1",
@@ -327,7 +328,7 @@ flow(
     const { Client: PgClient } = await import("pg");
     const p = await ctx.fixtures.sharedProject();
     const owner = ctx.client.as(ctx.P.OWNER);
-    const db = new PgClient({ connectionString: ctx.env.databaseUrl! });
+    const db = new PgClient({ connectionString: ctx.env.databaseUrl!, ssl: dbSsl(ctx.env.databaseUrl) });
     await db.connect();
     const work = mkdtempSync(join(tmpdir(), "ke2e-file11-"));
     try {
@@ -646,9 +647,10 @@ flow('FILE-14', { domain: 'files', routes: ['GET /v1/workspaces/:projectId/files
   const original = read.json<{ ref: string; content: string; revision: string }>();
   const body = { path: 'README.md', ref: original.ref, content: original.content + '\nowner file edit regression\n', expected_revision: original.revision };
   await ctx.step('owner commits a viewed file and reads the persisted edit', async () => {
-    (await owner.put('/v1/workspaces/:projectId/files/content', body, { params })).status(200).body().exists('$.commit_sha');
+    const saved = await owner.put('/v1/workspaces/:projectId/files/content', body, { params });
+    saved.status(200).body().exists('$.commit_sha');
     const after = await owner.get('/v1/workspaces/:projectId/files/content', { params, query: { path: body.path } });
-    after.status(200).body().has('$.content', body.content);
+    after.status(200).body().has('$.content', body.content).has('$.revision', saved.json<{ revision: string }>().revision);
   });
   await ctx.step('non-JSON writes return 400 instead of throwing', async () => {
     (await owner.put('/v1/workspaces/:projectId/files/content', JSON.stringify(body), {
@@ -717,7 +719,7 @@ flow(
       `${AGENT}/`,
     ];
 
-    const db = new PgClient({ connectionString: ctx.env.databaseUrl! });
+    const db = new PgClient({ connectionString: ctx.env.databaseUrl!, ssl: dbSsl(ctx.env.databaseUrl) });
     await db.connect();
     const work = mkdtempSync(join(tmpdir(), "ke2e-file15-"));
     try {
@@ -832,7 +834,7 @@ flow(
     const unpushed = randomUUID();
     const pushed = randomUUID();
     const SESSION_FILE = "ke2e-file16-session-only.txt";
-    const db = new PgClient({ connectionString: ctx.env.databaseUrl! });
+    const db = new PgClient({ connectionString: ctx.env.databaseUrl!, ssl: dbSsl(ctx.env.databaseUrl) });
     await db.connect();
     const work = mkdtempSync(join(tmpdir(), "ke2e-file16-"));
     try {

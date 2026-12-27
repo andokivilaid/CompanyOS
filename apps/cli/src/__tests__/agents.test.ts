@@ -6,8 +6,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -129,3 +131,30 @@ describe('wireCodingAgents links the root folders only', () => {
   });
 });
 
+describe('wireCodingAgents never writes through a link out of the repository', () => {
+  let outside: string;
+  beforeEach(() => {
+    outside = mkdtempSync(join(tmpdir(), 'kortix-agents-outside-'));
+  });
+  afterEach(() => {
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  test('a committed .claude link out of the repository: no link is made there, the path is skipped', () => {
+    mkdirSync(join(dir, 'skills'), { recursive: true });
+    symlinkSync(outside, join(dir, '.claude'));
+    const result = wireCodingAgents({ repoRoot: dir, agents: ['claude'], overwrite: true, keepAgentsMd: true });
+    expect(readdirSync(outside)).toEqual([]);
+    expect(result.written).toEqual([]);
+    expect(result.skipped.sort()).toEqual(['.claude/agents (a link leads it out of the repository)', '.claude/skills (a link leads it out of the repository)']);
+  });
+
+  test('a committed AGENTS.md link to a file out of the repository: the file is not appended to', () => {
+    const target = join(outside, 'notes.md');
+    writeFileSync(target, 'outside notes\n', 'utf8');
+    symlinkSync(target, join(dir, 'AGENTS.md'));
+    const result = wireCodingAgents({ repoRoot: dir, agents: ['codex'], overwrite: true, keepAgentsMd: true });
+    expect(readFileSync(target, 'utf8')).toBe('outside notes\n');
+    expect(result.skipped).toContain('AGENTS.md (a link leads it out of the repository)');
+  });
+});

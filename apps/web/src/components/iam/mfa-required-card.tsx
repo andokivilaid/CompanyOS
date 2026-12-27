@@ -12,7 +12,7 @@ import { useTranslations } from '@/i18n/use-translations';
 // the account.
 //
 // **Renders a bare `SettingsRow` — mount it inside a `SettingsRowGroup`.**
-// It used to draw its own `bg-popover rounded-md border` box, which is why
+// It used to draw its own `bg-popover rounded-lg border` box, which is why
 // the organization pane read as four unrelated cards instead of one settings
 // form. It is a ROW now, in the Linear shape every other pane on this branch
 // uses (`packages/ui/src/primitives/settings-row.tsx`); the group that hosts it owns the
@@ -120,7 +120,7 @@ export function MfaRequiredCard({ accountId, canManage }: MfaRequiredCardProps) 
         description={tI18nComplete.raw('textd45f25a6299a')}
       >
         {statusQuery.isLoading ? (
-          <Skeleton className="h-5 w-9 shrink-0 rounded-full" />
+          <Skeleton className="h-5 w-9 shrink-0 rounded-full py-0" />
         ) : (
           <>
             {flipMutation.isPending ? <Loading className="size-3.5 shrink-0" /> : null}
@@ -156,9 +156,9 @@ export function MfaRequiredCard({ accountId, canManage }: MfaRequiredCardProps) 
 
           <ModalBody className="space-y-3">
             {previewQuery.isLoading && (
-              <div className="rounded-md border px-3 py-3">
-                <Skeleton className="h-4 w-3/4" />
-                <Skeleton className="mt-2 h-3 w-1/2" />
+              <div className="rounded-lg border px-3 py-3">
+                <Skeleton className="h-4 w-3/4 py-0" />
+                <Skeleton className="mt-2 h-3 w-1/2 py-0" />
               </div>
             )}
 
@@ -221,15 +221,13 @@ export function MfaRequiredCard({ accountId, canManage }: MfaRequiredCardProps) 
 
           <ModalFooter className="sm:justify-between">
             <Button
-              variant="outline-ghost"
-              size="sm"
+              variant="outline"
               onClick={() => setConfirmOpen(false)}
               disabled={flipMutation.isPending}
             >
               {tI18nComplete.raw('text19766ed6ccb2')}
             </Button>
             <Button
-              size="sm"
               onClick={() => flipMutation.mutate(true)}
               disabled={flipMutation.isPending || previewQuery.data?.will_lock_out_account === true}
               className="gap-1.5"

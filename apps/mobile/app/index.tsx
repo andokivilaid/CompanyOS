@@ -35,7 +35,7 @@ import { View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 
-import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { KortixBrandLoader } from '@/components/kortix/kortix-loader';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { useAuthContext, useLanguage } from '@/contexts';
@@ -302,6 +302,7 @@ export default function StartScreen() {
         if (cancelled) return;
         const delay = RETRY_DELAY_MS[tries];
         if (delay !== undefined) {
+          clearTimeout(retryTimer);
           retryTimer = setTimeout(() => void run(tries + 1), delay);
           return;
         }
@@ -318,7 +319,7 @@ export default function StartScreen() {
 
     return () => {
       cancelled = true;
-      if (retryTimer) clearTimeout(retryTimer);
+      clearTimeout(retryTimer);
     };
   }, [authLoading, isAuthenticated, mfaRequired, userId, attempt, queryClient, router]);
 
@@ -376,7 +377,7 @@ export default function StartScreen() {
             </View>
           </View>
         ) : splashHidden ? (
-          <KortixLoader size="large" />
+          <KortixBrandLoader />
         ) : null}
       </View>
     </>

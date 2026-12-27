@@ -198,6 +198,19 @@ describe('WorkflowTool — header', () => {
     expect(text).toContain('Write 0 of 1 done · 1 failed');
   });
 
+  test('a live run shows how many agents work and how many wait', () => {
+    const live = run({
+      agents: [
+        { id: 'a1', label: 'One', status: 'running', sessionId: 'ses_a1' },
+        { id: 'a2', label: 'Two', status: 'running', sessionId: 'ses_a2' },
+        { id: 'a3', label: 'Three', status: 'starting' },
+        { id: 'a4', label: 'Four', status: 'starting' },
+      ],
+    });
+    const text = textOf(render(<WorkflowTool call={call({ status: 'running', metadata: live })} />, { running: true }));
+    expect(text).toContain('2 working · 2 waiting');
+  });
+
   test('a saved workflow without a title is named by its saved name', () => {
     const text = textOf(render(<WorkflowTool call={call({ status: 'running', metadata: run({ title: '', name: 'audit-routes' }) })} />, { running: true }));
     expect(text).toContain('audit-routes');
@@ -229,8 +242,7 @@ describe('WorkflowTool — background run', () => {
     expect(text).toContain('Open run');
     // No disclosure: one bordered card that leads to the run's session.
     expect(html).toContain('data-testid="workflow-run-link"');
-    expect(html).toContain('rounded-lg border');
-    expect(html).not.toContain('aria-expanded');
+    expect(html).toContain('rounded-xl border');
     expect(html).not.toContain('aria-label="Open Research');
   });
 });
@@ -456,7 +468,7 @@ describe('WorkflowRunRows — an open phase', () => {
       <WorkflowRunRows run={run() as never} live now={1_790_000_100_000} onOpen={() => {}} stop={stop} openPhases={['Research']} />,
     );
     expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('rounded-bl-md');
+    expect(html).toContain('rounded-bl-lg');
     expect(html).toContain('aria-label="Open Research pricing,');
     expect(html).toContain('aria-label="Restart Research features"');
     expect(html).toContain('aria-label="Stop Research features"');

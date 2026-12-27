@@ -328,6 +328,14 @@ describe('picker rail tabs', () => {
     expect(pickerTabs([managed], { canConnectChatGpt: true })).toEqual(['favorites', 'kortix', 'chatgpt']);
   });
 
+  test('Claude shows with no models when the member can connect a plan, where a connected plan sits', () => {
+    expect(pickerTabs([managed], { canConnectClaude: true })).toEqual(['favorites', 'kortix', 'claude-agent']);
+    expect(pickerTabs([managed, deepseek], { canConnectClaude: true, providerOrder: ['kortix'] })).toEqual(
+      pickerTabs([managed, deepseek, claudePlan], { providerOrder: ['kortix'] }),
+    );
+    expect(pickerTabs([managed, anthropic])).toEqual(['favorites', 'kortix', 'anthropic']);
+  });
+
   test('the picker opens where the current model is', () => {
     const tabs = pickerTabs([managed, chatgpt, anthropic]);
     expect(initialPickerTab({ tabs, selected: anthropic, selectedIsFavorite: false, hasFavorites: true })).toBe('anthropic');

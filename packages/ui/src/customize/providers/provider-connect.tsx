@@ -31,6 +31,10 @@ import {
   InputGroupSearchInput,
 } from '../../primitives/input-group';
 import Loading from '../../primitives/loading';
+import { SETTINGS_ROW_GROUP_CLASS } from '../../primitives/settings-row';
+import { useSettingsPageColumn } from '../../primitives/settings-section-header';
+import { Skeleton } from '../../primitives/skeleton';
+import { KeylineListSkeleton } from '../shared/capability-skeleton';
 import { EmptyState } from '../../primitives/empty-state';
 import { ErrorState } from '../../primitives/error-state';
 import { ProviderLogo } from '../../internal/lib/provider-branding';
@@ -88,6 +92,9 @@ export const SUBSCRIPTION_PROVIDER_IDS: ReadonlySet<string> = new Set(Object.key
  * renders every match whatever this window is.
  */
 export const PROVIDER_PAGE_SIZE = 12;
+
+/** Available rows the loading frame draws: the screen's worth of the first page. */
+const PROVIDER_SKELETON_ROWS = 8;
 
 export type ProviderStatus = 'included' | 'connected' | 'none';
 
@@ -195,6 +202,9 @@ export interface ProviderConnectViewProps {
   onLoadMore?: () => void;
   search: string;
   onSearchChange: (value: string) => void;
+  /** True until focus — blocks silent email injection into the search box. */
+  searchReadOnly?: boolean;
+  onSearchFocus?: () => void;
   /** The provider open in the host's sheet, if any. */
   selectedId?: string | null;
   onSelect: (providerId: string) => void;
@@ -207,10 +217,13 @@ function ProviderRow({
   row,
   selected,
   onSelect,
+  keyline = false,
 }: {
   row: ProviderListRow;
   selected: boolean;
   onSelect: (providerId: string) => void;
+  /** A row of the keyline card: its text on the card's `px-4` edge. */
+  keyline?: boolean;
 }) {
   const t = useTranslations('providerSheet');
   const meta = useProviderMeta();
@@ -222,7 +235,8 @@ function ProviderRow({
       aria-current={selected || undefined}
       onClick={() => onSelect(row.id)}
       className={cn(
-        'group flex min-h-12 w-full items-center gap-3 rounded-md px-3 py-2 text-left',
+        'group flex min-h-12 w-full items-center gap-3 py-2 text-left',
+        keyline ? 'px-4' : 'px-3',
         'hover:bg-muted/60 transition-[background-color] duration-(--duration-normal) ease-out',
         'focus-visible:ring-ring/50 outline-none focus-visible:ring-2',
         selected && 'bg-muted hover:bg-muted',
@@ -264,15 +278,24 @@ function ProviderGroup({
   selectedId?: string | null;
   onSelect: (providerId: string) => void;
 }) {
+  // The settings page's one column: the rows sit in the
+  // keyline card every settings list uses, hairlines inset to the text edge.
+  const keyline = useSettingsPageColumn() !== null;
   if (rows.length === 0) return null;
   return (
-    <section className="flex flex-col gap-0.5" aria-label={label}>
-      <h3 className="text-muted-foreground px-3 pb-1 text-xs font-medium tabular-nums">
+    <section className="flex flex-col" aria-label={label}>
+      <h3 className="text-muted-foreground px-1 pb-1.5 text-xs font-medium tabular-nums">
         {label}
       </h3>
-      {rows.map((row) => (
-        <ProviderRow key={row.id} row={row} selected={row.id === selectedId} onSelect={onSelect} />
-      ))}
+      <div
+        className={
+          keyline ? SETTINGS_ROW_GROUP_CLASS : 'bg-popover divide-border divide-y overflow-hidden rounded-lg border'
+        }
+      >
+        {rows.map((row) => (
+          <ProviderRow key={row.id} row={row} selected={row.id === selectedId} onSelect={onSelect} keyline={keyline} />
+        ))}
+      </div>
     </section>
   );
 }
@@ -286,6 +309,8 @@ export function ProviderConnectView({
   onLoadMore,
   search,
   onSearchChange,
+  searchReadOnly = false,
+  onSearchFocus,
   selectedId,
   onSelect,
   note,
@@ -300,16 +325,36 @@ export function ProviderConnectView({
           <Search />
         </InputGroupSearchIcon>
         <InputGroupSearchInput
-          type="text"
+          type="search"
           placeholder={t('searchPlaceholder', { count: totalCount })}
+          // Password managers / Chrome form-fill treat this screen as a login
+          // form (API-key fields in the sheet are `type="password"`) and inject
+          // the account email into the first text input — this search. Same
+          // opt-outs as the key fields; `readOnly` until focus is the reliable
+          // Chrome stop for silent username injection.
+          name="provider-catalogue-search"
           autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          data-1p-ignore=""
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+          readOnly={searchReadOnly}
+          onFocus={onSearchFocus}
           value={search}
           onChange={(event) => onSearchChange(event.target.value)}
         />
-        <InputGroupSearchClear onClick={() => onSearchChange('')} />
+        {/* Always show Clear when the field has text — silent form-fill can
+            populate without focus, and `peer-focus:opacity-100` alone left
+            users stuck with an email they could not dismiss. */}
+        <InputGroupSearchClear
+          className={search ? 'opacity-100' : undefined}
+          onClick={() => onSearchChange('')}
+        />
       </InputGroupSearch>
 
-      {note ? <p className="text-muted-foreground px-3 text-xs text-pretty">{note}</p> : null}
+      {note ? <p className="text-muted-foreground px-1 text-xs text-pretty">{note}</p> : null}
 
       {empty ? (
         <EmptyState size="sm" title={t('noMatch', { query: search.trim() })} />
@@ -332,7 +377,7 @@ export function ProviderConnectView({
 
       {hiddenCount > 0 && onLoadMore ? (
         <div className="flex items-center gap-2 px-1" data-provider-load-more="">
-          <Button variant="ghost" size="sm" onClick={onLoadMore}>
+          <Button variant="ghost" onClick={onLoadMore}>
             {t('showMore')}
           </Button>
           <span className="text-muted-foreground text-xs tabular-nums">
@@ -467,6 +512,9 @@ export function ProviderConnect({
   const common = useTranslations('common');
   const tPooled = useTranslations('pooledSecrets');
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const t = useTranslations('providerSheet');
+  // The settings page's one column: loading draws the list's keyline frame.
+  const keyline = useSettingsPageColumn() !== null;
   const access = useModelAccess(enabled ? projectId : null);
   const managedProvider = useManagedProvider(enabled ? projectId : null);
   const pooled = usePooledProviderIds(projectId, enabled);
@@ -492,6 +540,19 @@ export function ProviderConnect({
   }, [now, subscriptions.logins, rowSummary]);
 
   const [search, setSearch] = useState('');
+  // Chrome (and some extensions) treat this page as a login form because
+  // provider key fields are `type="password"`, then inject the account email
+  // into the first text input — this search — even when the user never typed
+  // it. Rejecting email-shaped values and keeping the field read-only until
+  // focus stops that loop from sticking the UI on "No provider matches <email>".
+  const [searchEditable, setSearchEditable] = useState(false);
+  const setProviderSearch = (value: string) => {
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) {
+      setSearch('');
+      return;
+    }
+    setSearch(value);
+  };
   const [visibleCount, setVisibleCount] = useState(PROVIDER_PAGE_SIZE);
 
   const connectedIds = useMemo(
@@ -548,6 +609,28 @@ export function ProviderConnect({
   const limit = searching ? available.length : visibleCount;
   const visibleAvailable = available.slice(0, limit);
 
+  if ((providerStateLoading || pooled.isLoading) && keyline) {
+    // The loaded frame: the search, the note, In use (Kortix) and the first page of Available.
+    return (
+      <div className={cn('flex flex-col gap-5', className)} aria-busy data-slot="provider-connect-skeleton">
+        <Skeleton className="h-[29px] w-full rounded-lg py-0" />
+        <div className="flex h-4 items-center px-1">
+          <Skeleton className="h-3 w-80 max-w-full rounded-md py-0" />
+        </div>
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-col">
+            <h3 className="text-muted-foreground px-1 pb-1.5 text-xs font-medium">{t('inUse')}</h3>
+            <KeylineListSkeleton rows={1} rowClassName="min-h-12 py-2" leading trailing={false} />
+          </div>
+          <div className="flex flex-col">
+            <h3 className="text-muted-foreground px-1 pb-1.5 text-xs font-medium">{t('available')}</h3>
+            <KeylineListSkeleton rows={PROVIDER_SKELETON_ROWS} rowClassName="min-h-12 py-2" leading trailing={false} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (providerStateLoading || pooled.isLoading) {
     return (
       <div
@@ -566,7 +649,7 @@ export function ProviderConnect({
         size="sm"
         title={tPooled('loadError')}
         action={
-          <Button size="sm" variant="secondary" disabled={pooled.isFetching} onClick={pooled.refetch}>
+          <Button variant="secondary" disabled={pooled.isFetching} onClick={pooled.refetch}>
             {common('retry')}
           </Button>
         }
@@ -582,7 +665,9 @@ export function ProviderConnect({
       hiddenCount={available.length - visibleAvailable.length}
       onLoadMore={() => setVisibleCount((shown) => shown + PROVIDER_PAGE_SIZE)}
       search={search}
-      onSearchChange={setSearch}
+      onSearchChange={setProviderSearch}
+      searchReadOnly={!searchEditable}
+      onSearchFocus={() => setSearchEditable(true)}
       selectedId={selectedId}
       onSelect={onSelect}
       note={tPooled(canShare ? 'sharedDescription' : 'sharedOnlyYouDescription')}

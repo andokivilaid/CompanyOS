@@ -2,17 +2,17 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { cliCommand } from './support/cli-command.ts';
 
 // The one-prompt setup shows a person the NAMES in their .env and uploads only
 // the names they approve: `env push --names` prints names and never a value,
 // `--only` / `--exclude` select, and dotenvx ciphertext is never uploaded.
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 let dir: string;
 
 function kortix(args: string[]) {
-  const r = spawnSync('bun', [CLI_ENTRY, ...args], {
+  const r = spawnSync(cliCommand[0], [...cliCommand.slice(1), ...args], {
     cwd: dir,
     encoding: 'utf8',
     env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: dir, KORTIX_NO_UPDATE_CHECK: '1', NO_COLOR: '1' },

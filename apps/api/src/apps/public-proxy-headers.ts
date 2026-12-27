@@ -1,6 +1,7 @@
 import { APP_EDGE_HEADERS } from '../shared/edge-signature';
 import { isKortixToken } from '../shared/crypto';
 import { appAccessCookieName } from './access';
+import { resolveAppHost } from './hostnames';
 import { APP_AUTHORIZATION_HEADER, type AppViewerHeaders } from './public-proxy-access';
 import { appFrameAncestors } from './public-proxy-status';
 import { APP_VIEWER_HEADER, APP_VIEWER_TOKEN_HEADER } from './viewer';
@@ -84,16 +85,42 @@ export function appUpstreamHeaders(
  */
 export const APP_EDGE_CACHEABLE_HEADER = 'x-kortix-edge-cacheable';
 
-/** Preserve App security policy while allowing the Kortix preview browser to frame it. */
-export function appPublicResponseHeaders(upstreamHeaders: Headers): Headers {
+/** Only the App's own origin may frame it: the rule on an owner's domain when the App sets none. */
+const OWN_ORIGIN_FRAMING = "frame-ancestors 'self'";
+
+/**
+ * Whether a request came in on its owner's own domain: any host that is not
+ * one of Kortix's App hosts. There the App's framing policy stands, and the
+ * `*.kortix.com` framing rule of Kortix hosts never applies.
+ */
+export function ownDomainHost(publicHost: string): boolean {
+  return resolveAppHost(publicHost) === null;
+}
+
+/**
+ * Preserve App security policy while allowing the Kortix preview browser to
+ * frame it. On the owner's own domain (`ownDomain`) Kortix frames nothing: the
+ * App's framing policy stands, and an App that sets none (a static App cannot)
+ * can be framed by its own origin only.
+ */
+export function appPublicResponseHeaders(upstreamHeaders: Headers, options: { ownDomain?: boolean } = {}): Headers {
   const headers = new Headers(upstreamHeaders);
-  headers.delete('x-frame-options');
   // An App's own headers never mark a response shareable at the edge.
   headers.delete(APP_EDGE_CACHEABLE_HEADER);
   // The API origin hostnames are Cloudflare-proxied, and Cloudflare keys its
   // cache on the API host and path, not the App host. Only the apps-router
   // Worker decides edge caching, keyed on the App host.
   headers.set('cloudflare-cdn-cache-control', 'no-store');
+
+  if (options.ownDomain) {
+    const csp = headers.get('content-security-policy')?.trim().replace(/;$/, '') ?? '';
+    if (!headers.has('x-frame-options') && !/frame-ancestors/i.test(csp)) {
+      headers.set('content-security-policy', [csp, OWN_ORIGIN_FRAMING].filter(Boolean).join('; '));
+    }
+    return headers;
+  }
+
+  headers.delete('x-frame-options');
 
   const enforced = stripFrameAncestors(headers.get('content-security-policy') || '');
   headers.set('content-security-policy', [enforced, appFrameAncestors()].filter(Boolean).join('; '));
@@ -106,4 +133,11 @@ export function appPublicResponseHeaders(upstreamHeaders: Headers): Headers {
     else headers.delete(reportOnlyKey);
   }
   return headers;
+}
+
+/** A Kortix page (the access gate, a status page) on the owner's own domain: framed by that origin only. */
+export function kortixPageOnOwnDomain(response: Response): Response {
+  const csp = response.headers.get('content-security-policy');
+  if (csp) response.headers.set('content-security-policy', [stripFrameAncestors(csp), OWN_ORIGIN_FRAMING].filter(Boolean).join('; '));
+  return response;
 }

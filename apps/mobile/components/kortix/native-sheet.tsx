@@ -54,8 +54,10 @@
  */
 import * as React from 'react';
 // A namespace import: a component test that mocks `react-native` with only the
-// names its own graph uses still loads this module.
+// names its own graph uses still loads this module. `Platform` is imported
+// directly so Expo can tree-shake platform branches.
 import * as RN from 'react-native';
+import { Platform } from 'react-native';
 import type { ViewStyle } from 'react-native';
 import type { BottomSheetModal, BottomSheetModalProps } from '@gorhom/bottom-sheet';
 import type { FormSheetProps } from 'react-native-screens/experimental';
@@ -82,8 +84,8 @@ import { NativeSheetContext, type NativeSheetApi } from '@/components/kortix/nat
 
 /** The native sheet is in this binary (iOS, `RNSFormSheetHost` registered). Fixed per launch. */
 export const NATIVE_SHEET_AVAILABLE = supportsNativeSheet(
-  RN.Platform?.OS,
-  RN.Platform?.OS === 'ios' && hasNativeComponent('RNSFormSheetHost')
+  Platform?.OS,
+  Platform?.OS === 'ios' && hasNativeComponent('RNSFormSheetHost')
 );
 
 // `require` only when the binary has the component: no gamma module loads on
@@ -99,7 +101,7 @@ const FormSheet: ((props: FormSheetProps) => React.JSX.Element) | null = NATIVE_
  * see-through, so it gets the sheet colour.
  */
 const SYSTEM_SHEET_GLASS =
-  RN.Platform?.OS === 'ios' && Number.parseInt(String(RN.Platform?.Version), 10) >= 26;
+  Platform?.OS === 'ios' && Number.parseInt(String(Platform?.Version), 10) >= 26;
 
 type Phase = 'closed' | 'open' | 'closing';
 
@@ -317,7 +319,14 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
         // Before it is presented the host has no width: measure at the sheet's.
         ...(measuring ? { width: nativeSheetContentWidth(windowWidth, SYSTEM_SHEET_GLASS) } : null),
       }
-    : styles.fill;
+    : {
+        ...styles.fill,
+        // The native host initially has no size. Bound Yoga before its first
+        // layout: otherwise a long list sizes the host to its content, leaving
+        // no scroll range and putting bottom controls below the screen.
+        height: maxHeight + insets.bottom,
+        maxHeight: maxHeight + insets.bottom,
+      };
   const body = (
     typeof children === 'function' ? (children as (props: { data?: unknown }) => React.ReactNode)({ data }) : children
   ) as React.ReactNode;
@@ -327,7 +336,8 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
       isOpen={phase === 'open' && !measuring}
       detents={fit ? [contentDetent(contentHeight ?? maxHeight, maxHeight)] : detents}
       initialDetentIndex={fit ? 0 : Math.min(initialIndex, (detents as number[]).length - 1)}
-      prefersGrabberVisible
+      // No grabber on any sheet (owner, 2026-12-08): the title row's × and a swipe down close it.
+      prefersGrabberVisible={false}
       preferredCornerRadius="systemDefault"
       preventNativeDismiss={enablePanDownToClose === false}
       prefersScrollingExpandsWhenScrolledToEdge={enableContentPanningGesture !== false}
@@ -403,8 +413,16 @@ const MEASURE_MAX_FRAMES = 60;
 /** A host view's `measureInWindow` (optional: a test renderer has none). */
 type MeasurableNode = { measureInWindow?: (callback: (x: number, y: number, width: number, height: number) => void) => void };
 
-/** The screen's real safe-area insets, carried past a content-sized sheet's bottom-0 override. */
+/**
+ * The screen's real safe-area insets, carried past an override: a
+ * content-sized sheet's bottom 0, and the Settings page sheet's top 0
+ * (`SettingsSheet.tsx`). The sheet's height comes from these: a top 0 made a
+ * sheet opened from Settings ~59pt taller than the visible sheet, and its
+ * bottom bar (Fire now, Create schedule, Save) sat below the screen.
+ */
 const ScreenInsetsContext = React.createContext<ReturnType<typeof useSafeAreaInsets> | null>(null);
+/** Provide it above a safe-area override, with the insets read before the override. */
+export const NativeSheetScreenInsets = ScreenInsetsContext;
 
 /** Loaded on the first fixed-detent native sheet only (the app root's `KeyboardProvider` has loaded the package on iOS). */
 let keyboardAvoidingView: typeof import('react-native-keyboard-controller').KeyboardAvoidingView | null = null;

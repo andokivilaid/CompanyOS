@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  DRAWER_RUNNING_POLL_MS,
   PROJECT_SESSIONS_POLL_MAX_MS,
   PROJECT_SESSIONS_POLL_MS,
+  drawerRunningPollInterval,
   nextProjectSessionsPollWindow,
   projectSessionsPollInterval,
 } from './poll-policy';
@@ -64,5 +66,22 @@ describe('nextProjectSessionsPollWindow', () => {
     expect(
       nextProjectSessionsPollWindow({ key: 'a', startedAt: 7 }, [row('a', 'provisioning'), row('b', 'queued')], 50)
     ).toEqual({ key: 'a,b', startedAt: 50 });
+  });
+});
+
+describe('drawerRunningPollInterval', () => {
+  test('open with a running row: 10 s', () => {
+    expect(DRAWER_RUNNING_POLL_MS).toBe(10_000);
+    expect(drawerRunningPollInterval(true, [{ status: 'completed' }, { status: 'running' }])).toBe(10_000);
+    expect(drawerRunningPollInterval(true, [{ status: 'running', working: { state: 'busy' } }])).toBe(10_000);
+  });
+  test('closed: no poll, even with a running row', () => {
+    expect(drawerRunningPollInterval(false, [{ status: 'running' }])).toBe(false);
+  });
+  test('nothing running: no poll', () => {
+    expect(drawerRunningPollInterval(true, [])).toBe(false);
+    expect(drawerRunningPollInterval(true, [{ status: 'completed' }, { status: 'failed' }])).toBe(false);
+    // An idle running session shows done, not running.
+    expect(drawerRunningPollInterval(true, [{ status: 'running', working: { state: 'idle' } }])).toBe(false);
   });
 });

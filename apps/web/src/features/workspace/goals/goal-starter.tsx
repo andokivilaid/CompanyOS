@@ -211,7 +211,7 @@ function TemplateCard({
       disabled={disabled}
       aria-current={picked ? 'true' : undefined}
       className={cn(
-        'bg-popover border-border flex w-full flex-col items-start gap-1 rounded-xl border p-4 text-left shadow-xs outline-none',
+        'bg-popover border-border flex w-full flex-col items-start gap-1 rounded-2xl border p-4 text-left shadow-xs outline-none',
         'transition-[background-color,border-color,scale] duration-(--duration-normal) ease-out active:scale-[0.99] motion-reduce:active:scale-100',
         'hover:bg-hover focus-visible:border-ring focus-visible:ring-ring/15 focus-visible:ring-3 disabled:pointer-events-none disabled:opacity-60',
         picked && 'bg-hover',

@@ -532,7 +532,7 @@ async function handleApproval(
   const synthetic: TeamsActivity = {
     ...activity,
     type: 'message',
-    text: approvalResumeText(result.row.actionPath, decision, note),
+    text: approvalResumeText(result.row, decision, note),
     id: `${activity.id ?? 'approval'}:approval`,
   };
   void createOrJoinTeamsConversationSession({

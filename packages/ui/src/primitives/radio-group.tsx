@@ -105,7 +105,7 @@ function RadioGroupItem({
     ? (button: React.ReactElement) => (
         <label
           className={cn(
-            'flex w-full cursor-pointer gap-3 rounded-md px-3 py-1.5 transition-colors',
+            'flex w-full cursor-pointer gap-3 rounded-lg px-3 py-1.5 transition-colors',
             description != null ? 'items-start justify-start' : 'items-center justify-center',
             'hover:bg-foreground/3',
             'has-data-[state=checked]:bg-foreground/6 has-data-[state=checked]:hover:bg-foreground/6',

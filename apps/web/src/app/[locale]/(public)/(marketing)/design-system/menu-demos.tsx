@@ -240,7 +240,7 @@ export function DropdownDemos() {
             <DropdownMenu>
               <DropdownMenuTrigger className="w-48">
                 <span>{t.raw('textb53181a4d853')}</span>
-                <CaretDownIcon className={cn(TRIGGER_CARET_CLASS, TRIGGER_ICON_SIZE.sm)} />
+                <CaretDownIcon className={cn(TRIGGER_CARET_CLASS, TRIGGER_ICON_SIZE.md)} />
               </DropdownMenuTrigger>
               <AdvancedMenuContent size={size} />
             </DropdownMenu>

@@ -9,6 +9,7 @@ import {
   SETTINGS_PAGE_COLUMN_CLASS,
   SettingsPageHeader,
   SettingsSectionHeader,
+  useSettingsPageColumn,
   useSettingsPageTitle,
 } from '../../primitives/settings-section-header';
 import { CapabilityScrollRootProvider, useCapabilityScrollRootRef } from './capability-scroll-root';
@@ -52,6 +53,14 @@ export interface CapabilityShellEmbed {
   className?: string;
   /** Show the screen's title over its description: the view sits beside a rail that does not name it. */
   titled?: boolean;
+  /** The scroller reaches `-mx-4` past the column, so it does not cut the side borders of a hanging card (`SETTINGS_ROW_GROUP_CLASS`). */
+  hang?: boolean;
+  /**
+   * The row over the screen, drawn by the host from the screen's own search and
+   * action: it stays while the list scrolls. The shell then draws no header of
+   * its own. For a screen shown in a narrow panel (the Agent page's Triggers tab).
+   */
+  toolbar?: (parts: { search: ReactNode; action: ReactNode }) => ReactNode;
 }
 const CapabilityShellEmbedContext = createContext<CapabilityShellEmbed | null>(null);
 export const CapabilityShellEmbedProvider = CapabilityShellEmbedContext.Provider;
@@ -90,12 +99,28 @@ export function CapabilityPageShell({
   const embed = useCapabilityShellEmbed();
   const framed = useInCustomizeFrame();
   const settingsTitle = useSettingsPageTitle();
+  // The settings page's one column replaces this page's own width.
+  const settingsColumn = useSettingsPageColumn();
+  if (embed?.toolbar) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-capability-embed="">
+        <h2 className="sr-only">{title}</h2>
+        {embed.toolbar({ search, action })}
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div className={cn('w-full space-y-4 px-3 pb-24', embed.className)}>
+            {filters ? <div className="flex flex-wrap items-center justify-between gap-2">{filters}</div> : null}
+            <CapabilityScrollRootProvider scrollRef={scrollRef}>{children}</CapabilityScrollRootProvider>
+          </div>
+        </div>
+      </div>
+    );
+  }
   if (embed?.titled) {
     // Beside the agent page's rail: the view's title left (no sentence under
     // it, the Settings dialect), its grant control (`filters`) right; search
     // and the view's own action in one row under them.
     return (
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto" data-capability-embed="">
+      <div ref={scrollRef} className={cn('min-h-0 flex-1 overflow-y-auto', embed.hang && 'sm:-mx-4')} data-capability-embed="">
         <div className={cn('w-full space-y-5 px-4 pt-5 pb-24 md:px-8', embed.className)}>
           {embed.lead}
           <header className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
@@ -118,7 +143,8 @@ export function CapabilityPageShell({
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto" data-capability-embed="">
         <div className={cn('w-full space-y-5 px-4 pt-5 pb-24 md:px-8', embed.className)}>
           {embed.lead}
-          <header className={cn('flex flex-col gap-3', !stacked && 'md:flex-row md:items-center md:justify-between')}>
+          {/* As tall as its controls from the first frame: they arrive with the data, and nothing below may move. */}
+          <header className={cn('flex flex-col gap-3', !stacked && 'md:min-h-8 md:flex-row md:items-center md:justify-between')}>
             <h2 className="sr-only">{title}</h2>
             {description ? <p className="text-muted-foreground min-w-0 text-sm text-pretty md:max-w-xl">{description}</p> : null}
             {search || action ? (
@@ -148,7 +174,7 @@ export function CapabilityPageShell({
     return (
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
         <div className={SETTINGS_PAGE_COLUMN_CLASS}>
-          <div className={cn('w-full space-y-5', wide ? 'max-w-7xl' : 'max-w-5xl')}>
+          <div className={cn('w-full space-y-5', settingsColumn ?? (wide ? 'max-w-7xl' : 'max-w-5xl'))}>
             <SettingsPageHeader
               title={title}
               titleAccessory={titleAddon}

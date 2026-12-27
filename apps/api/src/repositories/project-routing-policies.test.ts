@@ -46,6 +46,7 @@ test('reads current routing policy from the shared DB on every request', async (
     rules: [],
     modelGenerationConfig: {},
     modelOverrides: { 'codex/gpt-5.4': false },
+    agentFallbacks: {},
   });
   expect(selectCalls).toBe(2);
 });

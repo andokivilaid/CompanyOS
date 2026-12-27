@@ -159,12 +159,17 @@ export function useSessionWorkflows(
   const key = qk.project.sessionWorkflows(projectId ?? '', sessionId ?? '');
   const query = useQuery({
     queryKey: key,
-    queryFn: async (): Promise<WorkflowRunMetadata[]> =>
-      (await readSessionWorkflowRuns(projectId as string, sessionId as string)).runs,
+    queryFn: async () => {
+      const { runs, stopped } = await readSessionWorkflowRuns(projectId as string, sessionId as string);
+      return stopped ? null : runs;
+    },
+    select: (runs) => runs ?? [],
     enabled: !!projectId && !!sessionId && (options.enabled ?? true),
     ...contract('inventory'),
-    refetchInterval: (state: { state: { data?: WorkflowRunMetadata[] } }) => {
+    refetchInterval: (state: { state: { data?: WorkflowRunMetadata[] | null } }) => {
       const runs = state.state.data;
+      // A stopped runner can restart. Recheck at idle cadence, not every 5 s.
+      if (runs === null && options.live !== true) return IDLE_POLL_MS;
       if (runs?.some((run) => run.status === 'running')) return LIVE_RUN_POLL_MS;
       // Every run ended (done, failed, stopped) and the session does not work
       // now: no new information can arrive, so the read stops. A finished
@@ -182,7 +187,7 @@ export function useSessionWorkflows(
     // The answer says whether the run is paused: show it now, then refresh in the background.
     onSuccess: (result: WorkflowControlResult, variables: { runId: string; body: WorkflowControlBody }) => {
       if (typeof result?.paused === 'boolean')
-        queryClient.setQueryData<WorkflowRunMetadata[]>(key, (runs) =>
+        queryClient.setQueryData<WorkflowRunMetadata[] | null>(key, (runs) =>
           runs?.map((run) => (run.runId === variables.runId ? { ...run, paused: result.paused } : run)),
         );
       void queryClient.invalidateQueries({ queryKey: key });

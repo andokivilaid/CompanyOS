@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { OwnGitClient, projectRepoFallback, RepositoryValue } from './git-view';
+import { localFolderName, OwnGitClient, projectRepoFallback, RepositoryValue } from './git-view';
 import {
   BRANCH_PICKER_LIMIT,
   connectionStatusLabel,
@@ -233,7 +233,7 @@ test('the provider sentence follows the same fallback the value does', () => {
   // link, because `providerSentence` was fed `connection?.provider` alone.
   expect(code).toContain('providerSentence(repositoryProvider)');
   expect(code).toContain('projectRepoFallback(project.repo_url)?.provider');
-  expect(code).toContain('<RepositoryValue connection={connection} repoUrl={project.repo_url} />');
+  expect(code).toContain('<RepositoryValue connection={connection} repoUrl={project.repo_url}>');
 });
 
 /**
@@ -280,7 +280,7 @@ test('a non-managed repository explains itself instead of hiding the section', (
     code.indexOf('function RepoAccessSection'),
     code.indexOf('function ExternallyManagedRepoAccess'),
   );
-  expect(section).toContain("title={tI18nComplete.raw('text6ecf05a928e8')}");
+  expect(section).toContain("title={tGit('people.codeTitle')}");
   expect(section).toContain('managed ? (');
 });
 
@@ -328,14 +328,21 @@ test('the default branch is never a <Select> of every remote branch', () => {
   expect(code).not.toMatch(/branchNames\.map\(\(branch\) => \(\s*<SelectItem/);
 });
 
-test('the own-Git-client row reads "plain git" as whole sentences, with git as code', () => {
+test('the own-Git-client section says how to sign in and shows the clone address', () => {
   const project = {
     project_id: 'project-1',
     git_origin_url: 'https://example.test/v1/git/project-1.git',
   } as unknown as Parameters<typeof OwnGitClient>[0]['project'];
   const html = renderToStaticMarkup(createElement(OwnGitClient, { project }));
-  expect(html).toContain('Clone with plain <code class="font-mono">git</code> instead of the Kortix command line.');
   const text = html.replace(/<[^>]+>/g, '');
-  expect(text).toContain('plain git instead');
-  expect(text).not.toContain('plaingit');
+  expect(text).toContain('Clone with any Git client, using a Kortix API key as the password.');
+  expect(text).toContain('https://example.test/v1/git/project-1.git');
+});
+
+test('the clone step names a folder any shell takes as one word', () => {
+  expect(localFolderName('Northwind')).toBe('northwind');
+  expect(localFolderName("  Ana's Café & Co. ")).toBe('ana-s-cafe-co');
+  // A name with no Latin letter still gets a folder, never an empty argument.
+  expect(localFolderName('株式会社')).toBe('kortix-workspace');
+  expect(localFolderName('$(rm -rf ~); x')).toBe('rm-rf-x');
 });

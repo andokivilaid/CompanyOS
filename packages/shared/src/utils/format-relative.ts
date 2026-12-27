@@ -168,6 +168,3 @@ export function formatRelative(
     pastSoon,
   });
 }
-
-/** @alias formatRelative */
-export const formatRelativeTime = formatRelative;

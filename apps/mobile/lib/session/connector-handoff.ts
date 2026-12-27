@@ -15,18 +15,15 @@
  * draws the same row for a link in prose (`lib/markdown/setup-links.ts`,
  * `components/session/turn/setup-link-card.tsx`).
  *
- * The connect hand-off itself prefers the project's own Pipedream connect
- * round trip (`lib/projects/projects-client.ts` `pipedreamConnect` /
- * `pipedreamFinalize`) over opening the agent's `connect_url` directly: the
+ * The connect hand-off itself prefers the project's own connect round trip
+ * (`lib/projects/projects-client.ts` `connectorConnect` /
+ * `connectorFinalize`) over opening the agent's `connect_url` directly: the
  * project-scoped flow mints a URL that supports a `kortix://` redirect, so
  * the in-app browser auto-dismisses; the public `/connect/<token>` page does
  * not, and is kept only as a fallback (`ConnectorAuthSheet`).
  *
- * A call that needs a human renders as a STANDALONE transcript row
- * (`connectorHandoffCallIds` → `standaloneCallIdsFor`, `turn-body.ts`), never
- * inside a burst's activity sheet: the Connect row and the approval prompt
- * need the transcript's `ConnectorHandoffContext`, and a sheet opened from
- * inside another sheet would stack two overlays.
+ * A connection setup call renders as a standalone transcript row. Decisions
+ * on pending approvals belong to the session-level composer, not the log.
  */
 
 import type { SessionLogBlock } from '@kortix/sdk';
@@ -73,71 +70,6 @@ export function connectorConnectNeed(
   return { slug, label: prettifyConnectorName(slug), connectUrl };
 }
 
-export interface ConnectorApprovalArg {
-  key: string;
-  value: string;
-}
-
-export interface ConnectorApprovalNeed {
-  executionId: string;
-  connector: string;
-  /** The action the call runs (`send_email`). Empty when neither the payload
-   *  nor the tool input names one. */
-  action: string;
-  /** `connector.action` — what the prompt names, so the reader knows what
-   *  they approve. */
-  actionRef: string;
-  /** The first `APPROVAL_ARGS_MAX` top-level call arguments, each value cut
-   *  to `APPROVAL_ARG_VALUE_MAX` characters. */
-  argsPreview: ConnectorApprovalArg[];
-  summary: string | null;
-  instructions: string | null;
-  risk: string | null;
-}
-
-/** A `kortix-connectors_call` awaiting a human approve/deny — never a connect. */
-export function connectorApprovalNeed(
-  input: Record<string, unknown>,
-  parsed: Record<string, unknown> | null,
-): ConnectorApprovalNeed | null {
-  if (!parsed) return null;
-  if (parsed.status !== 'pending_approval') return null;
-  const executionId = typeof parsed.execution_id === 'string' ? parsed.execution_id.trim() : '';
-  if (!executionId) return null;
-  const connector = String(parsed.connector ?? input.connector ?? '').trim();
-  const action = String(parsed.action ?? input.action ?? '').trim();
-  return {
-    executionId,
-    connector,
-    action,
-    actionRef: connector && action ? `${connector}.${action}` : connector || action,
-    argsPreview: approvalArgsPreview(input.args),
-    summary: typeof parsed.approval_summary === 'string' ? parsed.approval_summary : null,
-    instructions:
-      typeof parsed.approval_instructions === 'string' ? parsed.approval_instructions : null,
-    risk: typeof parsed.risk === 'string' ? parsed.risk : null,
-  };
-}
-
-export const APPROVAL_ARGS_MAX = 4;
-export const APPROVAL_ARG_VALUE_MAX = 80;
-
-function approvalArgsPreview(args: unknown): ConnectorApprovalArg[] {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return [];
-  return Object.entries(args as Record<string, unknown>)
-    .slice(0, APPROVAL_ARGS_MAX)
-    .map(([key, raw]) => {
-      let value: string;
-      try {
-        value = typeof raw === 'string' ? raw : (JSON.stringify(raw) ?? String(raw));
-      } catch {
-        value = String(raw);
-      }
-      if (value.length > APPROVAL_ARG_VALUE_MAX) value = `${value.slice(0, APPROVAL_ARG_VALUE_MAX - 1)}…`;
-      return { key, value };
-    });
-}
-
 /**
  * True for `kortix-connectors_call` under every spelling `ToolRegistry.get`
  * resolves to that renderer: `_`/`-` swapped, any case, a namespace prefix.
@@ -149,10 +81,7 @@ export function isConnectorCallTool(tool: string): boolean {
 }
 
 /**
- * The call ids of `kortix-connectors_call` calls that ask a human for
- * something — connect an app (`connectorConnectNeed`) or approve a call
- * (`connectorApprovalNeed`). `standaloneCallIdsFor` breaks these out of their
- * burst, so their Connect row and approval prompt render in the transcript.
+ * The connector calls that require connection setup stay out of activity bursts.
  */
 export function connectorHandoffCallIds(blocks: ReadonlyArray<SessionLogBlock>): string[] {
   const ids: string[] = [];
@@ -161,49 +90,9 @@ export function connectorHandoffCallIds(blocks: ReadonlyArray<SessionLogBlock>):
     const parsed = parseConnectorOutput(partOutput(block));
     if (!parsed) continue;
     const input = partInput(block);
-    if (connectorConnectNeed(input, parsed) || connectorApprovalNeed(input, parsed)) ids.push(block.call_id);
+    if (connectorConnectNeed(input, parsed)) ids.push(block.call_id);
   }
   return ids;
-}
-
-/**
- * What the in-chat approval prompt shows:
- * - `unknown`  — the review list cannot vouch for the call yet: not loaded,
- *   failed, or fetched before the call settled. Render nothing: a resolved
- *   call never flashes Approve / Deny, and a viewer the API would refuse
- *   never gets them (KRTX-1724);
- * - `pending`  — Approve / Deny;
- * - `waiting`  — still pending, but this viewer may not decide it: only a
- *   project manager or the person who started the session may (KRTX-1724).
- *   No Approve / Deny, which the API would refuse with 403;
- * - `approved` / `denied` — the outcome is known;
- * - `resolved` — decided elsewhere (web, the Review page, before a remount),
- *   outcome not known.
- */
-export type ConnectorApprovalState =
-  | 'unknown'
-  | 'pending'
-  | 'waiting'
-  | 'approved'
-  | 'denied'
-  | 'resolved';
-
-export interface ConnectorApprovalStateInput {
-  executionId: string;
-  /** The project's pending approvals (`useReviewItems` with `kind: 'approval'`).
-   *  The API adapts only still-pending connector calls into the review list, as
-   *  `call:<execution_id>`. `undefined` until it loads. `canResolve` is the
-   *  call's own verdict (`ReviewApprovalAction.canResolve`), when known.
-   *  A failed request holds no list, so no verdict: `unknown`. */
-  reviewItems: ReadonlyArray<{ id: string; status: string; canResolve?: boolean }> | undefined;
-  /** When that list was fetched (react-query `dataUpdatedAt`), epoch ms. */
-  reviewFetchedAtMs: number;
-  /** When the tool call settled, epoch ms. A list fetched before it cannot
-   *  carry the call yet, so its absence proves nothing. */
-  callSettledAtMs: number | null;
-  /** A decision this prompt made itself (it outlives the refetch that drops
-   *  the call from the list). */
-  localDecision: 'approve' | 'deny' | null;
 }
 
 /**
@@ -213,28 +102,6 @@ export interface ConnectorApprovalStateInput {
  */
 export function approvalWaitsOnOthers(item: { status: string; canResolve?: boolean }): boolean {
   return item.status === 'waiting' || (item.status === 'needs_you' && item.canResolve === false);
-}
-
-export function connectorApprovalState(input: ConnectorApprovalStateInput): ConnectorApprovalState {
-  if (input.localDecision) return input.localDecision === 'approve' ? 'approved' : 'denied';
-  if (!input.reviewItems) return 'unknown';
-
-  const item = input.reviewItems.find((row) => row.id === `call:${input.executionId}`);
-  if (item) {
-    if (approvalWaitsOnOthers(item)) return 'waiting';
-    if (item.status === 'needs_you') return 'pending';
-    if (item.status === 'approved') return 'approved';
-    if (item.status === 'rejected') return 'denied';
-    return 'resolved';
-  }
-  // Absent from a list fetched before the call settled: too early to say.
-  if (listPredatesCall(input.reviewFetchedAtMs, input.callSettledAtMs)) return 'unknown';
-  return 'resolved';
-}
-
-/** A list fetched at or before the call settled cannot carry it yet. */
-export function listPredatesCall(reviewFetchedAtMs: number, callSettledAtMs: number | null): boolean {
-  return callSettledAtMs !== null && reviewFetchedAtMs <= callSettledAtMs;
 }
 
 /**

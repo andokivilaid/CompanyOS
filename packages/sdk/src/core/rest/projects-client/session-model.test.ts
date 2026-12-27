@@ -34,3 +34,16 @@ test('switchProjectSessionModel sends the prompt and retry key in one request', 
   expect(result.prompt_id).toBe('synthetic-prompt');
   expect(result.deduped).toBe(true);
 });
+
+test('switchWorkspaceSessionAgent puts the agent name and returns whether the box took it live', async () => {
+  const requests: Array<{ line: string; body: unknown }> = [];
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ line: `${init?.method ?? 'GET'} ${String(input)}`, body: JSON.parse(String(init?.body)) });
+    return Response.json({ agent_name: 'synthetic-reviewer', previous_agent: 'synthetic-writer', applied_live: true });
+  }, { preconnect: globalThis.fetch.preconnect });
+  const result = await sessions.switchWorkspaceSessionAgent('synthetic-project', 'synthetic-session', 'synthetic-reviewer');
+  expect(requests).toEqual([
+    { line: 'PUT http://test.local/workspaces/synthetic-project/sessions/synthetic-session/agent', body: { agent_name: 'synthetic-reviewer' } },
+  ]);
+  expect(result).toEqual({ agent_name: 'synthetic-reviewer', previous_agent: 'synthetic-writer', applied_live: true });
+});

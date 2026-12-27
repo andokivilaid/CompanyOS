@@ -51,7 +51,7 @@ import { db } from '../../shared/db';
 import { platinumJson } from '../../shared/platinum';
 import { settleAndCheckAutoTopup } from './wallet-debits';
 
-import { STORAGE_ROW_COLUMNS, type StoredRow, type StorageSettleDeps, chargeStorageRow, toStoredRow } from './storage-charge-row';
+import { STORAGE_ROW_COLUMNS, type StoredRow, type StorageSettleDeps, chargeStorageRow, tally, toStoredRow } from './storage-charge-row';
 import { type PlatinumVolumeUsageResource, type StorageOwner, resolveOwners, rowKey } from './storage-owners';
 import { type StorageFeed, accountStorageBilled, addDays, dayStartMs, readPlatformSetting, storageFeeds, utcDay, writePlatformSetting } from './storage-shared';
 export * from './storage-charge-row';
@@ -402,15 +402,6 @@ async function applyEvents(
     }
   }
   return ok;
-}
-
-function tally(total: StorageChargeResult, outcome: number | 'unattributed' | 'waived' | 'none'): void {
-  if (outcome === 'unattributed') total.unattributed += 1;
-  else if (outcome === 'waived') total.waived += 1;
-  else if (typeof outcome === 'number') {
-    total.charged += 1;
-    total.chargedUsd += outcome;
-  }
 }
 
 async function syncFeed(

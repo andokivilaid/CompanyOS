@@ -76,7 +76,7 @@ Connector credentials are brokered server-side and never enter the machine. A se
 
 Each session has its own isolated machine and branch. A session boots a fresh sandbox, which clones the repository, cuts its own branch, and gives the agent a shell, a package manager and a filesystem. The machine is disposable: a bad install goes away with it, and only what the agent commits survives. Two sessions cannot touch each other, so thousands can run on one config.
 
-Platinum is the reference provider, and its sandboxes are Cloud Hypervisor microVMs. That is the isolation boundary, and it stops short of the network. Nothing enforces network egress: a session reaches the internet, and no rule polices where it goes. The credential is the boundary that holds, which is why connector credentials are brokered outside the machine.
+[Platinum](https://www.platinum.dev) is the reference provider, and its sandboxes are Cloud Hypervisor microVMs. That is the isolation boundary, and it stops short of the network. Nothing enforces network egress: a session reaches the internet, and no rule polices where it goes. The credential is the boundary that holds, which is why connector credentials are brokered outside the machine.
 
 ## Work arrives as a diff before main changes
 
@@ -88,7 +88,7 @@ That gate is what lets a company hand an agent real capabilities. The agent prop
 
 Run it on Kortix Cloud, in your VPC, or on your own on-prem network. Self-host is free, and [`kortix self-host start`](https://kortix.com/docs/host) brings the stack up on hardware you control. The offer has one limit worth stating plainly: the stack pulls its images from docker.io and the default sandbox provider is remote, so this is not an air-gapped deployment. Isolated topologies get scoped with us.
 
-The compliance facts are as plain as the limits. SOC 2 Type I is verified; GDPR is a posture we run, not a certificate. On price, the Free plan costs $0 and includes 500 credits a month on your first workspace and every feature, on your own provider keys or ChatGPT subscription. Paid plans start at $50 a month.
+The compliance facts are as plain as the limits. SOC 2 Type II verified. GDPR is a posture we run, not a certificate. On price, the Free plan costs $0 and includes 500 credits a month on your first workspace and every feature, on your own provider keys or ChatGPT subscription. Paid plans start at $50 a month.
 
 The point of the option is what it does to the relationship: the repository that ran on our cloud runs on yours, and the vendor becomes a hosting choice instead of the owner of the system.
 

@@ -36,14 +36,13 @@ describe('ChangeRequestsCard', () => {
     expect(renderToStaticMarkup(<ChangeRequestsCard requests={[]} onOpen={noop} onJump={jump} />)).toBe('');
   });
 
-  test('newest first, with references, ages and the header count', () => {
+  test('newest first, with references and ages', () => {
     const html = renderToStaticMarkup(<ChangeRequestsCard requests={[request(1), request(3), request(2)]} onOpen={noop} onJump={jump} />);
     expect(html.indexOf('Proposal 3')).toBeLessThan(html.indexOf('Proposal 2'));
     expect(html.indexOf('Proposal 2')).toBeLessThan(html.indexOf('Proposal 1'));
     expect(html).toContain('Change requests');
     expect(html).toContain('#3');
     expect(html).toContain('<time');
-    expect(html).toContain('>3</span>');
   });
 
   test('open, merged, closed and superseded requests show their current status', () => {
@@ -52,6 +51,17 @@ describe('ChangeRequestsCard', () => {
       request(4, { status: 'closed', superseded_by: { cr_id: 'cr_5', number: 5 } }),
     ]} onOpen={noop} onJump={jump} />);
     for (const label of ['Open', 'Applied', 'Dismissed', 'Superseded by #5']) expect(html).toContain(label);
+  });
+
+  // Config Volume P1.8: auto-merge and revert name themselves in the row.
+  test('auto-merged, reverted and checking requests say so', () => {
+    const html = renderToStaticMarkup(<ChangeRequestsCard requests={[
+      request(1, { status: 'merged', merge_mode: 'auto' }),
+      request(2, { status: 'merged', revert: { commit_sha: 'abcdef1', reverted_by: 'user_test', reverted_at: '2026-10-24T13:00:00Z' } }),
+      request(3, { auto_merge: { status: 'checking', code: null, reason: null, agent: 'kortix', head_commit_sha: null, checked_at: '2026-10-24T12:00:00Z' } }),
+    ]} onOpen={noop} onJump={jump} />);
+    for (const label of ['Merged automatically', 'Reverted', 'Checking']) expect(html).toContain(label);
+    expect(html).not.toContain('>Open<');
   });
 
   test('opening and jumping use the clicked request, including a superseded request', async () => {

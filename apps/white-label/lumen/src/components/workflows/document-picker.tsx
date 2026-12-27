@@ -24,14 +24,14 @@ export function DocumentPicker({ docs, loading, value, onChange }: {
         <span>
           {value.length} of {docs.length} selected
         </span>
-        <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={() => onChange(all ? [] : docs.map((d) => d._id))}>
+        <Button type="button" variant="ghost" className="h-6 px-1.5 text-xs" onClick={() => onChange(all ? [] : docs.map((d) => d._id))}>
           {all ? 'None' : 'All'}
         </Button>
       </div>
       <ul className="max-h-72 space-y-0.5 overflow-auto">
         {docs.map((d) => (
           <li key={d._id}>
-            <label className="flex items-center gap-2 rounded-md px-1.5 py-1 text-sm hover:bg-muted/50">
+            <label className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-sm hover:bg-muted/50">
               <Checkbox
                 checked={value.includes(d._id)}
                 onCheckedChange={(c) => onChange(c ? [...value, d._id] : value.filter((x) => x !== d._id))}

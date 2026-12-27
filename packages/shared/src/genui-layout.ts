@@ -51,3 +51,81 @@ export function cardListLayout(hint: 'list' | 'grid' | undefined, shapes: CardSh
   return photos > shapes.length - photos ? 'grid' : 'list';
 }
 
+
+export type StatTrend = 'up' | 'down' | 'flat';
+export type StatTone = 'good' | 'bad' | 'neutral';
+
+/**
+ * A Stat's arrow and color, decided apart: the arrow follows the direction, the color follows what it means.
+ * Fewer open bugs is a down arrow in green. Without a `tone` from the model, up counts as good and down as bad.
+ */
+export function statTone(props: Record<string, unknown>): { trend: StatTrend | null; tone: StatTone } {
+  let trend: StatTrend | null = null;
+  if (props.trend === 'up' || props.trend === 'down' || props.trend === 'flat') trend = props.trend;
+  else {
+    const sign = /^\s*([+\-−])\s?\S?\d/.exec(String(props.delta ?? ''))?.[1];
+    trend = sign === '+' ? 'up' : sign ? 'down' : null;
+  }
+  const { tone } = props;
+  if (tone === 'good' || tone === 'bad' || tone === 'neutral') return { trend, tone };
+  return { trend, tone: trend === 'up' ? 'good' : trend === 'down' ? 'bad' : 'neutral' };
+}
+
+/** A quantity as people write it: an optional sign and currency, the digits, then a short unit ("$1,200", "8,400 EUR", "+4%"). */
+const QUANTITY =
+  /^[~≈<>]?\s?[+\-−]?\s?(?:[$€£¥₹]|[A-Z]{3}\s)?\s?[+\-−]?(?:\d{1,3}(?:[, ]\d{3})+|\d+)(?:[.,]\d+)?\s?(?:[KMB]|bn)?\s?(?:%|[$€£¥₹]|[A-Za-zµ]{1,3})?$/;
+const CLOCK = /\b[ap]\.?m\.?$/i;
+const isBlank = (value: unknown) => value == null || /^\s*[-–—]?\s*$/.test(String(value));
+
+/** A column reads as numbers when every filled cell is a quantity: it aligns right, header included. */
+export function numericColumns(columns: readonly string[], rows: readonly (readonly unknown[])[]): boolean[] {
+  return columns.map((_, c) => {
+    const cells = rows.map((row) => row[c]).filter((cell) => !isBlank(cell));
+    return (
+      cells.length > 0 &&
+      cells.every((cell) => typeof cell === 'number' || (QUANTITY.test(String(cell).trim()) && !CLOCK.test(String(cell).trim())))
+    );
+  });
+}
+
+/** How many items a long list shows before "Show all": `limit`, or all of them when it would hide only one or two. */
+export const foldedCount = (total: number, limit: number): number => (total > limit + 2 ? limit : total);
+export const TABLE_ROWS_SHOWN = 10;
+export const RANKED_ITEMS_SHOWN = 5;
+export const CARDS_SHOWN = 4;
+
+/** Width of one character of a 12-13px label, and the value axis column, in px. */
+const LABEL_CHAR = 6.5;
+const AXIS_WIDTH = 44;
+
+/**
+ * True when a bar chart reads better as rows (name, bar, value): the names do not fit under their bars, so an
+ * axis would drop or cut some. Dates and other numbered labels keep the axis, because time runs left to right;
+ * a value below zero keeps it too, because it needs the zero line.
+ */
+export function barRowsFit(labels: readonly string[], values: readonly (readonly number[])[], width: number): boolean {
+  if (labels.length < 2 || width <= 0) return false;
+  if (labels.every((label) => /\d/.test(label))) return false;
+  if (values.some((series) => series.some((value) => value < 0))) return false;
+  const longest = Math.max(...labels.map((label) => label.length)) * LABEL_CHAR;
+  return longest > (width - AXIS_WIDTH) / labels.length;
+}
+
+/** A table cell that holds only a web address: the link, and the site's name to show instead of the raw address. */
+export function cellLink(value: unknown): { href: string; label: string } | null {
+  if (typeof value !== 'string') return null;
+  const href = value.trim();
+  // Two checks, not one `...\S*$` pattern: that one backtracks quadratically on a long cell with a space at its end.
+  const match = /\s/.test(href) ? null : /^https?:\/\/(?:www\.)?([^/?#@]+)/i.exec(href);
+  return match ? { href, label: match[1]! } : null;
+}
+
+/** One storage key per checklist content (FNV-1a), so its ticks come back when the chat is opened again. */
+export function checklistKey(title: string, items: readonly string[]): string {
+  let hash = 0x811c9dc5;
+  for (const char of [title, ...items].join('\u0000')) {
+    hash ^= char.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `kortix:genui-checklist:${hash.toString(36)}`;
+}

@@ -6,9 +6,11 @@ import { logger } from '../../lib/logger';
 import { db } from '../../shared/db';
 import { isPgBroadcastListening, waitForLifecycleCommandSettle } from '../../shared/pg-broadcast';
 import { qualifiedColumn } from '../../shared/sql-qualified-column';
+import { SWITCH_IN_PROGRESS, withSessionAgent } from '../lib/session-agent-lock';
 import { LIFECYCLE_CLAIM_LOCK_MS } from './command-lease';
 import { compareInboxSendOrder, inboxOrderBy } from './inbox-order';
 import { type EnqueuedContinueSessionCommand, type SessionLifecycleCommandRow, promoteNextInboxRow, withNextDeliveryAttempt } from './store';
+import type { PromptOverridesWire } from './prompt-payload';
 import { forwardedSql, heldSql, isStopPaused, notHeldSql, stopPausedOnDeliverySql, stopPausedSql, stoppedByUserSql } from './delivery-state';
 
 /**
@@ -65,6 +67,8 @@ export interface InboxActor {
   userId: string;
   /** May remove another member's row. Never edit or send it. */
   managesSession?: boolean;
+  /** The session whose agent writes, acting for `userId`. Absent for a person. */
+  agentSessionId?: string;
 }
 
 function authoredBy(actor: InboxActor) {
@@ -238,6 +242,26 @@ export type InboxPromptEdit =
   | InboxNotAuthor;
 
 /**
+ * The row's payload, marked with who wrote its text. An agent session is the
+ * author (`authorSessionId`) and never moves the turn to the person's identity
+ * (`bindTurnIdentity`); a row whose person's agent grant delivery checked keeps
+ * that check (`checkSenderAgent`), and the box may not take the row at boot, a
+ * path for a person's own words (`bootClaimHoldEligible`). A person who rewrites an
+ * agent's text is its author again, and a notice batch then takes no more
+ * agents' reports into the row (`enqueueSessionNotice`).
+ */
+function payloadWrittenBy(actor: InboxActor): SQL {
+  const payload = qualifiedColumn(sessionLifecycleCommands.payload);
+  return actor.agentSessionId
+    ? sql`(${payload} - '{bindTurnIdentity,bootClaimUntil}'::text[])
+        || jsonb_build_object('authorSessionId', ${actor.agentSessionId}::text)
+        || CASE WHEN ${payload} ? 'bindTurnIdentity' THEN '{"checkSenderAgent": true}'::jsonb ELSE '{}'::jsonb END`
+    : sql`CASE WHEN ${payload} ?| '{authorSessionId,noticeBatch}'::text[]
+        THEN (${payload} - '{authorSessionId,noticeBatch}'::text[]) || '{"bindTurnIdentity": true}'::jsonb
+        ELSE ${payload} END`;
+}
+
+/**
  * Replace the text of a row that is still waiting — the queue list's edit.
  *
  * In place, and nothing else moves: the row keeps its id, its wire id, its
@@ -248,6 +272,8 @@ export type InboxPromptEdit =
  *
  * The text parts collapse into one part carrying the new text, ahead of the
  * files; `text` is the flattened copy every reader of the row shows.
+ *
+ * The new text is the editor's, and the row names them (`payloadWrittenBy`).
  */
 async function editInboxPromptOnce(
   sessionId: string,
@@ -259,7 +285,7 @@ async function editInboxPromptOnce(
     .update(sessionLifecycleCommands)
     .set({
       payload: sql`jsonb_set(
-        jsonb_set(${qualifiedColumn(sessionLifecycleCommands.payload)}, '{text}', to_jsonb(${text}::text)),
+        jsonb_set(${payloadWrittenBy(actor)}, '{text}', to_jsonb(${text}::text)),
         '{parts}',
         jsonb_build_array(jsonb_build_object('type', 'text', 'text', ${text}::text)) || COALESCE(
           (SELECT jsonb_agg(part ORDER BY position)
@@ -267,6 +293,10 @@ async function editInboxPromptOnce(
                   WITH ORDINALITY AS parts(part, position)
             WHERE COALESCE(part->>'type', 'text') <> 'text'),
           '[]'::jsonb))`,
+      // Only the boot hold made the row due later: with the hold gone it is due now (`releaseBootHold`).
+      ...(actor.agentSessionId
+        ? { availableAt: sql`CASE WHEN ${qualifiedColumn(sessionLifecycleCommands.payload)} ? 'bootClaimUntil' THEN now() ELSE ${qualifiedColumn(sessionLifecycleCommands.availableAt)} END` }
+        : {}),
       updatedAt: new Date(),
     })
     .where(
@@ -390,53 +420,58 @@ async function retryInboxPromptOnce(
     payload: sql`${sessionLifecycleCommands.payload} || '{"remintOnDelivery": true}'::jsonb`,
     updatedAt: new Date(),
   };
-  const [row] = await db
-    .update(sessionLifecycleCommands)
-    .set(promote)
-    .where(
-      and(
-        eq(sessionLifecycleCommands.commandId, promptId),
-        inboxScope(sessionId),
-        authoredBy(actor),
-        // `running` is excluded: it is already on the wire.
-        inArray(sessionLifecycleCommands.status, ['queued', 'failed', 'dead_lettered']),
-      ),
-    )
-    .returning();
-  // A STOP-PAUSED row takes the same promotion, from a `succeeded` status the
-  // list above cannot name. It is the row the hold is RENDERED on — "send now"
-  // is the hold's advertised way out — and refusing it answered 404 under a
-  // paper plane the strip only shows because the queue is paused. Worse, the
-  // 404 short-circuits `handleQueueSendNow` before its release, so the whole
-  // queue stayed held. Same statement, so the row still leaves as `promoted`
-  // and re-minted.
-  const stopPaused = row
-    ? []
-    : await db
-        .update(sessionLifecycleCommands)
-        .set({
-          ...promote,
-          // This row HAS been POSTed — that is what `stop_paused` means — so
-          // the re-POST needs a key the proxy's 10-minute dedupe claim cannot
-          // swallow. Without it "send now" is answered `duplicate`, marked
-          // forwarded, and force-closed ten minutes later, never having run.
-          // The arm above does not need it: those statuses never reached the
-          // wire under this row's key.
-          payload: withNextDeliveryAttempt(
-            sql`${sessionLifecycleCommands.payload} || '{"remintOnDelivery": true}'::jsonb`,
-          ),
-        })
-        .where(
-          and(
-            eq(sessionLifecycleCommands.commandId, promptId),
-            inboxScope(sessionId),
-            authoredBy(actor),
-            eq(sessionLifecycleCommands.status, 'succeeded'),
-            stopPausedSql,
-          ),
-        )
-        .returning();
-  const sent = row ?? stopPaused[0];
+  // A re-queued prompt is accepted again, so it takes the order every prompt
+  // takes against an agent switch (session-agent-lock.ts).
+  const sent = await withSessionAgent(sessionId, 'key share', async (tx, session) => {
+    if (session.switching) return SWITCH_IN_PROGRESS;
+    const [row] = await tx
+      .update(sessionLifecycleCommands)
+      .set(promote)
+      .where(
+        and(
+          eq(sessionLifecycleCommands.commandId, promptId),
+          inboxScope(sessionId),
+          authoredBy(actor),
+          // `running` is excluded: it is already on the wire.
+          inArray(sessionLifecycleCommands.status, ['queued', 'failed', 'dead_lettered']),
+        ),
+      )
+      .returning();
+    // A STOP-PAUSED row takes the same promotion, from a `succeeded` status the
+    // list above cannot name. It is the row the hold is RENDERED on — "send now"
+    // is the hold's advertised way out — and refusing it answered 404 under a
+    // paper plane the strip only shows because the queue is paused. Worse, the
+    // 404 short-circuits `handleQueueSendNow` before its release, so the whole
+    // queue stayed held. Same statement, so the row still leaves as `promoted`
+    // and re-minted.
+    const stopPaused = row
+      ? []
+      : await tx
+          .update(sessionLifecycleCommands)
+          .set({
+            ...promote,
+            // This row HAS been POSTed — that is what `stop_paused` means — so
+            // the re-POST needs a key the proxy's 10-minute dedupe claim cannot
+            // swallow. Without it "send now" is answered `duplicate`, marked
+            // forwarded, and force-closed ten minutes later, never having run.
+            // The arm above does not need it: those statuses never reached the
+            // wire under this row's key.
+            payload: withNextDeliveryAttempt(
+              sql`${sessionLifecycleCommands.payload} || '{"remintOnDelivery": true}'::jsonb`,
+            ),
+          })
+          .where(
+            and(
+              eq(sessionLifecycleCommands.commandId, promptId),
+              inboxScope(sessionId),
+              authoredBy(actor),
+              eq(sessionLifecycleCommands.status, 'succeeded'),
+              stopPausedSql,
+            ),
+          )
+          .returning();
+    return row ?? stopPaused[0];
+  });
   if (!sent) {
     if (!releasesBatch) return null;
     // Released and made due above, then claimed by a drain before the write:
@@ -543,6 +578,20 @@ export function editInboxPrompt(
 
 export function interruptInboxPrompt(sessionId: string, promptId: string, actor: InboxActor): Promise<InboxPromptEdit> {
   return acrossDrainClaim(promptId, notTaken, () => interruptInboxPromptOnce(sessionId, promptId, actor));
+}
+
+/**
+ * A queued prompt's own `overrides` (agent, model, variant), for "send now"
+ * to re-check the agent it will run (`deliveredAgent`).
+ */
+export async function inboxPromptOverrides(sessionId: string, promptId: string): Promise<PromptOverridesWire | undefined> {
+  const [row] = await db
+    .select({ payload: sessionLifecycleCommands.payload })
+    .from(sessionLifecycleCommands)
+    .where(and(eq(sessionLifecycleCommands.commandId, promptId), inboxScope(sessionId)))
+    .limit(1);
+  const overrides = (row?.payload as { overrides?: PromptOverridesWire | null } | null | undefined)?.overrides;
+  return overrides ?? undefined;
 }
 
 export function retryInboxPrompt(
@@ -831,6 +880,24 @@ export async function inboxSendState(sessionId: string): Promise<{ held: boolean
     .from(sessionLifecycleCommands)
     .where(inboxScope(sessionId));
   return { held: row?.held === true, pending: row?.pending === true };
+}
+
+/**
+ * Does any message of this session still have to run: a person's prompt, a
+ * Slack follow-up, a trigger, or a prompt a Stop took back (its hold's release
+ * sends it again)? `reader`: the transaction that holds the session's row.
+ */
+export async function sessionHasWaitingMessage(sessionId: string, reader: Pick<typeof db, 'select'>): Promise<boolean> {
+  const [waiting] = await reader
+    .select({ commandId: sessionLifecycleCommands.commandId })
+    .from(sessionLifecycleCommands)
+    .where(and(
+      eq(sessionLifecycleCommands.sessionId, sessionId),
+      eq(sessionLifecycleCommands.commandType, 'continue_session'),
+      or(inArray(sessionLifecycleCommands.status, ['queued', 'running']), and(inboxScope(sessionId), holdMarked())),
+    ))
+    .limit(1);
+  return !!waiting;
 }
 
 /**

@@ -72,7 +72,17 @@ export default {
       return Response.json({ error: 'Kortix preview edge is not configured' }, { status: 503 });
     }
 
-    const target = new URL(`${url.pathname}${url.search}`, selected.backend);
+    // A URL parser reads `//host/...` (or `/\host/...`) as a new host, and a
+    // redirect the API builds from such a path would leave the preview. No
+    // preview path starts so: refuse it, as the Apps router does.
+    if (/^\/[\/\\]/.test(url.pathname)) {
+      return Response.json({ error: 'Invalid preview path' }, { status: 400 });
+    }
+    // Copy the path onto the API origin: resolving a path against it could
+    // send the request, and its cookies, to another host.
+    const target = new URL(selected.backend);
+    target.pathname = url.pathname;
+    target.search = url.search;
     const timestamp = String(Date.now());
     const headers = new Headers(request.headers);
     // A client must never be able to hand itself the edge's authority by

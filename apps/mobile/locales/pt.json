@@ -953,7 +953,23 @@
     "every15Min": "A cada 15 minutos",
     "everyHour": "A cada hora",
     "dailyAt9Am": "Diariamente às 9h",
-    "weekdays9Am": "Dias úteis às 9h"
+    "weekdays9Am": "Dias úteis às 9h",
+    "pausedNotice": {
+      "title": "Os gatilhos estão pausados",
+      "bodyReminder": "Este lembrete está salvo, mas só será executado quando os gatilhos deste espaço de trabalho forem retomados.",
+      "bodyTrigger": "Este gatilho está salvo, mas só será executado quando os gatilhos deste espaço de trabalho forem retomados.",
+      "bodyMany": "Estes agendamentos estão salvos, mas só serão executados quando os gatilhos deste espaço de trabalho forem retomados.",
+      "resume": "Retomar todos os gatilhos",
+      "runThisOne": "Executar só este",
+      "runThese": "Executar só estes",
+      "askOwner": "Um proprietário ou administrador pode retomá-los.",
+      "askManager": "Qualquer pessoa que gerencie este espaço de trabalho pode retomá-los.",
+      "runningWhilePaused": "Executa enquanto os gatilhos estão pausados",
+      "confirmTitle": "Retomar todos os gatilhos?",
+      "confirmDescription": "Os gatilhos que você pausou um por um continuam pausados. Um agendamento perdido durante a pausa é executado uma vez.",
+      "resumeFailed": "Não foi possível retomar os gatilhos. Tente novamente.",
+      "exemptFailed": "Não foi possível executar só este. Tente novamente."
+    }
   },
   "files": {
     "title": "Arquivos",
@@ -1146,6 +1162,7 @@
   "account": {
     "title": "Conta",
     "preferences": "Preferências",
+    "personalPreferences": "Preferências pessoais",
     "sounds": "Sons",
     "richAnswers": "Respostas enriquecidas",
     "workspace": "Espaço de trabalho",
@@ -1200,13 +1217,21 @@
     "archivedView": "Arquivadas",
     "archivedEmpty": "As sessões que você arquivar aparecerão aqui.",
     "stoppedBy": "Interrompido por {{name}}",
-    "stopNotAllowed": "Somente o membro que iniciou esta execução, o proprietário da sessão ou um gerente do espaço de trabalho pode interrompê-la."
+    "stopNotAllowed": "Somente o membro que iniciou esta execução, o proprietário da sessão ou um gerente do espaço de trabalho pode interrompê-la.",
+    "turnSources_one": "{{count}} fonte",
+    "turnSources_other": "{{count}} fontes"
   },
   "genui": {
     "call": "Ligar",
     "chartTapHint": "Toque para ver um valor",
     "checklistReady": "{{done}}/{{total}} prontos",
     "closeMap": "Fechar mapa",
+    "connectAdd": "Adicionar",
+    "connect": "Conectar",
+    "connected": "Conectado",
+    "connectFix": "Corrigir",
+    "connectNeedsFix": "Há um problema com este conector.",
+    "connectSetUp": "Configurar",
     "directions": "Rotas",
     "imageCount_one": "{{count}} imagem",
     "imageCount_other": "{{count}} imagens",
@@ -1219,6 +1244,8 @@
     "pieOfTotal": "{{value}} de {{total}}",
     "showAllPlaces": "Mostrar todos os lugares",
     "showData": "Mostrar dados",
+    "showAll": "Mostrar todos ({{count}})",
+    "showLess": "Mostrar menos",
     "showOnMap": "Mostrar no mapa",
     "unavailable": "Não foi possível exibir este conteúdo.",
     "website": "Site"
@@ -1260,6 +1287,7 @@
     "backToWorkspaces": "Voltar aos espaços de trabalho"
   },
   "approvals": {
+    "changeRequestAsk": "Aprovar esta alteração?",
     "waitingManagers": "Alguém que gerencia este espaço de trabalho pode aprovar ou negar a chamada.",
     "waitingTitle": "Aguardando aprovação",
     "waitingWho": "A pessoa que iniciou esta sessão ou alguém que gerencia este espaço de trabalho pode aprovar ou negar a chamada."
@@ -1324,18 +1352,21 @@
     "actionsNamed": "Ações do espaço de trabalho, {{workspace}}",
     "archive": "Arquivar espaço de trabalho",
     "archiveConfirm": "Arquivar “{{workspace}}”?",
+    "archiveAction": "Arquivar",
     "archiveFailed": "Não foi possível arquivar. Verifique sua conexão e tente novamente.",
     "archiving": "Arquivando…",
     "archived": "Espaço de trabalho arquivado",
     "delete": "Excluir espaço de trabalho",
     "deleteBody": "Remove “{{workspace}}” e tudo o que há nele, para todos os membros. Isso não pode ser desfeito. Digite o nome do espaço de trabalho para confirmar.",
     "deleteTypeName": "Digite o nome do espaço de trabalho para confirmar",
-    "deleteConfirmTitle": "Excluir este espaço de trabalho?",
-    "deleteConfirmBody": "Remove “{{workspace}}” para todos os membros. Isso não pode ser desfeito.",
+    "deleteConfirmTitle": "Excluir “{{workspace}}”?",
+    "deleteConfirmBody": "Isso não pode ser desfeito.",
     "deleteFailed": "Não foi possível excluir o espaço de trabalho",
     "name": "Nome do espaço de trabalho",
     "billing": "Faturamento",
     "billingAndMembers": "Faturamento e membros",
+    "access": "Acesso ao workspace",
+    "management": "Gerenciamento",
     "onWeb": "Em kortix.com",
     "members": "Membros",
     "git": "Git",
@@ -1355,6 +1386,16 @@
       "serverTitle": "Não foi possível abrir seu espaço de trabalho",
       "serverBody": "Tente novamente ou abra outro espaço de trabalho.",
       "signInAgain": "Entrar novamente"
+    },
+    "restoreFailed": "Não foi possível restaurar este espaço de trabalho",
+    "setUpFailed": "Não foi possível configurar este espaço de trabalho",
+    "heardFrom": {
+      "title": "Como você conheceu o Kortix?",
+      "google_search": "Pesquisa no Google",
+      "ai_assistant": "Assistente de IA",
+      "friend_or_colleague": "Amigo ou colega",
+      "other": "Em outro lugar",
+      "skip": "Pular"
     }
   },
   "artifacts": {
@@ -1368,7 +1409,8 @@
     },
     "type": {
       "doc": "Documento",
-      "html": "HTML"
+      "html": "HTML",
+      "file": "Arquivo"
     },
     "loadError": "Não foi possível carregar os artefatos.",
     "retry": "Tentar novamente",
@@ -1382,7 +1424,7 @@
     "notFoundTitle": "Este artefato não está disponível",
     "notFoundHint": "Ele foi excluído, ou o proprietário parou de compartilhá-lo.",
     "remove": "Parar de compartilhar",
-    "removeTitle": "Parar de compartilhar este artefato?",
+    "removeTitle": "Parar de compartilhar “{{name}}”?",
     "removeHint": "Ele sai de Artefatos e seus links deixam de funcionar. Os arquivos continuam em Arquivos.",
     "removed": "Não é mais compartilhado",
     "shareLink": "Compartilhar link",
@@ -1397,6 +1439,273 @@
     "saving": "Salvando…",
     "openError": "Não é possível abrir este artefato",
     "more": "Ações do artefato",
-    "unavailable": "Os artefatos não estão disponíveis neste espaço de trabalho"
+    "unavailable": "Os artefatos não estão disponíveis neste espaço de trabalho",
+    "moveToFolder": "Mover para pasta",
+    "folderRoot": "Sem pasta",
+    "movedToFolder": "Movido para {{name}}",
+    "moveFailed": "Não foi possível mover o artefato",
+    "emptyFolder": "Nenhum artefato nesta pasta",
+    "emptyUnfiled": "Nenhum artefato sem pasta",
+    "askAgent": "Perguntar à IA",
+    "askAgentRemove": "Remover {{title}}",
+    "askAgentLoadError": "Não foi possível anexar “{{title}}”. Toque para tentar de novo ou remova.",
+    "askAgentLoading": "“{{title}}” ainda está sendo anexado. Envie de novo em instantes.",
+    "download": "Baixar",
+    "fileNoPreview": "Baixe o arquivo para abri-lo neste dispositivo."
+  },
+  "library": {
+    "title": "Biblioteca",
+    "search": "Pesquisar na biblioteca",
+    "kindSection": "Tipo",
+    "showSection": "Mostrar",
+    "kind": {
+      "all": "Todos",
+      "doc": "Documentos",
+      "slides": "Slides",
+      "sheet": "Planilhas",
+      "page": "Páginas",
+      "canvas": "Telas",
+      "app": "Apps"
+    },
+    "empty": "Sua biblioteca ainda está vazia",
+    "emptyFiltered": "Nada corresponde",
+    "loadError": "Não foi possível carregar a biblioteca.",
+    "openAppError": "Não foi possível abrir este app",
+    "clearFilter": "Mostra tudo de novo"
+  },
+  "review": {
+    "risk": {
+      "level": {
+        "none": "Sem risco",
+        "low": "Risco baixo",
+        "medium": "Risco médio",
+        "high": "Risco alto"
+      },
+      "reason": {
+        "governed_manifest": "Muda o que um agente pode fazer ou iniciar sozinho",
+        "grant_change": "Muda o que um agente tem permissão para fazer",
+        "secret_found": "Contém uma senha ou chave",
+        "scan_incomplete": "O Kortix não conseguiu concluir a verificação de segurança",
+        "steers_agent": "Muda as instruções de um agente",
+        "runs_code": "Muda código que é executado",
+        "config": "Muda a configuração",
+        "special_file": "Adiciona um link ou um arquivo executável",
+        "deletes_files_one": "Exclui {{count}} arquivo",
+        "deletes_files_other": "Exclui {{count}} arquivos",
+        "large_one": "Mudança grande: {{count}} arquivo",
+        "large_other": "Mudança grande: {{count}} arquivos",
+        "unknown_type": "Tem um tipo de arquivo que o Kortix não avalia"
+      },
+      "blocked": {
+        "conflict_one": "Edita o mesmo arquivo que uma mudança mais recente",
+        "conflict_other": "Edita os mesmos {{count}} arquivos que uma mudança mais recente",
+        "nothing_to_merge": "Já está no workspace",
+        "conflictNoCount": "Edita os mesmos arquivos que uma mudança mais recente"
+      }
+    },
+    "undo": "Desfazer",
+    "reopenFailed": "O Kortix não conseguiu reabrir esta mudança. Ela continua descartada.",
+    "actionFailed": "A ação não terminou. Nada mudou.",
+    "mergeError": {
+      "conflict_one": "Esta mudança e uma mais recente editam o mesmo arquivo. Nada foi mesclado.",
+      "conflict_other": "Esta mudança e uma mais recente editam os mesmos {{count}} arquivos. Nada foi mesclado.",
+      "conflictNoCount": "Esta mudança e uma mais recente editam os mesmos arquivos. Nada foi mesclado.",
+      "headMoved": "O workspace mudou durante a mesclagem. Nada foi mesclado. Tente novamente.",
+      "alreadyMerged": "Esta mudança já foi mesclada. Nada mudou.",
+      "alreadyDismissed": "Esta mudança foi descartada. Nada foi mesclado.",
+      "notOpen": "Esta mudança não está mais aberta. Nada foi mesclado.",
+      "nothingToMerge": "Esta mudança já está no workspace. Nada mudou.",
+      "headGone": "A cópia do agente desta mudança não existe mais. Nada foi mesclado.",
+      "secret": "Esta mudança contém uma senha ou chave. Nada foi mesclado.",
+      "manifestInvalid": "Esta mudança invalida o kortix.yaml. Nada foi mesclado.",
+      "governanceUnverified": "O Kortix não conseguiu verificar o que esta mudança permite aos agentes. Nada foi mesclado.",
+      "selfMerge": "Um agente não pode mesclar a própria mudança. Nada foi mesclado.",
+      "repoDisconnected": "O repositório do workspace está desconectado. Nada foi mesclado.",
+      "pushRejected": "O servidor do repositório recusou a mudança. Nada foi mesclado.",
+      "gitUnavailable": "O Kortix não conseguiu acessar o repositório. Nada foi mesclado. Tente novamente.",
+      "failed": "A mesclagem falhou. Nada foi mesclado.",
+      "riskNotLow": "Esta mudança não é mais de risco baixo. Nada foi mesclado.",
+      "forbidden": "Você não tem permissão para mesclar aqui. Nada foi mesclado.",
+      "unknown": "A mesclagem não terminou. Atualize para ver se foi aplicada."
+    },
+    "dismissed": "Solicitação de mudança #{{number}} descartada",
+    "dismissedNoNumber": "Solicitação de mudança descartada",
+    "outputs": {
+      "whatChanged": "O que mudou",
+      "checked": "O que foi verificado",
+      "openPreview": "Abrir pré-visualização",
+      "moreFiles_one": "Mais {{count}} arquivo",
+      "moreFiles_other": "Mais {{count}} arquivos",
+      "previewFile": "Pré-visualizar {{name}}",
+      "position": "{{index}} de {{total}}",
+      "previous": "Arquivo anterior",
+      "next": "Próximo arquivo",
+      "share": "Compartilhar",
+      "download": "Baixar",
+      "saved": "Salvo em {{folder}}",
+      "saveFailed": "O arquivo não foi salvo. Tente de novo.",
+      "noPreview": "Sem pré-visualização para este tipo de arquivo",
+      "tooLarge": "Este arquivo é grande demais para pré-visualizar",
+      "loadFailed": "O arquivo não carregou",
+      "notFound": "Este arquivo não está na alteração",
+      "tryAgain": "Tentar de novo",
+      "emptyCsv": "Este arquivo não tem linhas",
+      "csvTruncated_one": "Mostrando a primeira linha ({{count}})",
+      "csvTruncated_other": "Mostrando as primeiras {{count}} linhas"
+    },
+    "v2": {
+      "composer": {
+        "label": "Responder ao agente",
+        "placeholder": "O que o agente deve fazer agora?",
+        "ask": "Perguntar",
+        "changes": "Pedir alterações",
+        "sent": "Enviado para a sessão",
+        "openSession": "Abrir sessão",
+        "noSession": "Esta alteração não tem uma sessão para responder.",
+        "notOpen": "Esta alteração não está mais aberta.",
+        "failed": "Não foi possível enviar a resposta. Tente novamente."
+      },
+      "choices": {
+        "title": "Escolher",
+        "recommended": "Recomendado",
+        "cannotMerge": "Você não pode mesclar esta alteração.",
+        "sentFallback": "Sua escolha foi enviada ao agente."
+      },
+      "risk": {
+        "title": "Nível de risco",
+        "setBy": "Definido por {{name}}",
+        "setByPerson": "Definido por uma pessoa"
+      },
+      "riskRefused": {
+        "notRated": "O Kortix ainda não classificou esta alteração. Tente novamente em instantes.",
+        "highReason": "Esta alteração envolve segredos, permissões ou configuração. O risco dela não pode ser reduzido.",
+        "notContent": "Só é possível reduzir o risco de uma alteração em documentos, tabelas ou imagens.",
+        "headMoved": "O agente atualizou esta alteração. Abra-a novamente.",
+        "generic": "Não foi possível mudar o nível de risco."
+      },
+      "dismiss": {
+        "title": "Por que isso não precisava de você?",
+        "reason": {
+          "agent_could_merge": "O agente poderia ter mesclado",
+          "not_my_area": "Não é minha área",
+          "duplicate": "Duplicada",
+          "not_wanted": "Não desejada"
+        },
+        "note": "Adicionar uma nota (opcional)",
+        "confirm": "Descartar"
+      },
+      "mergeConfirm": {
+        "title": "Mesclar #{{number}}?",
+        "titleNoNumber": "Mesclar esta alteração?",
+        "high": "Ela tem risco alto: {{reason}}.",
+        "highNoReason": "Ela tem risco alto.",
+        "merge": "Mesclar",
+        "cancel": "Cancelar",
+        "notRated": "Ainda não foi classificada, então o risco é desconhecido."
+      },
+      "undoMerge": {
+        "action": "Desfazer mesclagem",
+        "confirmTitle": "Desfazer a mesclagem de #{{number}}?",
+        "confirmTitleNoNumber": "Desfazer esta mesclagem?",
+        "confirmDescription": "Desfazer restaura os arquivos. Não reverte um gatilho que já foi executado.",
+        "undone": "Mesclagem de #{{number}} desfeita",
+        "undoneNoNumber": "Mesclagem desfeita",
+        "alsoReverted": "Também desfeito: {{numbers}}",
+        "failed": "A mesclagem não foi desfeita."
+      },
+      "askedAnchor": {
+        "page": "página {{n}}",
+        "slide": "slide {{n}}",
+        "line": "linha {{n}}"
+      }
+    }
+  },
+  "versions": {
+    "title": "Versões",
+    "heldTitle": "Aguardando uma pessoa",
+    "heldAutomerge": "O agente não pode aplicar alterações de configuração por conta própria.",
+    "historyTitle": "Todas as versões",
+    "current": "Atual",
+    "noMessage": "Sem mensagem",
+    "showMore": "Mostrar mais",
+    "gitOnly": "Este workspace mantém a configuração no git. O histórico dele são os commits do repositório.",
+    "loadFailed": "Não foi possível carregar as versões",
+    "detailFailed": "Não foi possível carregar esta versão",
+    "filesChanged": "Arquivos alterados",
+    "status": {
+      "added": "Adicionado",
+      "removed": "Removido",
+      "changed": "Alterado"
+    },
+    "restoreVersion": "Restaurar versão",
+    "revertVersion": "Reverter versão",
+    "restoreTitle": "Restaurar esta versão?",
+    "restoreDescription": "A configuração volta a esta versão, como uma nova versão.",
+    "restoreConfirm": "Restaurar",
+    "revertTitle": "Reverter esta versão?",
+    "revertDescription": "As alterações dela são desfeitas na configuração atual, como uma nova versão.",
+    "revertConfirm": "Reverter",
+    "restoredToast": "Versão restaurada",
+    "revertedToast": "Versão revertida",
+    "heldToast": "Aguardando uma pessoa",
+    "noopToast": "Nada mudou",
+    "restoreFailed": "Não foi possível restaurar a versão",
+    "revertFailed": "Não foi possível reverter a versão",
+    "openReviewHint": "Abre o Review"
+  },
+  "bots": {
+    "section": "Agentes",
+    "needsYouLabel_one": "{{name}}, {{count}} item precisa de você",
+    "needsYouLabel_other": "{{name}}, {{count}} itens precisam de você",
+    "workingLabel": "{{name}}, trabalhando",
+    "askLabel": "{{title}}, precisa de você",
+    "openFailed": "Não foi possível abrir {{name}}. Tente novamente.",
+    "needsYou": {
+      "title": "Precisa de você",
+      "buttonLabel_one": "Precisa de você, {{count}} item",
+      "buttonLabel_other": "Precisa de você, {{count}} itens",
+      "empty": "Nada precisa de você",
+      "partial": "Alguns itens não foram carregados",
+      "resolvedToday": "Resolvido hoje",
+      "loadFailed": "Não foi possível carregar.",
+      "tryAgain": "Tentar novamente",
+      "rowLabel": "{{kind}}, {{title}}, {{time}}",
+      "kind": {
+        "question": "Pergunta",
+        "permission": "Permissão",
+        "approval": "Aprovar ação",
+        "access": "Acesso",
+        "review": "Revisão",
+        "change_request": "Pedido de alteração",
+        "goal": "Meta"
+      }
+    },
+    "chat": {
+      "placeholder": "Mensagem para {{name}}",
+      "empty": "Cada mensagem inicia uma conversa. {{name}} responde nela.",
+      "reply": "Responder",
+      "replies_one": "{{count}} resposta",
+      "replies_other": "{{count}} respostas",
+      "replyLabel": "Responder na conversa, {{replies}}",
+      "earlierReplies_one": "Mostrar {{count}} resposta anterior",
+      "earlierReplies_other": "Mostrar {{count}} respostas anteriores",
+      "working": "Trabalhando",
+      "replyingTo": "Respondendo a “{{excerpt}}”",
+      "replyingInThread": "Respondendo na conversa",
+      "cancelReply": "Cancelar resposta",
+      "threadLimit": "{{name}} já está trabalhando em 5 conversas. Responda em uma delas ou tente de novo quando uma terminar.",
+      "sendFailed": "Não foi possível enviar. Tente de novo.",
+      "loadFailed": "Não foi possível carregar este chat.",
+      "tryAgain": "Tentar de novo",
+      "earlierConversation": "Conversa anterior",
+      "starting": "Iniciando…",
+      "viewWork": "Ver trabalho",
+      "notFoundTitle": "Este agente não existe mais",
+      "notFoundDescription": "Foi removido ou você não pode usá-lo.",
+      "threadNeedsInput_one": "Um tópico precisa da sua resposta",
+      "threadNeedsInput_other": "{{count}} tópicos precisam da sua resposta",
+      "answerInThread": "Responder",
+      "answerFailed": "Não foi possível enviar a resposta. Tente de novo."
+    }
   }
 }

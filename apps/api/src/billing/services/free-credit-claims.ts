@@ -1,5 +1,5 @@
 import { freeCreditClaims } from '@kortix/db';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { accountRolesForUser } from '../../iam/read-models';
 import { db } from '../../shared/db';
@@ -39,4 +39,13 @@ export async function claimFirstWorkspaceFreeCredits(userId: string, accountId: 
     .onConflictDoNothing()
     .returning({ userId: freeCreditClaims.userId });
   return claimed.length > 0;
+}
+
+/** The account that holds `userId`'s free credits, or null (no claim). */
+export async function freeCreditClaimAccount(userId: string): Promise<string | null> {
+  const [claim] = await db
+    .select({ accountId: freeCreditClaims.accountId })
+    .from(freeCreditClaims)
+    .where(eq(freeCreditClaims.userId, userId));
+  return claim?.accountId ?? null;
 }

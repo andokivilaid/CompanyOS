@@ -14,7 +14,6 @@
 import { cn } from '../../../lib/utils';
 import {
   ArchiveIcon as Archive,
-  RobotIcon as Bot,
   BrainIcon as Brain,
   CodeIcon as Code,
   QuestionIcon as CircleHelp,
@@ -36,6 +35,7 @@ import {
 } from '@phosphor-icons/react';
 import type { Step } from '@kortix/sdk';
 import type { StepFamily } from '@kortix/sdk';
+import { AgentIcon as Bot } from '../../../icons';
 
 const FAMILY_ICON: Record<StepFamily, LucideIcon> = {
   explore: Search,

@@ -47,7 +47,7 @@ export function EnterprisePage(): ReactNode {
           governed: (
             <Link
               href="/security"
-              className="text-foreground hover:text-muted-foreground outline-ring duration-normal inline-flex items-center gap-1.5 self-start rounded-sm text-sm underline-offset-4 transition-colors ease-out hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+              className="text-foreground hover:text-muted-foreground outline-ring duration-normal inline-flex items-center gap-1.5 self-start rounded-md text-sm underline-offset-4 transition-colors ease-out hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
             >
               {tMarketing('text43d612db102b')}
               <ArrowRightIcon className="size-3.5" aria-hidden />

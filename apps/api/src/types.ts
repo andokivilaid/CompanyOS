@@ -34,6 +34,9 @@ export interface AuthVariables {
   apiKeyType?: 'user' | 'sandbox';
   /** Sign in with Kortix: the OAuth client the `kortix_oat_` token was minted for. */
   oauthClientId?: string;
+  /** Sign in with Kortix: the App whose viewer token this is. Unset for a
+   *  token a person granted on the consent screen. */
+  oauthAppId?: string;
   /** Sign in with Kortix: scopes granted to the token (`profile`, `email`, `kortix`). */
   oauthScopes?: string[];
   /** Sign in with Kortix: the `oauth_access_tokens` row id of the token. */
@@ -55,10 +58,15 @@ export interface AuthVariables {
   iamTokenBinding?: TokenBinding & { tokenId: string };
   /** The Supabase session's MFA assurance level (`aal1`/`aal2`), from `auth-principal`. */
   mfaAal?: string;
-  /** Per-agent authorization grant — non-null only for agent-session tokens.
-   *  Read by assertAgentScope() to gate Kortix CLI/API actions on top of the
-   *  user's own role (net = userRole ∩ agentGrant). Null = full access. */
+  /** Per-agent grant: non-null only for agent-session tokens. Its
+   *  `kortix_permissions` list is read as the agent's rules on the `kortix`
+   *  connector (`iam/kortix-rules.ts`). Null = no list. */
   agentGrant?: AgentGrant | null;
+  /** The operation of an agent-session request, set by the agent rule gate
+   *  (`middleware/agent-operation-gate.ts`) after it allowed the request. */
+  operation?: import('./shared/operation-registry').Operation;
+  /** Set only on the in-process run of a held call a person approved (middleware/auth-in-process.ts). */
+  approvedExecutionId?: string;
   /** The human an agent-session token acts on behalf of. Null for an
    *  unattended run, a cleared session, or any non-session credential. */
   onBehalfOfUserId?: string | null;
@@ -229,9 +237,11 @@ export interface AccountStateResponse {
      * workspace: Free with 0 credits, `tier.monthly_credits` 0 and no reset.
      * `claimed_workspace_id` is the workspace that holds the caller's free
      * credits. It is set only on a workspace that is not eligible, and only
-     * when the caller is a member of the workspace that holds them.
+     * when the caller is a member of the workspace that holds them. `here`:
+     * the caller's first workspace, created while the card-backed signup trial
+     * was on, so its credits come from the trial (`signup_trial`).
      */
-    free_grant?: { eligible: boolean; claimed_workspace_id: string | null };
+    free_grant?: { eligible: boolean; claimed_workspace_id: string | null; here?: boolean };
     /** Lifetime rollups derived from credit_ledger (see the
      *  apply_credit_ledger_lifetime_rollup trigger). Reporting figures only —
      *  no gate reads them. */

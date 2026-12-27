@@ -78,6 +78,19 @@ const ChatCompletionRequestExampleSchema = z
     },
   });
 
+const ModelIdentitySchema = z
+  .object({
+    requested_model: z.string(),
+    served_model: z.string(),
+    fallback: z
+      .object({
+        reason: z.string().openapi({ example: 'model_refused' }),
+        detail: z.string().optional(),
+      })
+      .optional(),
+  })
+  .openapi('GatewayModelIdentity');
+
 const ChatCompletionResponseSchema = z
   .object({
     id: z.string(),
@@ -86,6 +99,10 @@ const ChatCompletionResponseSchema = z
     model: z.string(),
     choices: z.array(z.record(z.string(), z.any())),
     usage: z.record(z.string(), z.any()).optional(),
+    kortix: ModelIdentitySchema.optional().openapi({
+      description:
+        'Present when a different model answered than requested (a fallback or project routing): who answered, which requested model could not serve, and why. Also present in every SSE chunk.',
+    }),
   })
   .passthrough()
   .openapi('GatewayChatCompletionResponse', {
@@ -110,7 +127,10 @@ const CHAT_COMPLETIONS_RESPONSES = {
     description:
       'Chat completion. A single `chat.completion` JSON object when `stream` is falsy; ' +
       'a `text/event-stream` SSE stream of `chat.completion.chunk` frames (terminated by ' +
-      '`data: [DONE]`) when `stream: true`.',
+      '`data: [DONE]`) when `stream: true`. Every answer has `x-kortix-requested-model` and ' +
+      '`x-kortix-model` response headers; when another model answered, it also has ' +
+      '`x-kortix-fallback-from`, `x-kortix-fallback-reason` and (when available) ' +
+      '`x-kortix-fallback-detail`, and the body (or every SSE chunk) carries a `kortix` object.',
     content: {
       'application/json': { schema: ChatCompletionResponseSchema },
       'text/event-stream': {
@@ -227,7 +247,7 @@ function messagesRoute(path: string) {
     path,
     tags: [GATEWAY_INFERENCE_TAG],
     summary: "Messages (Anthropic-compatible LLM gateway call)",
-    description: `Anthropic-Messages-compatible ingress. Translated at the edges only — the request is converted to the gateway\'s internal chat.completions shape, driven through the SAME auth/billing/routing/failover/trace pipeline as chat completions, then the response (or SSE stream) is translated back to the Anthropic Messages wire format.\n\nAuth: ${AUTH_DESCRIPTION}\n\n\`\`\`\ncurl -sS $KORTIX_API_URL${fullPath} \\\n  -H "Authorization: Bearer $KORTIX_GATEWAY_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"model":"claude-sonnet-4-5","max_tokens":1024,"messages":[{"role":"user","content":"Say hello in one word."}]}\'\n\`\`\``,
+    description: `Anthropic-Messages-compatible ingress. Translated at the edges only — the request is converted to the gateway\'s internal chat.completions shape, driven through the SAME auth/billing/routing/failover/trace pipeline as chat completions, then the response (or SSE stream) is translated back to the Anthropic Messages wire format. Every answer carries the same \`x-kortix-requested-model\`, \`x-kortix-model\` and fallback headers as chat completions.\n\nAuth: ${AUTH_DESCRIPTION}\n\n\`\`\`\ncurl -sS $KORTIX_API_URL${fullPath} \\\n  -H "Authorization: Bearer $KORTIX_GATEWAY_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"model":"claude-sonnet-4-5","max_tokens":1024,"messages":[{"role":"user","content":"Say hello in one word."}]}\'\n\`\`\``,
     ...auth,
     request: {
       body: {
@@ -316,6 +336,7 @@ const AUDIO_ERROR_CODES = [
   '- `402`: a budget limit, or the wallet refused the request.',
   '- `403`: the credential has no project context.',
   '- `413`: `request_too_large`.',
+  '- `415`: the transcription `file` is not a WebM, Ogg, MP4/M4A, MP3, WAV or FLAC recording by its bytes (`upload_type_not_allowed`), or is a program (`upload_type_blocked`).',
   '- `429`: `model_busy`, with `retry-after`.',
   '- `499`: `client_aborted`.',
   '- `502`, sent as `503`: `audio_upstream_error`, `audio_model_unpriced`, `routing_unavailable`.',
@@ -372,7 +393,7 @@ const VoicesResponseSchema = z
   })
   .openapi('GatewayVoices');
 
-const AUDIO_ERRORS = { ...errors(400, 401, 402, 403, 413, 429, 503), 499: { description: 'The client cancelled the request (`client_aborted`).' } };
+const AUDIO_ERRORS = { ...errors(400, 401, 402, 403, 413, 415, 429, 503), 499: { description: 'The client cancelled the request (`client_aborted`).' } };
 
 function transcriptionsRoute(path: string) {
   return createRoute({

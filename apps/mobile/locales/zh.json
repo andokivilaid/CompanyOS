@@ -953,7 +953,23 @@
     "every15Min": "每15分钟一班",
     "everyHour": "每小时",
     "dailyAt9Am": "每天上午 9 点",
-    "weekdays9Am": "工作日上午 9 点"
+    "weekdays9Am": "工作日上午 9 点",
+    "pausedNotice": {
+      "title": "触发器已暂停",
+      "bodyReminder": "此提醒已保存，但在此工作区的触发器恢复前不会运行。",
+      "bodyTrigger": "此触发器已保存，但在此工作区的触发器恢复前不会运行。",
+      "bodyMany": "这些计划已保存，但在此工作区的触发器恢复前不会运行。",
+      "resume": "恢复所有触发器",
+      "runThisOne": "仅运行这一个",
+      "runThese": "仅运行这些",
+      "askOwner": "所有者或管理员可以恢复它们。",
+      "askManager": "管理此工作区的任何人都可以恢复它们。",
+      "runningWhilePaused": "在触发器暂停期间仍会运行",
+      "confirmTitle": "恢复所有触发器？",
+      "confirmDescription": "你单独暂停的触发器仍保持暂停。暂停期间错过的计划会运行一次。",
+      "resumeFailed": "无法恢复触发器。请重试。",
+      "exemptFailed": "无法仅运行这一个。请重试。"
+    }
   },
   "files": {
     "title": "文件",
@@ -1146,6 +1162,7 @@
   "account": {
     "title": "账户",
     "preferences": "偏好设置",
+    "personalPreferences": "个人偏好设置",
     "sounds": "声音",
     "richAnswers": "丰富回答",
     "workspace": "工作区",
@@ -1200,13 +1217,21 @@
     "archivedView": "已归档",
     "archivedEmpty": "你归档的会话将显示在这里。",
     "stoppedBy": "由 {{name}} 停止",
-    "stopNotAllowed": "只有发起此次运行的成员、会话所有者或工作区管理者可以停止它。"
+    "stopNotAllowed": "只有发起此次运行的成员、会话所有者或工作区管理者可以停止它。",
+    "turnSources_one": "{{count}} 个来源",
+    "turnSources_other": "{{count}} 个来源"
   },
   "genui": {
     "call": "致电",
     "chartTapHint": "点按查看数值",
     "checklistReady": "已完成 {{done}}/{{total}}",
     "closeMap": "关闭地图",
+    "connectAdd": "添加",
+    "connect": "连接",
+    "connected": "已连接",
+    "connectFix": "修复",
+    "connectNeedsFix": "此连接器出现问题。",
+    "connectSetUp": "设置",
     "directions": "路线",
     "imageCount_one": "{{count}} 张图片",
     "imageCount_other": "{{count}} 张图片",
@@ -1219,6 +1244,8 @@
     "pieOfTotal": "{{total}} 中的 {{value}}",
     "showAllPlaces": "显示所有地点",
     "showData": "显示数据",
+    "showAll": "显示全部 {{count}} 项",
+    "showLess": "收起",
     "showOnMap": "在地图上显示",
     "unavailable": "无法显示此内容。",
     "website": "网站"
@@ -1260,6 +1287,7 @@
     "backToWorkspaces": "返回工作区"
   },
   "approvals": {
+    "changeRequestAsk": "批准此更改？",
     "waitingManagers": "管理此工作区的人可以批准或拒绝此次调用。",
     "waitingTitle": "等待批准",
     "waitingWho": "启动此会话的人或管理此工作区的人可以批准或拒绝此次调用。"
@@ -1319,18 +1347,21 @@
     "actionsNamed": "工作区操作，{{workspace}}",
     "archive": "归档工作区",
     "archiveConfirm": "要归档“{{workspace}}”吗？",
+    "archiveAction": "归档",
     "archiveFailed": "无法归档。请检查网络连接后重试。",
     "archiving": "正在归档…",
     "archived": "工作区已归档",
     "delete": "删除工作区",
     "deleteBody": "为所有成员删除“{{workspace}}”及其中的全部内容，且无法撤销。请输入工作区名称以确认。",
     "deleteTypeName": "请输入工作区名称以确认",
-    "deleteConfirmTitle": "要删除此工作区吗？",
-    "deleteConfirmBody": "为所有成员删除“{{workspace}}”，且无法撤销。",
+    "deleteConfirmTitle": "要删除“{{workspace}}”吗？",
+    "deleteConfirmBody": "此操作无法撤销。",
     "deleteFailed": "无法删除工作区",
     "name": "工作区名称",
     "billing": "账单",
     "billingAndMembers": "账单和成员",
+    "access": "工作区访问",
+    "management": "管理",
     "onWeb": "在 kortix.com 上",
     "members": "成员",
     "git": "Git",
@@ -1350,6 +1381,16 @@
       "serverTitle": "无法打开你的工作区",
       "serverBody": "请重试，或打开其他工作区。",
       "signInAgain": "重新登录"
+    },
+    "restoreFailed": "无法恢复此工作区",
+    "setUpFailed": "无法设置此工作区",
+    "heardFrom": {
+      "title": "你是从哪里了解到 Kortix 的？",
+      "google_search": "Google 搜索",
+      "ai_assistant": "AI 助手",
+      "friend_or_colleague": "朋友或同事",
+      "other": "其他途径",
+      "skip": "跳过"
     }
   },
   "artifacts": {
@@ -1363,7 +1404,8 @@
     },
     "type": {
       "doc": "文档",
-      "html": "HTML"
+      "html": "HTML",
+      "file": "文件"
     },
     "loadError": "无法加载工件。",
     "retry": "重试",
@@ -1377,7 +1419,7 @@
     "notFoundTitle": "此工件不可用",
     "notFoundHint": "它已被删除，或所有者已停止分享。",
     "remove": "停止分享",
-    "removeTitle": "停止分享此工件？",
+    "removeTitle": "停止分享“{{name}}”？",
     "removeHint": "它将从“工件”中移除，其链接将失效。其文件仍保留在“文件”中。",
     "removed": "已停止分享",
     "shareLink": "分享链接",
@@ -1392,6 +1434,265 @@
     "saving": "正在保存…",
     "openError": "无法打开此工件",
     "more": "工件操作",
-    "unavailable": "此工作区不提供工件"
+    "unavailable": "此工作区不提供工件",
+    "moveToFolder": "移至文件夹",
+    "folderRoot": "无文件夹",
+    "movedToFolder": "已移动到 {{name}}",
+    "moveFailed": "无法移动产物",
+    "emptyFolder": "此文件夹中没有作品",
+    "emptyUnfiled": "没有未归档的产物",
+    "askAgent": "询问 AI",
+    "askAgentRemove": "移除 {{title}}",
+    "askAgentLoadError": "无法附加“{{title}}”。点按重试，或将其移除。",
+    "askAgentLoading": "“{{title}}”仍在附加中。请稍后再发送。",
+    "download": "下载",
+    "fileNoPreview": "下载文件后即可在此设备上打开。"
+  },
+  "library": {
+    "title": "资料库",
+    "search": "搜索资料库",
+    "kindSection": "类型",
+    "showSection": "显示",
+    "kind": {
+      "all": "全部",
+      "doc": "文档",
+      "slides": "幻灯片",
+      "sheet": "表格",
+      "page": "页面",
+      "canvas": "画布",
+      "app": "应用"
+    },
+    "empty": "资料库中还没有内容",
+    "emptyFiltered": "没有匹配项",
+    "loadError": "无法加载资料库。",
+    "openAppError": "无法打开此应用",
+    "clearFilter": "重新显示全部"
+  },
+  "review": {
+    "risk": {
+      "level": {
+        "none": "无风险",
+        "low": "低风险",
+        "medium": "中风险",
+        "high": "高风险"
+      },
+      "reason": {
+        "governed_manifest": "更改智能体可自行执行或启动的内容",
+        "grant_change": "更改智能体被允许执行的操作",
+        "secret_found": "包含密码或密钥",
+        "scan_incomplete": "Kortix 未能完成安全检查",
+        "steers_agent": "更改智能体的指令",
+        "runs_code": "更改会运行的代码",
+        "config": "更改配置",
+        "special_file": "添加链接或可执行文件",
+        "deletes_files_other": "删除 {{count}} 个文件",
+        "large_other": "大型更改：{{count}} 个文件",
+        "unknown_type": "包含 Kortix 不评级的文件类型"
+      },
+      "blocked": {
+        "conflict_other": "与较新的更改编辑了相同的 {{count}} 个文件",
+        "nothing_to_merge": "已在工作区中",
+        "conflictNoCount": "与较新的更改编辑了相同的文件"
+      }
+    },
+    "undo": "撤销",
+    "reopenFailed": "Kortix 无法重新打开此更改。它仍处于已忽略状态。",
+    "actionFailed": "操作未完成。没有任何更改。",
+    "mergeError": {
+      "conflict_other": "此更改与较新的更改编辑了相同的 {{count}} 个文件。未合并任何内容。",
+      "conflictNoCount": "此更改与较新的更改编辑了相同的文件。未合并任何内容。",
+      "headMoved": "合并期间工作区发生了变化。未合并任何内容。请重试。",
+      "alreadyMerged": "此更改已合并。没有任何更改。",
+      "alreadyDismissed": "此更改已被忽略。未合并任何内容。",
+      "notOpen": "此更改已不再打开。未合并任何内容。",
+      "nothingToMerge": "此更改已在工作区中。没有任何更改。",
+      "headGone": "智能体的此更改副本已不存在。未合并任何内容。",
+      "secret": "此更改包含密码或密钥。未合并任何内容。",
+      "manifestInvalid": "此更改会破坏 kortix.yaml。未合并任何内容。",
+      "governanceUnverified": "Kortix 无法检查此更改允许智能体做什么。未合并任何内容。",
+      "selfMerge": "智能体不能合并自己的更改。未合并任何内容。",
+      "repoDisconnected": "工作区的仓库已断开连接。未合并任何内容。",
+      "pushRejected": "仓库托管方拒绝了此更改。未合并任何内容。",
+      "gitUnavailable": "Kortix 无法连接到仓库。未合并任何内容。请重试。",
+      "failed": "合并失败。未合并任何内容。",
+      "riskNotLow": "此更改已不再是低风险。未合并任何内容。",
+      "forbidden": "你没有在此合并的权限。未合并任何内容。",
+      "unknown": "合并未完成。请刷新查看是否已生效。"
+    },
+    "dismissed": "已忽略更改请求 #{{number}}",
+    "dismissedNoNumber": "已忽略更改请求",
+    "outputs": {
+      "whatChanged": "更改内容",
+      "checked": "已检查的内容",
+      "openPreview": "打开预览",
+      "moreFiles_other": "还有 {{count}} 个文件",
+      "previewFile": "预览 {{name}}",
+      "position": "第 {{index}} 个，共 {{total}} 个",
+      "previous": "上一个文件",
+      "next": "下一个文件",
+      "share": "分享",
+      "download": "下载",
+      "saved": "已保存到 {{folder}}",
+      "saveFailed": "文件未保存。请重试。",
+      "noPreview": "此文件类型无法预览",
+      "tooLarge": "此文件太大，无法预览",
+      "loadFailed": "文件未能加载",
+      "notFound": "此文件不在此更改中",
+      "tryAgain": "重试",
+      "emptyCsv": "此文件没有行",
+      "csvTruncated_other": "显示前 {{count}} 行"
+    },
+    "v2": {
+      "composer": {
+        "label": "回复智能体",
+        "placeholder": "智能体接下来该做什么？",
+        "ask": "提问",
+        "changes": "请求修改",
+        "sent": "已发送到会话",
+        "openSession": "打开会话",
+        "noSession": "此变更没有可回复的会话。",
+        "notOpen": "此变更已不再打开。",
+        "failed": "无法发送回复。请重试。"
+      },
+      "choices": {
+        "title": "选择",
+        "recommended": "推荐",
+        "cannotMerge": "你无法合并此变更。",
+        "sentFallback": "已将你的选择发送给智能体。"
+      },
+      "risk": {
+        "title": "风险等级",
+        "setBy": "由 {{name}} 设置",
+        "setByPerson": "由某人设置"
+      },
+      "riskRefused": {
+        "notRated": "Kortix 尚未评估此变更。请稍后重试。",
+        "highReason": "此变更涉及密钥、权限或配置。无法降低其风险。",
+        "notContent": "只有文档、表格或图片的变更才能降低风险。",
+        "headMoved": "智能体更新了此变更。请重新打开。",
+        "generic": "无法更改风险级别。"
+      },
+      "dismiss": {
+        "title": "为什么这不需要你处理？",
+        "reason": {
+          "agent_could_merge": "智能体本可以合并",
+          "not_my_area": "不在我的范围",
+          "duplicate": "重复",
+          "not_wanted": "不需要"
+        },
+        "note": "添加备注（可选）",
+        "confirm": "忽略"
+      },
+      "mergeConfirm": {
+        "title": "合并 #{{number}}？",
+        "titleNoNumber": "合并此更改？",
+        "high": "它被评为高风险：{{reason}}。",
+        "highNoReason": "它被评为高风险。",
+        "merge": "合并",
+        "cancel": "取消",
+        "notRated": "尚未评估，因此风险未知。"
+      },
+      "undoMerge": {
+        "action": "撤销合并",
+        "confirmTitle": "撤销 #{{number}} 的合并？",
+        "confirmTitleNoNumber": "撤销此合并？",
+        "confirmDescription": "撤销会恢复文件，但无法收回已运行的触发器。",
+        "undone": "已撤销 #{{number}} 的合并",
+        "undoneNoNumber": "已撤销合并",
+        "alsoReverted": "同时撤销了 {{numbers}}",
+        "failed": "合并未被撤销。"
+      },
+      "askedAnchor": {
+        "page": "第 {{n}} 页",
+        "slide": "幻灯片 {{n}}",
+        "line": "第 {{n}} 行"
+      }
+    }
+  },
+  "versions": {
+    "title": "版本",
+    "heldTitle": "等待人员处理",
+    "heldAutomerge": "该智能体无权自行应用配置更改。",
+    "historyTitle": "全部版本",
+    "current": "当前",
+    "noMessage": "无说明",
+    "showMore": "显示更多",
+    "gitOnly": "此工作区将配置保存在 git 中。其历史记录即仓库的提交记录。",
+    "loadFailed": "无法加载版本",
+    "detailFailed": "无法加载此版本",
+    "filesChanged": "已更改的文件",
+    "status": {
+      "added": "已添加",
+      "removed": "已删除",
+      "changed": "已更改"
+    },
+    "restoreVersion": "恢复版本",
+    "revertVersion": "撤销版本",
+    "restoreTitle": "恢复此版本？",
+    "restoreDescription": "配置将回到此版本，并作为一个新版本保存。",
+    "restoreConfirm": "恢复",
+    "revertTitle": "撤销此版本？",
+    "revertDescription": "其更改将在当前配置上撤销，并作为一个新版本保存。",
+    "revertConfirm": "撤销",
+    "restoredToast": "版本已恢复",
+    "revertedToast": "版本已撤销",
+    "heldToast": "等待人员处理",
+    "noopToast": "没有任何更改",
+    "restoreFailed": "无法恢复该版本",
+    "revertFailed": "无法撤销该版本",
+    "openReviewHint": "打开 Review"
+  },
+  "bots": {
+    "section": "智能体",
+    "needsYouLabel_other": "{{name}}，{{count}} 项需要你处理",
+    "workingLabel": "{{name}}，工作中",
+    "askLabel": "{{title}}，需要你处理",
+    "openFailed": "无法打开 {{name}}。请重试。",
+    "needsYou": {
+      "title": "需要你",
+      "buttonLabel_other": "需要你，{{count}} 项",
+      "empty": "暂无需要你处理的项目",
+      "partial": "部分项目未能加载",
+      "resolvedToday": "今天已解决",
+      "loadFailed": "无法加载。",
+      "tryAgain": "重试",
+      "rowLabel": "{{kind}}，{{title}}，{{time}}",
+      "kind": {
+        "question": "问题",
+        "permission": "权限",
+        "approval": "批准操作",
+        "access": "访问",
+        "review": "审阅",
+        "change_request": "变更请求",
+        "goal": "目标"
+      }
+    },
+    "chat": {
+      "placeholder": "给 {{name}} 发消息",
+      "empty": "每条消息都会开启一个话题,{{name}} 会在其中回复。",
+      "reply": "回复",
+      "replies_one": "{{count}} 条回复",
+      "replies_other": "{{count}} 条回复",
+      "replyLabel": "在话题中回复,{{replies}}",
+      "earlierReplies_one": "显示 {{count}} 条更早的回复",
+      "earlierReplies_other": "显示 {{count}} 条更早的回复",
+      "working": "工作中",
+      "replyingTo": "回复“{{excerpt}}”",
+      "replyingInThread": "在话题中回复",
+      "cancelReply": "取消回复",
+      "threadLimit": "{{name}} 已在处理 5 个话题。请在其中一个话题中回复，或等其中一个完成后重试。",
+      "sendFailed": "发送失败,请重试。",
+      "loadFailed": "无法加载此聊天。",
+      "tryAgain": "重试",
+      "earlierConversation": "更早的对话",
+      "starting": "启动中…",
+      "viewWork": "查看工作",
+      "notFoundTitle": "此智能体已不存在",
+      "notFoundDescription": "它已被删除，或你无权使用。",
+      "threadNeedsInput_one": "有一个话题需要你的输入",
+      "threadNeedsInput_other": "{{count}} 个话题需要你的输入",
+      "answerInThread": "回答",
+      "answerFailed": "回答发送失败，请重试。"
+    }
   }
 }

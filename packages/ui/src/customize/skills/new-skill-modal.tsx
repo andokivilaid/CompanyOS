@@ -125,7 +125,7 @@ export function NewSkillModal({
           <ModalFooter className="sm:justify-between">
             <Button
               type="button"
-              variant="outline-ghost"
+              variant="outline"
               onClick={() => onOpenChange(false)}
               disabled={mutation.isPending}
             >

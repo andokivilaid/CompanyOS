@@ -221,4 +221,4 @@ ordinary development stack before either command.
 | Push to `dev` (the merge) | only seconds-long guards: `secret-scan`, `secrets-guard`, and path-gated `DB Migrations`, `i18n-catalogs`, `Terraform Apply Global`, `deploy-api-router-dev`. No `Tests` lane and no deploy. |
 | Nightly on `dev` | the `Tests` lanes. A red night comments the failing lanes on the commit. |
 | Pull request into `staging` | nothing: Promote to Production opens and merges it |
-| Pull request into `prod` | the release suite, once: `tests-release.yml` (contract lanes, deployed smoke, browser journeys against staging) plus `CI`, `CodeQL`, security and compliance checks. Its `full suite + quality gates` check is the only required check. |
+| Pull request into `prod` | the release suite, once: `tests-release.yml` (contract lanes, no staging credential) plus `CI`, `CodeQL`, security and compliance checks. The staging-credential deployed jobs run only on the trusted `workflow_dispatch` path. Its `full suite + quality gates` check is the only required check. |

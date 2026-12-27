@@ -3,17 +3,18 @@
 import { useTranslations } from '@/i18n/use-translations';
 import type { EmailFlowMode } from '@/lib/auth/unified-auth-flow';
 import {
-  CodeInput,
   FieldError,
   InfoStrip,
   QuietLinks,
   StepHeader,
 } from '@kortix/ui/internal/auth/auth-primitives';
-import Loading from '@kortix/ui/loading';
-import { m, useReducedMotion } from 'motion/react';
+import { m } from 'motion/react';
 
-const EASE = [0.23, 1, 0.32, 1] as const;
-
+/**
+ * "Check your email": the link in the email is the only way on. The email
+ * carries no code, so this step has no code field (sign-in and sign-up by
+ * email are link only).
+ */
 export function EmailLinkStep({
   sentEmail,
   errorMessage,
@@ -32,9 +33,6 @@ export function EmailLinkStep({
   onResend,
   onChangeEmail,
   onPassword,
-  code,
-  onCodeChange,
-  onVerify,
 }: {
   sentEmail: string | null;
   errorMessage: string | null;
@@ -47,10 +45,6 @@ export function EmailLinkStep({
   onResend: () => void;
   onChangeEmail: () => void;
   onPassword: () => void;
-  code?: string;
-  onCodeChange?: (value: string) => void;
-  /** Verifies the typed code; the six-box input passes the code it just completed. */
-  onVerify?: (value?: string) => void;
 }) {
   const t = useTranslations('auth.unified');
   // The copy must name the email the mailbox receives (KRTX-2195): a signup
@@ -67,12 +61,8 @@ export function EmailLinkStep({
         ? 'link.closedDescription'
         : 'link.description';
   const confirmed = mode === 'signup';
-  const prefersReducedMotion = useReducedMotion();
-  const rise = (delay = 0) => ({
-    initial: { opacity: 0, y: prefersReducedMotion ? 0 : 8 },
-    animate: { opacity: 1, y: 0 },
-    transition: { duration: 0.3, delay, ease: EASE },
-  });
+  // The form column holds still; each step paints in place.
+  const rise = (_delay = 0) => ({ initial: false as const });
   return (
     <>
       <m.div {...rise(0)}>
@@ -90,39 +80,7 @@ export function EmailLinkStep({
       <m.div {...rise(0.06)}>
         {info && <InfoStrip message={info} />}
 
-        {onCodeChange && onVerify && (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              onVerify();
-            }}
-          >
-            {/* No submit button: the code verifies itself on the sixth digit. */}
-            <div className="space-y-3">
-              <CodeInput
-                value={code ?? ''}
-                onChange={onCodeChange}
-                onComplete={(value) => onVerify(value)}
-                disabled={pending}
-                invalid={!!errorMessage}
-              />
-              {errorMessage && <FieldError id="code-error" message={errorMessage} />}
-              {/* Always mounted: a live region that arrives with its text is
-                  not announced by every screen reader. */}
-              <p role="status" className="text-muted-foreground flex items-center gap-2 text-xs empty:hidden">
-                {pendingAction === 'continue' ? (
-                  <>
-                    <Loading className="text-muted-foreground size-3.5 shrink-0" />
-                    {t('oneMoment')}
-                  </>
-                ) : null}
-              </p>
-            </div>
-          </form>
-        )}
-        {errorMessage && !(onCodeChange && onVerify) && (
-          <FieldError id="code-error" message={errorMessage} />
-        )}
+        {errorMessage && <FieldError id="link-error" message={errorMessage} />}
 
         <QuietLinks
           disabled={pending}

@@ -324,6 +324,35 @@ exports[`Caddyfile wildcard blocks — exact render characterization (KRTX-1341)
 		health_timeout 2s
 	}
 }
+
+# Custom domains connected to Kortix Apps, served over per-domain on-demand TLS.
+# Only present when KORTIX_APPS_BASE_DOMAIN is configured. The on_demand_tls
+# \`ask\` above issues a certificate only for a domain whose ownership Kortix
+# verified. Any name pointed at this box reaches the ask. The API answers it
+# from a list of connected domains that it reloads at most every 2 s, so a
+# flood of made-up names neither loads its database nor refuses a real domain.
+https:// {
+	header Strict-Transport-Security "max-age=2592000"
+
+	tls {
+		on_demand
+	}
+
+	reverse_proxy {
+		dynamic a {
+			name kortix-api
+			port 8008
+			refresh 2s
+		}
+		lb_policy round_robin
+		lb_try_duration 5s
+		lb_try_interval 250ms
+		fail_duration 30s
+		health_uri /v1/health
+		health_interval 3s
+		health_timeout 2s
+	}
+}
 "
 `;
 
@@ -688,6 +717,35 @@ exports[`Caddyfile wildcard blocks — exact render characterization (KRTX-1341)
 # configured — see renderCaddyfile() in compose-assets.ts. The global
 # on_demand_tls \`ask\` above bounds certificate issuance to real preview hosts.
 *.{$KORTIX_PREVIEW_BASE_DOMAIN} {
+	header Strict-Transport-Security "max-age=2592000"
+
+	tls {
+		on_demand
+	}
+
+	reverse_proxy {
+		dynamic a {
+			name kortix-api
+			port 8008
+			refresh 2s
+		}
+		lb_policy round_robin
+		lb_try_duration 5s
+		lb_try_interval 250ms
+		fail_duration 30s
+		health_uri /v1/health
+		health_interval 3s
+		health_timeout 2s
+	}
+}
+
+# Custom domains connected to Kortix Apps, served over per-domain on-demand TLS.
+# Only present when KORTIX_APPS_BASE_DOMAIN is configured. The on_demand_tls
+# \`ask\` above issues a certificate only for a domain whose ownership Kortix
+# verified. Any name pointed at this box reaches the ask. The API answers it
+# from a list of connected domains that it reloads at most every 2 s, so a
+# flood of made-up names neither loads its database nor refuses a real domain.
+https:// {
 	header Strict-Transport-Security "max-age=2592000"
 
 	tls {

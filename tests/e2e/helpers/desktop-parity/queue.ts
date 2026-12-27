@@ -18,12 +18,15 @@ import {
   resize,
   desktopDatabaseUrl,
   chooseAppearanceTheme,
-  expectThinkingMatchesStop,
+  expectNoThinkingRow,
   test,
+  settingsBackRow,
+  settingsNavigation,
+  WORKSPACE_SWITCHER,
 } from "./fixture";
 
 export function defineQueueParity(): void {
-    test("Enter steers the running turn and Command+Enter queues behind it", async ({
+    test("Enter and Command+Enter both steer the running turn, in the order they were sent", async ({
       page,
       baseURL,
       desktopApp,
@@ -229,9 +232,9 @@ export function defineQueueParity(): void {
         };
         // #9260 (R10): Enter while a turn runs steers it. The row waits in the
         // Queue List as "Read at next step" until the turn reads it.
-        // Cmd/Ctrl+Enter is a plain Queue List row behind the turn.
+        // Cmd/Ctrl+Enter sends the same way since #11690 (`composerSendDelivery`).
         const transcriptText = "Enter steers the running turn";
-        const composerText = "Command queues behind the turn";
+        const composerText = "Command steers after it";
         const pending = page
           .locator("[data-queued-prompt-id]")
           .filter({ hasText: transcriptText });
@@ -247,7 +250,7 @@ export function defineQueueParity(): void {
           const request = route.request();
           const body = request.postData() ?? "";
           if (request.method() === "POST") {
-            postOrder.push(body.includes(transcriptText) ? "steer" : body.includes(composerText) ? "queue" : "other");
+            postOrder.push(body.includes(transcriptText) ? "first" : body.includes(composerText) ? "second" : "other");
           }
           if (request.method() !== "POST" || !body.includes(transcriptText)) {
             await route.continue();
@@ -272,16 +275,16 @@ export function defineQueueParity(): void {
           await expect(page.locator("[data-queued-prompt-id]").filter({ hasText: composerText }))
             .toBeVisible({ timeout: 1_000 });
           // Painted, and still waiting behind the first POST.
-          expect(postOrder).toEqual(["steer"]);
+          expect(postOrder).toEqual(["first"]);
         } finally {
           releaseAcceptance();
           await firstSend;
         }
         expect(nextRequest).toBeDefined();
-        expect((await nextRequest!).postDataJSON()).toMatchObject({ placement: "composer", delivery: "queue" });
+        expect((await nextRequest!).postDataJSON()).toMatchObject({ placement: "composer", delivery: "steer" });
         // The request event resolves `waitForRequest` before the route handler
         // records the POST, so wait for the handler.
-        await expect.poll(() => postOrder).toEqual(["steer", "queue"]);
+        await expect.poll(() => postOrder).toEqual(["first", "second"]);
         await page.unroute(promptsUrl);
         // The local box reports no active turn, so the steer waits and stays a
         // steer (`admitSteer` → turn_active), drawn as "Read at next step".
@@ -296,9 +299,11 @@ export function defineQueueParity(): void {
               .or(page.getByRole("log").getByText(transcriptText, { exact: true })),
           ).toBeVisible();
         } else {
-          await expect(pending.locator("[data-queued-delivery]")).toHaveText("Read at next step");
+          // Every row steers, so the list's header says it once for all of them.
+          await expect(pending).toBeVisible();
+          await expect(page.locator("[data-queued-delivery]")).toHaveText("Read at next step");
         }
-        await expectThinkingMatchesStop(page);
+        await expectNoThinkingRow(page);
         if (!isDeployedTarget()) {
           await expect(page.getByText(/This session is idle/)).toHaveCount(0);
         }
@@ -306,8 +311,6 @@ export function defineQueueParity(): void {
           .locator("[data-queued-prompt-id]")
           .filter({ hasText: composerText });
         await expect(row).toBeVisible();
-        // A Queue List row carries no steer note.
-        await expect(row.locator("[data-queued-delivery]")).toHaveCount(0);
         // Row actions live in one "Message actions" menu since #9993.
         const rowActions = row.getByRole("button", { name: "Message actions", exact: true });
         await expect(rowActions).toBeEnabled();
@@ -354,7 +357,13 @@ export function defineQueueParity(): void {
         expect((await saved.response())?.status()).toBe(200);
         await expect(input).toBeEmpty();
         await expect(row).toBeVisible();
-        await expect(row).toContainText("console.log(value)");
+        // A long message folds to its first line; its row opens to the whole text.
+        const message = row.locator("button[aria-expanded]").first();
+        await expect(message).toHaveAttribute("aria-expanded", "false");
+        await message.click();
+        await expect(message).toHaveAttribute("aria-expanded", "true");
+        await expect(message).toContainText(editedText, { useInnerText: true });
+        await message.click();
         page.off("request", countRepost);
         expect(reposts).toEqual([]);
         const persisted = await api<{
@@ -383,17 +392,19 @@ export function defineQueueParity(): void {
             }),
           ]),
         );
-        for (const theme of ["Dark", "Light"]) {
+        const sessionUrl = page.url();
+        for (const theme of ["Dark", "Light"] as const) {
           await page
-            .getByRole("button", { name: "Switch workspace", exact: true })
+            .getByRole("button", { name: WORKSPACE_SWITCHER })
             .click();
-          await page.getByRole("menuitem", { name: /^Settings/ }).click();
-          const settings = page.getByRole("dialog");
-          await settings
-            .getByRole("tab", { name: "Appearance", exact: true })
+          await page.getByRole("menuitem", { name: /^Preferences/ }).click();
+          await settingsNavigation(page)
+            .getByRole("link", { name: "Appearance", exact: true })
             .click();
-          await chooseAppearanceTheme(page, settings, theme);
-          await settings.getByRole("button", { name: "Back to app" }).click();
+          await chooseAppearanceTheme(page, theme);
+          // Back leaves settings for the session it opened from.
+          await settingsBackRow(page).click();
+          await expect(page).toHaveURL(sessionUrl);
           await expect(page.locator("html")).toHaveClass(
             new RegExp(theme.toLowerCase()),
           );
@@ -406,9 +417,9 @@ export function defineQueueParity(): void {
         await page.reload();
         if (!isDeployedTarget()) await expect(pending).toBeVisible({ timeout: 60_000 });
         await expect(row).toBeVisible();
-        await row.locator("summary").click();
-        await expect(row.locator("pre")).toHaveText(editedText);
-        await row.locator("summary").click();
+        await message.click();
+        await expect(message).toContainText(editedText, { useInnerText: true });
+        await message.click();
         if (desktopApp) {
           const window = await desktopApp.browserWindow(page);
           await window.evaluate((window) =>
@@ -445,7 +456,7 @@ export function defineQueueParity(): void {
           expect((await heldRequest).ok()).toBe(true);
           await page.reload();
           await expect(pending).toBeVisible({ timeout: 60_000 });
-          await expectThinkingMatchesStop(page);
+          await expectNoThinkingRow(page);
           const held = await api<{ prompts: Array<{ prompt_id: string; state: string; reason: string }> }>(
             auth.access_token, "GET", `/projects/${project.id}/sessions/${sessionId}/prompts`,
           );
@@ -457,7 +468,7 @@ export function defineQueueParity(): void {
           );
           await page.reload();
           await expect(page.getByText(/the session was not ready in time/)).toBeVisible({ timeout: 60_000 });
-          await expectThinkingMatchesStop(page);
+          await expectNoThinkingRow(page);
           bootSessionId = await createDatabaseSession(loadEnv(), {
             projectId: project.id,
             accountId: accounts[0].account_id,
@@ -484,10 +495,10 @@ export function defineQueueParity(): void {
               .getByRole("paragraph")
               .getByText("First prompt still starting", { exact: true }),
           ).toBeVisible();
-          await expectThinkingMatchesStop(page);
+          await expectNoThinkingRow(page);
           await page.reload();
           await expect(input).toBeVisible({ timeout: 30_000 });
-          await expectThinkingMatchesStop(page);
+          await expectNoThinkingRow(page);
           await expect(
             page
               .getByRole("paragraph")
@@ -517,10 +528,10 @@ export function defineQueueParity(): void {
               { timeout: 60_000 },
             );
             await page.goto(
-              `${baseURL}/workspaces/${project.id}/customize/connectors`,
+              `${baseURL}/workspaces/${project.id}/settings/connectors`,
             );
             await expect(
-              page.getByRole("tab", { name: "Connected", exact: true }),
+              page.getByRole("tab", { name: "Connectors", exact: true }),
             ).toBeVisible();
             await expect
               .poll(() => menuState("kx-file-close-tab"))
@@ -540,7 +551,8 @@ export function defineQueueParity(): void {
               .toMatchObject({ enabled: false });
             await expect
               .poll(() => menuState("kx-file-close-tab"))
-              .toMatchObject({ enabled: false });
+              // Off macOS, Ctrl+W on a page without tabs closes the window.
+              .toMatchObject({ enabled: process.platform !== "darwin" });
             await clickNativeMenu("kx-app-settings");
             await expect(page).toHaveURL(/\/settings(?:\?|$)/, {
               timeout: 60_000,

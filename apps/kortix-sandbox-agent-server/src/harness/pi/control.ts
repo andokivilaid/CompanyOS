@@ -90,10 +90,16 @@ function applyLlmGatewayMode(enabled: unknown, baseUrl: unknown): { changed: boo
   return setRuntimeEnv({ KORTIX_LLM_BASE_URL: baseUrl })
 }
 
+/** How long the answer to a convergence waits for the workspace's files. */
+const TREE_WAIT_MS = 20_000
+
 export function createPiControlService(
   runtime: () => PiRuntime | null,
   releases: PiConfigReleases,
   onStateChanged: () => void,
+  /** Resolves when the workspace's files landed in this box, or it has none to lay out. */
+  treeSettled: () => Promise<void> | undefined = () => undefined,
+  treeWaitMs = TREE_WAIT_MS,
 ): HarnessControlService {
   return {
     convergenceInFlight: () => releases.inFlight(),
@@ -167,7 +173,14 @@ export function createPiControlService(
         },
         // Config releases (config-release.ts). The descriptor is always fetched
         // from the API; nothing here takes one as input.
-        convergeConfig: (options) => releases.converge(runtime(), options),
+        // The answer waits a little for a tree that started on it: the API takes the old folder away after it.
+        async convergeConfig(options) {
+          const result = await releases.converge(runtime(), options)
+          let timer: ReturnType<typeof setTimeout> | undefined
+          await Promise.race([treeSettled(), new Promise<void>((resolve) => (timer = setTimeout(resolve, treeWaitMs)))])
+          clearTimeout(timer)
+          return result
+        },
         async abort() {
           const rt = runtime()
           if (!rt) return { outcome: 'not-pinned', body: { ok: false, error: 'pi runtime is not started' } }

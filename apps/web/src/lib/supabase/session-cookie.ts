@@ -11,8 +11,9 @@
  * refresh a session whose access token is expired or inside auth-js's
  * refresh margin, and a server-side refresh rotates the single-use refresh
  * token on a response surface whose Set-Cookie may not reach the browser
- * (KRTX-2111). The browser is the only writer that is guaranteed to see its
- * own rotation; the middleware must never race it.
+ * (KRTX-2111). The only refresher is `GET /api/auth/session`, a `fetch` the
+ * page makes and whose Set-Cookie it always receives
+ * (`lib/auth/server-session.ts`); the middleware must never race it.
  *
  * Like `unverifiedSessionLocale`, this is never an identity: a forged cookie
  * yields at most a bounce, and every protected decision still runs through

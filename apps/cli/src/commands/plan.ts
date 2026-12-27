@@ -16,7 +16,7 @@ import { currentCredential, reportSetupStarted } from '../setup-telemetry.ts';
 
 const HELP = help`Usage: kortix plan [options]
 
-Read this repository and print what a cloud dev environment and Kortix loops
+Read this repository and print what a cloud dev environment and Kortix triggers
 need: repository and monorepo layout, languages and services, dev/test/e2e
 commands, every env file key by key, integrations, the Kortix state, and a
 dev-environment proposal. Read-only: it changes nothing here or on Kortix.

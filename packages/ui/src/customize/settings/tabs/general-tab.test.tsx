@@ -49,6 +49,26 @@ describe('GeneralTabView', () => {
     expect(out).toContain('name-icon-marker');
   });
 
+  test('one Workspace group holds the rows and the id; the account part follows it', () => {
+    const out = renderToStaticMarkup(
+      <GeneralTabView
+        part="settings"
+        workspaceRows={<div>rows-marker</div>}
+        workspaceId="ws-synthetic-1"
+        afterSlot={<div>after-marker</div>}
+      />,
+    );
+    // The rows and the id share one bordered group: the id row is the next
+    // row after the marker, with no group boundary between them.
+    const group = out.slice(out.indexOf('rows-marker'), out.indexOf('after-marker'));
+    expect(group).toContain('Workspace ID');
+    expect(group).toContain('ws-synthetic-1');
+    expect(out.indexOf('rows-marker')).toBeLessThan(out.indexOf('Workspace ID'));
+    expect(out.indexOf('Workspace ID')).toBeLessThan(out.indexOf('after-marker'));
+    // `part="settings"` (the General rail row) draws no Danger zone.
+    expect(out).not.toContain('Delete workspace');
+  });
+
   test('the general fields slot renders before the Delete workspace section', () => {
     const out = renderToStaticMarkup(
       <GeneralTabView generalFieldsSlot={<div>fields-marker</div>} />,

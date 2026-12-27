@@ -6,7 +6,7 @@
  * Settings (the drawer's own gear button, its other entry point, was removed
  * — COR-124/COR-157 Task 4). As a sub-page its `PageHeader` shows Go back
  * (`onBack`) in place of the hamburger, and back returns to Settings. The
- * Customize rows push Schedules, Secrets and Members the same way (`onOpenPage`), so
+ * Trigger, Secrets and Workspace access push sub-pages (`onOpenPage`), so
  * back from them returns here. `PageHeader title` is the project's name, not
  * the tab label "Settings" (Jay, 2026-09-23), with the tab label as a
  * loading fallback.
@@ -14,7 +14,8 @@
  * Groups (Jay, 2026-09-23 — titled, unlike the rest of this page's earlier
  * shape: `SettingsGroup`/`SettingsRow`, tap a row to edit, never an inline
  * form on the page):
- *   • Customize — Schedules, Secrets and Members (`PROJECT_CUSTOMIZE_ITEMS`,
+ *   • Management — Billing and account web administration, plus project Workspace access.
+ *   • Customize — Trigger and Secrets (`PROJECT_CUSTOMIZE_ITEMS`,
  *     `lib/session/dock-menu.ts`; each opens its page as a sub-page), then
  *     Connectors (KRTX-249, moved here from the project drawer's `NavPill`: a
  *     `kind: 'web-handoff'` row that opens `WebHandoffSheet` — "Customize in
@@ -31,8 +32,9 @@
  *     the default branch + manifest path), and (managed repos) invite a
  *     GitHub collaborator.
  *   • Delete workspace (alone, untitled) — a two-step confirm:
- *     type the exact workspace name to enable Continue, then a native "are
- *     you sure" (Jay, 2026-09-22, GitHub's repo-delete shape). The SDK call
+ *     type the exact workspace name to enable Continue, then the app's
+ *     confirm, "Delete “<workspace>”?" (the native alert on iOS; Jay,
+ *     2026-09-22, GitHub's repo-delete shape). The SDK call
  *     is `archiveProject` (there is no hard delete).
  *
  * Who may do what (KRTX-1720): one `useCans` probe asks for the leaves the
@@ -58,9 +60,10 @@ import { SheetView } from '@/components/kortix/sheet-parts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { PROJECT_ACTIONS } from '@kortix/sdk';
-import { useCans } from '@kortix/sdk/react';
+import { useCans, useFeatureFlag } from '@kortix/sdk/react';
 
 import {
+  ClockCounterClockwiseIcon,
   GitBranchIcon as GitBranch,
   TrashIcon as Trash2,
   UserPlusIcon as UserPlus,
@@ -71,22 +74,13 @@ import {
 import { PressableSurface } from '@/components/kortix/pressable-surface';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
+import { useConfirmDialog } from '@/components/kortix/confirm-dialog';
 import { PageHeader } from '@/components/kortix/page-header';
 import { useToast } from '@/components/kortix/toast-provider';
 import { PageContent } from '@/components/kortix/page-content';
 import { PageList } from '@/components/kortix/page-list';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
-import { KortixBottomSheetModal, type SheetRef } from '@/components/kortix/sheet';
+import { KortixBottomSheetModal, useCloseThen, type SheetRef } from '@/components/kortix/sheet';
 import { SheetTextInput } from '@/components/kortix/SheetInput';
 import { WebHandoffSheet } from '@/components/session/WebHandoffSheet';
 import { useThemeColors } from '@/lib/theme-colors';
@@ -101,6 +95,7 @@ import {
   projectConnectorsWebUrl,
   projectCustomizeWebUrl,
 } from '@/lib/projects/web-project-links';
+import { AccountManagement } from '@/components/accounts/account-management';
 import { visibleCustomizeItems } from '@/lib/session/dock-menu';
 import { NAV_ACTIONS } from '@/lib/session/nav-access';
 import type { SubPageId } from '@/lib/session/project-stack';
@@ -302,8 +297,9 @@ function AddCollaboratorSheet({ projectId, modalRef }: { projectId: string; moda
 
 /**
  * Step 1 — type the exact project name to enable Continue (GitHub's
- * repo-delete shape, Jay, 2026-09-22). Step 2 is a native "are you sure",
- * fired after this sheet dismisses.
+ * repo-delete shape, Jay, 2026-09-22). Step 2 is the app's confirm, fired
+ * once this sheet has finished closing (`onDismiss`): iOS presents its
+ * native alert only when no sheet is still mid-dismiss.
  */
 function DeleteProjectSheet({
   project,
@@ -318,9 +314,15 @@ function DeleteProjectSheet({
   const { t } = useLanguage();
   const [typed, setTyped] = useState('');
   const matches = typed === project.name;
+  // Continue stores the follow-up; a swipe or the close button stores none.
+  const { deferAfterClose, takeAfterClose } = useCloseThen<true>();
+  const handleDismiss = () => {
+    setTyped('');
+    if (takeAfterClose()) onConfirmed();
+  };
 
   return (
-    <KortixBottomSheetModal ref={modalRef} title={t('workspace.delete', 'Delete workspace')} onDismiss={() => setTyped('')}>
+    <KortixBottomSheetModal ref={modalRef} title={t('workspace.delete', 'Delete workspace')} onDismiss={handleDismiss}>
       <SheetView>
         <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 16 }}>
           <Text variant="muted">
@@ -347,8 +349,8 @@ function DeleteProjectSheet({
             disabled={!matches}
             onPress={() => {
               haptics.tap();
+              deferAfterClose(true);
               modalRef.current?.dismiss();
-              onConfirmed();
             }}>
             <Text>{t('common.continue', 'Continue')}</Text>
           </Button>
@@ -360,10 +362,10 @@ function DeleteProjectSheet({
 
 // ─── page ─────────────────────────────────────────────────────────────────────
 
-const { PROJECT_WRITE, PROJECT_SETTINGS_WRITE, PROJECT_MEMBERS_MANAGE, PROJECT_DELETE } = PROJECT_ACTIONS;
-/** The leaves this page's routes assert, in one probe. */
+const { PROJECT_WRITE, PROJECT_SETTINGS_WRITE, PROJECT_MEMBERS_MANAGE, PROJECT_DELETE, PROJECT_FILE_READ } = PROJECT_ACTIONS;
+/** The leaves this page's routes assert, in one probe. Versions reads with `project.file.read`. */
 const SETTINGS_ACTIONS = [
-  ...new Set([PROJECT_WRITE, PROJECT_SETTINGS_WRITE, PROJECT_MEMBERS_MANAGE, PROJECT_DELETE, ...NAV_ACTIONS]),
+  ...new Set([PROJECT_WRITE, PROJECT_SETTINGS_WRITE, PROJECT_MEMBERS_MANAGE, PROJECT_DELETE, PROJECT_FILE_READ, ...NAV_ACTIONS]),
 ];
 
 export function SettingsNavPage({
@@ -385,7 +387,12 @@ export function SettingsNavPage({
   const canEdit = allowed(PROJECT_WRITE, PROJECT_SETTINGS_WRITE);
   const canAddCollaborator = allowed(PROJECT_WRITE, PROJECT_MEMBERS_MANAGE);
   const canDelete = allowed(PROJECT_WRITE, PROJECT_DELETE);
-  const customizeItems = visibleCustomizeItems(cans);
+  // Versions (Config Volume Plan P5.2): only while the workspace keeps its config on its config volume.
+  const configVolume = useFeatureFlag(projectId, 'config_volume').enabled;
+  const canReadVersions = configVolume && allowed(PROJECT_FILE_READ);
+  const visibleItems = visibleCustomizeItems(cans);
+  const customizeItems = visibleItems.filter((item) => item.icon !== 'members');
+  const membersItem = visibleItems.find((item) => item.icon === 'members');
   const bgColor = isDark ? THEME.dark.background : THEME.light.background;
 
   const update = useUpdateProject(projectId);
@@ -427,9 +434,10 @@ export function SettingsNavPage({
       },
     });
 
-  // Step 2 of the delete flow: the app's AlertDialog (never Alert.alert —
-  // Jay, 2026-09-22), opened after the typed-name sheet already confirmed.
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  // Step 2 of the delete flow, after the typed-name sheet confirmed: the
+  // app's confirm (`useConfirmDialog`), the native alert on iOS (owner,
+  // 2026-12-08) and the AlertDialog on Android.
+  const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const handleDeleteConfirmed = () => {
     if (!project) return;
     haptics.medium();
@@ -442,6 +450,20 @@ export function SettingsNavPage({
         toast.error(t('workspace.deleteFailed', 'Unable to delete the workspace'), {
           description: e?.message || t('common.retry', 'Try again'),
         }),
+    });
+  };
+  const confirmDelete = () => {
+    if (!project) return;
+    confirm({
+      title: t('workspace.deleteConfirmTitle', {
+        defaultValue: 'Delete “{{workspace}}”?',
+        workspace: project.name,
+      }),
+      description: t('workspace.deleteConfirmBody', "This can't be undone."),
+      cancelLabel: t('common.cancel', 'Cancel'),
+      confirmLabel: t('common.delete', 'Delete'),
+      destructive: true,
+      onConfirm: handleDeleteConfirmed,
     });
   };
 
@@ -491,8 +513,16 @@ export function SettingsNavPage({
           isLoading={isLoading}
           errorMessage={isError ? ((error as Error)?.message ?? t('workspace.loadOneFailed', "Couldn't load this workspace")) : null}
           onRetry={() => void refetch()}>
-          {project ? (
+          {project?.project_id === projectId ? (
             <View className="gap-6 px-4 pt-1">
+              <AccountManagement accountId={project.account_id} projectId={projectId}>
+                {membersItem?.kind === 'item' ? (
+                  <SettingsRow icon={DOCK_ICONS.members} label={t('workspace.access', 'Workspace access')} onPress={() => {
+                    haptics.tap();
+                    onOpenPage(membersItem.pageId);
+                  }} />
+                ) : null}
+              </AccountManagement>
               {customizeItems.length > 0 ? (
               <SettingsGroup title="Customize">
                 {customizeItems.map((item) => (
@@ -524,6 +554,16 @@ export function SettingsNavPage({
                   external={!!githubUrl}
                   onPress={githubUrl ? () => { haptics.tap(); void openLink(githubUrl).catch(() => {}); } : undefined}
                 />
+                {canReadVersions ? (
+                  <SettingsRow
+                    icon={ClockCounterClockwiseIcon}
+                    label={t('versions.title', 'Versions')}
+                    onPress={() => {
+                      haptics.tap();
+                      onOpenPage('page:versions');
+                    }}
+                  />
+                ) : null}
                 <SettingsRow
                   label="Default branch"
                   value={project.default_branch}
@@ -570,33 +610,11 @@ export function SettingsNavPage({
         <DeleteProjectSheet
           project={project}
           modalRef={deleteModalRef}
-          onConfirmed={() => setConfirmDeleteOpen(true)}
+          onConfirmed={confirmDelete}
         />
       ) : null}
 
-      <AlertDialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('workspace.deleteConfirmTitle', 'Delete this workspace?')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('workspace.deleteConfirmBody', {
-                defaultValue: 'Removes “{{workspace}}” for every member. This cannot be undone.',
-                workspace: project?.name ?? '',
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>
-              <Text>{t('common.cancel', 'Cancel')}</Text>
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive active:bg-destructive/90 dark:bg-destructive/60 text-white"
-              onPress={handleDeleteConfirmed}>
-              <Text>{t('workspace.delete', 'Delete workspace')}</Text>
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {confirmDialog}
     </View>
   );
 }

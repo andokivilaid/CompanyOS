@@ -11,23 +11,18 @@ import type {
   Item,
   Theme,
 } from '@glideapps/glide-data-grid';
-import { CompactSelection, emptyGridSelection } from '@glideapps/glide-data-grid';
 import * as React from 'react';
 
 import '@glideapps/glide-data-grid/dist/index.css';
 
 import {
-  CaretLeftIcon as ChevronLeft,
-  CaretRightIcon as ChevronRight,
   MinusCircleIcon as CircleMinus,
   PlusCircleIcon as CirclePlus,
-  MagnifyingGlassIcon as Search,
 } from '@phosphor-icons/react';
 import Papa from 'papaparse';
 
 import { Button } from '../../../primitives/button';
-import { Input } from '../../../primitives/input';
-import { Popover, PopoverContent, PopoverTrigger } from '../../../primitives/popover';
+import { ViewerFind } from '../shared/viewer-find';
 import {
   Select,
   SelectContent,
@@ -102,12 +97,12 @@ function cellMatchesQuery(displayValue: string, query: string) {
   return displayValue.toLowerCase().includes(query);
 }
 
-function createSingleCellSelection(cell: Item): GridSelection {
+function createSingleCellSelection(glide: GlideDataGridModule, cell: Item): GridSelection {
   const [col, row] = cell;
 
   return {
-    columns: CompactSelection.empty(),
-    rows: CompactSelection.empty(),
+    columns: glide.CompactSelection.empty(),
+    rows: glide.CompactSelection.empty(),
     current: {
       cell,
       range: { x: col, y: row, width: 1, height: 1 },
@@ -252,6 +247,7 @@ function CsvSearchPopover({
   headers,
   rows,
   gridRef,
+  glide,
   dataIdentity,
   controlsDisabled,
   onGridSelectionChange,
@@ -259,9 +255,10 @@ function CsvSearchPopover({
   headers: string[];
   rows: string[][];
   gridRef: React.RefObject<DataEditorRef | null>;
+  glide: GlideDataGridModule | null;
   dataIdentity: string;
   controlsDisabled: boolean;
-  onGridSelectionChange: (selection: GridSelection) => void;
+  onGridSelectionChange: (selection: GridSelection | undefined) => void;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const findResults = React.useCallback(
@@ -269,13 +266,12 @@ function CsvSearchPopover({
     [headers, rows],
   );
   const clearSelection = React.useCallback(
-    () => onGridSelectionChange(emptyGridSelection),
-    [onGridSelectionChange],
+    () => onGridSelectionChange(glide?.emptyGridSelection),
+    [glide, onGridSelectionChange],
   );
   const {
     searchDraft,
     setSearchDraft,
-    searchQuery,
     searchResults,
     activeResultIndex,
     isSearching,
@@ -286,14 +282,6 @@ function CsvSearchPopover({
   } = useViewerSearch(findResults, dataIdentity, clearSelection, clearSelection);
   const activeResult = searchResults[activeResultIndex] ?? null;
   const activeResultKey = activeResult ? `${activeResult.row}:${activeResult.col}` : '';
-  const hasActiveQuery = Boolean(searchQuery.trim());
-  const resultLabel = isSearching
-    ? 'Searching'
-    : !hasActiveQuery
-      ? 'No search'
-      : searchResults.length
-        ? `${activeResultIndex + 1} / ${searchResults.length}`
-        : 'No results';
 
   React.useEffect(() => {
     if (!activeResult) return;
@@ -301,8 +289,9 @@ function CsvSearchPopover({
     if (appliedResultKeyRef.current === activeResultKey) return;
     appliedResultKeyRef.current = activeResultKey;
 
+    if (!glide) return;
     const cell: Item = [activeResult.col, activeResult.row];
-    onGridSelectionChange(createSingleCellSelection(cell));
+    onGridSelectionChange(createSingleCellSelection(glide, cell));
 
     const frame = window.requestAnimationFrame(() => {
       gridRef.current?.scrollTo(activeResult.col, activeResult.row, 'both', 48, 48, {
@@ -312,94 +301,25 @@ function CsvSearchPopover({
     });
 
     return () => window.cancelAnimationFrame(frame);
-  }, [activeResult, activeResultKey, appliedResultKeyRef, gridRef, onGridSelectionChange]);
+  }, [activeResult, activeResultKey, appliedResultKeyRef, glide, gridRef, onGridSelectionChange]);
 
   return (
-    <Popover>
-      <ToolbarTooltip label={tI18nComplete.raw('textca3ff6018449')}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="transition-transform active:scale-[0.96]"
-            aria-label={tI18nComplete.raw('textca3ff6018449')}
-            disabled={controlsDisabled}
-          >
-            <Search className="size-4" />
-          </Button>
-        </PopoverTrigger>
-      </ToolbarTooltip>
-      <PopoverContent align="end" className="w-72">
-        <div className="space-y-3">
-          <Input
-            placeholder={tI18nComplete.raw('textca3ff6018449')}
-            value={searchDraft}
-            onChange={(event) => setSearchDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter') return;
-
-              event.preventDefault();
-              if (event.shiftKey && searchResults.length) {
-                goToRelativeResult(-1);
-              } else if (searchResults.length) {
-                goToRelativeResult(1);
-              } else if (searchDraft.trim()) {
-                runSearch(searchDraft);
-              }
-            }}
-          />
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-muted-foreground min-w-0 text-xs tabular-nums">
-              <div className="truncate">
-                {searchResults.length ? (
-                  <>
-                    <span className="text-primary">{activeResultIndex + 1}</span>
-                    {` / ${searchResults.length}`}
-                  </>
-                ) : (
-                  resultLabel
-                )}
-              </div>
-              {activeResult ? (
-                <div className="mt-0.5 truncate">
-                  {activeResult.columnTitle}!{cellAddressToA1(activeResult.col, activeResult.row)}
-                </div>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                className="transition-transform active:scale-[0.96]"
-                aria-label={tI18nComplete.raw('text965bc32426d7')}
-                disabled={isSearching || searchResults.length === 0}
-                onClick={() => goToRelativeResult(-1)}
-              >
-                <ChevronLeft className="size-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                className="transition-transform active:scale-[0.96]"
-                aria-label={tI18nComplete.raw('textbf56a193cb9f')}
-                disabled={isSearching || searchResults.length === 0}
-                onClick={() => goToRelativeResult(1)}
-              >
-                <ChevronRight className="size-4" />
-              </Button>
-            </div>
-          </div>
-          <div className="flex justify-end">
-            <Button type="button" variant="outline" size="sm" onClick={clearSearch}>
-              {tI18nComplete.raw('text83b12c2216ef')}
-            </Button>
-          </div>
-        </div>
-      </PopoverContent>
-    </Popover>
+    <ViewerFind
+      label={tI18nComplete.raw('textca3ff6018449')}
+      draft={searchDraft}
+      onDraftChange={(event) => setSearchDraft(event.target.value)}
+      onEnter={(backwards) => {
+        if (searchResults.length) goToRelativeResult(backwards ? -1 : 1);
+        else if (searchDraft.trim()) runSearch(searchDraft);
+      }}
+      onClear={clearSearch}
+      total={searchResults.length}
+      activeIndex={activeResultIndex}
+      busy={isSearching}
+      detail={activeResult ? `${activeResult.columnTitle}!${cellAddressToA1(activeResult.col, activeResult.row)}` : null}
+      onStep={goToRelativeResult}
+      disabled={controlsDisabled}
+    />
   );
 }
 
@@ -445,7 +365,7 @@ export function CsvViewer({
   const isDark = useIsDarkTheme();
   const [glide, setGlide] = React.useState<GlideDataGridModule | null>(null);
   const [zoom, setZoom] = React.useState<(typeof ZOOM_OPTIONS)[number]>(1);
-  const [gridSelection, setGridSelection] = React.useState<GridSelection>(emptyGridSelection);
+  const [gridSelection, setGridSelection] = React.useState<GridSelection | undefined>(undefined);
   const [parsed, setParsed] = React.useState(() =>
     data ? parseDelimitedText(data) : { headers: [], rows: [], error: null },
   );
@@ -457,7 +377,7 @@ export function CsvViewer({
     [dataRevision, parsed.error, parsed.headers, parsed.rows.length],
   );
 
-  const handleGridSelectionChange = React.useCallback((selection: GridSelection) => {
+  const handleGridSelectionChange = React.useCallback((selection: GridSelection | undefined) => {
     setGridSelection(selection);
   }, []);
 
@@ -470,9 +390,9 @@ export function CsvViewer({
 
   React.useEffect(() => {
     if (!search) {
-      setGridSelection(emptyGridSelection);
+      setGridSelection(glide?.emptyGridSelection);
     }
-  }, [search]);
+  }, [glide, search]);
 
   React.useEffect(() => {
     let mounted = true;
@@ -495,7 +415,7 @@ export function CsvViewer({
   const columnCount = Math.max(1, parsed.headers.length);
   const gridContainerRef = React.useRef<HTMLDivElement>(null);
   const selectionText = React.useCallback(
-    () => gridSelectionToTsv(gridSelection, parsed.rows, columnCount),
+    () => (gridSelection ? gridSelectionToTsv(gridSelection, parsed.rows, columnCount) : null),
     [columnCount, gridSelection, parsed.rows],
   );
 
@@ -592,7 +512,7 @@ export function CsvViewer({
   return (
     <div className={cn('bg-background flex h-[560px] w-full flex-col overflow-hidden', className)}>
       {showToolbar ? (
-        <div className="bg-background flex min-h-12 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+        <div data-viewer-toolbar="" className="bg-background flex min-h-12 flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
           <ViewerFileName fileName={fileName} fallback="CSV" />
           <TooltipProvider>
             <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
@@ -600,7 +520,7 @@ export function CsvViewer({
                 <ToolbarTooltip label={tI18nComplete.raw('textbc7b631a689b')}>
                   <Button
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon"
                     className="transition-transform active:scale-[0.96]"
                     aria-label={tI18nComplete.raw('textbc7b631a689b')}
                     disabled={zoom <= ZOOM_OPTIONS[0]}
@@ -614,7 +534,7 @@ export function CsvViewer({
                   onValueChange={(value) => setZoom(Number(value) as (typeof ZOOM_OPTIONS)[number])}
                 >
                   <SelectTrigger
-                    size="sm"
+                    size="md"
                     className="w-[84px] min-w-[84px] tabular-nums"
                     aria-label={tI18nComplete.raw('text3926ced4e6c4')}
                   >
@@ -631,7 +551,7 @@ export function CsvViewer({
                 <ToolbarTooltip label={tI18nComplete.raw('text0e47f09a748f')}>
                   <Button
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon"
                     className="transition-transform active:scale-[0.96]"
                     aria-label={tI18nComplete.raw('text0e47f09a748f')}
                     disabled={zoom >= ZOOM_OPTIONS[ZOOM_OPTIONS.length - 1]}
@@ -654,6 +574,7 @@ export function CsvViewer({
                     headers={parsed.headers}
                     rows={parsed.rows}
                     gridRef={gridRef}
+                    glide={glide}
                     dataIdentity={dataIdentity}
                     controlsDisabled={searchDisabled}
                     onGridSelectionChange={handleGridSelectionChange}
@@ -683,7 +604,7 @@ export function CsvViewer({
           </div>
         ) : parsed.rows.length === 0 ? (
           <div className="bg-muted/30 grid h-full place-items-center p-4">
-            <div className="bg-background max-w-md rounded-lg border p-4 text-center text-sm shadow-xs">
+            <div className="bg-background max-w-md rounded-xl border p-4 text-center text-sm shadow-xs">
               <p className="font-medium">{tI18nComplete.raw('textcf5bca2b2046')}</p>
               <p className="text-muted-foreground mt-1">
                 {tI18nComplete.raw('text16e6c9d96191')} <code>data</code>{' '}
@@ -711,7 +632,7 @@ export function CsvViewer({
                 getCellContent={getCellContent}
                 rowMarkers="number"
                 rowSelectionMode="multi"
-                gridSelection={gridSelection}
+                gridSelection={gridSelection ?? glide.emptyGridSelection}
                 onGridSelectionChange={handleGridSelectionChange}
                 scrollToActiveCell={search}
                 keybindings={{ search: true }}

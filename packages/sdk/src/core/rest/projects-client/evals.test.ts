@@ -118,6 +118,9 @@ describe('evals client', () => {
     routes['GET /workspaces/p1/evals/jobs/j1/trials/t1'] = { status: 200, body: { trial: { trial_id: 't1' }, instruction: 'Do it', files: [] } };
     routes['GET /workspaces/p1/evals/jobs/j1/trials/t1/file?path=verifier%2Ftest-stdout.txt'] = { status: 200, body: 'ok 3/3\n' };
     expect((await getWorkspaceEvalJob('p1', 'j1')).job_name).toBe('smoke-1');
+    // Part of its config is in a file not shared with the caller: the answer says so.
+    routes['GET /workspaces/p1/evals/jobs/j3'] = { status: 200, body: { job: { ...JOB, job_id: 'j3', config_withheld: true } } };
+    expect([(await getWorkspaceEvalJob('p1', 'j1')).config_withheld, (await getWorkspaceEvalJob('p1', 'j3')).config_withheld]).toEqual([undefined, true]);
     expect((await listWorkspaceEvalTrials('p1', 'j1'))[0]!.trial_id).toBe('t1');
     expect((await getWorkspaceEvalTrial('p1', 'j1', 't1')).instruction).toBe('Do it');
     expect(await readWorkspaceEvalTrialFile('p1', 'j1', 't1', 'verifier/test-stdout.txt')).toBe('ok 3/3\n');

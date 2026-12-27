@@ -78,7 +78,6 @@ function MemberRow({
           <Button
             variant="ghost"
             size="icon"
-            className="size-8"
             disabled={!userId || busy}
             aria-label={`Manage ${label}`}
           >

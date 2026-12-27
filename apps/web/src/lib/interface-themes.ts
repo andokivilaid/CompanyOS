@@ -9,7 +9,7 @@
  *
  * Both choices are stored at once, so "System" follows the OS with whichever
  * light and dark theme the person picked last. With nothing picked, System
- * resolves to Kortix light and Kortix dark (the `light` and `dark` palettes).
+ * resolves to Pure light and Kortix dark (the `pure-light` and `dark` palettes).
  */
 
 import { locales } from '@/i18n/config';
@@ -132,10 +132,15 @@ export function resolveInterfaceTheme(
   return { mode: 'system' };
 }
 
-/** Writes both palette attributes onto `<html>` (or any element, for tests). */
+/** Writes both palette attributes onto `<html>` (or any element, for tests), skipping redundant DOM writes. */
 export function applyInterfaceThemes(element: Element, choice: ThemeChoice): void {
-  element.setAttribute('data-light-theme', choice.light);
-  element.setAttribute('data-dark-theme', choice.dark);
+  const canRead = typeof element.getAttribute === 'function';
+  if (!canRead || element.getAttribute('data-light-theme') !== choice.light) {
+    element.setAttribute('data-light-theme', choice.light);
+  }
+  if (!canRead || element.getAttribute('data-dark-theme') !== choice.dark) {
+    element.setAttribute('data-dark-theme', choice.dark);
+  }
 }
 
 /** The persisted key of `useUserPreferencesStore`, which holds both choices. */
@@ -165,10 +170,15 @@ export function isThemedSurface(element: Element): boolean {
   return element.hasAttribute('data-light-theme');
 }
 
-/** Leaves a themed route: drops both palette attributes. */
+/** Leaves a themed route: drops both palette attributes when present. */
 export function clearInterfaceThemes(element: Element): void {
-  element.removeAttribute('data-light-theme');
-  element.removeAttribute('data-dark-theme');
+  const canCheck = typeof element.hasAttribute === 'function';
+  if (!canCheck || element.hasAttribute('data-light-theme')) {
+    element.removeAttribute('data-light-theme');
+  }
+  if (!canCheck || element.hasAttribute('data-dark-theme')) {
+    element.removeAttribute('data-dark-theme');
+  }
 }
 
 /** Themes `<html>` on a themed route and clears it everywhere else. */

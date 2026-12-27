@@ -60,6 +60,11 @@ test.describe("49 — Connector connect lands on the connector page", () => {
     await page.addLocatorHandler(page.getByRole("complementary", { name: "Welcome from Marko" }), async (card) => {
       await card.getByRole("button", { name: "Dismiss" }).click();
     });
+    // The sidebar's "Ways to use Kortix" card sits over the page's bottom-right
+    // corner. Each slide has its own Dismiss; the card leaves after the last.
+    await page.addLocatorHandler(page.getByRole("region", { name: "Ways to use Kortix" }), async (promo) => {
+      while (await promo.isVisible()) await promo.getByRole("button", { name: "Dismiss" }).click();
+    });
   });
 
   let user: AuthUser;
@@ -93,7 +98,7 @@ test.describe("49 — Connector connect lands on the connector page", () => {
    *  before sign-in. The create runs for real; no runner-local server is
    *  reachable from a deployed API. */
   async function answer401(page: Page, slug: string) {
-    const createPath = `/v1/connectors/projects/${project.id}/connectors`;
+    const createPath = `/v1/connectors/workspaces/${project.id}/connectors`;
     await page.route(`**${createPath}`, async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
@@ -144,7 +149,10 @@ test.describe("49 — Connector connect lands on the connector page", () => {
     await selectAccountForUi(page, accountId);
     await page.goto(url, { waitUntil: "domcontentloaded" });
     await dismissOnboarding(page);
-    await page.getByRole("button", { name: /^New$/i }).click({ timeout: 60_000 });
+    // One Add connector button opens the catalogue; a custom connector is one of its Other ways.
+    await page.getByRole("button", { name: /^Add connector$/i }).click({ timeout: 60_000 });
+    const add = page.getByRole("dialog", { name: /^Add connector$/i });
+    await add.getByRole("button", { name: /^Other ways$/i }).click();
     await page.getByRole("menuitem", { name: /^Add a custom connector/i }).click();
     const form = page.getByRole("dialog", { name: /^Add a custom connector$/i });
     await expect(form).toBeVisible();
@@ -165,7 +173,7 @@ test.describe("49 — Connector connect lands on the connector page", () => {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     const form = await fillCustomMcp(page, slug);
 
-    const createPath = `/v1/connectors/projects/${project.id}/connectors`;
+    const createPath = `/v1/connectors/workspaces/${project.id}/connectors`;
     // The create commits kortix.yaml and runs the first sync: give it time.
     const created = page.waitForResponse(
       (response) =>
@@ -185,8 +193,10 @@ test.describe("49 — Connector connect lands on the connector page", () => {
     // The form is gone and the page is the connector's, with no Add account.
     await expect(page.getByText(`${slug} is installed. Kortix could not load its tools`)).toBeVisible();
     await expect(form).toHaveCount(0);
-    await expect(page).toHaveURL(new RegExp(`/customize/connectors/connected/${slug}$`), {
-      timeout: 60_000,
+    await expect(page).toHaveURL(new RegExp(`/connectors/connected/${slug}$`), {
+      // The first client navigation to a connector page compiles its chunks on
+      // `next dev`: a loaded box took 85 s.
+      timeout: 120_000,
     });
     const notice = page.getByRole("alert").filter({ hasText: "Kortix could not load" });
     await expect(notice).toBeVisible({ timeout: 60_000 });
@@ -217,20 +227,24 @@ test.describe("49 — Connector connect lands on the connector page", () => {
 
     await expect(form).toHaveCount(0, { timeout: 120_000 });
     await expect(page.getByText(`Added ${slug}`)).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`/customize/connectors/connected/${slug}`), {
-      timeout: 60_000,
+    await expect(page).toHaveURL(new RegExp(`/connectors/connected/${slug}`), {
+      // The first client navigation to a connector page compiles its chunks on
+      // `next dev`: a loaded box took 85 s.
+      timeout: 120_000,
     });
     const addDialog = page.getByRole("dialog", { name: /^Add a .+ account$/ });
     await expect(addDialog).toBeVisible({ timeout: 60_000 });
+    // A manager's new account defaults to Everyone; these cases add a private one.
+    await addDialog.getByRole("radio", { name: /^Only you/ }).check();
     await expect(addDialog.getByRole("radio", { name: /^Only you/ })).toBeChecked();
     // The hand-off is one-shot: `?add=1` leaves the URL once handled.
-    await expect(page).toHaveURL(new RegExp(`/customize/connectors/connected/${slug}$`));
+    await expect(page).toHaveURL(new RegExp(`/connectors/connected/${slug}$`));
 
     // Continue creates the private account and starts its sign-in. The
     // server has no one-click OAuth, so credential entry opens for it.
     const mine = page.waitForResponse(
       (response) =>
-        response.url().endsWith(`/projects/${project.id}/connections/me`) &&
+        response.url().endsWith(`/workspaces/${project.id}/connections/me`) &&
         response.request().method() === "POST",
     );
     await addDialog.getByRole("button", { name: "Continue", exact: true }).click();
@@ -254,8 +268,10 @@ test.describe("49 — Connector connect lands on the connector page", () => {
         `${slug} is installed. Kortix could not load its tools: MCP tools/list failed: HTTP 401`,
       ),
     ).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`/customize/connectors/connected/${slug}$`), {
-      timeout: 60_000,
+    await expect(page).toHaveURL(new RegExp(`/connectors/connected/${slug}$`), {
+      // The first client navigation to a connector page compiles its chunks on
+      // `next dev`: a loaded box took 85 s.
+      timeout: 120_000,
     });
     const notice = page.getByRole("alert").filter({ hasText: "Kortix could not load" });
     await expect(notice).toBeVisible({ timeout: 60_000 });
@@ -280,6 +296,8 @@ test.describe("49 — Connector connect lands on the connector page", () => {
 
     const addDialog = page.getByRole("dialog", { name: /^Add a .+ account$/ });
     await expect(addDialog).toBeVisible();
+    // A manager's new account defaults to Everyone; these cases add a private one.
+    await addDialog.getByRole("radio", { name: /^Only you/ }).check();
     await expect(addDialog.getByRole("radio", { name: /^Only you/ })).toBeChecked();
     // The slot's name is free: the proposal is the connector's own name.
     await expect(addDialog.getByLabel("Name")).toHaveValue(slug);
@@ -287,7 +305,7 @@ test.describe("49 — Connector connect lands on the connector page", () => {
     // API stored the account (a slower runner read it back first, 3 of 3).
     const mine = page.waitForResponse(
       (response) =>
-        response.url().endsWith(`/projects/${project.id}/connections/me`) &&
+        response.url().endsWith(`/workspaces/${project.id}/connections/me`) &&
         response.request().method() === "POST",
     );
     await addDialog.getByRole("button", { name: "Continue", exact: true }).click();
@@ -326,7 +344,7 @@ test.describe("49 — Connector connect lands on the connector page", () => {
     await page.getByRole("button", { name: "Remove connector", exact: true }).click();
     expect((await removed).ok()).toBe(true);
 
-    await expect(page).toHaveURL(/\/customize\/connectors$/, { timeout: 60_000 });
+    await expect(page).toHaveURL(/\/connectors$/, { timeout: 60_000 });
     await expect(page.getByText("connector not found")).toHaveCount(0);
     expect(notFound).toEqual([]);
     expect(await accountsOf(slug)).toEqual([]);

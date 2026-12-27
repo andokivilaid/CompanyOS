@@ -28,7 +28,7 @@ import { isNotificationEmailAvailable, sendImmediateNotificationEmail, type Imme
 import { sendExpoPushMessages, type ExpoPushMessage } from './expo-push';
 import { inboxStore, type InboxStore } from './inbox-store';
 import { loadEffectivePreferences } from './preferences';
-import { buildExpoMessages, buildPushContent } from './push-payload';
+import { buildExpoMessages, buildPushContent, type PushAnswerButtons } from './push-payload';
 import { sendWebPushToUser, type WebPushDeliveryInput } from './web-push-delivery';
 
 export interface DeliverInput {
@@ -37,8 +37,6 @@ export interface DeliverInput {
   projectId?: string | null;
   sessionId?: string | null;
   triggerSlug?: string | null;
-  /** A `mention` row's calendar item (flag `calendar`): the row links to it. */
-  calendarItemId?: string | null;
   /** Subject: the session title or the trigger name. */
   title: string;
   /** Detail: question text, error, share line. May be empty. */
@@ -57,6 +55,10 @@ export interface DeliverInput {
    * opted in (notification-kinds.ts, DEFAULT_NOTIFICATION_PREFERENCES).
    */
   emailDefault?: boolean;
+  /** A question one tap answers: the phone shows Yes/No buttons (push-payload.ts). */
+  answerButtons?: PushAnswerButtons | null;
+  /** The push body in place of the kind's line: the first line of a report (a Bot task, a Bot chat reminder). */
+  pushBody?: string | null;
 }
 
 export interface PresenceState {
@@ -126,7 +128,6 @@ export async function deliver(input: DeliverInput, deps: NotifierDeps = liveNoti
         projectId: input.projectId ?? null,
         sessionId: input.sessionId ?? null,
         triggerSlug: input.triggerSlug ?? null,
-        calendarItemId: input.calendarItemId ?? null,
         kind: input.kind,
         title: input.title,
         body: input.body ?? '',
@@ -154,7 +155,9 @@ export async function deliver(input: DeliverInput, deps: NotifierDeps = liveNoti
         sessionId: input.sessionId ?? null,
         triggerSlug: input.triggerSlug ?? null,
         accountId: input.accountId,
-        calendarItemId: input.calendarItemId ?? null,
+        dedupeKey: input.dedupeKey ?? null,
+        answerButtons: input.answerButtons ?? null,
+        pushBody: input.pushBody ?? null,
       });
 
       // The kill switch stops pushes only; email has its own availability check.

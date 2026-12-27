@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { S3Client } from '@aws-sdk/client-s3';
 import { ObjectStore } from '../object-store/s3';
+import { runWithContext } from '../lib/request-context';
+import { formatMarkEntries, startTimingClock } from '../lib/server-timing';
 import {
   CONFIG_ARCHIVE_CONTENT_TYPE,
   S3ConfigArchiveStore,
@@ -100,6 +102,25 @@ describe('S3ConfigArchiveStore — the one object store, bucket prefix applied',
     expect(url).toContain(`config-releases/projects/${PROJECT}/trees/${TREE}.tar.gz`);
     expect(url).toContain('X-Amz-Signature=');
     expect(url).toContain('X-Amz-Expires=900');
+  });
+
+  test('download timing identifies whether the store reached head and signing', async () => {
+    await runWithContext('GET', '/archive', async () => {
+      startTimingClock();
+      const { store } = s3Store([{ ContentLength: 9 }]);
+      await store.downloadUrl(configArchiveKey(PROJECT, TREE), 900);
+      expect(formatMarkEntries().map((entry) => entry.split(';')[0])).toEqual([
+        'm-archive-store-head',
+        'm-archive-store-sign',
+        'm-archive-store-ready',
+      ]);
+    });
+    await runWithContext('GET', '/archive', async () => {
+      startTimingClock();
+      const { store } = s3Store([new Error('store unavailable')]);
+      await expect(store.downloadUrl(configArchiveKey(PROJECT, TREE), 900)).rejects.toThrow('store unavailable');
+      expect(formatMarkEntries().map((entry) => entry.split(';')[0])).toEqual(['m-archive-store-head']);
+    });
   });
 
   test('an unconfigured bucket fails where it is used, naming the setting', async () => {

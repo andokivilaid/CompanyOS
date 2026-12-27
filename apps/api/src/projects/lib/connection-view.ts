@@ -1,7 +1,8 @@
 /** The public `Connection` view shared by the connection routes. */
 import { connectionSignedIn } from '../../connectors/credentials';
 import { ConnectionSchema, type ComputerMachineStatus } from '@kortix/api-contract';
-import { tunnelConnections } from '@kortix/db';
+import { z } from '@hono/zod-openapi';
+import { type connectorConnections, tunnelConnections } from '@kortix/db';
 import { inArray } from 'drizzle-orm';
 import { connectedAsOf } from '../../connectors/connection-identity';
 import { db } from '../../shared/db';
@@ -9,15 +10,15 @@ import { isTunnelConnectionLive } from '../../tunnel/core/cluster-forwarder';
 import { machineAccess } from '../../tunnel/core/rpc-core';
 
 // Keep the existing OpenAPI component id for generated-client compatibility.
-export const ConnectionViewSchema = ConnectionSchema.openapi('Connection');
+export const ConnectionViewSchema = ConnectionSchema.extend({ metadata: z.record(z.string(), z.unknown()) }).openapi('Connection');
 
 export function serializeConnection(row: {
   connectionId: string;
   connectorAlias: string;
-  ownerType: string;
+  ownerType: typeof connectorConnections.$inferSelect.ownerType;
   ownerId: string | null;
   label: string;
-  status: string;
+  status: typeof connectorConnections.$inferSelect.status;
   isDefault: boolean;
   metadata: Record<string, unknown>;
 }) {
@@ -29,7 +30,9 @@ export function serializeConnection(row: {
     label: row.label,
     status: row.status,
     is_default: row.isDefault,
-    metadata: row.metadata ?? {},
+    metadata: Object.fromEntries(Object.entries(row.metadata ?? {}).filter(
+      ([key]) => key !== 'requesting_session_id' && key !== 'requesting_session_at' && key !== 'connect_session_ids',
+    )),
     connected_as: connectedAsOf(row.metadata),
   };
 }

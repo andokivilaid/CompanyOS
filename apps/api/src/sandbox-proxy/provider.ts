@@ -23,7 +23,7 @@ export async function resolveProvider(externalId: string): Promise<ResolvedProvi
   try {
     const record = await loadSandbox(externalId);
     if (!record || record.status !== 'active') return null;
-    if (!(config.ALLOWED_SANDBOX_PROVIDERS as readonly string[]).includes(record.provider)) {
+    if (!config.runsProvider(record.provider)) {
       return null;
     }
     return {

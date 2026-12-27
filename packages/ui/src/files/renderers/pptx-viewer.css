@@ -55,6 +55,9 @@
  * Everything is scoped under [data-pptx-minimal] (set on our wrapper) so it can
  * never affect anything else, and targets the library's stable hooks
  * (aria-label / role / data-pptx-*) wherever they exist.
+ * Written against pptx-react-viewer 1.25.5. The title and utility-class
+ * selectors below (Present, .w-px.h-3, .bg-amber-600/90) match that build:
+ * re-check them in the deck viewer after an upgrade.
  * ─────────────────────────────────────────────────────────────────────────── */
 
 /* Drop the PowerPoint title bar (logo / filename / "Tell me what you want to
@@ -83,6 +86,12 @@
 [data-pptx-minimal] [aria-label='More actions'],
 [data-pptx-minimal] [aria-label='Toggle inspector panel'],
 [data-pptx-minimal] [aria-label='Toggle notes'] {
+  display: none !important;
+}
+
+/* The bordered group that held Present and its options: empty once both are
+   hidden, it would draw a 2px dot beside the Read-only pill. */
+[data-pptx-minimal] div:has(> [title='Present (fullscreen)']) {
   display: none !important;
 }
 
@@ -115,6 +124,12 @@
   display: none !important;
 }
 
+/* The emptied status-bar labels (pptx-i18n.ts) and the divider before each. */
+[data-pptx-minimal] [data-pptx-viewer] span:empty,
+[data-pptx-minimal] [data-pptx-viewer] .w-px.h-3:has(+ span:empty) {
+  display: none !important;
+}
+
 /* Recolor the amber "Read-only" chip to a subtle Kortix-muted pill. */
 [data-pptx-minimal] [data-pptx-viewer] .bg-amber-600\/90 {
   background-color: color-mix(in oklab, var(--muted-foreground) 14%, transparent) !important;
@@ -143,5 +158,10 @@
 [data-pptx-thumb] [data-pptx-viewer] [role='toolbar'],
 [data-pptx-thumb] [data-pptx-viewer] [role='navigation'],
 [data-pptx-thumb] [data-pptx-viewer] nav[aria-label='Editor actions'] {
+  display: none !important;
+}
+
+/* A deck card shows the slide alone: no status bar, the slide centred. */
+[data-pptx-thumb] [data-pptx-viewer] > div > div.border-t:last-child {
   display: none !important;
 }

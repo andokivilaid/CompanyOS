@@ -74,7 +74,6 @@ import {
   rejectQuestion,
   resolveSendOptions,
   resolveSessionRuntimeUrl,
-  sendReceiptId,
   sendStateOnError,
   sendStateOnStart,
   sessionPromptFromParts,
@@ -123,20 +122,6 @@ beforeEach(() => {
  * and it is bounded so a send whose answer never comes cannot latch the UI.
  */
 describe('send receipts', () => {
-  test('names the submission by the host\'s own key when it gave one', () => {
-    expect(sendReceiptId('ses_1', [{ type: 'text', text: 'hi', id: 'prt_1' }], 'queue-7')).toBe(
-      'queue-7',
-    );
-  });
-
-  test('falls back to the optimistic part id the send is correlated by', () => {
-    expect(sendReceiptId('ses_1', [{ type: 'text', text: 'hi', id: 'prt_1' }])).toBe('prt_1');
-  });
-
-  test('falls back to the session when no part carries an id', () => {
-    expect(sendReceiptId('ses_1', [{ type: 'text', text: 'hi' }])).toBe('ses_1');
-  });
-
   test('an accepted send reads as working until a server read that saw it', () => {
     const sentAt = 1_000_000;
     const pending = { messageId: 'prt_1', atMs: sentAt };
@@ -427,6 +412,41 @@ describe('beginOptimisticPlainTextSend', () => {
 
     expect(parts).toHaveLength(1);
     expect(useSyncStore.getState().parts[messageId] ?? []).toHaveLength(0);
+  });
+
+  test('the optimistic part matches the wire part field for field, whitespace kept', () => {
+    const { messageId, parts } = beginOptimisticPlainTextSend('sess-plain-5', '  hi  ');
+    expect(parts).toEqual([{ type: 'text', text: '  hi  ', id: expect.any(String) }]);
+    expect(useSyncStore.getState().messages['sess-plain-5']?.[0]).toEqual(
+      expect.objectContaining({ id: messageId, sessionID: 'sess-plain-5', role: 'user', time: {} }),
+    );
+    const wireId = (parts[0] as { id?: string }).id ?? 'missing wire id';
+    expect(useSyncStore.getState().parts[messageId]).toEqual([
+      { id: wireId, sessionID: 'sess-plain-5', messageID: messageId, type: 'text', text: '  hi  ' },
+    ]);
+  });
+
+  test('mints the message id first, then the part id, even for blank text', () => {
+    // `ascendingId` draws 14 `Math.random` characters per id; this stub makes
+    // the n-th id's suffix the n-th base-62 digit, so the mint order is visible.
+    const original = Math.random;
+    try {
+      for (const text of ['hello', '   ']) {
+        let calls = 0;
+        Math.random = () => Math.floor(calls++ / 14) / 62;
+        const { messageId, parts } = beginOptimisticPlainTextSend('sess-plain-6', text);
+        expect(messageId).toMatch(/^msg_[0-9a-f]{12}0{14}$/);
+        expect((parts[0] as { id?: string }).id).toMatch(/^prt_[0-9a-f]{12}1{14}$/);
+      }
+      // A given wire id is not minted: the part id is the first and only id.
+      let calls = 0;
+      Math.random = () => Math.floor(calls++ / 14) / 62;
+      const { parts } = beginOptimisticPlainTextSend('sess-plain-6', 'hello', 'msg_wire');
+      expect((parts[0] as { id?: string }).id).toMatch(/^prt_[0-9a-f]{12}0{14}$/);
+      expect(calls).toBe(14);
+    } finally {
+      Math.random = original;
+    }
   });
 
   test('two calls for the same session mint two different ids', () => {

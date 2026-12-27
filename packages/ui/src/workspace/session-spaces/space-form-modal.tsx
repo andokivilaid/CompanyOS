@@ -159,8 +159,7 @@ export function SpaceFormModal({
         </ModalBody>
         <ModalFooter className="sm:justify-between">
           <Button
-            variant="outline-ghost"
-            size="sm"
+            variant="outline"
             className="w-full sm:w-auto"
             onClick={() => onOpenChange(false)}
             disabled={pending}
@@ -170,7 +169,6 @@ export function SpaceFormModal({
           <Button
             type="submit"
             form={`${nameId}-form`}
-            size="sm"
             className="w-full sm:w-auto"
             aria-busy={pending || undefined}
             disabled={!trimmedName || unchanged || pending}

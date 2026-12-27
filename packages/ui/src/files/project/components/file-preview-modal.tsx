@@ -3,6 +3,7 @@
 import { STATUS_TEXT } from '../../../primitives/status';
 import { useFilesStore } from '../../../internal/stores/files-store';
 import { FilePreviewModal as BaseFilePreviewModal } from '../../viewer';
+import { useHeldFileSource } from '../../viewer/file-source';
 import { useTranslations } from '../../../i18n';
 import { cn } from '../../../lib/utils';
 import { useMemo } from 'react';
@@ -35,7 +36,9 @@ export function ExplorerFilePreview({
   const targetLine = useFilesStore((s) => s.targetLine);
 
   const explorer = useFileExplorerSource();
-  const source = explorer.useFileViewerSource();
+  // While the open file holds unsaved edits, the source they were opened from stays: a computer that starts or
+  // stops meanwhile swaps the explorer's source (the Workspace Volume or the box), and the key below would remount.
+  const { source, onUnsavedChange } = useHeldFileSource(explorer.useFileViewerSource());
 
   // Git state for THIS file — shows what changed in this version.
   const { data: gitStatuses } = explorer.useGitStatus();
@@ -74,6 +77,7 @@ export function ExplorerFilePreview({
       onPrev={prevFile}
       targetLine={targetLine}
       source={source}
+      onUnsavedChange={onUnsavedChange}
       HistoryContent={FileHistoryPopoverContent}
       renderFileIcon={(name) =>
         getFileIcon(name, {
@@ -84,6 +88,7 @@ export function ExplorerFilePreview({
       statusSlot={statusSlot}
       shareContext={shareContext}
       embedded={embedded}
+      docMarkdown
       historyLabel={tI18nHardcoded.raw(
         'autoFeaturesProjectFilesComponentsFilePreviewModalJsxAttrHistoryLabel0736a6ed',
       )}

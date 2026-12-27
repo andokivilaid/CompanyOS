@@ -27,6 +27,8 @@ export interface PlanStatusCopy {
   scheduledFrom?: (amount: string, date: string) => string;
   /** `No charge until Nov 28, then Free` — a split-off workspace's comped plan. */
   compedUntil?: (date: string) => string;
+  /** `Free trial · first charge Nov 28` — a trial, and when it bills the plan. */
+  trialEnds?: (date: string) => string;
 }
 
 export const DEFAULT_PLAN_STATUS_COPY: PlanStatusCopy = {
@@ -41,6 +43,7 @@ export const DEFAULT_PLAN_STATUS_COPY: PlanStatusCopy = {
   graceUntil: (date) => `SSO stays on until ${date}`,
   scheduledFrom: (amount, date) => `→ ${amount}/mo from ${date}`,
   compedUntil: (date) => `No charge until ${date}, then Free`,
+  trialEnds: (date) => `Free trial · first charge ${date}`,
 };
 
 /** `Nov 14` — a renewal-side date from an ISO timestamp, no year. */
@@ -95,6 +98,7 @@ export function usePlanStatusCopy(): PlanStatusCopy {
     graceUntil: (date) => t('graceUntil', { date }),
     scheduledFrom: (amount, date) => t('scheduledFrom', { amount, date }),
     compedUntil: (date) => t('compedUntil', { date }),
+    trialEnds: (date) => t('trialEnds', { date }),
     status: (status) =>
       t.has(`statuses.${status}`)
         ? t(`statuses.${status}`)

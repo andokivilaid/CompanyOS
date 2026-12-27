@@ -7,4 +7,11 @@ cd "$(dirname "$0")/.."
 
 . ../../scripts/hermetic-test-env.sh
 
-exec bun test --timeout ${KORTIX_TEST_TIMEOUT_MS:-15000} --isolate --parallel=4 "$@"
+# Share code, never process state. Build from this checkout on every run;
+# concurrent suites must neither overwrite nor clean up each other's CLI.
+build_dir=$(mktemp -d "${TMPDIR:-/tmp}/kortix-cli-test.XXXXXX")
+trap 'rm -rf "$build_dir"' EXIT
+export KORTIX_TEST_CLI="$build_dir/kortix"
+bun build src/index.ts --compile --splitting --format=esm --bytecode --bytecode-depth=0 \
+  --minify-whitespace --outfile="$KORTIX_TEST_CLI"
+bun test --timeout ${KORTIX_TEST_TIMEOUT_MS:-15000} --isolate --parallel=4 "$@"

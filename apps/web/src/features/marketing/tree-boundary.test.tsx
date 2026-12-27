@@ -12,7 +12,7 @@ describe('marketing boundaries characterization', () => {
     for (const [index, variant] of variants.entries()) {
       test(`${name} ${index === 0 ? 'inside/on' : 'outside/off'} column variant`, () => {
         const html = renderToStaticMarkup(<Component />);
-        expect(html).toContain(`class="flex h-full flex-col rounded-sm p-5 sm:p-7 ${variant}"`);
+        expect(html).toContain(`class="flex h-full flex-col rounded-md p-5 sm:p-7 ${variant}"`);
         expect(html).toContain(index === 0
           ? 'class="mt-[7px] size-1.5 shrink-0 rounded-full bg-foreground"'
           : 'class="mt-[7px] size-1.5 shrink-0 rounded-full bg-muted-foreground/35"');

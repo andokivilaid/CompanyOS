@@ -3,17 +3,30 @@
 import {
   agentHoursForCredits,
   CREDIT_TIERS,
+  creditsForUsd,
   formatWholeUsd,
   monthlyCreditsForUsd,
+  planBonusPercent,
 } from '@kortix/ui/internal/billing/compute-pricing';
 import { useLocale, useTranslations } from '@/i18n/use-translations';
 import { formatCredits } from '@kortix/shared';
 import { cn } from '@kortix/ui';
+import { Badge } from '@kortix/ui/badge';
 import { useRef, type KeyboardEvent, type PointerEvent } from 'react';
 
 import { RollingNumber } from './rolling-number';
 
 const MONTHLY_STEPS: readonly number[] = CREDIT_TIERS.map((tier) => tier.monthlyUsd);
+
+const COMPACT_NUMBER_FORMATS = new Map<string, Intl.NumberFormat>();
+function getCompactNumberFormat(locale: string): Intl.NumberFormat {
+  let formatter = COMPACT_NUMBER_FORMATS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { notation: 'compact' });
+    COMPACT_NUMBER_FORMATS.set(locale, formatter);
+  }
+  return formatter;
+}
 
 /** A step's place on the track, 0% to 100%. */
 function position(index: number, last: number): string {
@@ -37,6 +50,7 @@ export function CreditLadder({
   steps = MONTHLY_STEPS,
   suffix,
   label,
+  oneTime = false,
 }: {
   value: number;
   onChange: (monthlyUsd: number) => void;
@@ -54,6 +68,8 @@ export function CreditLadder({
   suffix?: string;
   /** The slider's accessible name. Defaults to "Monthly credits tier". */
   label?: string;
+  /** One-off amounts (a top-up): the flat rate, no plan volume bonus. */
+  oneTime?: boolean;
 }) {
   const t = useTranslations('billing.credits.tiers');
   const locale = useLocale();
@@ -62,7 +78,9 @@ export function CreditLadder({
   const LAST = steps.length - 1;
   const index = Math.max(0, steps.indexOf(value));
   const usd = steps[index];
-  const credits = monthlyCreditsForUsd(usd);
+  const creditsFor = oneTime ? creditsForUsd : monthlyCreditsForUsd;
+  const credits = creditsFor(usd);
+  const bonus = oneTime ? 0 : planBonusPercent(usd);
   const select = (next: number) => {
     if (disabled) return;
     const clamped = Math.min(LAST, Math.max(0, next));
@@ -106,17 +124,8 @@ export function CreditLadder({
   // "20K credits": the catalog's credits label around the short count. The
   // count is set large and the unit muted; a locale that puts the unit first
   // keeps the whole label at one size.
-  const compact = new Intl.NumberFormat(locale, { notation: 'compact' }).format(credits);
+  const compact = getCompactNumberFormat(locale).format(credits);
   const compactLabel = t('credits', { credits: compact });
-  // Every count the ladder can show, once each: stacked invisibly in the
-  // count's grid cell, the widest one sets the slot's width.
-  const allCounts = [
-    ...new Set(
-      steps.map((item) =>
-        new Intl.NumberFormat(locale, { notation: 'compact' }).format(monthlyCreditsForUsd(item)),
-      ),
-    ),
-  ];
   const unit = compactLabel.startsWith(compact) ? compactLabel.slice(compact.length) : null;
   // "≈ 2,740 agent hours": the hour figure rolls like the count beside it;
   // the words around it stay put. The short form, so the line fits under
@@ -143,19 +152,10 @@ export function CreditLadder({
         )}
       >
         <p className="flex shrink-0 items-baseline">
-          {/* The count's slot is as wide as the widest count on the ladder
-              (invisible copies set it), so "credits" never moves sideways
-              as the count grows from "5K" to "2.5M". */}
-          <span className="inline-grid text-3xl tracking-tight">
-            {allCounts.map((count) => (
-              <span key={count} aria-hidden className="invisible col-start-1 row-start-1 tabular-nums">
-                {count}
-              </span>
-            ))}
-            <RollingNumber
-              value={unit === null ? compactLabel : compact}
-              className="text-foreground col-start-1 row-start-1"
-            />
+          {/* "credits" sits right after the count. A slot as wide as the
+              widest count ("2.5M") left a wide hole after "5K". */}
+          <span className="text-3xl tracking-tight tabular-nums">
+            <RollingNumber value={unit === null ? compactLabel : compact} className="text-foreground" />
           </span>
           {unit ? <span className="text-muted-foreground ml-1.5 text-sm">{unit.trim()}</span> : null}
         </p>
@@ -166,6 +166,12 @@ export function CreditLadder({
           )}
         >
           <p className="flex items-baseline gap-1">
+            {/* The plan volume bonus, beside the price it is earned on. */}
+            {bonus > 0 ? (
+              <Badge variant="muted" className="mr-1 self-center tabular-nums">
+                {t('bonus', { percent: bonus })}
+              </Badge>
+            ) : null}
             <RollingNumber value={price} className="text-foreground text-lg" />
             <span className="text-muted-foreground text-sm">{suffix ?? t('perMonth')}</span>
           </p>
@@ -190,7 +196,7 @@ export function CreditLadder({
           The 16px inset keeps the end bars and the focus outline's sides
           inside; y stays visible, so the outline's top and bottom show. */}
       <div
-        className={cn('bg-background mt-4 overflow-x-clip rounded-md border px-4', disabled && 'opacity-50')}
+        className={cn('bg-background mt-4 overflow-x-clip rounded-lg border px-4', disabled && 'opacity-50')}
       >
         <div
           ref={track}
@@ -206,7 +212,7 @@ export function CreditLadder({
           onPointerMove={onPointerMove}
           onKeyDown={onKeyDown}
           className={cn(
-            'outline-ring relative h-12 touch-none rounded-sm select-none focus-visible:outline-2 focus-visible:outline-offset-4',
+            'outline-ring relative h-12 touch-none rounded-md select-none focus-visible:outline-2 focus-visible:outline-offset-4',
             disabled ? 'cursor-not-allowed' : 'cursor-pointer',
           )}
         >

@@ -442,12 +442,7 @@ describe('the composer submits through the latch', () => {
     // Exactly three: the definition, the `useRef(dispatchSubmission)` seed, and
     // the ref-mirror assignment. A fourth means something calls it unlatched.
     expect(refs).toHaveLength(3);
-    // The editor JSX now lives in `ComposerCard.tsx`; the latched handler it
-    // receives is still created and held in `composer.tsx` (the tests above
-    // pin that). Both ends of the wire must hold for the entry points to be
-    // guarded: ComposerImpl hands `handleSubmit` into the card, and the card
-    // wires it as the editor's `onSubmit`.
-    expect(cardSource).toContain('onSubmit={handleSubmit}');
+    // ComposerImpl hands the latched `handleSubmit` into `ComposerCard.tsx`.
     expect(source).toContain('handleSubmit,');
   });
 
@@ -482,12 +477,9 @@ describe('the composer submits through the latch', () => {
     expect(failed).toContain('disownSentAttachmentPreviews(sentFiles);');
     // The host releases a send's uploads after its POST: the composer never
     // forgets one. Its single release is on unmount, for the tray's finished
-    // uploads a draft keeps by handle. Those are listed, never handed off to a
-    // send, so the release cannot reach a send's uploads.
+    // uploads a draft keeps by handle, minus the ones a send still holds.
     expect(code().split('.forget(').length - 1).toBe(1);
-    expect(code()).toContain(
-      'promptAttachmentsRef.current.forget(finishedUploadsRef.current.map(({ uploadId }) => uploadId));',
-    );
+    // The true-unmount handoff is exercised by composer-kept-draft.test.tsx.
   });
 
   test('the composer never revokes a picture a Send took', () => {
@@ -503,8 +495,8 @@ describe('the composer submits through the latch', () => {
     expect(normalized).toContain('const attachmentFailed = attachmentsBlockSend(promptAttachmentItems);');
     expect(normalized).toContain('submitDisabled || attachmentFailed ||');
     expect(normalized).toContain('attachmentFailed={attachmentFailed}');
-    expect(source).toContain(
-      'stash?.attachmentSubmission ?? captureAttachmentSubmission(filesNow, promptAttachments)',
+    expect(normalized).toContain(
+      'stash?.attachmentSubmission ?? captureAttachmentSubmission(filesNow, promptAttachments, undefined, clearOnSend === false)',
     );
     expect(source).toContain('if (!attachmentSubmission) return;');
     expect(source).toContain('const filesNow = stash ? stash.files : attachedFilesRef.current;');

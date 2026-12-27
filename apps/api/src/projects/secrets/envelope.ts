@@ -1,6 +1,8 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import type { SecretValueStatus } from '@kortix/api-contract';
+import { secretEnvValueIssue } from '@kortix/api-contract/secret-env-value';
 import { config } from '../../config';
+import { masterKeysForReading, openWithMasterKeys } from '../../shared/master-key';
 import { SecretUndecryptableError } from '../../secrets/undecryptable';
 
 const ENVELOPE_VERSION = 'v1';
@@ -14,13 +16,13 @@ function fromB64url(input: string): Buffer {
   return Buffer.from(input, 'base64url');
 }
 
-function projectSecretKey(projectId: string): Buffer {
-  if (!config.API_KEY_SECRET) {
+function projectSecretKey(projectId: string, masterKey: string = config.API_KEY_SECRET): Buffer {
+  if (!masterKey) {
     throw new Error('API_KEY_SECRET not configured; cannot encrypt project secrets');
   }
   const key = hkdfSync(
     'sha256',
-    Buffer.from(config.API_KEY_SECRET, 'utf8'),
+    Buffer.from(masterKey, 'utf8'),
     Buffer.from(projectId, 'utf8'),
     Buffer.from('kortix-project-secret-v1', 'utf8'),
     32,
@@ -38,7 +40,30 @@ export function encryptProjectSecret(projectId: string, value: string): string {
   return `${ENVELOPE_VERSION}:${b64url(iv)}:${b64url(tag)}:${b64url(ciphertext)}`;
 }
 
+/**
+ * Decrypt with the current master key, then with the previous one during a
+ * rotation (shared/master-key.ts). GCM's tag decides which key wrote it.
+ */
 export function decryptProjectSecret(projectId: string, valueEnc: string): string {
+  return openWithMasterKeys((masterKey) => decryptProjectSecretWith(projectId, valueEnc, masterKey));
+}
+
+/**
+ * The envelope re-encrypted under the current master key when only the
+ * previous key opens it; null when the current key already does. Throws when
+ * no key opens it. Used by scripts/rotate-master-key.ts.
+ */
+export function rewriteProjectSecretForCurrentKey(projectId: string, valueEnc: string): string | null {
+  const [current] = masterKeysForReading();
+  try {
+    decryptProjectSecretWith(projectId, valueEnc, current!);
+    return null;
+  } catch {
+    return encryptProjectSecret(projectId, decryptProjectSecret(projectId, valueEnc));
+  }
+}
+
+function decryptProjectSecretWith(projectId: string, valueEnc: string, masterKey: string): string {
   const [version, ivB64, tagB64, ciphertextB64] = valueEnc.split(':');
   if (
     version !== ENVELOPE_VERSION ||
@@ -52,7 +77,7 @@ export function decryptProjectSecret(projectId: string, valueEnc: string): strin
   if (tag.length !== GCM_AUTH_TAG_LENGTH) {
     throw new Error('Unsupported project secret auth tag length');
   }
-  const decipher = createDecipheriv('aes-256-gcm', projectSecretKey(projectId), fromB64url(ivB64), {
+  const decipher = createDecipheriv('aes-256-gcm', projectSecretKey(projectId, masterKey), fromB64url(ivB64), {
     authTagLength: GCM_AUTH_TAG_LENGTH,
   });
   decipher.setAuthTag(tag);
@@ -69,6 +94,25 @@ export function probeProjectSecret(projectId: string, valueEnc: string): SecretV
   } catch {
     return 'undecryptable';
   }
+}
+
+/**
+ * `probeProjectSecret`, plus why the sandbox environment cannot carry the
+ * value as `name` (`secretEnvValueIssue`). One decrypt; the plaintext is
+ * discarded.
+ */
+export function inspectProjectSecret(
+  projectId: string,
+  valueEnc: string,
+  name: string,
+): { status: SecretValueStatus; envIssue: 'contains_nul' | 'too_large' | null } {
+  let value: string;
+  try {
+    value = decryptProjectSecret(projectId, valueEnc);
+  } catch {
+    return { status: 'undecryptable', envIssue: null };
+  }
+  return { status: 'ok', envIssue: secretEnvValueIssue(name, value) };
 }
 
 /** `decryptProjectSecret`, but a failure throws `SecretUndecryptableError` naming `label`. */

@@ -1,12 +1,12 @@
 'use client';
 
-import { useRuntimeStore } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 import { searchWorkspaceFilePaths } from '../search/workspace-search-service';
+import { useFilesScope } from './use-files-scope';
 
 export const fileSearchKeys = {
-  files: (serverUrl: string, query: string, type?: 'file' | 'directory', limit?: number) =>
-    ['runtime-files', 'search', 'files', serverUrl, query, type ?? 'all', limit ?? 50] as const,
+  files: (scope: string, query: string, type?: 'file' | 'directory', limit?: number) =>
+    ['runtime-files', 'search', 'files', scope, query, type ?? 'all', limit ?? 50] as const,
 };
 
 /**
@@ -19,11 +19,11 @@ export function useFileSearch(
   query: string,
   options?: { type?: 'file' | 'directory'; limit?: number; enabled?: boolean },
 ) {
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
+  const scope = useFilesScope();
   const limit = options?.limit ?? 50;
 
   return useQuery<string[]>({
-    queryKey: fileSearchKeys.files(serverUrl, query, options?.type, limit),
+    queryKey: fileSearchKeys.files(scope, query, options?.type, limit),
     queryFn: () => searchWorkspaceFilePaths(query, { type: options?.type, limit }),
     enabled: query.length > 0 && options?.enabled !== false,
     staleTime: 30_000,

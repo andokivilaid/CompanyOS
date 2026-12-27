@@ -34,7 +34,7 @@ export async function listTenantProjects(
   const byId = new Map(rows.map((r) => [r.projectId, r]));
   return ids.flatMap((id) => {
     const row = byId.get(id);
-    return row ? [{ projectId: id, name: row.name ?? id, repoUrl: row.repoUrl ?? null }] : [];
+    return row ? [{ projectId: id, name: row.name ?? id, repoUrl: row.repoUrl || null }] : [];
   });
 }
 

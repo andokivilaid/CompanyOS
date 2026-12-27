@@ -13,7 +13,9 @@ import { __resetSessionControlStreamsForTests, openSessionStream } from '../core
 import { onSessionStopped } from '../core/http/session-stopped';
 import { sessionStartKey } from '../core/rest/projects-client';
 import { qk } from './query-keys';
+import { useSessionWorkingStore } from '../browser/stores/session-working-store';
 import { applySessionControlFrame, patchCachedSessionTitle, useSessionStream, useSessionStreamEnded } from './use-session-stream';
+import { useSessionWorking } from './use-session-working';
 
 const P = 'p1';
 const S = 's1';
@@ -272,6 +274,32 @@ describe('applySessionControlFrame keeps board_state with working (audit finding
 });
 
 describe('patchCachedSessionTitle', () => {
+  test('KRTX-5046: nested and legacy rows keep compatibility and no-op identities', () => {
+    const client = new QueryClient();
+    const nestedKey = [...qk.project.session(P, S), 'prompts'];
+    const legacyKey = qk.project.session(P, 'legacy');
+    const sparseKey = [...qk.project.session(P, S), 'messages'];
+    const emptyPage = { cursor: 'synthetic' };
+    client.setQueryData<unknown>(sparseKey, { pages: [emptyPage, { items: [{ sessionId: S, name: 'Old' }] }] });
+    const childKey = [...qk.project.sessionsScope(P), 'list-children', 'parent', ''];
+    const untouched = { session_id: 'other', name: 'Other' };
+    client.setQueryData<unknown>(nestedKey, [{ session_id: S, name: 'Old' }, untouched]);
+    client.setQueryData<unknown>(legacyKey, { sessionId: S, name: 'Old' });
+    client.setQueryData<unknown>(childKey, [{ session_id: S, name: 'Old', custom_name: '  ' }, untouched]);
+    patchCachedSessionTitle(client, P, S, 'Sea');
+    expect(client.getQueryData<unknown>(nestedKey)).toEqual([{ session_id: S, name: 'Sea' }, untouched]);
+    expect(client.getQueryData<unknown>(legacyKey)).toEqual({ sessionId: S, name: 'Sea' });
+    expect(client.getQueryData<unknown>(childKey)).toEqual([{ session_id: S, name: 'Sea', custom_name: '  ' }, untouched]);
+    expect(client.getQueryData<unknown>(sparseKey)).toEqual({ pages: [emptyPage, { items: [{ sessionId: S, name: 'Sea' }] }] });
+    const nested = client.getQueryData<unknown>(nestedKey);
+    const legacy = client.getQueryData<unknown>(legacyKey);
+    const children = client.getQueryData<unknown>(childKey);
+    patchCachedSessionTitle(client, P, S, 'Sea');
+    expect(client.getQueryData<unknown>(nestedKey)).toBe(nested);
+    expect(client.getQueryData<unknown>(legacyKey)).toBe(legacy);
+    expect(client.getQueryData<unknown>(childKey)).toBe(children);
+  });
+
   test('patches flat and paged lists and the detail; never a user-named row or another session', () => {
     const client = new QueryClient();
     client.setQueryData(qk.project.sessions(P), [
@@ -343,6 +371,101 @@ describe('useSessionStream', () => {
     await act(async () => renderer.unmount());
     expect(useSandboxConnectionStore.getState().streamDriven).toBe(false);
     watch.close();
+  });
+});
+
+// KRTX-6116: the reply ended inside the send's grace, and the composer kept Stop until the server's
+// next frame, up to 20 s. The frames are the ones the API sent for such a turn.
+describe('a send whose turn ends at once', () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    __resetSessionControlStreamsForTests();
+    useSessionWorkingStore.getState().reset();
+  });
+
+  const idle = { state: 'idle', since: null, turn_token: null, pending_delivery: false };
+  const busy = { ...idle, state: 'working' };
+  const turn = (message_id: string, state = 'active') => ({ turn_token: `t_${message_id}`, state, message_id, started_at: null, accepted_at: null });
+  const ended = (message_id: string, end_reason: string | null = 'completed') => ({ turn_token: `t_${message_id}`, message_id, end_reason, ended_at: null });
+
+  /** What `useSessionWorking` answers after each frame, for a send the server accepted just now. */
+  async function statesAfter(frames: Array<Record<string, unknown>>): Promise<string[]> {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    globalThis.fetch = Object.assign(() => new Promise<Response>(() => {}), { preconnect: realFetch.preconnect });
+    let deliver: () => void = () => {};
+    configureKortix({
+      backendUrl: 'http://kortix.invalid/v1',
+      getToken: async () => 'token',
+      eventStreamTransport: async function* () {
+        yield { data: JSON.stringify({ channel: 'control', ...frame('kortix.control.session', { known: true }) }) };
+        for (const [index, payload] of frames.entries()) {
+          await new Promise<void>((resolve) => {
+            deliver = resolve;
+          });
+          yield { data: JSON.stringify({ channel: 'control', ...frame('kortix.control.turn', { known: true, ...payload }, index + 2) }) };
+        }
+        await new Promise(() => {});
+      },
+    });
+    const store = useSessionWorkingStore.getState();
+    store.noteSendReceipt('S1', { messageId: 'msg_send', atMs: Date.now() });
+    store.acceptSendReceipt('S1', 'msg_send', Date.now());
+    const client = new QueryClient();
+    let state = '';
+    function Page() {
+      useSessionStream('P1', 'S1');
+      state = useSessionWorking('P1', 'S1').state;
+      return null;
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+    let renderer: ReturnType<typeof create> | undefined;
+    await act(async () => {
+      renderer = create(createElement(QueryClientProvider, { client }, createElement(Page)));
+      await settle();
+    });
+    const states: string[] = [];
+    for (const _ of frames) {
+      await act(async () => {
+        deliver();
+        await settle();
+      });
+      states.push(state);
+    }
+    await act(async () => renderer?.unmount());
+    client.clear();
+    return states;
+  }
+
+  test('the frame that ends the turn returns the composer to Send, and it stays there', async () => {
+    const before = ended('msg_before');
+    expect(
+      await statesAfter([
+        { turns: [], last_ended: before, working: idle }, // Computed before the send.
+        { turns: [turn('msg_send', 'delivering')], last_ended: before, working: busy },
+        { turns: [turn('msg_send')], last_ended: before, working: busy },
+        { turns: [turn('msg_send')], last_ended: before, working: idle }, // The runtime reported the end.
+        { turns: [], last_ended: before, working: idle }, // The turn is closed, its end not recorded yet.
+        { turns: [], last_ended: ended('msg_send'), working: idle },
+      ]),
+    ).toEqual(['working', 'working', 'working', 'idle', 'idle', 'idle']);
+  });
+
+  test.each(['completed', 'failed'])('a frame that only names the send as its last ended turn (%s) is enough', async (reason) => {
+    expect(await statesAfter([{ turns: [], last_ended: ended('msg_send', reason), working: idle }])).toEqual(['idle']);
+  });
+
+  test('a frame about another turn, or a prompt the server may deliver again, leaves the send working', async () => {
+    expect(
+      await statesAfter([
+        { turns: [], working: idle },
+        { turns: [turn('msg_other')], last_ended: ended('msg_before'), working: idle },
+        { turns: [turn('msg_send', 'delivering')], working: idle },
+        { turns: [], last_ended: ended('msg_send', 'abandoned'), working: idle },
+        { turns: [], last_ended: ended('msg_send', 'runtime_gone'), working: idle },
+        { turns: [], last_ended: ended('msg_send', 'unknown'), working: idle },
+      ]),
+    ).toEqual(Array(6).fill('working'));
   });
 });
 
@@ -470,5 +593,37 @@ describe('applySessionControlFrame — a replayed frame keeps its age', () => {
     const replayed = { ...frame('kortix.control.turn', { known: true, turns: [], working }), receivedAtMs: 10 };
     applySessionControlFrame(client, P, S, replayed, {}, 70_000);
     expect(client.getQueryData<{ atMs: number }>(qk.project.sessionTurn(P, S))?.atMs).toBe(10);
+  });
+
+  test('an unchanged turn frame refreshes atMs on 20s heartbeats (>=15s) and always when a local receipt or abort is active', () => {
+    const client = new QueryClient();
+    const key = qk.project.sessionTurn(P, S);
+    const working = { state: 'idle', since: null, turn_token: null, pending_delivery: false };
+    useSessionWorkingStore.getState().reset();
+    try {
+      applySessionControlFrame(client, P, S, frame('kortix.control.turn', { known: true, turns: [], working }, 1), {}, 10_000);
+      expect(client.getQueryData<{ atMs: number }>(key)?.atMs).toBe(10_000);
+
+      // Within 15s and no local receipt/abort: coalesced (atMs stays 10_000).
+      applySessionControlFrame(client, P, S, frame('kortix.control.turn', { known: true, turns: [], working }, 2), {}, 20_000);
+      expect(client.getQueryData<{ atMs: number }>(key)?.atMs).toBe(10_000);
+
+      // 20s server heartbeat (>=15s): refreshes atMs!
+      applySessionControlFrame(client, P, S, frame('kortix.control.turn', { known: true, turns: [], working }, 3), {}, 30_000);
+      expect(client.getQueryData<{ atMs: number }>(key)?.atMs).toBe(30_000);
+
+      // Active send receipt: even 1s later, atMs MUST update so predates() grace works.
+      useSessionWorkingStore.getState().noteSendReceipt(S, { messageId: 'm1', atMs: 30_500 });
+      applySessionControlFrame(client, P, S, frame('kortix.control.turn', { known: true, turns: [], working }, 4), {}, 31_000);
+      expect(client.getQueryData<{ atMs: number }>(key)?.atMs).toBe(31_000);
+
+      // Active abort receipt: even 1s later, atMs MUST update.
+      useSessionWorkingStore.getState().reset();
+      useSessionWorkingStore.getState().noteAbortReceipt(S, 31_500);
+      applySessionControlFrame(client, P, S, frame('kortix.control.turn', { known: true, turns: [], working }, 5), {}, 32_000);
+      expect(client.getQueryData<{ atMs: number }>(key)?.atMs).toBe(32_000);
+    } finally {
+      useSessionWorkingStore.getState().reset();
+    }
   });
 });

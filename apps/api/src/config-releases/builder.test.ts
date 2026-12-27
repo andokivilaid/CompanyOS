@@ -3,18 +3,22 @@
  * No mocked Git: the properties under test (tree IDs, blob IDs, archive bytes)
  * are Git's.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, chmodSync, existsSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { runWithContext } from '../lib/request-context';
+import { stageSnapshot } from '../lib/server-timing';
 import { refreshMirror } from '../projects/git/mirror';
 import type { GitBackedProject } from '../projects/git/types';
 import { buildMyKortixConfig } from '../projects/lib/my-kortix-agent';
 import {
   __clearConfigReleaseCachesForTests,
+  archiveQueryVariant,
   buildConfigArchive,
   buildConfigRelease,
   ConfigArchiveTooLargeError,
@@ -23,7 +27,11 @@ import {
   listConfigFiles,
   storeConfigArchive,
   toDescriptor,
+  volumeArchiveRoute,
+  treeJobs,
 } from './builder';
+import { treeObjects } from './release-tree-git';
+import { serveConfigArchive } from './serve-archive';
 import { configArchiveKey } from './store';
 import { MemoryConfigArchiveStore } from './__tests__/fakes';
 
@@ -624,6 +632,169 @@ describe('buildConfigRelease', () => {
     expect(still.release_id).toBe(moved.release_id);
   });
 
+  // D3 of the per-agent config release plan: pi reads the root AGENTS.md and
+  // the agent's local pi packages from the release, so an agent without
+  // repository access receives them too.
+  test('the agent variant ships the root AGENTS.md and the local pi packages its agents enable, and nothing beside its tools', async () => {
+    const sha = commit(
+      {
+        'kortix.yaml': [
+          'project:',
+          '  name: builder-test',
+          'default_agent: kortix',
+          'tools:',
+          '  lookup: tools/lookup.ts',
+          'extensions:',
+          '  audit:',
+          '    pi: extensions/audit/index.ts',
+          '  other:',
+          '    pi: extensions/other',
+          '  web:',
+          '    pi: npm:pi-web-access@0.30.0',
+          'agents:',
+          '  kortix:',
+          '    prompt: You are the main agent.',
+          '  support:',
+          '    description: support',
+          '    prompt: Help.',
+          '    tools: [lookup]',
+          '    extensions: [audit, web]',
+          '',
+        ].join('\n'),
+        'AGENTS.md': 'Project rules.\n',
+        'CLAUDE.md': 'Same rules.\n',
+        'extensions/audit/index.ts': 'export default () => {}\n',
+        'extensions/audit/package.json': '{"name":"audit"}\n',
+        'extensions/other/index.ts': 'export default () => {}\n',
+        'tools/lookup.ts': 'export default { description: "d", parameters: { type: "object" }, execute: () => 1 }\n',
+        'tools/sibling.ts': 'export const secret = 1\n',
+        'src/app.ts': 'console.log(1)\n',
+      },
+      'packages',
+    );
+    const release = await buildConfigRelease(project, sha, 'agent:support', { store });
+    expect(release.reason).toBeNull();
+    expect(release.tools_only).toBe(true);
+    expect(release.files?.map(([path]) => path)).toEqual([
+      'AGENTS.md',
+      'CLAUDE.md',
+      'extensions/audit/index.ts',
+      'extensions/audit/package.json',
+      'tools/lookup.ts',
+    ]);
+    expect(release.archive?.url).toBe(`/v1/projects/${project.projectId}/config-archives/${release.config_tree_id}?commit=${sha}&agent=support`);
+  });
+
+  // The per-agent release of a session WITH repository access: whole folders
+  // around the agent's own tools (never another agent's), the module-resolution config above them, the
+  // root manifest, and every path a skill links to. #9197 replaced a release
+  // that dropped such files.
+  test('the repo-agent variant ships what its agents use with whole tool folders, and nothing the agents do not name', async () => {
+    const sha = commit(
+      {
+        'kortix.yaml': [
+          'project:',
+          '  name: builder-test',
+          'default_agent: kortix',
+          'tools:',
+          '  report: ops/tools/report.ts',
+          '  scan: research/scan.ts',
+          '  root_tool: root-tool.ts',
+          '  unused: unused/tool.ts',
+          'skills:',
+          '  writing: skills/writing',
+          '  other: skills/other',
+          'agents:',
+          '  kortix:',
+          '    prompt: You are the main agent.',
+          '  ops:',
+          '    description: ops',
+          '    prompt: Operate.',
+          '    tools: [report, root_tool]',
+          '    skills: [writing]',
+          '  researcher:',
+          '    description: researches',
+          '    mode: subagent',
+          '    prompt: Research.',
+          '    tools: [scan]',
+          '    skills: none',
+          '',
+        ].join('\n'),
+        '.gitattributes': 'ops/tools/fixtures/** export-ignore\n',
+        'AGENTS.md': 'Project rules.\n',
+        'package.json': '{"name":"root"}\n',
+        'tsconfig.json': '{}\n',
+        'ops/package.json': '{"name":"ops"}\n',
+        // Read at run time by path, not imported: only the folder rule keeps it.
+        'ops/tools/report.ts': "import { format } from '../lib/format'\nimport { readFileSync } from 'node:fs'\nexport default { description: 'r', parameters: { type: 'object' }, execute: () => format(readFileSync(new URL('./template.md', import.meta.url), 'utf8')) }\n",
+        'ops/tools/template.md': '# Report\n',
+        'ops/tools/fixtures/big.json': '{}\n',
+        'ops/lib/format.ts': 'export const format = (x: string) => x\n',
+        'ops/lib/queries.sql': 'select 1;\n',
+        'ops/docs/readme.md': 'Not a tool folder.\n',
+        'research/scan.ts': 'export default { description: "s", parameters: { type: "object" }, execute: () => 1 }\n',
+        'research/notes.txt': 'beside the subagent tool\n',
+        'root-tool.ts': 'export default { description: "t", parameters: { type: "object" }, execute: () => 1 }\n',
+        'unused/tool.ts': 'export default {}\n',
+        'skills/writing/SKILL.md': '---\nname: writing\ndescription: Write.\n---\nFollow [the style](../../shared/style.md), see [assets](../../shared/assets/) and `./examples/a.md`. Not [a site](https://example.com/x.md) nor [the repo](../../).\n',
+        'skills/writing/examples/a.md': 'Example.\n',
+        'skills/other/SKILL.md': '---\nname: other\ndescription: Other.\n---\nOther.\n',
+        'shared/style.md': 'Style.\n',
+        'shared/assets/logo.svg': '<svg/>\n',
+        'shared/unlinked.md': 'Nobody links here.\n',
+        'src/app.ts': 'console.log(1)\n',
+      },
+      'repo agent',
+    );
+    const release = await buildConfigRelease(project, sha, 'repo-agent:ops', { store });
+    expect(release.reason).toBeNull();
+    expect('tools_only' in release).toBe(false);
+    expect(release.files?.map(([path]) => path)).toEqual([
+      'AGENTS.md',
+      'kortix.yaml',
+      'ops/lib/format.ts',
+      'ops/lib/queries.sql',
+      'ops/package.json',
+      'ops/tools/report.ts',
+      'ops/tools/template.md',
+      'package.json',
+      'root-tool.ts',
+      'shared/assets/logo.svg',
+      'shared/style.md',
+      'skills/writing/SKILL.md',
+      'skills/writing/examples/a.md',
+      'tsconfig.json',
+    ]);
+    expect(release.archive?.url).toBe(
+      `/v1/projects/${project.projectId}/config-archives/${release.config_tree_id}?commit=${sha}&agent=ops&scope=repo`,
+    );
+    const archive = store.objects.get(configArchiveKey(project.projectId, release.config_tree_id!));
+    const dir = extract(archive!);
+    expect(run('find', ['.', '-type', 'f'], dir).split('\n').map((path) => path.slice(2)).sort()).toEqual(release.files!.map(([path]) => path));
+    for (const [path, , blob] of release.files!) expect(blobOf(join(dir, path))).toBe(blob);
+    const agents = Object.entries(JSON.parse(release.compiled_governance!).agent).filter(([, agent]) => !(agent as { disable?: boolean }).disable).map(([name]) => name);
+    // Only the session's agent: another agent it calls runs in its own session with its own release.
+    expect(agents.sort()).toEqual(['ops']);
+
+    // A file the agent does not use leaves the release as it is; a file beside its tool moves it.
+    const still = await buildConfigRelease(project, commit({ 'src/app.ts': 'console.log(2)\n', 'shared/unlinked.md': 'Edited.\n' }, 'unrelated'), 'repo-agent:ops', { store });
+    expect(still.release_id).toBe(release.release_id);
+    const moved = await buildConfigRelease(project, commit({ 'ops/tools/template.md': '# Report v2\n' }, 'template'), 'repo-agent:ops', { store });
+    expect(moved.release_id).not.toBe(release.release_id);
+
+    // The archive route rebuilds the tree from the URL's commit, agent and scope when the store misses it.
+    const mirror = await refreshMirror(project);
+    const url = new URL(release.archive!.url, 'http://api.invalid');
+    const variant = archiveQueryVariant(url.searchParams.get('agent'), url.searchParams.get('scope'));
+    expect(variant).toBe('repo-agent:ops');
+    const served = await serveConfigArchive(project, release.config_tree_id!, async () => mirror, async () => mirror, { store: new MemoryConfigArchiveStore(), publicOverride: null }, url.searchParams.get('commit'), variant);
+    expect(served.status).toBe(200);
+    expect(Buffer.from(await served.arrayBuffer()).equals(archive!)).toBe(true);
+    // The same agent's `exact` release is another tree: the URL without its scope names nothing.
+    const unscoped = await serveConfigArchive(project, release.config_tree_id!, async () => mirror, async () => mirror, { store: new MemoryConfigArchiveStore(), publicOverride: null }, url.searchParams.get('commit'), archiveQueryVariant('ops', null));
+    expect(unscoped.status).toBe(404);
+  });
+
   test('an unknown selected agent produces no release and names the reason', async () => {
     const sha = seed();
     const release = await buildConfigRelease(project, sha, 'agent:ghost', { store });
@@ -736,6 +907,59 @@ describe('buildConfigRelease', () => {
     expect(release.files?.length).toBe(6);
   });
 
+  test('a descriptor queued behind a real same-project tree job records its own queue and work, then the cache records neither', async () => {
+    const sha = seed();
+    const mirror = await refreshMirror(project);
+    const firstStarted = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<void>();
+    const descriptorStarted = Promise.withResolvers<void>();
+    const descriptorWork = Promise.withResolvers<void>();
+    const objects = treeObjects();
+    const ensure = objects.ensureCommitTrees;
+    let calls = 0;
+    const download = spyOn(objects, 'ensureCommitTrees').mockImplementation(async (repo, revs) => {
+      if (++calls === 1) { firstStarted.resolve(); await first.promise; }
+      if (calls === 2) { descriptorStarted.resolve(); await descriptorWork.promise; }
+      await ensure(repo, revs);
+    });
+    let now = 0;
+    const clock = spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      const preceding = treeJobs.run(project.projectId, 'resolveSource', { mirror, commit: sha, manifestPath: 'hold.yaml' });
+      await firstStarted.promise;
+      now = 10;
+      const request = runWithContext('POST', '/config-release', () => ({
+        release: buildConfigRelease(project, sha, 'project', { store }),
+        snapshot: AsyncLocalStorage.bind(() => stageSnapshot()),
+      }));
+      // Await admission, not a duration: compileGovernance runs before the tree.
+      const deadline = Date.now() + 5_000;
+      while (!request.snapshot().tree_queue && Date.now() < deadline) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(request.snapshot().tree_queue?.count).toBe(1);
+      expect(request.snapshot().tree_work).toBeUndefined();
+      now = 110;
+      first.resolve();
+      await descriptorStarted.promise;
+      now = 147;
+      descriptorWork.resolve();
+      await preceding;
+      const release = await request.release;
+      expect(request.snapshot().tree_queue?.wallMs).toBe(100);
+      expect(request.snapshot().tree_work?.wallMs).toBe(37);
+      expect(release.archive?.bytes).toBeGreaterThan(0);
+      await runWithContext('POST', '/config-release-cached', async () => {
+        expect(await buildConfigRelease(project, sha, 'project', { store })).toBe(release);
+        expect(stageSnapshot()).toEqual({});
+      });
+    } finally {
+      first.resolve(); descriptorWork.resolve();
+      download.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   test('caches by (project, commit, variant)', async () => {
     const sha = seed();
     const first = await buildConfigRelease(project, sha, 'project', { store });
@@ -770,6 +994,32 @@ describe('buildConfigRelease', () => {
     expect(descriptor.reason).toBe('repository access withheld');
     expect(descriptor.compiled_governance).toBe(release.compiled_governance);
     expect(descriptor.compiled_governance_etag).toBe(release.compiled_governance_etag);
+  });
+
+  test('a release that was not built stays no release for a session without repository access', () => {
+    const governance = '{"agent":{}}';
+    const notBuilt = {
+      release_id: null,
+      source_commit: 'c'.repeat(40),
+      config_dir: null,
+      config_tree_id: null,
+      archive: null,
+      files: null,
+      compiled_governance: governance,
+      compiled_governance_etag: 'e'.repeat(16),
+    };
+    // The tree threads were busy, and the agent's files were over the cap.
+    for (const release of [
+      { ...notBuilt, reason: 'another release of this project is being built', deferred: true as const },
+      { ...notBuilt, reason: 'the files of the agent exceed the 32-byte config archive limit' },
+    ]) {
+      const descriptor = toDescriptor(release, { repositoryAccess: false });
+      expect(descriptor.release_id).toBeNull();
+      expect(descriptor.reason).toBe(release.reason);
+      expect(descriptor.files).toBeNull();
+      expect(descriptor.archive).toBeNull();
+      expect('deferred' in descriptor).toBe(false);
+    }
   });
 
   test('a whole-tree release given to a session without repository access loses its files', async () => {
@@ -858,5 +1108,47 @@ describe('storeConfigArchive — publish then bound retention', () => {
     const store = new MemoryConfigArchiveStore();
     store.failWith = new Error('store down');
     expect(await storeConfigArchive(store, project, key('1'), Buffer.from('1'), { keep: 2 })).toBe('failed');
+  });
+});
+
+describe('view releases (Drive-style Access Plan A5.1)', () => {
+  const everything = { key: 'a'.repeat(64), principal: 'agent:kortix', readable: () => true, closed: null };
+
+  test('a view is built from a config volume version only: a git commit gives no release, and a view variant without its view builds nothing', async () => {
+    const sha = seed();
+    const release = await buildConfigRelease(project, sha, 'view:kortix', { store, view: everything });
+    expect(release).toMatchObject({ release_id: null, files: null, archive: null, compiled_governance: null });
+    expect(release.reason).toBe('a view release is built from a config volume version only');
+    expect(store.objects.size).toBe(0);
+    await expect(buildConfigRelease(project, sha, 'view:kortix', { store })).rejects.toThrow('the view:kortix release is built only with its view');
+    await expect(buildConfigRelease(project, sha, 'view:*', { store })).rejects.toThrow('built only with its view');
+  });
+
+  test('a view release keeps its files for a session without repository access, as an agent release does', () => {
+    const files: Array<[string, string, string]> = [['notes/plan.md', '100644', 'b'.repeat(64)]];
+    const release = {
+      release_id: 'r'.repeat(64),
+      source_commit: 'c'.repeat(40),
+      config_dir: null,
+      config_tree_id: 't'.repeat(64),
+      archive: { url: '/v1/projects/p/config-archives/t', bytes: 10 },
+      files,
+      compiled_governance: '{}',
+      compiled_governance_etag: 'e'.repeat(16),
+      reason: null,
+      tools_only: true as const,
+    };
+    const descriptor = toDescriptor(release, { repositoryAccess: false });
+    expect(descriptor.files).toEqual(files);
+    expect(descriptor.config_tree_id).toBe(release.config_tree_id);
+    expect(descriptor.release_id).toBe(release.release_id);
+  });
+
+  test("a view's archive URL names only its version: the route rebuilds the session's own view, never a variant the URL names", () => {
+    const tree = 'f'.repeat(64);
+    const version = `vc_${'0'.repeat(25)}1`;
+    expect(volumeArchiveRoute('p', tree, version, 'view:kortix')).toBe(`/v1/projects/p/config-archives/${tree}?version=${version}`);
+    expect(volumeArchiveRoute('p', tree, version, 'view:*')).toBe(`/v1/projects/p/config-archives/${tree}?version=${version}`);
+    expect(volumeArchiveRoute('p', tree, version, 'agent:kortix')).toContain('&agent=kortix');
   });
 });

@@ -3,7 +3,7 @@ import type { SessionPrompt } from '@kortix/sdk';
 import { describe, expect, test } from 'bun:test';
 import type { AttachedFile } from './types';
 import { serializePromptWithPastes } from '@kortix/shared';
-import { cleanPromptText, composerSendDelivery, projectQueueRows } from './queue-projection';
+import { cleanPromptText, composerSendDelivery, pendingTranscriptIds, projectQueueRows, promptCanStart, waitsInTranscript } from './queue-projection';
 
 function prompt(overrides: Partial<SessionPrompt> = {}): SessionPrompt {
   return {
@@ -31,6 +31,22 @@ function draft(clientMessageId: string, over: Partial<QueuedDraft> = {}): Queued
     ...over,
   };
 }
+
+describe('promptCanStart: a prompt sent from idle is still getting ready', () => {
+  test.each([
+    ['no row yet', undefined, true],
+    ['queued', prompt(), true],
+    ['parked on a runtime that is down', prompt({ reason: 'runtime_unreachable' }), true],
+    ['on the wire', prompt({ state: 'delivering' }), true],
+    ['handed to a runtime that has not opened its turn', prompt({ state: 'delivering', reason: 'forwarded' }), true],
+    ['behind a running turn', prompt({ state: 'waiting', reason: 'turn_active' }), false],
+    ['held by Stop', prompt({ state: 'waiting', reason: 'held' }), false],
+    ['failed', prompt({ state: 'failed' }), false],
+    ['asks for no reply', prompt({ no_reply: true }), false],
+  ] as const)('%s: %p', (_name, row, starts) => {
+    expect(promptCanStart(row)).toBe(starts);
+  });
+});
 
 const remoteFile: AttachedFile = {
   kind: 'remote',
@@ -387,14 +403,49 @@ describe('cleanPromptText', () => {
     expect(rows[0].text).toBe('summarize');
   });
 });
-test("platform context remains identifiable after projecting a truncated preview", () => {
+test("an agent's report waiting for the next step is not listed over the composer (KRTX-5238)", () => {
   const full = "Synthetic platform report with full accepted content";
   const { rows } = projectQueueRows({
     prompts: [prompt({ synthetic: true, text: "Synthetic", full_text: full })],
   });
-  expect(rows[0].synthetic).toBe(true);
-  expect(rows[0].rawText).toBe(full);
-  expect(
-    projectQueueRows({ prompts: [prompt()] }).rows[0].synthetic,
-  ).toBeUndefined();
+  expect(rows).toHaveLength(0);
+  // A person's message is still listed.
+  expect(projectQueueRows({ prompts: [prompt()] }).rows).toHaveLength(1);
+});
+
+describe('pendingTranscriptIds', () => {
+  // A follow-up sent while a turn runs is a steer row: it waits above the composer and enters the
+  // transcript only when the running turn reads it. Its inbox row closes later (the read relay and
+  // the next poll), and the bubble must not read "Waiting" in between.
+  test('a steered follow-up the turn read is not pending while its row is still open', () => {
+    const alpha = prompt({ prompt_id: 'cmd-a', message_id: 'msg_a', wire_message_id: 'msg_a', placement: 'composer', delivery: 'steer', state: 'delivering' });
+    const beta = prompt({ prompt_id: 'cmd-b', message_id: 'msg_b', wire_message_id: 'msg_b', placement: 'composer', delivery: 'steer', state: 'delivering' });
+    const ids = pendingTranscriptIds([alpha, beta], [{ role: 'user' }, { role: 'assistant', reply_to: 'msg_prompt' }]);
+    expect([...ids]).toEqual([]);
+  });
+
+  test('a send painted in the transcript waits until a reply names it', () => {
+    const sent = prompt({ prompt_id: 'cmd-t', message_id: 'msg_t', wire_message_id: 'msg_w', placement: 'transcript', state: 'queued' });
+    expect([...pendingTranscriptIds([sent], [])].sort()).toEqual(['msg_t', 'msg_w', 'queued-cmd-t']);
+    expect([...pendingTranscriptIds([sent], [{ role: 'assistant', reply_to: 'msg_t' }])].sort()).toEqual(['msg_w', 'queued-cmd-t']);
+  });
+
+  test("the session's first prompt waits in the transcript whatever its placement", () => {
+    const first = prompt({ prompt_id: 'cmd-f', client_message_id: 'start_1', message_id: 'msg_f', placement: 'composer', state: 'delivering' });
+    expect(pendingTranscriptIds([first], []).has('msg_f')).toBe(true);
+  });
+});
+
+describe('waitsInTranscript', () => {
+  test('a steered follow-up never maps to a waiting transcript turn; a transcript send and the first prompt do', () => {
+    expect(waitsInTranscript(prompt({ placement: 'composer', delivery: 'steer' }))).toBe(false);
+    expect(waitsInTranscript(prompt({ placement: undefined }))).toBe(false);
+    expect(waitsInTranscript(prompt({ placement: 'transcript' }))).toBe(true);
+    expect(waitsInTranscript(prompt({ client_message_id: 'pending:ses_1', placement: 'composer' }))).toBe(true);
+  });
+});
+
+test('cleanPromptText drops platform context: an Agent thread worker\'s session-context note is not the person\'s words', () => {
+  const text = 'Total the March invoices.\n\n<kortix_system type="session-context" source="kortix-agent-chat">\nPlatform note (the person does not see it):\nUse kortix board post.\n</kortix_system>';
+  expect(cleanPromptText(text).text).toBe('Total the March invoices.');
 });

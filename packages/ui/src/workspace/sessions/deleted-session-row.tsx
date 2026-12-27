@@ -6,7 +6,34 @@ import { getSessionDisplayTitle } from '../../session/actions/project-session-li
 import { useLocale, useTranslations } from '../../i18n';
 import { relativeTime } from '../../internal/lib/relative-time';
 import type { ProjectSession } from '@kortix/sdk';
-import { useMemo } from 'react';
+
+const MAX_FORMATTER_CACHE = 32;
+const exactFormatCache = new Map<string, Intl.DateTimeFormat>();
+const dayFormatCache = new Map<string, Intl.DateTimeFormat>();
+
+export function getExactFormat(locale: string): Intl.DateTimeFormat {
+  let cached = exactFormatCache.get(locale);
+  if (cached) return cached;
+  if (exactFormatCache.size >= MAX_FORMATTER_CACHE) {
+    const oldest = exactFormatCache.keys().next().value;
+    if (oldest !== undefined) exactFormatCache.delete(oldest);
+  }
+  cached = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  exactFormatCache.set(locale, cached);
+  return cached;
+}
+
+function getDayFormat(locale: string): Intl.DateTimeFormat {
+  let cached = dayFormatCache.get(locale);
+  if (cached) return cached;
+  if (dayFormatCache.size >= MAX_FORMATTER_CACHE) {
+    const oldest = dayFormatCache.keys().next().value;
+    if (oldest !== undefined) dayFormatCache.delete(oldest);
+  }
+  cached = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
+  dayFormatCache.set(locale, cached);
+  return cached;
+}
 
 /**
  * One row of Recently deleted (KRTX-2853): a session the viewer deleted (or,
@@ -27,19 +54,13 @@ export function DeletedSessionRow({
   const title = getSessionDisplayTitle(session);
   const deletedAt = session.deleted_at ? new Date(session.deleted_at) : null;
   const restoreUntil = session.restore_until ? new Date(session.restore_until) : null;
-  const exactFormat = useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
-    [locale],
-  );
-  const dayFormat = useMemo(
-    () => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }),
-    [locale],
-  );
+  const exactFormat = getExactFormat(locale);
+  const dayFormat = getDayFormat(locale);
   const exact = (date: Date) => exactFormat.format(date);
 
   return (
     <div
-      className="bg-popover flex items-center gap-3 rounded-md border px-3 py-2"
+      className="bg-popover flex items-center gap-3 rounded-lg border px-3 py-2"
       data-deleted-session-id={session.session_id}
     >
       <div className="min-w-0 flex-1">
@@ -65,7 +86,6 @@ export function DeletedSessionRow({
       <Button
         type="button"
         variant="outline"
-        size="sm"
         disabled={restoring}
         onClick={() => onRestore(session)}
         aria-label={t('restoreNamed', { title })}

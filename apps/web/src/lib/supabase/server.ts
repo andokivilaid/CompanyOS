@@ -2,7 +2,8 @@
 import { createServerClient } from '@supabase/ssr';
 import { cookies, headers } from 'next/headers';
 import { KORTIX_SUPABASE_AUTH_COOKIE } from './constants';
-import { authCookieOptions, hasPanelMarker } from './panel-cookies';
+import { hasPanelMarker } from './panel-cookies';
+import { requestIsHttps, sessionCookieOptions, sessionPresenceWrite } from './session-cookie-options';
 
 export async function createClient() {
   const cookieStore = await cookies();
@@ -37,15 +38,18 @@ export async function createClient() {
   if (userAgent) forwarded['user-agent'] = userAgent;
   if (clientIp) forwarded['x-forwarded-for'] = clientIp;
 
+  const panel = hasPanelMarker(cookieStore);
+  const secure = requestIsHttps(requestHeaders);
+
   return createServerClient(supabaseUrl, supabaseAnonKey, {
     global: { headers: forwarded },
-    // `@supabase/ssr` never sets `secure` itself — see the doc comment in
-    // `lib/supabase/client.ts`. Server-side, `NODE_ENV` is the reliable signal
-    // (mirrors `MAINTENANCE_BYPASS_COOKIE`'s route handler). A request from the
-    // Kortix in Chrome side panel gets partitioned cookies (panel-cookies.ts).
+    // The server is the only writer of the session cookie: HttpOnly, and
+    // Secure when the visitor came over HTTPS (`session-cookie-options.ts`;
+    // `@supabase/ssr` sets neither itself). A request from the Kortix in
+    // Chrome side panel gets partitioned cookies (panel-cookies.ts).
     cookieOptions: {
       name: KORTIX_SUPABASE_AUTH_COOKIE,
-      ...authCookieOptions(hasPanelMarker(cookieStore), process.env.NODE_ENV === 'production'),
+      ...sessionCookieOptions(panel, secure),
     },
     cookies: {
       getAll() {
@@ -54,6 +58,9 @@ export async function createClient() {
       setAll(cookiesToSet) {
         try {
           cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options));
+          // The script-readable "signed in" hint follows the session cookie.
+          const presence = sessionPresenceWrite(cookiesToSet, panel, secure);
+          if (presence) cookieStore.set(presence.name, presence.value, presence.options);
         } catch {
           // The `setAll` method was called from a Server Component.
           // This can be ignored if you have middleware refreshing

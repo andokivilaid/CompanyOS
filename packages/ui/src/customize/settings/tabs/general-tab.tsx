@@ -5,10 +5,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '../../../primitives/button';
 import type { GlyphSelection } from '../../../primitives/glyph-picker';
 import { Input } from '../../../primitives/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../../primitives/select';
 import { SettingsRow, SettingsRowGroup } from '../../../primitives/settings-row';
-import { SettingsSubsectionHeader } from '../../../primitives/settings-subsection-header';
 import { Skeleton } from '../../../primitives/skeleton';
+import { SettingsSubsectionHeader } from '../../../primitives/settings-subsection-header';
 import { errorToast, successToast } from '../../../primitives/toast';
 import { TypeToConfirmDialog } from '../../../primitives/type-to-confirm-dialog';
 import { ErrorState } from '../../../primitives/error-state';
@@ -24,6 +23,8 @@ import {
 } from '../../../internal/hooks/projects/project-rename-cache';
 import { useDebounce } from '../../../hooks/use-debounce';
 import { useTranslations } from '../../../i18n';
+import { cn } from '../../../internal/lib/utils';
+import { SettingsRowsSkeleton, useLoadReveal } from '../../shared/capability-skeleton';
 import { PROJECT_LANDING_PATH } from '../../../internal/lib/onboarding/landing-destination';
 import { forgetLastProjectId } from '../../../internal/lib/onboarding/last-project-cookie';
 import { PROJECT_ACTIONS } from '../../../internal/lib/project-actions';
@@ -35,7 +36,6 @@ import { SplitNoticeBanner } from '../../../workspace/settings/split-notice-bann
 import {
   deleteWorkspace,
   getProject,
-  setDefaultReasoningEffort,
   updateProject,
   type KortixProject,
   type ProjectInput,
@@ -52,19 +52,6 @@ const GENERAL_TAB_ACTIONS = [
   PROJECT_ACTIONS.PROJECT_DELETE,
 ] as const;
 
-/** The effort ladder the default-effort picker offers. These are models.dev
- *  variant ids — technical values, shown capitalized like the composer's
- *  own effort selector does (its `label`), never translated.
- *
- *  The API clamps the stored default at delivery to what the session's model
- *  actually publishes (`effortVariantForPrompt`), so a pick the session's
- *  model does not carry degrades to Automatic rather than breaking the turn;
- *  the picker still offers the superset the catalog carries. */
-const DEFAULT_EFFORT_OPTIONS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-const DEFAULT_EFFORT_AUTOMATIC = '';
-
-/** `medium` → `Medium` — same casing rule as the composer's effort selector. */
-const effortOptionLabel = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 export const DELETE_WORKSPACE_CONSEQUENCES = [
   'Every member loses access to this workspace',
   'Triggers and scheduled runs stop firing',
@@ -99,11 +86,16 @@ export interface GeneralTabViewProps {
   isError?: boolean;
   errorMessage?: string;
   onRetry?: () => void;
-  /** `GeneralWorkspaceCard` — name + icon editing. Owns its own
-   *  `useMutation`/`useState`, so it's a slot — see this file's header
-   *  comment. Left `undefined` by default so the bare view still renders
+  /** Drawn above the Workspace group (the split notice). A slot, like
+   *  `workspaceRows`: its content owns hooks, so the bare view still renders
    *  under `renderToStaticMarkup` with no providers. */
   generalFieldsSlot?: ReactNode;
+  /** Rows of the Workspace group (`GeneralWorkspaceRows`: icon, name), drawn
+   *  in ONE bordered group with the Workspace ID row under them. */
+  workspaceRows?: ReactNode;
+  /** Drawn after the Workspace group: the account's sign-in rules, key
+   *  rules, compliance and Pause all triggers (the host's `generalExtras`). */
+  afterSlot?: ReactNode;
   /** `GitView` — the repository connection, its status, and the two settings
    *  that change how Kortix uses it. Repositories merged into General as a
    *  "Git repo" subsection (Jay's call, 2026-08-17); a slot for the same
@@ -122,6 +114,12 @@ export interface GeneralTabViewProps {
    *  `generalFieldsSlot`'s fields use. Deleting and editing are separate
    *  permissions, so a custom role can grant one without the other. */
   canDelete?: boolean;
+  /**
+   * The Delete permission is still being asked: the Danger zone draws its
+   * row with the button as a bar, so it does not appear under the page
+   * after the rest has painted.
+   */
+  dangerPending?: boolean;
   workspaceName?: string;
   archiveOpen?: boolean;
   onOpenArchiveDialog?: () => void;
@@ -191,11 +189,14 @@ export function GeneralTabView({
   errorMessage = '',
   onRetry = () => {},
   generalFieldsSlot,
+  workspaceRows,
+  afterSlot,
   workspaceId,
   canLeave = false,
   onOpenLeaveDialog = () => {},
   leaveDialog,
   canDelete = true,
+  dangerPending = false,
   workspaceName = '',
   archiveOpen = false,
   onOpenArchiveDialog = () => {},
@@ -206,15 +207,15 @@ export function GeneralTabView({
 }: GeneralTabViewProps) {
   const showSettings = part !== 'danger';
   const showDanger = part !== 'settings';
+  const reveal = useLoadReveal(isLoading);
   return (
     <div className="mx-auto w-full max-w-2xl space-y-8">
       {/* Danger zone alone is a Workspace settings page: its header names it. */}
       <SettingsTabHeader tab={showSettings ? 'general' : 'danger-zone'} />
 
       {isLoading ? (
-        <div className="space-y-5">
-          <Skeleton className="h-40 rounded-md" />
-          <Skeleton className="h-20 rounded-md" />
+        <div aria-busy>
+          <SettingsRowsSkeleton rows={showSettings ? 3 : 2} />
         </div>
       ) : isError ? (
         <ErrorState
@@ -222,31 +223,43 @@ export function GeneralTabView({
           title={copy.loadFailed}
           description={errorMessage}
           action={
-            <Button variant="outline" size="sm" onClick={onRetry}>
+            <Button variant="outline" onClick={onRetry}>
               {copy.retry}
             </Button>
           }
         />
       ) : (
-        <>
+        <div className={cn('space-y-8', reveal)}>
           {showSettings ? generalFieldsSlot : null}
-          {showSettings && workspaceId ? (
+          {/* The Workspace group: icon, name, then the id, in one box. No
+              section label: the pane heading above already reads "General". */}
+          {showSettings && (workspaceRows || workspaceId) ? (
             <SettingsRowGroup>
-              <SettingsRow label={copy.workspaceId} description={copy.workspaceIdDescription}>
-                <CopyRow value={workspaceId} wrap className="w-full" />
-              </SettingsRow>
+              {workspaceRows}
+              {workspaceId ? (
+                <SettingsRow label={copy.workspaceId} description={copy.workspaceIdDescription}>
+                  <CopyRow value={workspaceId} compact wrap className="max-w-full min-w-0" />
+                </SettingsRow>
+              ) : null}
             </SettingsRowGroup>
           ) : null}
-          {showDanger && (canDelete || canLeave) ? (
-            <section className="space-y-3">
+          {showSettings ? afterSlot : null}
+          {showDanger && (canDelete || canLeave || dangerPending) ? (
+            // `general-danger-zone`: the anchor an old Danger zone address lands on.
+            <section id="general-danger-zone" className="space-y-3">
               {/* On its own page the page title already says Danger zone. */}
               {showSettings ? <SettingsSubsectionHeader title={copy.dangerZone} /> : null}
               <SettingsRowGroup>
                 {canLeave ? (
                   <SettingsRow label={copy.leaveWorkspace} description={copy.leaveDescription}>
-                    <Button variant="outline" size="sm" onClick={onOpenLeaveDialog}>
+                    <Button variant="outline" onClick={onOpenLeaveDialog}>
                       {copy.leaveWorkspace}
                     </Button>
+                  </SettingsRow>
+                ) : null}
+                {dangerPending && !canDelete ? (
+                  <SettingsRow label={copy.deleteWorkspace} description={copy.deleteDescription}>
+                    <Skeleton className="h-[29px] w-32 shrink-0 rounded-lg py-0" />
                   </SettingsRow>
                 ) : null}
                 {canDelete ? (
@@ -255,7 +268,6 @@ export function GeneralTabView({
                       confirmation, not to the affordance that opens it. */}
                   <Button
                     variant="ghost"
-                    size="sm"
                     className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                     onClick={onOpenArchiveDialog}
                   >
@@ -266,7 +278,7 @@ export function GeneralTabView({
               </SettingsRowGroup>
             </section>
           ) : null}
-        </>
+        </div>
       )}
 
       {leaveDialog}
@@ -355,16 +367,13 @@ export function withoutProject(data: unknown, projectId: string): unknown {
  *  `GeneralProjectCard` (name — see this file's header comment for what's
  *  byte-identical) and extended with icon editing, reusing `ProjectIconField`
  *  / `buildProjectEditPatch` unmodified — see this file's header comment. */
-function GeneralWorkspaceCard({
+function GeneralWorkspaceRows({
   project,
   canManage,
-  canManageEffort,
 }: {
   project: KortixProject;
   canManage: boolean;
-  canManageEffort: boolean;
 }) {
-  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const t = useTranslations('settings.workspace');
   const queryClient = useQueryClient();
   const [name, setName] = useState(project.name);
@@ -399,14 +408,6 @@ function GeneralWorkspaceCard({
   });
 
   const { mutate: mutateName, isPending: isRenamePending } = renameMutation;
-
-  const effortMutation = useMutation({
-    mutationFn: (effort: string | null) => setDefaultReasoningEffort(project.project_id, effort),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(qk.project.summary(project.project_id), updated);
-    },
-    onError: (error: Error) => errorToast(error.message || t('updateFailed')),
-  });
 
   useEffect(() => {
     if (!canManage || isRenamePending) return;
@@ -517,12 +518,10 @@ function GeneralWorkspaceCard({
 
   const saving = isDebouncing || isRenamePending;
 
+  // Rows, not a group: `GeneralTabView` draws them in the Workspace group
+  // with the Workspace ID row under them.
   return (
-    // No section label here — the pane heading right above already reads
-    // "General" (this tab's own rail label), and a second "General" directly
-    // under it would repeat the same word. See `settings-tab-header.tsx`.
-    // Both fields share ONE bordered group, Linear-style.
-    <SettingsRowGroup>
+    <>
       <SettingsRow label={t('icon')} description={t('iconDescription')}>
         <ProjectIconField
           value={draftIcon !== undefined ? draftIcon : toIconValue(project.icon, project.icon_glyph)}
@@ -537,7 +536,7 @@ function GeneralWorkspaceCard({
           `has-[>[data-slot=field-content]]:items-start` outranks the
           `items-center` `SettingsRow` applies when there is no description
           (specificity 0,2,0 vs 0,1,0), so a description-less row top-aligns
-          its control against a single-line label. See this task's report. */}
+          its control against a single-line label. */}
       <SettingsRow label={t('name')} description={t('nameDescription')}>
         {saving ? <SaveStatus label={t('saving')} /> : null}
         <Input
@@ -547,48 +546,25 @@ function GeneralWorkspaceCard({
           aria-label={t('name')}
           value={name}
           onChange={(e) => setName(e.target.value)}
-          disabled={!canManage || isRenamePending}
+          // Not disabled while a save runs: that dropped focus mid-typing after
+          // every debounced pause. The autosave effect already waits for it.
+          disabled={!canManage}
           maxLength={120}
-          // Not `variant="popover"` any more: the group it now sits in is
-          // itself `bg-popover`, so a popover-tinted input would vanish into
-          // it. The default `bg-input` is what makes it read as a control.
-          className="h-8 w-56"
+          // Not `variant="popover"`: the group it sits in is itself
+          // `bg-popover`, so a popover-tinted input would vanish into it. The
+          // default `bg-input` is what makes it read as a control.
+          className="w-56"
         />
       </SettingsRow>
-      {/* The project-wide default effort. '' (= null on the wire) means
-          automatic. Delivery injects the stored value only when a prompt
-          carries no variant of its own, so this can never fight an explicit
-          pick made in a session. (The sandbox-provider pin instead uses a
-          distinct '__auto__' sentinel; here the empty string maps 1:1 to the
-          wire's null, so no extra token is needed.) */}
-      <SettingsRow label={t('defaultEffort')} description={t('defaultEffortDescription')}>
-        <Select
-          value={project.default_reasoning_effort ?? DEFAULT_EFFORT_AUTOMATIC}
-          onValueChange={(v) =>
-            effortMutation.mutate(v === DEFAULT_EFFORT_AUTOMATIC ? null : v)
-          }
-          disabled={!canManageEffort || effortMutation.isPending}
-        >
-          <SelectTrigger aria-label={t('defaultEffort')} className="h-8 w-40 shrink-0">
-            <SelectValue placeholder={t('defaultEffortAutomatic')} />
-          </SelectTrigger>
-          <SelectContent align="end">
-            <SelectItem value={DEFAULT_EFFORT_AUTOMATIC}>{t('defaultEffortAutomatic')}</SelectItem>
-            {DEFAULT_EFFORT_OPTIONS.map((effort) => (
-              <SelectItem key={effort} value={effort}>
-                {effortOptionLabel(effort)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </SettingsRow>
-    </SettingsRowGroup>
+      {/* The default reasoning effort lives on the Models page, beside the
+          default model (`ProjectDefaultEffortPicker`), since 2026-12-04. */}
+    </>
   );
 }
 
 /** Container: owns every hook (React Query, IAM probe, archive dialog state)
  *  and renders `GeneralTabView` with real data + slots. Only ever mounted
- *  while this tab is active (`SettingsTabPane` in `settings-panel.tsx`
+ *  while this tab is active (`SettingsTabPane` in `settings-tab-pane.tsx`
  *  returns `null` otherwise), so nothing here fetches on panel open. */
 export function GeneralTab({
   projectId,
@@ -598,8 +574,9 @@ export function GeneralTab({
   projectId: string;
   /** Which half Workspace settings shows (see `GeneralTabViewProps.part`). */
   part?: GeneralTabPart;
-  /** Rendered after the name and icon, before the Danger zone: the workspace's
-   *  account settings (security policy) in Workspace settings › General. */
+  /** Rendered after the Workspace group (icon, name, id): the account's
+   *  sign-in rules, key rules, compliance, legal documents and Pause all
+   *  triggers in Workspace settings › General (the host's `generalExtras`). */
   slot?: ReactNode;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
@@ -629,7 +606,6 @@ export function GeneralTab({
   const closeAccount = useCan({ accountId: project?.account_id ?? undefined }, 'account.delete');
   const canDelete = caps[PROJECT_ACTIONS.PROJECT_DELETE]?.allowed === true && closeAccount.allowed === true;
   const canEdit = caps[PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE]?.allowed === true;
-  const canEditEffort = canEdit;
 
   const archiveMutation = useMutation({
     mutationFn: () =>
@@ -700,21 +676,16 @@ export function GeneralTab({
       isError={projectQuery.isError}
       errorMessage={(projectQuery.error as Error)?.message ?? ''}
       onRetry={() => projectQuery.refetch()}
-      generalFieldsSlot={
-        project ? (
-          <>
-            <SplitNoticeBanner workspaceId={projectId} />
-            <GeneralWorkspaceCard project={project} canManage={canEdit} canManageEffort={canEditEffort} />
-            {slot}
-          </>
-        ) : undefined
-      }
+      generalFieldsSlot={project ? <SplitNoticeBanner workspaceId={projectId} /> : undefined}
+      workspaceRows={project ? <GeneralWorkspaceRows project={project} canManage={canEdit} /> : undefined}
+      afterSlot={project ? slot : undefined}
       // No git-repo slot: Git repo is its own Settings section since
       // 2026-09-03 (`project-settings-sections.ts`).
       workspaceId={project?.project_id}
       canLeave={leave.canLeave}
       onOpenLeaveDialog={leave.open}
       canDelete={canDelete}
+      dangerPending={(caps[PROJECT_ACTIONS.PROJECT_DELETE]?.isLoading ?? false) || closeAccount.isLoading}
       workspaceName={project?.name}
       archiveOpen={archiveOpen}
       onOpenArchiveDialog={() => setArchiveOpen(true)}

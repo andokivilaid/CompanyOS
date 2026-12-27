@@ -29,6 +29,8 @@ export { resetIdentityState } from './reset-identity-state';
 export * from './runtime-hooks';
 export { useRuntimeSupports } from './use-runtime-supports';
 export { useHasSessionDesktop } from './use-has-session-desktop';
+// Whether the session has the person's own computer (`GET /kortix/computer`).
+export { useSessionComputer } from './use-session-computer';
 // The session's one live connection (R5.3). `useSession` mounts it; a host that
 // runs its own copy of a poll (self-heal, sync) gates it on this.
 export { useSessionStreamConnected, useSessionStreamEnded } from './use-session-stream';
@@ -149,6 +151,10 @@ export {
   type UseWorkspacesResult,
   type UseWorkspaceOptions,
 } from './use-workspaces';
+// The workspace access gate (read, request, approval poll, restore) and the shell reads warmed once it opens.
+export { errorStatus, useRestoreWorkspace, useWorkspaceAccess, workspaceAccessQueryOptions, type WorkspaceAccess, type WorkspaceAccessWaiting } from './use-workspace-access';
+export { prefetchWorkspaceShell, sandboxHealthQueryOptions } from './prefetch-workspace-shell';
+export { useSessionStatsTotals } from './use-session-stats';
 export { useWorkspaceSecrets, useProjectSecrets, workspaceSecretsKey, projectSecretsKey } from './use-project-secrets';
 export { useAccountSecretResources, useSessionProviderSecretPools, useSubscriptionUsage, useSubscriptionUsages, useSubscriptionConnections } from './use-provider-secrets';
 export {
@@ -164,8 +170,16 @@ export {
   workspaceTriggerRunsKey, projectTriggerRunsKey,
   type TriggerRunsQueryOptions,
 } from './use-project-triggers';
+// The workspace event log: the live list, one event with its runs, the types seen, emit.
+export {
+  useWorkspaceEvents, useWorkspaceEvent, useWorkspaceEventDetails, useWorkspaceEventTypes, useWorkspaceEventCatalog, useEmitWorkspaceEvents,
+  workspaceEventsKey, workspaceEventListKey, workspaceEventKey, workspaceEventTypesKey,
+  prependWorkspaceEvents, buildWorkspaceEventDetailQueries,
+  type WorkspaceEventsFilter, type WorkspaceEventsOptions,
+} from './use-workspace-events';
 export { useWorkspaceReminders, useProjectReminders, useSessionReminders } from './use-reminders';
 export { useUnifiedTriggers } from './use-unified-triggers';
+export { useSchedulingState, useResumeScheduling, useTriggerPauseExempt, useSchedulingPauseNotice } from './use-scheduling-state';
 export {
   runWorkspaceGoalControl, runProjectGoalControl,
   useWorkspaceGoal, useProjectGoal,
@@ -193,6 +207,64 @@ export {
   useWorkspaceEvalTrialFile,
 } from './use-evals';
 export {
+  useAddBotChannel,
+  useAddBotMember,
+  useAddBotMemoryNote,
+  useAllBotRuns,
+  useArchiveBot,
+  useBot,
+  useBotChannels,
+  useBotChat,
+  useBotImessageHandles,
+  useBotInbox,
+  useBotMembers,
+  useBotRuns,
+  useBots,
+  useCreateBot,
+  useCreateBotImessagePairing,
+  useDeleteBot,
+  useMarkBotRead,
+  useNeedsYou,
+  usePrefetchBot,
+  useRemoveBotChannel,
+  useRemoveBotImessageHandle,
+  useRemoveBotMember,
+  useResolveBotInboxItem,
+  useSetBotTabs,
+  useUnarchiveBot,
+  useUpdateBot,
+} from './use-bots';
+export { useBotThreadLiveReply } from './use-bot-thread-live-reply';
+export { useBotChatDrafts } from './use-bot-chat-drafts';
+export {
+  BOT_SUGGESTIONS_WAIT_MS,
+  prefetchBotTask,
+  useBotSuggestionsRequestedAt,
+  useBotTask,
+  useBotTaskCounts,
+  useBotTaskReplies,
+  useBotTaskReply,
+  useBotTasks,
+  useCreateBotTask,
+  useCreateSessionReminder,
+  usePrefetchBotTask,
+  useRequestBotSuggestions,
+  useUpdateBotTask,
+  type BotTaskDraft,
+  type BotTaskReplyBubble,
+} from './use-bot-tasks';
+export { useBotMessages, useSendBotMessage, type BotMessageDraft, type BotMessagesView } from './use-bot-messages';
+export {
+  useBoardChannel,
+  useBoardChannelMessages,
+  useBoardChannels,
+  useBoardChannelWorkers,
+  useCreateBoardChannel,
+  usePostBoardChannelMessage,
+  useUpdateBoardChannel,
+  type BoardChannelMessageDraft,
+} from './use-board-channels';
+export {
   useWorkspaceCalendarActions,
   useWorkspaceCalendarItem,
   useWorkspaceCalendarItems,
@@ -200,7 +272,7 @@ export {
 } from './use-calendar';
 export { useRoom, useRoomConversations, useRoomMessages, useRoomThread, useRooms, useSpaceRoom } from './use-rooms';
 export { usePeerMessages, useReachableAgents, useSessionWorkflows, useTeamTasks, useTeammates } from './use-multi-agent';
-export { prefetchArtifact, useArtifact, useArtifactMutations, useArtifactText, useArtifactTypes, useArtifactVersions, useArtifacts } from './use-artifacts';
+export { useArtifactFolders, useArtifactFolderMutations, prefetchArtifact, useArtifact, useArtifactMutations, useArtifactText, useArtifactTypes, useArtifactVersions, useArtifacts } from './use-artifacts';
 export {
   useApproveCaptureDevice,
   useApproveCaptureEnrollment,
@@ -230,7 +302,11 @@ export { useSessionMessageAuthors } from './use-session-message-authors';
 export { useSessionModelUsage } from './use-session-model-usage';
 export { useSessionUsage } from './use-session-usage';
 export { RUNNING_SESSIONS_LIMIT, useRunningSessions } from './use-running-sessions';
-export { useChangeRequests, changeRequestsKey } from './use-change-requests';
+export { useChangeRequests, changeRequestsKey, useConfigSuggestions } from './use-change-requests';
+export { useGrantRequests, useRequestAccess } from './use-grant-requests';
+export { useConfigVersion, useConfigVersions } from './use-config-versions';
+export { useConfigExport } from './use-config-export';
+export { useGitSync } from './use-git-sync';
 export { useGatewayRoutingPolicy, gatewayRoutingPolicyKey } from './use-gateway-routing-policy';
 export {
   useWorkspaceApps, useProjectApps,
@@ -239,6 +315,8 @@ export {
   useAppMachines,
   useAppVolumes,
   useAppVolumeSnapshots,
+  useAppDomains,
+  appDomainsKey,
   appMachinesKey,
   appVolumesKey,
   useAppAccess,
@@ -252,6 +330,7 @@ export {
 
 export * from './use-admin-accounts';
 export * from './use-admin-credit-codes';
+export * from './use-admin-instance-admins';
 export * from './use-admin-role';
 export * from './use-admin-projects';
 export * from './use-admin-activity-analytics';
@@ -261,6 +340,8 @@ export * from './use-impersonation';
 export * from './use-teams-installations';
 export * from './use-tunnel';
 export * from './use-chrome-connections';
+export * from './use-browser-accounts';
+export * from './use-session-browser';
 export * from './use-admin-sandboxes';
 export * from './use-authenticated-preview-url';
 export * from './use-static-file-preview';
@@ -296,6 +377,7 @@ export { fileContentKeys, binaryBlobKeys, fileListKeys, gitStatusKeys } from './
 export * from './query-contracts';
 export * from './use-project-name';
 export * from './use-project-session';
+export * from './use-session-agent-switch';
 export * from './use-session-participants';
 export * from './use-project-sessions';
 export {
@@ -305,6 +387,7 @@ export {
   useJoinWorkspaceSpace, useJoinProjectSpace,
   useLeaveWorkspaceSpace, useLeaveProjectSpace,
   useWorkspaceSpaceMembers, useProjectSpaceMembers,
+  useWorkspaceSpaceActivity,
   useRemoveWorkspaceSpaceMember, useRemoveProjectSpaceMember,
   useCreateWorkspaceSpace, useCreateProjectSpace,
   useMarkChannelsOnboarding,
@@ -322,6 +405,8 @@ export {
   useWorkspaceSpaceProactive, useProjectSpaceProactive,
   useSetWorkspaceSpaceProactive, useSetProjectSpaceProactive,
 } from './use-project-spaces';
+// Agent directory (`channels`): the workspace's agents a person can message.
+export { useSetWorkspaceAgentPaused, useWorkspaceAgentDirectory } from './use-workspace-agent-directory';
 // Session groups (`session_groups`): the project's shared folders of sessions.
 export {
   useCreateWorkspaceSessionGroup, useCreateProjectSessionGroup,
@@ -329,6 +414,7 @@ export {
   useWorkspaceSessionGroups, useProjectSessionGroups,
   useRenameWorkspaceSessionGroup, useRenameProjectSessionGroup,
   useUpdateWorkspaceSessionGroup,
+  useUpdateWorkspaceSessionGroupMemory,
   useSetWorkspaceSessionGroupSharing,
   useSetWorkspaceSessionGroupTabs,
   useReorderWorkspaceSessionGroups, useReorderProjectSessionGroups,
@@ -336,18 +422,37 @@ export {
 } from './use-session-groups';
 export * from './use-sessions-needing-input';
 export * from './use-session-asks';
+export * from './use-message-reactions';
 // The review inbox: needs-you counts for badges, and the paged list (KRTX-2316).
 export * from './use-review-summary';
 // The caller's notification inbox, preferences and session watch (KRTX-1742).
 export * from './use-notifications';
 export * from './use-session-list-state';
-export * from './session-cache-write';
+export {
+  applyToCachedSessionShape,
+  findCachedProjectSession,
+  findCachedWorkspaceSession,
+  readCachedWorkspaceSessions,
+  refileCachedProjectSession,
+  refileCachedWorkspaceSession,
+  removeCachedProjectSession,
+  removeCachedWorkspaceSession,
+  updateCachedProjectSessions,
+  updateCachedWorkspaceSessions,
+  upsertCachedProjectSession,
+  upsertCachedWorkspaceSession,
+  upsertIntoCachedSessionShape,
+  type ProjectSessionsUpdater,
+  type WorkspaceSessionsUpdater,
+} from './session-cache-write';
 export * from './use-cached-workspace-sessions';
 export * from './invalidate-project';
 export * from './use-feature-flag';
 export * from './use-project-memory';
 export * from './use-project-search';
 export * from './use-project-files';
+// Which of your own files new sessions of an agent see (flag `path_access`).
+export * from './use-agent-file-scope';
 
 // "Sign in with Kortix" — the browser half of `createKortixAuth`
 // (`@kortix/sdk/server`): the viewer hook and the sign-in link.

@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'bun:test';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, forwardRef, type ReactNode } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 
@@ -15,7 +16,7 @@ Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, con
  */
 
 let creates = 0;
-let searchParams = new URLSearchParams();
+const searchParams = new URLSearchParams();
 
 mock.module('next/navigation', () => ({
   useRouter: () => ({ push: () => {}, replace: () => {}, back: () => {}, prefetch: () => {} }),
@@ -76,6 +77,7 @@ mock.module('@/features/workspace/account-top-bar', () => ({
 mock.module('@kortix/ui/workspace/new/advanced-fields', () => ({
   AdvancedFields: () => createElement('div', { 'data-testid': 'advanced-stub' }),
 }));
+mock.module('@kortix/ui/workspace/new/use-git-account-choice', () => ({ useGitAccountChoiceShown: () => false }));
 
 // motion/react with no DOM: render the same tag with the animation-only props
 // stripped, and always claim reduced motion so no animation timing runs. The
@@ -165,7 +167,11 @@ function errorText(renderer: ReactTestRenderer): string | null {
 async function renderPage(): Promise<ReactTestRenderer> {
   let renderer: ReactTestRenderer | undefined;
   await act(async () => {
-    renderer = create(createElement(NewWorkspacePage));
+    renderer = create(
+      <QueryClientProvider client={new QueryClient()}>
+        <NewWorkspacePage />
+      </QueryClientProvider>,
+    );
   });
   if (!renderer) throw new Error('page did not render');
   return renderer;
@@ -292,19 +298,8 @@ test('motion mock preserves MotionConfig for sibling components', async () => {
   ).toBe('<span>Sibling content</span>');
 });
 
-test('?name= from the chooser seeds the field and the random suggestion leaves it alone', async () => {
-  searchParams = new URLSearchParams('name=Calm River');
-  try {
-    const renderer = await renderPage();
-    expect(findInput(renderer).props.value).toBe('Calm River');
-    await unmount(renderer);
-  } finally {
-    searchParams = new URLSearchParams();
-  }
-});
-
-test('with no ?name= the page still suggests a name', async () => {
+test('the page suggests a name after the signed-in owner (KRTX-5734)', async () => {
   const renderer = await renderPage();
-  expect(String(findInput(renderer).props.value)).toMatch(/^[A-Z][a-z]+ [A-Z][a-z]+$/);
+  expect(String(findInput(renderer).props.value)).toBe('Demo workspace');
   await unmount(renderer);
 });

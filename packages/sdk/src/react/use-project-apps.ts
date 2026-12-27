@@ -2,6 +2,10 @@
 
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  addAppDomain,
+  listAppDomains,
+  removeAppDomain,
+  verifyAppDomain,
   createAppVolumeSnapshot,
   destroyAppMachine,
   destroyAppVolume,
@@ -81,7 +85,12 @@ export function useWorkspaceApps(projectId: string | null | undefined) {
   const create = useMutation({ mutationFn: (input: Parameters<typeof createApp>[1]) => createApp(projectId as string, input), ...opts });
   const update = useMutation({
     mutationFn: (args: { appId: string; input: Parameters<typeof updateApp>[2] }) => updateApp(projectId as string, args.appId, args.input),
-    ...opts,
+    // Filing in a folder is grouping only: the App lists, not the access sessions under their key
+    // (refetched, each re-mints its URL and every live preview reloads).
+    onSuccess: (_updated: unknown, args: { appId: string; input: Parameters<typeof updateApp>[2] }) =>
+      args?.input && Object.keys(args.input).every((key) => key === 'folder_id')
+        ? queryClient.invalidateQueries({ queryKey, predicate: (q) => q.queryKey[queryKey.length + 1] !== 'access' })
+        : invalidate(),
   });
   const start = useMutation({ mutationFn: (appId: string) => startApp(projectId as string, appId), ...opts });
   const stop = useMutation({ mutationFn: (appId: string) => stopApp(projectId as string, appId), ...opts });
@@ -281,6 +290,47 @@ export function useAppMachines(projectId: string | null | undefined, appId: stri
   const destroy = useMutation({ mutationFn: (machineId: string) => destroyAppMachine(projectId as string, appId as string, machineId), ...opts });
   const scale = useMutation({ mutationFn: (count: Record<string, number>) => scaleApp(projectId as string, appId as string, count), ...opts });
   return { ...query, start, stop, restart, destroy, scale };
+}
+
+export const appDomainsKey = (projectId: string | null | undefined, appId: string | null | undefined) =>
+  qk.project.appDomains(projectId ?? '', appId ?? '');
+
+const SETTLED_DOMAIN = new Set(['active', 'failed']);
+
+/**
+ * An App's custom domains (capability `custom_domains`), with add, verify and
+ * remove. Polled every 15 s while a domain is `pending` or `connecting`: Kortix
+ * checks DNS by itself, so a record the owner just added shows up unasked.
+ * A refused `add` is not passed to the client's default mutation error
+ * handler: read it from `add.error` (an `ApiError` with `code`).
+ */
+export function useAppDomains(projectId: string | null | undefined, appId: string | null | undefined) {
+  const queryClient = useQueryClient();
+  const queryKey = appDomainsKey(projectId, appId);
+  const query = useQuery({
+    queryKey,
+    queryFn: () => listAppDomains(projectId as string, appId as string),
+    enabled: !!projectId && !!appId,
+    ...contract('inventory'),
+    refetchInterval: (query: { state: { data?: { domains: Array<{ status: string }> } } }) =>
+      query.state.data?.domains.some((domain) => !SETTLED_DOMAIN.has(domain.status)) ? 15_000 : false,
+  });
+  // A domain change refreshes the list and the App list, whose Apps carry `custom_domains`.
+  const invalidate = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey }),
+    invalidateProjectApps(queryClient, projectId),
+  ]);
+  const opts = { onSuccess: invalidate };
+  // A refusal (`app_domain_invalid`, `app_domain_taken`, a 402, …) stays in `add.error` for the
+  // host to show at its hostname field: an own onError replaces the client's default handler.
+  const add = useMutation({
+    mutationFn: (hostname: string) => addAppDomain(projectId as string, appId as string, hostname),
+    ...opts,
+    onError: () => undefined,
+  });
+  const verify = useMutation({ mutationFn: (domainId: string) => verifyAppDomain(projectId as string, appId as string, domainId), ...opts });
+  const remove = useMutation({ mutationFn: (domainId: string) => removeAppDomain(projectId as string, appId as string, domainId), ...opts });
+  return { ...query, add, verify, remove };
 }
 
 /** An App's volumes, with snapshot, restore, fork, extend and destroy. */

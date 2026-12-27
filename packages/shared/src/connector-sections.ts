@@ -29,7 +29,7 @@ export const POPULAR_SECTION = 'popular';
  * raw category is put through this before it is looked up. That is what lets
  * the ordering survive contact with the live feeds: these categories are
  * third-party strings nothing in this repo enumerates or controls, so matching
- * them literally would break the first time Pipedream shipped `Sales & CRM`
+ * them literally would break the first time Composio shipped `Sales & CRM`
  * where the Discover feed ships `sales-crm`.
  *
  * A slug or display name folds the same way: `Google Sheets`, `google_sheets`

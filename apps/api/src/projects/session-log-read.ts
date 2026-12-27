@@ -3,31 +3,10 @@
  *
  * `readSessionLogPage` serves `GET .../log` (`SessionLogPage`, `@kortix/api-contract/session-log`).
  *
- * `readStoredTranscriptWindow` is the stored transcript every v1 read serves (`transcript?shape=sync`,
- * the `shape=compact` fallback, the open bundle, the public share, and MCP `read_session` through
- * the transcript route): `toV1` of the log in the v1 window shape (`MirrorSnapshot`). No stored
- * message in the read thread answers null ("nothing saved"). Both kinds of thread answer: a `fromV1`
- * one (OpenCode) and a native one (pi, no `kortix.transcript.v1` ext), whose v1 rows are the ones
- * the SDK renders through `toV1`.
- *
- * A session with no log answers as one with nothing saved: the v1 mirror is gone (P8.2 Release B2).
- *
- * The v1 window over a `fromV1` thread equals the mirror's window (deep equality), with these named differences:
- * - `captured_at` is the log's last write (the read thread's newest message write, or the session
- *   record's), not the capture time.
- * - `head_complete` is true: the journal holds the whole session.
- * - an attachment the API's capture uploaded keeps the `kortix-attachment://` url the mirror row
- *   has only when the journal sent it; the daemon never sees that url.
- * - object key order: the log path builds its own; key order is not a wire contract.
- * - a text over 200,000 characters: the mirror cuts it (`MIRROR_MAX_PART_CHARS`); the log keeps
- *   the whole text. A text over 256 kB is a preview in the row (F3, `session-log-blobs.ts`):
- *   this read puts the whole text back from its object, after the transaction.
- * Paging: a `fromV1` thread serves the mirror order (`created`, then id), which is its seq order
- * (the OpenCode adapter issued seqs in `fromV1`'s order). A cursor that names a message anchors on
- * the `created_at` column, while rows sort on `info.time.created` (`-Infinity` when absent; the
- * column then holds the ingest time). The two agree for every row with a creation time. A native
- * thread serves seq order, pi's append order: two of its messages can share a millisecond with ids
- * that sort against their seqs, and a key order would skip or repeat one at a page boundary.
+ * The v1 transcript reads (`toV1` of the log in the v1 window shape: `GET …/transcript`, the open
+ * bundle's v1 window) were removed by session-log plan P8.3. `withKeptToolInputs` still runs
+ * `toV1` on one message of a `fromV1` thread, to serve an old backfilled tool call with the input
+ * the v1 mirror kept.
  *
  * `readSessionLogPage` answers `'unknown_thread'` for a `thread` the session does not have.
  */
@@ -38,165 +17,124 @@ import {
   type SessionLogBlock,
   type SessionLogMessage,
   type SessionLogPage,
-  type V1Row,
 } from '@kortix/api-contract/session-log';
 import { KORTIX_TRANSCRIPT_SCHEMA } from '@kortix/api-contract/transcript';
-import { projectSessions, sessionLogMessages, sessionLogs, sessionLogThreads } from '@kortix/db';
-import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, max, sql, type SQL } from 'drizzle-orm';
+import { sessionLogMessages, sessionLogs, sessionLogThreads } from '@kortix/db';
+import { inArray, sql } from 'drizzle-orm';
 import { config } from '../config';
+import { ByteLru } from '../shared/byte-lru';
+import { encodedDocument, encodedDocumentSize, type EncodedDocument } from '../shared/encoded-document';
 import { db } from '../shared/db';
-import { qualifiedColumn } from '../shared/sql-qualified-column';
-import {
-  restoreStrippedToolParts,
-  UnknownTranscriptCursorError,
-  type MirrorSnapshot,
-} from './lib/session-transcript-mirror';
-import { rehydrateLargeTexts } from './session-log-blobs';
+import { restoreStrippedToolParts } from './lib/stripped-tool-parts';
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type J = Record<string, unknown>;
-type ThreadRow = { threadId: string; parentThreadId: string | null; record: J };
-
-const READ_ONLY = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
-/** `toV1` keeps a native thread's system and context messages only from this producer. */
-const V1_IMPORT = 'kortix-v1-import';
-/** Where `fromV1` keeps a superseded row's runtime session id. */
-const RUNTIME_PATH = `$.ext.* ? (@.version == "${KORTIX_TRANSCRIPT_SCHEMA}").data.runtime_session_id`;
 
 const v1Ext = (record: J) =>
   Object.values((record.ext ?? {}) as Record<string, { version?: string; native_id?: string; data?: J }>).find(
     (e) => e?.version === KORTIX_TRANSCRIPT_SCHEMA,
   );
-/** `toV1`'s runtime session id of a thread: the v1 ext's native id, else the thread id. */
-const nativeOf = (t: ThreadRow) => {
-  const e = v1Ext(t.record);
-  return e ? (e.native_id ?? null) : t.threadId;
-};
-const rootOf = (threads: ThreadRow[]) => threads.find((t) => t.parentThreadId === null) ?? threads[0];
-
-function readThreads(tx: Tx, sessionId: string): Promise<ThreadRow[]> {
-  return tx
-    .select({ threadId: sessionLogThreads.threadId, parentThreadId: sessionLogThreads.parentThreadId, record: sessionLogThreads.record })
-    .from(sessionLogThreads)
-    .where(eq(sessionLogThreads.sessionId, sessionId))
-    .orderBy(asc(sessionLogThreads.createdAt), asc(sessionLogThreads.threadId));
-}
-
-// ─── GET .../log ─────────────────────────────────────────────────────────────
-
 type PageInput = { sessionId: string; threadId: string | null; beforeSeq: number | null; limit: number };
 
-const threadScope = (input: PageInput, threadId: string) =>
-  and(
-    eq(sessionLogMessages.sessionId, input.sessionId),
-    eq(sessionLogMessages.threadId, threadId),
-    isNull(sessionLogMessages.deletedAt),
-    input.beforeSeq === null ? undefined : lt(sessionLogMessages.seq, input.beforeSeq),
-  ) as SQL;
-
-/** Rows the page window would carry, newest first, each with its stored record size (`pg_column_size`, bytes on disk ≈ a lower bound of the JSON payload). */
-type SizedWindowRow = { seq: number; bytes: number };
-
 /**
- * How many window rows the page budget serves.
- *
- * Rows arrive seq-descending (newest first). The page keeps the newest whole
- * messages and drops the tail rows that would overflow `budget`; the newest
- * message is served however large it is (an empty page answers nothing, and the
- * route's clients read that as no log). A dropped tail means older messages
- * exist: the caller answers `has_more: true` and clients read on with `before_seq`.
+ * The rows a page is made of: every thread, the thread asked for, and the window's keys with one row
+ * more, which answers `has_more`. `version` is the transaction that wrote the row (`xmin`). `records`:
+ * with the payload sizes and thread records a page needs; without, no payload is opened.
  */
-export function keptUnderBudget(rows: SizedWindowRow[], budget: number): {
-  keptCount: number;
-  /** The oldest kept row's `seq`; `null` when nothing was dropped (no lower bound needed). */
-  oldestKeptSeq: number | null;
-  dropped: boolean;
-} {
-  let acc = 0;
-  let keptCount = 0;
-  for (const row of rows) {
-    if (keptCount > 0 && acc + row.bytes > budget) break;
-    acc += row.bytes;
-    keptCount += 1;
-  }
-  const dropped = keptCount < rows.length;
-  return { keptCount, oldestKeptSeq: dropped ? rows[keptCount - 1]!.seq : null, dropped };
+const pageRows = ({ sessionId, threadId, beforeSeq, limit }: PageInput, records: boolean) => sql`
+    threads as materialized (
+      select thread_id, parent_thread_id, created_at, xmin::text as version ${records ? sql`, record` : sql``} from ${sessionLogThreads} where session_id = ${sessionId}
+    ), target as materialized (
+      select coalesce(${threadId}::text,
+        (select thread_id from threads order by parent_thread_id is not null, created_at, thread_id limit 1),
+        -- Journal messages may arrive before the first thread upsert.
+        (select thread_id from ${sessionLogMessages} where session_id = ${sessionId} order by seq limit 1)
+      ) as thread_id
+    ), probe as materialized (
+      select message_id, seq, xmin::text as version ${records ? sql`, pg_column_size(record) as bytes` : sql``} from ${sessionLogMessages}
+      where session_id = ${sessionId} and thread_id = (select thread_id from target) and deleted_at is null
+        ${beforeSeq === null ? sql`` : sql`and seq < ${beforeSeq}`}
+      order by seq desc limit ${limit + 1}
+    )`;
+
+/** Changes when any row of {@link pageRows} or the log row (`l`) does, whatever wrote it. */
+const pageVersion = sql`md5(concat_ws('|', l.xmin::text, target.thread_id,
+      (select string_agg(thread_id || ':' || version, ',' order by thread_id) from threads),
+      (select string_agg(message_id || ':' || version, ',' order by seq desc) from probe)))`;
+
+/** One statement gives the log, thread choice and bounded window one MVCC snapshot.
+ * Probe only sizes and keys; fetch payloads only for kept rows (none for a pointer).
+ * The extra row answers has_more even when the byte budget cuts the page short. */
+async function readVersionedPage(input: PageInput): Promise<{ page: SessionLogPage; version: string } | 'unknown_thread' | null> {
+  const { sessionId, threadId, limit } = input;
+  const [row] = await db.execute<{
+    session: SessionLogPage['session']; generation: number;
+    threads: { id: string; record: SessionLogPage['threads'][number] }[];
+    thread_id: string | null; messages: SessionLogMessage[]; has_more: boolean; version: string;
+  }>(sql`
+    with ${pageRows(input, true)}, sized as materialized (
+      select message_id, seq, row_number() over w as pos, sum(bytes) over w as total
+      from probe window w as (order by seq desc)
+    ), kept as materialized (
+      select message_id, seq from sized where pos <= ${limit} and (pos = 1 or total <= ${config.SESSION_LOG_PAGE_MAX_BYTES})
+    )
+    select l.record as session, l.generation, target.thread_id,
+      coalesce((select json_agg(json_build_object('id', thread_id, 'record', record) order by created_at, thread_id) from threads), '[]') as threads,
+      coalesce((select json_agg(m.record order by k.seq) from kept k join ${sessionLogMessages} m
+        on m.session_id = ${sessionId} and m.message_id = k.message_id), '[]') as messages,
+      (select count(*) from sized) > (select count(*) from kept) as has_more,
+      ${pageVersion} as version
+    from ${sessionLogs} l cross join target where l.session_id = ${sessionId}
+  `);
+  if (!row) return null;
+  const { version, ...page } = row;
+  const thread = page.threads.find((t) => t.id === page.thread_id);
+  if (threadId !== null && !thread) return 'unknown_thread';
+  return {
+    version,
+    page: {
+      ...page,
+      threads: page.threads.map((t) => t.record),
+      messages: page.messages.map((message) => withKeptToolInputs(page.session, thread?.record, message)),
+    },
+  };
 }
 
-/** One page of one thread. Null when the session has no stored log (a new session). */
-export function readSessionLogPage(input: PageInput): Promise<SessionLogPage | 'unknown_thread' | null> {
-  return db.transaction(async (tx) => {
-    const [log] = await tx
-      .select({ generation: sessionLogs.generation, record: sessionLogs.record })
-      .from(sessionLogs)
-      .where(eq(sessionLogs.sessionId, input.sessionId))
-      .limit(1);
-    if (!log) return null;
-    const threads = await readThreads(tx, input.sessionId);
-    if (input.threadId !== null && !threads.some((t) => t.threadId === input.threadId)) return 'unknown_thread' as const;
-    let threadId = input.threadId ?? rootOf(threads)?.threadId ?? null;
-    if (threadId === null) {
-      // A journal batch may carry messages before their thread upsert.
-      const [first] = await tx
-        .select({ threadId: sessionLogMessages.threadId })
-        .from(sessionLogMessages)
-        .where(eq(sessionLogMessages.sessionId, input.sessionId))
-        .orderBy(asc(sessionLogMessages.seq))
-        .limit(1);
-      threadId = first?.threadId ?? null;
-    }
-    const threadRecord = threads.find((t) => t.threadId === threadId)?.record;
-    // The page budget bounds the read's wire cost: `GET …/log` serves a window of whole stored
-    // records and a heavy session's page carried tens of MB (the read scales with the page
-    // payload: 40 MB ran ~330 ms on loopback; prod `db;dur` was ~96 % of a 1–5 s read —
-    // KRTX-4508). Probe the window's seq and sizes first (TOAST pointers, no payload), keep
-    // the newest run under `SESSION_LOG_PAGE_MAX_BYTES`, then read only those records in full.
-    // A pointer read (`limit: 0` — the snapshot route's `?transcript=0`, documented "session,
-    // generation, threads, no messages") reads NO payload at all: it used to read the newest
-    // record whole and slice it away, which paid a heavy session's multi-MB detoast on every
-    // session open (KRTX-4733: prod slow rows 1.1–4.8 s, `db;dur` 90–98 % of wall).
-    let budgetCut = false;
-    let windowRows: SizedWindowRow[] = [];
-    const rows =
-      threadId === null
-        ? []
-        : await (async () => {
-            const scope = threadScope(input, threadId);
-            windowRows = await tx
-              .select({ seq: sessionLogMessages.seq, bytes: sql<number>`pg_column_size(${sessionLogMessages.record})::int` })
-              .from(sessionLogMessages)
-              .where(scope)
-              .orderBy(desc(sessionLogMessages.seq))
-              .limit(input.limit + 1);
-            if (input.limit === 0) return [];
-            const kept = keptUnderBudget(windowRows, config.SESSION_LOG_PAGE_MAX_BYTES);
-            budgetCut = kept.dropped;
-            let payloadScope = scope;
-            if (kept.dropped) {
-              payloadScope = and(scope, gte(sessionLogMessages.seq, kept.oldestKeptSeq!)) as SQL;
-            }
-            return (await tx
-              .select({ record: sessionLogMessages.record })
-              .from(sessionLogMessages)
-              .where(payloadScope)
-              .orderBy(desc(sessionLogMessages.seq))
-              .limit(kept.keptCount));
-          })();
-    return {
-      session: log.record as SessionLogPage['session'],
-      generation: log.generation,
-      threads: threads.map((t) => t.record as SessionLogPage['threads'][number]),
-      thread_id: threadId,
-      messages: rows
-        .slice(0, input.limit)
-        .reverse()
-        .map((r) => withKeptToolInputs(log.record as J, threadRecord, r.record as SessionLogMessage)),
-      // The probe's row count is the truth for every limit: with `limit: 0` the page serves
-      // no messages, so "older messages exist" is just "the window holds a row" (the payload
-      // `rows` are empty and the budget never cut a one-row window).
-      has_more: budgetCut || windowRows.length > input.limit,
-    };
-  }, READ_ONLY);
+export async function readSessionLogPage(input: PageInput): Promise<SessionLogPage | 'unknown_thread' | null> {
+  const read = await readVersionedPage(input);
+  return read && read !== 'unknown_thread' ? read.page : read;
+}
+
+/** The {@link pageVersion} of a page now, null without a log. It opens no payload: under 1 ms. */
+async function pageVersionNow(input: PageInput): Promise<string | null> {
+  const [row] = await db.execute<{ version: string }>(sql`
+    with ${pageRows(input, false)}
+    select ${pageVersion} as version from ${sessionLogs} l cross join target where l.session_id = ${input.sessionId}
+  `);
+  return row?.version ?? null;
+}
+
+// replica-local, never stale: a document is served only when the rows it was made of are the rows of now.
+const pageDocuments = new ByteLru<{ version: string; document: EncodedDocument }>(64 * 1024 * 1024);
+
+/**
+ * A page as the document `render` makes of it, compressed once. A client that polls a log gets the same page most of the
+ * time (prod, 24 h to 2026-12-23: one CLI read one log 42,294 times, about 0.6 s each), so a page made
+ * before is checked against its rows and served again. The first read of a page costs no extra statement.
+ * `variant` names the render. The caller has checked that the reader may read the session.
+ */
+export async function readSessionLogPageDocument(
+  input: PageInput,
+  variant: string,
+  render: (page: SessionLogPage) => unknown,
+): Promise<EncodedDocument | 'unknown_thread' | null> {
+  const key = JSON.stringify([input.sessionId, input.threadId, input.beforeSeq, input.limit, variant]);
+  const made = pageDocuments.get(key);
+  if (made && made.version === (await pageVersionNow(input))) return made.document;
+  const read = await readVersionedPage(input);
+  if (!read || read === 'unknown_thread') return read;
+  const document = encodedDocument(render(read.page));
+  pageDocuments.set(key, { version: read.version, document }, encodedDocumentSize(document));
+  return document;
 }
 
 type ToolCall = Extract<SessionLogBlock, { type: 'tool_call' }>;
@@ -236,161 +174,6 @@ export function withKeptToolInputs(session: J, thread: J | undefined, message: S
       };
     }),
   };
-}
-
-// ─── v1 reads ────────────────────────────────────────────────────────────────
-
-type WindowInput = {
-  sessionId: string;
-  limit: number;
-  before?: string | null;
-  /** A runtime session inside this session (a sub-agent); omitted: the root. */
-  runtimeSessionId?: string | null;
-};
-
-/** The mirror order: `created` (missing first), then id. */
-const created = (r: V1Row) => {
-  const t = (r.info as { time?: { created?: unknown } })?.time?.created;
-  return typeof t === 'number' && Number.isFinite(t) ? t : -Infinity;
-};
-const idOf = (r: V1Row) => String((r.info as { id?: unknown })?.id ?? '');
-const keyCompare = (a: { at: number; id: string }, b: { at: number; id: string }) =>
-  a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-const keyOf = (r: V1Row) => ({ at: created(r), id: idOf(r) });
-
-/** The stored transcript window: `toV1` of the log. Null when the session has no log or the log has nothing to serve. */
-export async function readStoredTranscriptWindow(input: WindowInput): Promise<MirrorSnapshot | null> {
-  // One round trip for the session record and the threads.
-  const [row] = await db
-    .select({
-      record: sessionLogs.record,
-      updatedAt: sessionLogs.updatedAt,
-      projectId: sessionLogs.projectId,
-      threads: sql<ThreadRow[] | null>`(SELECT json_agg(json_build_object('threadId', ${sessionLogThreads.threadId}, 'parentThreadId', ${sessionLogThreads.parentThreadId}, 'record', ${sessionLogThreads.record}) ORDER BY ${sessionLogThreads.createdAt}, ${sessionLogThreads.threadId}) FROM ${sessionLogThreads} WHERE ${sessionLogThreads.sessionId} = ${qualifiedColumn(projectSessions.sessionId)})`,
-    })
-    .from(projectSessions)
-    .leftJoin(sessionLogs, eq(sessionLogs.sessionId, projectSessions.sessionId))
-    .where(eq(projectSessions.sessionId, input.sessionId))
-    .limit(1);
-  if (!row) return null;
-  if (row.record === null || row.updatedAt === null || row.projectId === null) return null;
-  const log = { record: row.record, updatedAt: row.updatedAt, projectId: row.projectId };
-  const threads = row.threads ?? [];
-  const root = rootOf(threads);
-  const stated = v1Ext(log.record)?.data;
-  const rootId = stated && 'root_id' in stated ? ((stated.root_id as string | null) ?? null) : root ? nativeOf(root) : null;
-  const target = input.runtimeSessionId || rootId;
-  // A runtime session that is no thread of its own is an old root, merged into the root thread.
-  const thread = threads.find((t) => nativeOf(t) === target) ?? root;
-  if (!target || !thread) return null;
-  const v1Thread = !!v1Ext(thread.record);
-
-  const toRows = (records: J[]) =>
-    toV1({ ...(log.record as object), session_id: input.sessionId, threads: [{ ...thread.record, messages: records }] } as unknown as SessionLog)
-      .rows.filter((r) => r.runtime_session_id === target);
-
-  const read = await db.transaction(async (tx) => {
-    // The rows `toV1` gives runtime session `target`. Only a superseded (out-of-context) message
-    // carries its own runtime id; every other message has its thread's.
-    const nativeIsTarget = nativeOf(thread) === target;
-    const scope = and(
-      eq(sessionLogMessages.sessionId, input.sessionId),
-      eq(sessionLogMessages.threadId, thread.threadId),
-      isNull(sessionLogMessages.deletedAt),
-      // `toV1` gives a native thread's system and context messages no row.
-      v1Thread
-        ? undefined
-        : sql`(${sessionLogMessages.role} <> 'system' AND ${sessionLogMessages.kind} <> 'context' OR ${sessionLogMessages.producer} ->> 'harness' = ${V1_IMPORT})`,
-      sql`CASE WHEN ${sessionLogMessages.inContext} THEN ${nativeIsTarget}::boolean
-        WHEN jsonb_path_exists(${sessionLogMessages.record}, ${RUNTIME_PATH}::jsonpath)
-          THEN jsonb_path_query_first(${sessionLogMessages.record}, ${RUNTIME_PATH}::jsonpath) #>> '{}' = ${target}
-        ELSE ${nativeIsTarget}::boolean END`,
-    ) as SQL;
-
-    // A compaction with a summary is two v1 rows (the marker and the summary).
-    const [totals] = await tx
-      .select({
-        total: sql<number>`(count(*) + count(*) FILTER (WHERE CASE WHEN ${sessionLogMessages.kind} = 'compaction'
-          THEN coalesce(jsonb_typeof(jsonb_path_query_first(${sessionLogMessages.record}, '$.blocks[*] ? (@.type == "compaction")') -> 'summary') <> 'null', false)
-          ELSE false END))::int`,
-        // The column's own mapping (a Date, cut to the ms like `log.updatedAt`): an epoch float8
-        // needs 16 digits and came back rounded up to the next ms.
-        writtenAt: max(sessionLogMessages.updatedAt),
-      })
-      .from(sessionLogMessages)
-      .where(scope);
-    if (!totals?.total) return null;
-
-    const anchor = input.before ? await anchorOf(tx, scope, input.before, toRows) : null;
-    const window = await tx
-      .select({ record: sessionLogMessages.record })
-      .from(sessionLogMessages)
-      .where(
-        and(
-          scope,
-          anchor === null ? undefined : anchor.inclusive ? lte(sessionLogMessages.seq, anchor.seq) : lt(sessionLogMessages.seq, anchor.seq),
-        ),
-      )
-      .orderBy(desc(sessionLogMessages.seq))
-      // Every message is at least one row; an inclusive anchor drops its own summary row.
-      .limit(input.limit + 1 + (anchor?.inclusive ? 1 : 0));
-    return { totals, anchor, records: window.map((w) => w.record).reverse() };
-  }, READ_ONLY);
-  if (!read) return null;
-  const { totals, anchor } = read;
-
-  // F3: a text over 256 kB is a preview in the row; v1 bodies carry the whole text. Read after COMMIT, off the connection.
-  const records = await rehydrateLargeTexts({ projectId: log.projectId, sessionId: input.sessionId }, read.records);
-  // Newest first. A `fromV1` thread in the mirror order; a native thread in seq order (pi's append
-  // order): its creation times can tie within a millisecond, and the ids need not follow them.
-  const rows = v1Thread
-    ? toRows(records)
-        .filter((r) => anchor === null || keyCompare(keyOf(r), anchor.key) < 0)
-        .sort((a, b) => keyCompare(keyOf(b), keyOf(a)))
-    : nativeRows(records.flatMap((r) => toRows([r])), anchor?.inclusive ? input.before : null).reverse();
-  const kept = rows.slice(0, input.limit);
-  return {
-    runtime_session_id: target,
-    root_runtime_session_id: rootId,
-    captured_at: new Date(Math.max(new Date(log.updatedAt).getTime(), totals.writtenAt?.getTime() ?? 0)).toISOString(),
-    total: totals.total,
-    head_complete: true,
-    next_cursor: rows.length > input.limit ? idOf(kept.at(-1)!) : null,
-    messages: kept.reverse().map((r) => ({
-      info: r.info as unknown as J,
-      parts: restoreStrippedToolParts((Array.isArray(r.parts) ? r.parts : []) as unknown as J[]),
-    })),
-  };
-}
-
-type Anchor = { seq: number; inclusive: boolean; key: { at: number; id: string } };
-
-/** A native thread's rows in seq order; an inclusive cursor (a compaction summary row) drops itself and what follows it. */
-const nativeRows = (rows: V1Row[], cursor: string | null | undefined) => {
-  const at = cursor ? rows.findIndex((r) => idOf(r) === cursor) : -1;
-  return at === -1 ? rows : rows.slice(0, at);
-};
-
-/**
- * The cursor row: a message of the scope, or a compaction summary row (its marker's message,
- * inclusive: the marker row is older than the summary). Throws on any other id.
- */
-async function anchorOf(tx: Tx, scope: SQL, before: string, toRows: (records: J[]) => V1Row[]): Promise<Anchor> {
-  const [own] = await tx
-    .select({ seq: sessionLogMessages.seq, createdAt: sessionLogMessages.createdAt })
-    .from(sessionLogMessages)
-    .where(and(scope, eq(sessionLogMessages.messageId, before)))
-    .limit(1);
-  if (own) return { seq: own.seq, inclusive: false, key: { at: new Date(own.createdAt).getTime(), id: before } };
-  const compactions = await tx
-    .select({ seq: sessionLogMessages.seq, record: sessionLogMessages.record })
-    .from(sessionLogMessages)
-    .where(and(scope, eq(sessionLogMessages.kind, 'compaction')));
-  for (const c of compactions) {
-    const summary = toRows([c.record]).find((r) => idOf(r) === before);
-    if (summary) return { seq: c.seq, inclusive: true, key: keyOf(summary) };
-  }
-  throw new UnknownTranscriptCursorError(before);
 }
 
 /** Bounded inventory read: no sandbox wake and no per-session log requests. */

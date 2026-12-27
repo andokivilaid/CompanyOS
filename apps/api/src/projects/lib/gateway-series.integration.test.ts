@@ -35,6 +35,11 @@ beforeAll(async () => {
       request: { messages: 'x'.repeat(200) },
     })),
   );
+  // Real statistics and an all-visible heap, so the plan below depends on the
+  // index's columns, not on cost luck: the gateway_logs_project_session_stats
+  // migration analyzes the empty table, and a tiny analyzed table plans as a
+  // seq scan (2026-12-16).
+  await db.execute(sql`vacuum (analyze) kortix.gateway_request_logs`);
 });
 
 afterAll(async () => {
@@ -42,12 +47,13 @@ afterAll(async () => {
 });
 
 test('the series scans project_id+created_at from the covering index only, never the wide heap rows', async () => {
-  // A tiny table plans as a seq scan; this asserts the structural claim: with
-  // the heap-fetching scans off, an index-only plan exists only if every
-  // column the query reads lives in the index.
+  // The structural claim: with seq and bitmap scans off and the heap all
+  // visible, the planner picks an index-only scan only if every column the
+  // query reads lives in the index; a column outside it plans an Index Scan
+  // that fetches heap rows. `enable_indexscan` stays on: on Postgres 17 it
+  // also penalizes index-only scans, and the plan then falls to cost ties.
   const plan = await db.transaction(async (tx) => {
     await tx.execute(sql`set local enable_seqscan = off`);
-    await tx.execute(sql`set local enable_indexscan = off`);
     await tx.execute(sql`set local enable_bitmapscan = off`);
     const rows = (await tx.execute(
       sql`explain (costs off) ${gatewaySeriesQuery(projectId, 30)}`,

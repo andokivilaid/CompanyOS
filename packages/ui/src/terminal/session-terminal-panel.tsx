@@ -47,6 +47,9 @@ const SANDBOX_WAKING_RETRY_INTERVAL_MS = 3_000;
  * lazily spawns one otherwise. The PTY is intentionally NOT killed when the
  * panel closes — switching back to it should land you in the same shell.
  */
+/** A shell that keeps dying is not started again sooner than this. */
+const SHELL_RESTART_MIN_MS = 5000;
+
 export function SessionTerminalPanel({
   sessionId,
   projectId,
@@ -128,6 +131,18 @@ export function SessionTerminalPanel({
   const handleUnavailable = useCallback(() => {
     if (!shouldAutoReplaceTerminal(replacementAttemptRef.current)) return;
     replacementAttemptRef.current += 1;
+    ensuringRef.current = false;
+    setOptimisticPty(null);
+    setTerminalPty(sessionId, null);
+  }, [sessionId, setTerminalPty]);
+
+  // An older daemon ends the terminal when its shell exits (a newer one starts
+  // the new shell in place and never calls this). Start a new terminal, at
+  // most once every SHELL_RESTART_MIN_MS so a shell that keeps dying stops.
+  const shellRestartedAtRef = useRef(0);
+  const handleShellExited = useCallback(() => {
+    if (Date.now() - shellRestartedAtRef.current < SHELL_RESTART_MIN_MS) return;
+    shellRestartedAtRef.current = Date.now();
     ensuringRef.current = false;
     setOptimisticPty(null);
     setTerminalPty(sessionId, null);
@@ -296,7 +311,7 @@ export function SessionTerminalPanel({
         title={tI18nHardcoded.raw('i18nComplete.text5c1fff90cce6')}
         description={tI18nHardcoded.raw('i18nComplete.texta06dbdcd0f3d')}
         action={
-          <Button variant="outline" size="sm" onClick={retryAfterFailure}>
+          <Button variant="outline" onClick={retryAfterFailure}>
             {tI18nHardcoded.raw('i18nComplete.text942087cc2d41')}
           </Button>
         }
@@ -307,7 +322,7 @@ export function SessionTerminalPanel({
     content = (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3">
         <Terminal className="text-muted-foreground size-8" />
-        <Button variant="outline" size="sm" onClick={ensurePty} className="gap-1.5">
+        <Button variant="outline" onClick={ensurePty} className="gap-1.5">
           <Plus className="size-3.5" />
           {tI18nHardcoded.raw('autoFeaturesSessionSessionTerminalPanelJsxTextNewTerminaleeb6bbb9')}
         </Button>
@@ -320,6 +335,7 @@ export function SessionTerminalPanel({
         serverUrl={serverUrl}
         hidden={hidden}
         onUnavailable={handleUnavailable}
+        onShellExited={handleShellExited}
         className="absolute inset-0 h-full w-full"
       />
     );

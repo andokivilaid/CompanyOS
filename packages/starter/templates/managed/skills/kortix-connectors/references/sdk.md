@@ -1,8 +1,6 @@
 # Connector SDK reference
 
-Use `@kortix/sdk` for durable TypeScript workflows that call external systems
-through the Kortix Connector gateway. The gateway keeps provider credentials
-server-side and enforces connection access and policy.
+Durable TypeScript workflows use `@kortix/sdk`; the gateway holds provider credentials and enforces access/policy.
 
 ## Client setup
 
@@ -45,9 +43,8 @@ token supplies the workspace context.
   request and result, but `args` and `output` come from the file
   `kortix connectors types --out <file>.d.ts` writes. A missing or unknown
   argument is a compile error. Without the file, or for an action not in it,
-  `args` is any object and `output` is `unknown`. Managed Composio and
-  Pipedream connectors publish no output schema: their `output` stays
-  `unknown`.
+  `args` is any object and `output` is `unknown`. Managed Composio
+  connectors publish no output schema: their `output` stays `unknown`.
 - `uploadAttachment(content, input)` uploads an attachment for a later call.
 
 ## One connector: `connector(slug)`
@@ -102,7 +99,7 @@ Fields of the result beside `data` (the raw upstream answer):
   `data.result`, MCP `structuredContent ?? content`, GraphQL `data.data`,
   otherwise `data`. The API sends `output` only when it differs from `data`;
   the SDK fills it in, so `result.output` is always set on a 200.
-- `binding`: `openapi`, `http`, `mcp`, `graphql`, `composio`, `pipedream`, …
+- `binding`: `openapi`, `http`, `mcp`, `graphql`, `composio`, …
 - `upstream_status`: the upstream HTTP status, or `null`.
 - `upstream_error`: set when the upstream reported a failure inside a 2xx (an
   MCP `isError` result, GraphQL `errors` with no data). The same answer has
@@ -133,19 +130,10 @@ kortix connectors show kortix_email.reply_message
 kortix connectors types --out kortix-connectors.d.ts   # types for callAction
 ```
 
-Then save the workflow as TypeScript:
+Save as TypeScript, using Client setup above:
 
 ```ts
-import { createKortix } from '@kortix/sdk';
-
-const kortix = createKortix({
-  backendUrl: process.env.KORTIX_API_URL!,
-  getToken: async () => process.env.KORTIX_TOKEN ?? null,
-});
-const connectors = process.env.KORTIX_PROJECT_ID
-  ? kortix.project(process.env.KORTIX_PROJECT_ID).connectors
-  : kortix.connectors;
-
+// Reuse the client and connectors from Client setup.
 // Inbox addresses are accounts of `kortix_email`; Kortix fills in `inbox_id`.
 const inbox = { account: 'support@example.com' };
 const threads = await connectors.call<{ data: Array<{ id: string }> }>(

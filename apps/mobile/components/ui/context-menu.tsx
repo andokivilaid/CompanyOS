@@ -1,20 +1,12 @@
-import { Icon } from '@/components/ui/icon';
 import { NativeOnlyAnimatedView } from '@/components/ui/native-only-animated-view';
 import { Text, TextClassContext } from '@/components/ui/text';
 import { cn } from '@/lib/utils/index';
 import * as ContextMenuPrimitive from '@rn-primitives/context-menu';
-import {
-  CaretDownIcon as ChevronDown,
-  CaretRightIcon as ChevronRight,
-  CaretUpIcon as ChevronUp,
-  CheckIcon as Check,
-} from '@/lib/icons';
 import * as React from 'react';
 import {
   Platform,
   type StyleProp,
   StyleSheet,
-  View,
   type ViewStyle,
 } from 'react-native';
 import { FullWindowOverlay } from '@/components/kortix/full-window-overlay';
@@ -22,67 +14,6 @@ import { FadeIn, ReduceMotion } from 'react-native-reanimated';
 
 const ContextMenu = ContextMenuPrimitive.Root;
 const ContextMenuTrigger = ContextMenuPrimitive.Trigger;
-const ContextMenuGroup = ContextMenuPrimitive.Group;
-const ContextMenuSub = ContextMenuPrimitive.Sub;
-const ContextMenuRadioGroup = ContextMenuPrimitive.RadioGroup;
-
-function ContextMenuSubTrigger({
-  className,
-  inset,
-  children,
-  iconClassName,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.SubTrigger> & {
-    children?: React.ReactNode;
-    iconClassName?: string;
-    inset?: boolean;
-  }) {
-  const { open } = ContextMenuPrimitive.useSubContext();
-  const icon = Platform.OS === 'web' ? ChevronRight : open ? ChevronUp : ChevronDown;
-  return (
-    <TextClassContext.Provider
-      value={cn(
-        'text-sm select-none group-active:text-accent-foreground',
-        open && 'text-accent-foreground'
-      )}>
-      <ContextMenuPrimitive.SubTrigger
-        className={cn(
-          'active:bg-accent group flex flex-row items-center rounded-lg px-2 py-2 sm:py-1.5',
-          Platform.select({
-            web: 'focus:bg-accent focus:text-accent-foreground cursor-default outline-none [&_svg]:pointer-events-none',
-          }),
-          className,
-          open && cn('bg-accent', Platform.select({ native: 'mb-1' })),
-          inset && 'pl-8'
-        )}
-        {...props}>
-        <>{children}</>
-        <Icon as={icon} className={cn('text-foreground ml-auto size-4 shrink-0', iconClassName)} />
-      </ContextMenuPrimitive.SubTrigger>
-    </TextClassContext.Provider>
-  );
-}
-
-function ContextMenuSubContent({
-  className,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
-  return (
-    <NativeOnlyAnimatedView entering={FadeIn.reduceMotion(ReduceMotion.System)}>
-      <ContextMenuPrimitive.SubContent
-        className={cn(
-          'bg-popover border-border overflow-hidden rounded-xl border p-1 shadow-md shadow-black/5',
-          Platform.select({
-            web: 'animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 fade-in-0 data-[state=closed]:zoom-out-95 zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 origin-(--radix-context-menu-content-transform-origin) z-50 min-w-[8rem]',
-          }),
-          className
-        )}
-        {...props}
-      />
-    </NativeOnlyAnimatedView>
-  );
-}
-
 
 function ContextMenuContent({
   className,
@@ -170,84 +101,6 @@ function ContextMenuItem({
   );
 }
 
-/**
- * The shared body of the checkable menu items (checkbox + radio): the same
- * row classes and the same absolute indicator slot; the caller supplies the
- * primitive and the indicator content.
- */
-const CHECKABLE_ITEM_CLASS =
-  'active:bg-accent group relative flex flex-row items-center gap-2 rounded-lg py-2 pl-8 pr-2 sm:py-1.5';
-
-function CheckableItemIndicatorSlot({ children }: { children: React.ReactNode }) {
-  return (
-    <View className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
-      <ContextMenuPrimitive.ItemIndicator>{children}</ContextMenuPrimitive.ItemIndicator>
-    </View>
-  );
-}
-
-function ContextMenuCheckboxItem({
-  className,
-  children,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.CheckboxItem> & {
-    children?: React.ReactNode;
-  }) {
-  return (
-    <TextClassContext.Provider value="text-sm text-popover-foreground select-none group-active:text-accent-foreground">
-      <ContextMenuPrimitive.CheckboxItem
-        className={cn(
-          CHECKABLE_ITEM_CLASS,
-          Platform.select({
-            web: 'focus:bg-accent focus:text-accent-foreground cursor-default outline-none data-[disabled]:pointer-events-none',
-          }),
-          props.disabled && 'opacity-50',
-          className
-        )}
-        {...props}>
-        <CheckableItemIndicatorSlot>
-          <Icon
-            as={Check}
-            className={cn(
-              'text-foreground size-4',
-              Platform.select({ web: 'pointer-events-none' })
-            )}
-          />
-        </CheckableItemIndicatorSlot>
-        <>{children}</>
-      </ContextMenuPrimitive.CheckboxItem>
-    </TextClassContext.Provider>
-  );
-}
-
-function ContextMenuRadioItem({
-  className,
-  children,
-  ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.RadioItem> & {
-    children?: React.ReactNode;
-  }) {
-  return (
-    <TextClassContext.Provider value="text-sm text-popover-foreground select-none group-active:text-accent-foreground">
-      <ContextMenuPrimitive.RadioItem
-        className={cn(
-          CHECKABLE_ITEM_CLASS,
-          Platform.select({
-            web: 'focus:bg-accent focus:text-accent-foreground cursor-default outline-none data-[disabled]:pointer-events-none',
-          }),
-          props.disabled && 'opacity-50',
-          className
-        )}
-        {...props}>
-        <CheckableItemIndicatorSlot>
-          <View className="bg-foreground h-2 w-2 rounded-full" />
-        </CheckableItemIndicatorSlot>
-        <>{children}</>
-      </ContextMenuPrimitive.RadioItem>
-    </TextClassContext.Provider>
-  );
-}
-
 function ContextMenuLabel({
   className,
   inset,
@@ -285,28 +138,11 @@ function ContextMenuSeparator({
   );
 }
 
-function ContextMenuShortcut({ className, ...props }: React.ComponentProps<typeof Text>) {
-  return (
-    <Text
-      className={cn('text-muted-foreground ml-auto text-xs tracking-widest', className)}
-      {...props}
-    />
-  );
-}
-
 export {
   ContextMenu,
-  ContextMenuCheckboxItem,
   ContextMenuContent,
-  ContextMenuGroup,
   ContextMenuItem,
   ContextMenuLabel,
-  ContextMenuRadioGroup,
-  ContextMenuRadioItem,
   ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
   ContextMenuTrigger,
 };

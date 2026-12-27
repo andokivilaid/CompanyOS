@@ -224,10 +224,23 @@ export interface GatewaySessions {
   sessions: GatewaySessionStat[];
 }
 
+/**
+ * Who a gateway budget caps: the whole project, one member, every session of
+ * one agent, or the summed spend of one account group's members. Every
+ * applicable budget binds; the gateway checks them narrowest first (agent,
+ * member, group, project) and its refusal names the narrowest exhausted one.
+ * `agent` and `group` are absent on a server older than KRTX-1843.
+ */
 export interface GatewayBudgetRow {
   budget_id: string;
-  scope: 'project' | 'member';
+  scope: 'project' | 'member' | 'agent' | 'group';
   subject_user_id: string | null;
+  /** The agent an `agent` budget caps. `null` for other scopes. */
+  subject_agent_name?: string | null;
+  /** The account group a `group` budget caps. `null` for other scopes. */
+  subject_group_id?: string | null;
+  /** That group's name. `null` for other scopes. */
+  subject_group_name?: string | null;
   /**
    * The member's email, for a member budget. Set also when the member has no
    * spend this month and so no entry in `members`. `null` for a project budget
@@ -262,11 +275,21 @@ export interface GatewayBudgetsResponse {
   project_spend: { requests: number; cost: number };
   budgets: GatewayBudgetRow[];
   members: GatewayMemberSpend[];
+  /**
+   * The account's groups a `group` budget can cap. Listed for a viewer who
+   * manages budgets, empty for anyone else. Absent on a server older than KRTX-1843.
+   */
+  groups?: Array<{ group_id: string; name: string }>;
 }
 
 export interface SetGatewayBudgetInput {
-  scope: 'project' | 'member';
+  scope: 'project' | 'member' | 'agent' | 'group';
+  /** Required for a `member` budget. */
   subject_user_id?: string | null;
+  /** Required for an `agent` budget: the agent's name, as sessions run it. */
+  subject_agent_name?: string | null;
+  /** Required for a `group` budget: a group of the project's account. */
+  subject_group_id?: string | null;
   limit_usd: number;
   period?: 'day' | 'week' | 'month';
   action?: 'block' | 'warn';
@@ -339,6 +362,9 @@ export interface GatewayRoutingPolicyDocument {
     visionModel: string;
     defaultFallback: GatewayFallbackChain;
   };
+  /** Agents with their own chain, by name. An agent that is not listed inherits
+   *  the workspace's chain and rules. Absent on a server built before this field. */
+  agents?: Record<string, GatewayFallbackChain>;
   platform: {
     defaultModel: string;
     visionModel: string;
@@ -395,6 +421,36 @@ export async function resetGatewayRoutingPolicy(
       `/workspaces/${projectId}/gateway/routing-policy`,
     ),
     'Gateway routing policy request failed',
+  );
+}
+
+const agentFallbackPath = (workspaceId: string, agentName: string) =>
+  `/workspaces/${workspaceId}/gateway/routing-policy/agents/${encodeURIComponent(agentName)}`;
+
+/**
+ * Give one agent its own fallback chain. It replaces the workspace's chain and
+ * per-model rules for that agent's sessions; an empty `models` means no
+ * fallback. The agent's model and the workspace's model access do not change.
+ */
+export async function setGatewayAgentFallback(
+  workspaceId: string,
+  agentName: string,
+  chain: GatewayFallbackChain,
+): Promise<GatewayRoutingPolicyDocument> {
+  return unwrap(
+    await backendApi.put<GatewayRoutingPolicyDocument>(agentFallbackPath(workspaceId, agentName), chain),
+    'Agent routing request failed',
+  );
+}
+
+/** Remove one agent's own chain, so the agent inherits the workspace's again. */
+export async function resetGatewayAgentFallback(
+  workspaceId: string,
+  agentName: string,
+): Promise<GatewayRoutingPolicyDocument> {
+  return unwrap(
+    await backendApi.delete<GatewayRoutingPolicyDocument>(agentFallbackPath(workspaceId, agentName)),
+    'Agent routing request failed',
   );
 }
 

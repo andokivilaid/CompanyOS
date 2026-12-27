@@ -70,6 +70,9 @@ mock.module('@kortix/ui/workspace/new/use-create-workspace', () => ({
     phase: null,
   }),
 }));
+mock.module('@kortix/ui/workspace/new/use-git-account-choice', () => ({
+  useGitAccountChoiceShown: () => false,
+}));
 
 // motion/react with no DOM: render the same tag with the animation-only props
 // stripped, and always claim reduced motion so no animation timing runs.

@@ -79,11 +79,11 @@ describe('Kortix visual contract', () => {
     expect(out).not.toContain('amber-');
   });
 
-  test('the tile is size-9 rounded-sm inside a rounded-md row — concentric', () => {
+  test('the tile is size-9 rounded-md inside a rounded-lg row — concentric', () => {
     const out = html(outcome());
     expect(out).toContain('size-9');
-    expect(out).toContain('rounded-sm');
     expect(out).toContain('rounded-md');
+    expect(out).toContain('rounded-lg');
   });
 
   test('the action button carries press feedback', () => {

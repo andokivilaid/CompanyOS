@@ -53,7 +53,7 @@ function Node({
   return (
     <div
       className={cn(
-        'bg-background flex min-w-0 flex-col gap-3 rounded-lg border p-5 lg:p-6',
+        'bg-background flex min-w-0 flex-col gap-3 rounded-xl border p-5 lg:p-6',
         className,
       )}
     >
@@ -93,7 +93,7 @@ function Walkthrough() {
           note="Choose which agent may run, and grant it access."
         />
         <Arrow />
-        <div className="bg-background flex min-w-0 flex-col gap-3 rounded-lg border border-dashed p-5 lg:p-6">
+        <div className="bg-background flex min-w-0 flex-col gap-3 rounded-xl border border-dashed p-5 lg:p-6">
           <span className="text-muted-foreground font-mono text-xs tracking-wide uppercase">
             {tMarketing('text590bc3fdbbb6')}
           </span>
@@ -106,7 +106,7 @@ function Walkthrough() {
           <span
             key={gate.id}
             className={cn(
-              'bg-muted text-foreground mt-auto self-start rounded-md px-2.5 py-1 text-sm font-medium',
+              'bg-muted text-foreground mt-auto self-start rounded-lg px-2.5 py-1 text-sm font-medium',
               fade,
             )}
           >

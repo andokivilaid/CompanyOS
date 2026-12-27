@@ -91,7 +91,7 @@ export async function runLoopsDoctor(argv: string[]): Promise<number> {
   if (typeof flags === 'number') return flags;
   const { state, manifestFile } = await loadLoopsState({
     repo: flags.repo ?? null,
-    options: { envFiles: [], allowRemote: false, channels: [], connect: [], githubToken: null, buildTimeoutSec: flags.buildTimeout, message: 'chore: add Kortix loops' },
+    options: { envFiles: [], allowRemote: false, channels: [], connect: [], githubToken: null, buildTimeoutSec: flags.buildTimeout, message: 'chore: add Kortix triggers' },
   });
   let checks = await doctorChecks(state, manifestFile);
   let fixed: PhaseResult[] = [];

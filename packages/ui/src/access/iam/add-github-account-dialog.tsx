@@ -112,8 +112,7 @@ export function AddGitHubAccountDialog({
             </span>
             <Button
               type="button"
-              variant="transparent"
-              size="sm"
+              variant="ghost"
               className="h-auto p-0"
               onClick={handleLinkExisting}
             >
@@ -122,7 +121,7 @@ export function AddGitHubAccountDialog({
           </div>
         </ModalBody>
         <ModalFooter className="pb-5">
-          <Button type="button" variant="outline-ghost" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             {tI18nComplete.raw('text19766ed6ccb2')}
           </Button>
         </ModalFooter>

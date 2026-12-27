@@ -22,8 +22,7 @@ import { listProjectsForAccount } from '@kortix/sdk';
 import { contract, qk } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 
-import { Skeleton } from '@kortix/ui/skeleton';
-import { AccessProjectsTab, ProjectAccessPanel } from '@/components/iam/access-projects-tab';
+import { AccessProjectsTab, ProjectListSkeleton, ProjectAccessPanel } from '@/components/iam/access-projects-tab';
 import { useTranslations } from '@/i18n/use-translations';
 
 export function WorkspaceAccessSection({
@@ -32,12 +31,15 @@ export function WorkspaceAccessSection({
   onSelectProject,
   rbacEnabled,
   canManageRoles,
+  heading = true,
 }: {
   accountId: string;
   selectedProjectId: string | null;
   onSelectProject: (id: string | null) => void;
   rbacEnabled: boolean;
   canManageRoles: boolean;
+  /** False on the Workspaces page: its page header names the list. */
+  heading?: boolean;
 }) {
   const t = useTranslations('workspaces.settings');
   // The same key and contract as the picker's own list: one request.
@@ -49,7 +51,7 @@ export function WorkspaceAccessSection({
   const active = (projectsQuery.data ?? []).filter((project) => project.status !== 'archived');
 
   if (projectsQuery.isLoading) {
-    return <Skeleton className="h-64 w-full rounded-md" />;
+    return <ProjectListSkeleton />;
   }
 
   if (active.length === 1 && active[0]) {
@@ -78,6 +80,7 @@ export function WorkspaceAccessSection({
       onSelectProject={onSelectProject}
       rbacEnabled={rbacEnabled}
       canManageRoles={canManageRoles}
+      heading={heading}
     />
   );
 }

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { act, type ReactElement } from 'react';
@@ -6,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { FileSourceProvider, type FileSource } from './file-source';
 import { captionMotion, FileContentRenderer } from './file-content-renderer';
 import { domMax, LazyMotion } from 'motion/react';
-import { useFilePreviewStore } from '../../internal/stores/file-preview-store';
+import { fileOwnerScope, useFilePreviewStore } from '../../internal/stores/file-preview-store';
 
 const source: FileSource = {
   id: 'characterization',
@@ -46,7 +47,7 @@ async function inDom(node: ReactElement, run: (container: HTMLElement, act: (fn:
 }
 
 function view(path: string, targetLine?: number) {
-  return renderToStaticMarkup(<FileSourceProvider value={source}><FileContentRenderer filePath={path} targetLine={targetLine} /></FileSourceProvider>);
+  return renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}><FileSourceProvider value={source}><FileContentRenderer filePath={path} targetLine={targetLine} /></FileSourceProvider></QueryClientProvider>);
 }
 
 describe('file content renderer dispatch', () => {
@@ -150,6 +151,38 @@ describe('the full-screen view shows the caption section only when caption data 
       expect(fullScreen('/workspace/output/images/other.png')).not.toContain('data-file-caption');
       expect(view('/workspace/notes.ts')).not.toContain('data-file-caption');
     } finally {
+      reset();
+    }
+  });
+
+  // KRTX-5428: an embedded child's image keeps its own caption, and the parent's
+  // image at the same path keeps the parent's.
+  test('a child-owned image shows its own caption, never the parent caption at the same path', async () => {
+    const path = '/workspace/output/images/fox.png';
+    const owner = { projectId: 'proj_test', sessionId: 'ses_child' };
+    const childSource = { ...imageSource, id: 'child', captionScope: fileOwnerScope(owner) } as FileSource;
+    const store = useFilePreviewStore.getState();
+    store.openPreview(path, undefined, { text: 'parent fox', model: 'parent-model' });
+    store.openPreview(path, undefined, { text: 'child fox', model: 'child-model' }, owner);
+    const captionIn = async (viewSource: FileSource) => {
+      let text = '';
+      const viewer = <LazyMotion features={domMax}><FileSourceProvider value={viewSource}><FileContentRenderer filePath={path} showCaption /></FileSourceProvider></LazyMotion>;
+      await inDom(viewer, async (container, act) => {
+        await act(async () => (container.querySelector('[data-image-info]') as HTMLButtonElement).click());
+        text = container.querySelector('[data-file-caption]')?.parentElement?.textContent ?? '';
+      });
+      return text;
+    };
+    try {
+      const child = await captionIn(childSource);
+      expect(child).toContain('child fox');
+      expect(child).toContain('child-model');
+      expect(child).not.toContain('parent');
+      const parent = await captionIn(imageSource);
+      expect(parent).toContain('parent fox');
+      expect(parent).not.toContain('child');
+    } finally {
+      store.closePreview();
       reset();
     }
   });

@@ -78,7 +78,7 @@ function MatterChrome({ children }: { children: React.ReactNode }) {
             </span>
           )}
           <DropdownMenu>
-            <DropdownMenuTrigger aria-label="Matter status" className="flex items-center gap-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <DropdownMenuTrigger aria-label="Matter status" className="flex items-center gap-1 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Badge variant={statusVariant(matter.status)}>{STATUS_LABEL[matter.status]}</Badge>
               <CaretDownIcon className="size-3 text-muted-foreground" />
             </DropdownMenuTrigger>

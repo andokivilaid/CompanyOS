@@ -204,7 +204,6 @@ function composeServices(root: string, files: string[]): StackReport['services']
   const out: StackReport['services'] = [];
   for (const file of files.filter((f) => /(^|\/)(docker-)?compose(\.[\w-]+)?\.ya?ml$/.test(f))) {
     const text = readText(join(root, file)) ?? '';
-    const secrets = [...new Set([...text.matchAll(/\bsecrets\.([A-Z][A-Z0-9_]*)\b/g)].map((m) => m[1]!))].filter((name) => name !== 'GITHUB_TOKEN').sort();
     try {
       const doc = parseYaml(text) as { services?: Record<string, { image?: unknown }> };
       for (const [name, svc] of Object.entries(doc?.services ?? {})) {
@@ -227,16 +226,11 @@ function ciWorkflows(root: string, files: string[]): StackReport['ci'] {
       const doc = parseYaml(text) as { on?: unknown; true?: unknown; jobs?: Record<string, { steps?: Array<{ run?: unknown }> }> };
       const on = doc?.on ?? doc?.true;
       const events = typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : on && typeof on === 'object' ? Object.keys(on) : [];
-      const runs: string[] = [];
-      for (const job of Object.values(doc?.jobs ?? {})) {
-        for (const step of job?.steps ?? []) {
-          if (typeof step?.run !== 'string') continue;
-          for (const line of step.run.split('\n').map((l) => l.trim()).filter(Boolean)) {
-            const short = line.length > 160 ? `${line.slice(0, 157)}...` : line;
-            if (!runs.includes(short) && runs.length < 12) runs.push(short);
-          }
-        }
-      }
+      const runs = [...new Set(Object.values(doc?.jobs ?? {})
+        .flatMap((job) => job?.steps ?? [])
+        .flatMap((step) => typeof step?.run === 'string' ? step.run.split('\n') : [])
+        .map((line) => line.trim()).filter(Boolean)
+        .map((line) => line.length > 160 ? `${line.slice(0, 157)}...` : line))].slice(0, 12);
       out.push({ workflow: file, on: events, runs, secrets });
     } catch {
       out.push({ workflow: file, on: [], runs: [], secrets });

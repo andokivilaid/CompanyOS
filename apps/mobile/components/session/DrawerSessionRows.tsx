@@ -10,6 +10,8 @@ import { sessionDisplayStatus, sessionDisplayTitle, sessionStatusLabel } from '@
 import { childCountOf, sessionStarter, type SessionStarter } from '@/lib/session/session-tree';
 import type { SessionNeedsYou } from '@/lib/session/needs-you';
 import { cn } from '@/lib/utils/index';
+import { NativeContextMenu } from '@/modules/kortix-context-menu';
+import { useSessionContextMenu } from '@/components/session/use-session-actions';
 
 /**
  * `sessionStarter`, cached per session row: a memoized row gets the same
@@ -76,6 +78,13 @@ function ProjectSessionListItem({
   /** Opens the session actions sheet (Rename, Share, Restart, Stop, Delete). */
   onLongPress: (s: ProjectSession) => void;
 }) {
+  // iOS: the system context menu owns the long press (the row lifts, the
+  // drawer blurs, the menu opens; owner
+  // 2026-12-08), so the Pressable drops its own. Android, an old binary, and
+  // a row outside ProjectScreen keep the sheet.
+  const nativeMenu = useSessionContextMenu(item);
+  const nativeOn = NativeContextMenu != null && nativeMenu != null;
+  const menuActions = nativeOn ? nativeMenu : null;
   const title = sessionDisplayTitle(item);
   const status = sessionDisplayStatus(item, needsYou?.count ?? 0);
   const statusLabel = [
@@ -87,17 +96,30 @@ function ProjectSessionListItem({
     .filter(Boolean)
     .join(', ');
 
-  return (
+  const row = (
     <Pressable
       onPress={() => onPress(item)}
-      onLongPress={() => onLongPress(item)}
+      onLongPress={nativeOn ? undefined : () => onLongPress(item)}
       accessibilityRole="button"
       accessibilityLabel={
         nested ? `${title}, sub-agent session, ${statusLabel}` : `${title}, ${statusLabel}`
       }
-      accessibilityHint="Long press for session actions"
+      // The native menu has no screen-reader long press: its actions are the
+      // row's named actions instead (VoiceOver's Actions rotor), and a double
+      // tap (`activate`) still opens the session.
+      accessibilityHint={nativeOn ? undefined : 'Long press for session actions'}
+      accessibilityActions={menuActions ? [{ name: 'activate' }, ...menuActions.accessibilityActions] : undefined}
+      onAccessibilityAction={
+        menuActions
+          ? (event) => {
+              const name = event.nativeEvent.actionName;
+              if (name === 'activate') onPress(item);
+              else menuActions.runAccessibilityAction(name);
+            }
+          : undefined
+      }
       accessibilityState={{ selected: active }}
-      style={nested ? { marginLeft: NESTED_SESSION_INDENT } : undefined}
+      style={nested && !nativeOn ? { marginLeft: NESTED_SESSION_INDENT } : undefined}
       className={cn(
         'flex-row items-center gap-3 rounded-xl active:bg-foreground/5',
         'px-4 py-2',
@@ -144,6 +166,18 @@ function ProjectSessionListItem({
         <SubsessionCountBadge count={subsessionCount} />
       )}
     </Pressable>
+  );
+  if (!nativeOn || !NativeContextMenu) return row;
+  // The indent moves onto the wrapper, so the lifted preview is the row
+  // itself (12pt corners, `rounded-xl`), not the empty indent beside it.
+  return (
+    <NativeContextMenu
+      actions={nativeMenu.actions}
+      previewCornerRadius={12}
+      onPressAction={nativeMenu.onPressAction}
+      style={nested ? { marginLeft: NESTED_SESSION_INDENT } : undefined}>
+      {row}
+    </NativeContextMenu>
   );
 }
 

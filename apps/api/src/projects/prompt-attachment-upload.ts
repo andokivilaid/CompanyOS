@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { promptAttachments, promptAttachmentReferences, sessionLifecycleCommands } from '@kortix/db';
-import { MAX_PROMPT_ATTACHMENT_BYTES, MAX_PROMPT_ATTACHMENTS_BYTES, MAX_PROMPT_ATTACHMENT_FILES, PROMPT_ATTACHMENT_TTL_MS, isModelNativeAttachmentMime, sanitizePromptUploadFilename } from '@kortix/shared';
+import { MAX_PROMPT_ATTACHMENT_BYTES, MAX_PROMPT_ATTACHMENTS_BYTES, MAX_PROMPT_ATTACHMENT_FILES, PROMPT_ATTACHMENT_TTL_MS, sanitizePromptUploadFilename } from '@kortix/shared';
 import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { HTTPException } from 'hono/http-exception';
 import { db } from '../shared/db';
 import { toPublicStorageUrl } from '../shared/supabase';
 import type { PromptPartWire } from './session-lifecycle/store';
-import { completeChunkedPromptAttachment, processingError } from './prompt-attachment-chunks';
-import { PromptAttachmentError, type BindingRow, type Transaction, type PromptAttachmentScope, type Row, storage, storageUnavailable, chunkedMode, chunkBytes, filePath, metadata, assertOwner, assertUnexpired, selectAttachment, noReferences, COMPLETE_BOUND_MS, isMissingObject, storageWriteFailure } from './prompt-attachment-storage';
+import { completeChunkedPromptAttachment, processingError, uploadPromptAttachmentChunk } from './prompt-attachment-chunks';
+import { assertUploadName, checkUploadType, UPLOAD_SNIFF_BYTES, uploadTypeError } from '../shared/upload-type-policy';
+import { PromptAttachmentError, type BindingRow, type Transaction, type PromptAttachmentScope, type Row, storage, storageUnavailable, chunkedMode, chunkBytes, filePath, metadata, assertOwner, assertUnexpired, selectAttachment, noReferences, COMPLETE_BOUND_MS, isMissingObject, storageWriteFailure, storedAttachmentMime } from './prompt-attachment-storage';
 
 /** Lifetime reported for a direct upload URL. Storage signs for 2 hours by
  * default; a shorter report makes the client re-sign before Storage refuses. */
@@ -25,24 +26,28 @@ type PromptAttachmentUploadTarget =
 const PROMPT_ATTACHMENT_MAX_PENDING_HANDLES = 40;
 const PROMPT_ATTACHMENT_MAX_UNBOUND_BYTES = 500 * 1024 * 1024;
 /** The upload target for one attachment. The direct URL carries a write token:
- * never log it. A re-sign may overwrite: the row is still `uploading`, its owner
- * asked, and a PUT that landed before its response was lost left an object that
- * Storage would otherwise refuse to sign over (KRTX-2980). Completion verifies
- * whatever is stored. */
+ * never log it. Supabase requires upsert to re-sign a PUT whose response was
+ * lost (KRTX-2980). S3 keeps the first object even on re-sign. */
 async function uploadTarget(
-  row: Pick<Row, 'objectPath' | 'mime'>,
+  row: Pick<Row, 'objectPath' | 'mime' | 'sizeBytes'>,
   overwrite = false,
 ): Promise<PromptAttachmentUploadTarget> {
   if (chunkedMode()) return { kind: 'chunked', chunk_size: chunkBytes() };
-  const { data, error } = await storage().createSignedUploadUrl(filePath(row), { upsert: overwrite });
+  const { data, error } = await storage().createSignedUploadUrl(filePath(row), {
+    upsert: overwrite,
+    contentType: row.mime,
+    contentLength: row.sizeBytes,
+    createOnly: true,
+  });
   if (error || !data?.signedUrl) throw storageWriteFailure(error);
   return {
     kind: 'direct',
     url: toPublicStorageUrl(data.signedUrl),
     method: 'PUT',
-    // Mirrors @supabase/storage-js `uploadToSignedUrl` for a raw body. The URL
-    // token authorizes the write, so the client sends no Authorization header.
-    headers: { 'content-type': row.mime, 'cache-control': 'max-age=3600', 'x-upsert': 'false' },
+    // Supabase: mirrors @supabase/storage-js `uploadToSignedUrl` for a raw body.
+    // S3: exactly the headers the URL signs. Either way the URL authorizes the
+    // write, so the client sends no Authorization header.
+    headers: data.headers ?? { 'content-type': row.mime, 'cache-control': 'max-age=3600', 'x-upsert': 'false' },
     expires_at: new Date(Date.now() + DIRECT_UPLOAD_URL_TTL_MS).toISOString(),
   };
 }
@@ -58,6 +63,9 @@ export async function beginPromptAttachment(
       'attachment_owner_required',
       'Attachment upload requires a user.',
     );
+  // A program's name or declared type is refused before any byte is sent;
+  // completion checks the bytes (the upload type policy).
+  assertUploadName({ surface: 'chat_attachment', filename: input.filename, mime: input.mime });
   if (input.attachment_id) {
     const row = await selectAttachment(input.attachment_id);
     assertOwner(row, scope);
@@ -83,11 +91,7 @@ export async function beginPromptAttachment(
   const declaredMime = input.mime.split(';')[0]!.trim().toLowerCase() || 'application/octet-stream';
   if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(declaredMime) || declaredMime.length > 255)
     throw new PromptAttachmentError('attachment_mime_invalid', 'Attachment MIME type is invalid.');
-  // `text/plain` is inert (never sniffed as active content), and a pasted-text file is one.
-  const mime =
-    isModelNativeAttachmentMime(declaredMime) || declaredMime === 'text/plain'
-      ? declaredMime
-      : 'application/octet-stream';
+  const mime = storedAttachmentMime(declaredMime);
   // The prompt path's billing decision, without its admission hold: an upload
   // spends no compute, and the hold is reconciled only by an LLM request.
   const { checkBillingAdmission } = await import('../billing/services/billing-gate');
@@ -112,7 +116,7 @@ export async function beginPromptAttachment(
   const objectPath = `prompt-attachments/${scope.projectId}/${attachmentId}`;
   // Sign before the insert: a failed signature leaves no row behind. Signing is
   // a Storage call, so it stays outside the transaction.
-  const upload = await uploadTarget({ objectPath, mime });
+  const upload = await uploadTarget({ objectPath, mime, sizeBytes: input.size });
   const row = await db.transaction(async (tx) => {
     // One begin at a time per user, so parallel begins cannot overshoot the budget.
     await tx.execute(
@@ -171,7 +175,7 @@ export async function beginPromptAttachment(
  * holding the file in memory. */
 async function verifyStoredObject(
   row: Row,
-): Promise<{ state: 'missing' } | { state: 'mismatch' } | { state: 'verified'; sha256: string }> {
+): Promise<{ state: 'missing' } | { state: 'mismatch' } | { state: 'verified'; sha256: string; head: Uint8Array }> {
   const { data, error } = await storage()
     .download(filePath(row), {}, { signal: AbortSignal.timeout(COMPLETE_BOUND_MS) })
     .asStream();
@@ -182,10 +186,13 @@ async function verifyStoredObject(
   const hash = createHash('sha256');
   const reader = data.getReader();
   let size = 0;
+  // The file's first bytes, for the upload type check.
+  const head = new Uint8Array(Math.min(row.sizeBytes, UPLOAD_SNIFF_BYTES));
   try {
     for (;;) {
       const next = await reader.read();
       if (next.done) break;
+      if (size < head.length) head.set(next.value.subarray(0, head.length - size), size);
       size += next.value.byteLength;
       if (size > row.sizeBytes) {
         await reader.cancel().catch(() => {});
@@ -198,22 +205,28 @@ async function verifyStoredObject(
   } finally {
     reader.releaseLock();
   }
-  return size === row.sizeBytes ? { state: 'verified', sha256: hash.digest('hex') } : { state: 'mismatch' };
+  return size === row.sizeBytes ? { state: 'verified', sha256: hash.digest('hex'), head } : { state: 'mismatch' };
 }
 
-export async function completePromptAttachment(scope: PromptAttachmentScope, attachmentId: string) {
-  return chunkedMode()
-    ? completeChunkedPromptAttachment(scope, attachmentId)
-    : completeDirectPromptAttachment(scope, attachmentId);
-}
-
-
-/** Direct mode: verify the object the client PUT. No Storage write, no transaction. */
-async function completeDirectPromptAttachment(scope: PromptAttachmentScope, attachmentId: string) {
+export async function completePromptAttachment(
+  scope: PromptAttachmentScope,
+  attachmentId: string,
+  expectedSha256?: string,
+) {
+  if (chunkedMode()) return completeChunkedPromptAttachment(scope, attachmentId);
+  // A conditional PUT conflict proves that a file exists, not that it is this file.
+  // Never remove it on mismatch. Another request may already have completed it.
+  const checkDigest = (digest: string | null) => {
+    if (expectedSha256 !== undefined && digest !== expectedSha256)
+      throw new PromptAttachmentError('attachment_failed', 'Attachment bytes differ. Attach the file again.', 409);
+  };
   const row = await selectAttachment(attachmentId);
   assertOwner(row, scope);
   assertUnexpired(row, new Date());
-  if (row.status === 'ready') return metadata(row);
+  if (row.status === 'ready') {
+    checkDigest(row.sha256);
+    return metadata(row);
+  }
   if (row.status === 'failed')
     throw new PromptAttachmentError(
       'attachment_failed',
@@ -247,10 +260,24 @@ async function completeDirectPromptAttachment(scope: PromptAttachmentScope, atta
       400,
     );
   }
+  checkDigest(verified.sha256);
+  const typed = checkUploadType({ surface: 'chat_attachment', filename: row.filename, mime: row.mime, head: verified.head });
+  if (!typed.ok) {
+    await storage()
+      .remove([filePath(row)])
+      .catch(() => undefined);
+    await db
+      .update(promptAttachments)
+      .set({ status: 'failed', updatedAt: new Date() })
+      .where(uploading);
+    throw uploadTypeError(typed);
+  }
   const [ready] = await db
     .update(promptAttachments)
     .set({
       status: 'ready',
+      // The type the bytes have, not the one the client declared.
+      mime: storedAttachmentMime(typed.mime),
       sha256: verified.sha256,
       updatedAt: new Date(),
       expiresAt: new Date(Date.now() + PROMPT_ATTACHMENT_TTL_MS),
@@ -262,10 +289,42 @@ async function completeDirectPromptAttachment(scope: PromptAttachmentScope, atta
   const current = await selectAttachment(attachmentId);
   assertOwner(current, scope);
   assertUnexpired(current, new Date());
-  if (current.status === 'ready') return metadata(current);
+  if (current.status === 'ready') {
+    checkDigest(current.sha256);
+    return metadata(current);
+  }
   throw processingError();
 }
 
+
+/**
+ * Store bytes the server already holds as one ready attachment of
+ * `scope.userId`: the same limits, type policy and verification as an upload
+ * from a client. The caller decides that this person may send these bytes.
+ */
+export async function storePromptAttachment(
+  scope: PromptAttachmentScope,
+  file: { filename: string; mime: string; bytes: Uint8Array },
+): Promise<string> {
+  const { attachment_id: attachmentId, upload } = await beginPromptAttachment(scope, {
+    filename: file.filename,
+    mime: file.mime,
+    size: file.bytes.byteLength,
+  });
+  if (upload.kind === 'chunked') {
+    for (let index = 0; index * upload.chunk_size < file.bytes.byteLength; index += 1) {
+      const start = index * upload.chunk_size;
+      await uploadPromptAttachmentChunk(scope, attachmentId, index, file.bytes.subarray(start, start + upload.chunk_size));
+    }
+  } else {
+    const row = await selectAttachment(attachmentId);
+    assertOwner(row, scope);
+    const { error } = await storage().upload(filePath(row), file.bytes, { upsert: false, contentType: row.mime });
+    if (error) throw storageWriteFailure(error);
+  }
+  await completePromptAttachment(scope, attachmentId);
+  return attachmentId;
+}
 
 export function validatePromptAttachmentRows<T extends BindingRow>(
   rows: T[],

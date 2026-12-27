@@ -64,7 +64,7 @@ describe('standalone Files header sidebar opener', () => {
   // project-layout/sidebar-toggle.test.ts. DriveHeader used to only pad for a
   // toggle the shell never rendered, then grew its own copy of one.
   test('renders the shared opener, not a local copy', () => {
-    expect(headerSource).toContain('<SidebarToggle />');
+    expect(headerSource).toContain('<SidebarToggle ');
     expect(headerCode).not.toContain('toggleSidebar');
     expect(headerCode).not.toContain('sidebarOpenerLabel');
   });

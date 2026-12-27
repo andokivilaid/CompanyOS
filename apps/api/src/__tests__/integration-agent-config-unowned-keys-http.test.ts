@@ -1,9 +1,11 @@
 /**
  * KRTX-2990: an agent block can hold keys a PUT /agents/:name/config body
- * omits (`network_egress`, which the editor never writes, and `codemode`).
- * An edit that omitted them — `kortix agents config --set`, any client — must
- * keep them in kortix.yaml. The write also drops the obsolete
- * `kortix_version` line. In-process app, real DB, real git.
+ * omits (`codemode`). An edit that omitted them — `kortix agents config
+ * --set`, any client — must keep them in kortix.yaml, and a round trip keeps
+ * the agent's `environment`. The write also drops the obsolete
+ * `kortix_version` line and the declared-only `network_egress` (it never took
+ * effect; `environments.<name>.network` replaces it). In-process app, real DB,
+ * real git.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -25,6 +27,7 @@ agents:
     tools: all
     connectors: all
     codemode: only
+    environment: default
     network_egress:
       version: 1
       default: deny
@@ -65,15 +68,16 @@ const committedManifest = () =>
   execFileSync('git', ['--git-dir', upstream.repoUrl, 'show', 'main:kortix.yaml'], { encoding: 'utf8' });
 
 describe('PUT /agents/:name/config keeps the keys a body omits', () => {
-  test('an edit that omits codemode and network_egress keeps them in kortix.yaml', async () => {
+  test('an edit that omits codemode keeps it in kortix.yaml; the declared-only network_egress goes', async () => {
     const read = await app.request(configUrl, { headers: { Authorization: `Bearer ${secret}` } });
     expect(read.status).toBe(200);
     const { block } = (await read.json()) as { block: Record<string, unknown> };
-    expect(block).toMatchObject({ codemode: 'only', network_egress: { default: 'deny' } });
+    expect(block).toMatchObject({ codemode: 'only', environment: 'default' });
+    expect(block).not.toHaveProperty('network_egress');
 
     // What `kortix agents config kortix --set connectors=none` sends: the GET
     // block, without the keys the strict PUT schema refuses, plus the edit.
-    const { codemode: _c, network_egress: _n, ...writable } = block;
+    const { codemode: _c, ...writable } = block;
     const saved = await app.request(configUrl, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
@@ -83,12 +87,13 @@ describe('PUT /agents/:name/config keeps the keys a body omits', () => {
 
     const yaml = committedManifest();
     expect(yaml).toContain('codemode: only');
-    expect(yaml).toContain('network_egress:');
+    expect(yaml).toContain('environment: default');
+    expect(yaml).not.toContain('network_egress');
     expect(yaml).not.toMatch(/connectors: (all|"\*")/);
     expect(yaml).not.toContain('kortix_version');
   });
 
-  test('the agent page sends the GET block back unchanged, server-kept keys included: 200, both kept', async () => {
+  test('the agent page sends the GET block back unchanged: 200, codemode and environment kept', async () => {
     const read = await app.request(configUrl, { headers: { Authorization: `Bearer ${secret}` } });
     const { block } = (await read.json()) as { block: Record<string, unknown> };
     // The web editor's draft is the GET block itself, plus the edit.
@@ -101,7 +106,7 @@ describe('PUT /agents/:name/config keeps the keys a body omits', () => {
 
     const yaml = committedManifest();
     expect(yaml).toContain('codemode: only');
-    expect(yaml).toContain('network_egress:');
+    expect(yaml).toContain('environment: default');
     expect(yaml).toContain('connectors: "*"');
   });
 });

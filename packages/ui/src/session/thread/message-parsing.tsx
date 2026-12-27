@@ -12,7 +12,7 @@ import {
 
 import { Disclosure, DisclosureContent, DisclosureTrigger } from '../../primitives/disclosure';
 import { SystemMessage } from '../../primitives/system-message';
-import { stripKortixSystemTags } from '../../internal/lib/utils/kortix-system-tags';
+import { stripKortixSystemTags, withoutReviewMark } from '../../internal/lib/utils/kortix-system-tags';
 
 // ============================================================================
 // Parse <file> XML references from uploaded file text parts
@@ -330,9 +330,11 @@ export function stripSystemPtyText(text: string): string {
   // Only strip kortix_system tags (backend-internal metadata).
   // Notification XML is stripped later by parseSystemNotifications()
   // which runs last in the parsing pipeline.
-  return stripKortixSystemTags(text)
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return withoutReviewMark(
+    stripKortixSystemTags(text)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim(),
+  );
 }
 
 /**
@@ -370,7 +372,7 @@ export function systemNotificationSeverity(tag: string): 'error' | 'warning' | '
  * trace. Tone carries the severity, the sentence carries the rest.
  */
 export function SystemNotificationCard({ notification }: { notification: SystemNotification }) {
-  // One detail, and the friendliest one: identifiers and codes ("daytona",
+  // One detail, and the friendliest one: identifiers and codes ("platinum",
   // "1.2s", "us-east-1") have no spaces, so the longest value that does is the
   // closest thing to a sentence the tag gave us. Overflow is a truncated line,
   // never a second row.

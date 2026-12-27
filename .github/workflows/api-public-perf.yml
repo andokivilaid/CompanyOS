@@ -1,0 +1,52 @@
+name: Public API performance
+# Two callers: the `test` label on a pull request into `dev` (tests.yml), against
+# the pull request's base; and every night, dev against what prod runs. The
+# nightly run is an early warning before a release and blocks nothing.
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *' # 04:23 UTC daily, off the top of the hour
+permissions:
+  contents: read
+concurrency:
+  group: api-public-perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ${{ vars.CI_RUNNER_L || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha || (github.event_name == 'schedule' && 'prod') || 'dev' }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install pinned load generator and API dependencies
+        run: |
+          curl -fsSL https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz -o k6.tar.gz
+          echo '5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  k6.tar.gz' | sha256sum -c -
+          tar xzf k6.tar.gz
+          echo "$PWD/k6-v2.4.0-linux-amd64" >> "$GITHUB_PATH"
+          corepack enable pnpm
+          for tree in base candidate; do
+            (cd "$tree" && pnpm --filter 'kortix-api...' install --frozen-lockfile)
+          done
+      - name: Run both revisions sequentially with the same loopback-only harness
+        run: |
+          fixture=apps/api/scripts/perf
+          mkdir -p "base/$fixture"
+          cp -R "candidate/$fixture/." "base/$fixture/"
+          bash "base/$fixture/run.sh" "$RUNNER_TEMP/perf-base"
+          bash "candidate/$fixture/run.sh" "$RUNNER_TEMP/perf-head"
+          node "candidate/$fixture/compare.mjs" "$RUNNER_TEMP/perf-base" "$RUNNER_TEMP/perf-head"

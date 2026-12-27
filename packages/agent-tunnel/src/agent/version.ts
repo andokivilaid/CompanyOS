@@ -50,3 +50,8 @@ export function agentTunnelVersion(): string {
   cached = 'unknown';
   return cached;
 }
+
+/** A binary that carries this agent (the `kortix` CLI) names the version it ships. */
+export function setAgentTunnelVersion(version: string): void {
+  cached = version;
+}

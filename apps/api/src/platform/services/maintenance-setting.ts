@@ -1,4 +1,5 @@
 import { z } from '@hono/zod-openapi';
+import { isStaleRolloutNotice } from '@kortix/shared/rollout-notice';
 import { createCachedPlatformSetting } from './platform-setting-cache';
 
 // ─── Maintenance config (DB-backed; replaces Vercel Edge Config) ─────────────
@@ -47,3 +48,9 @@ export const maintenanceSetting = createCachedPlatformSetting<MaintenanceConfigV
   MAINTENANCE_KEY,
   parseMaintenance,
 );
+
+/** The config GET serves: a CI rollout notice past its lifetime reads as normal operation. */
+export function readMaintenance(): MaintenanceConfigValue {
+  const stored = maintenanceSetting.read();
+  return isStaleRolloutNotice(stored) ? { ...DEFAULT_MAINTENANCE, updatedAt: stored.updatedAt } : stored;
+}

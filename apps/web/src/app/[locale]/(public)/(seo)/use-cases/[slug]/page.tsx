@@ -68,6 +68,9 @@ interface PageProps {
   params: Promise<{ slug: string }>;
 }
 
+// The library is built from MDX. Reject unknown slugs before a streamed shell can return 200.
+export const dynamicParams = false;
+
 export function generateStaticParams() {
   return getAllUseCases().map((post) => ({ slug: post.slug }));
 }
@@ -234,7 +237,7 @@ export default async function UseCasePage(props: PageProps) {
                 {tI18nComplete.raw('text31c48dd4f15a')}
               </p>
               <MarketingButton size="md" asChild className="hit-area-y-1 mt-6">
-                <Link href="/auth">{tI18nComplete.raw('text61e8d44ad423')}</Link>
+                <Link href="/signup">{tI18nComplete.raw('text61e8d44ad423')}</Link>
               </MarketingButton>
             </div>
           </aside>

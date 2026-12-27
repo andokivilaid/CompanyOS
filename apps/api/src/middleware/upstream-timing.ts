@@ -27,7 +27,7 @@
 
 import type { Context, Next } from 'hono';
 import { getRequestContext, setContextField } from '../lib/request-context';
-import { formatStageEntries, formatTurnStageEntries, stageSnapshot } from '../lib/server-timing';
+import { formatMarkEntries, formatStageEntries, formatTurnStageEntries, stageSnapshot, startTimingClock } from '../lib/server-timing';
 
 /** Context field the accumulated upstream time is carried on. */
 export const UPSTREAM_MS_FIELD = 'upstream_ms';
@@ -86,6 +86,7 @@ export function splitTimingDurations(
  */
 export async function upstreamTiming(c: Context, next: Next): Promise<void> {
   const start = performance.now();
+  startTimingClock(start);
   await next();
 
   const total = performance.now() - start;
@@ -106,6 +107,8 @@ export async function upstreamTiming(c: Context, next: Next): Promise<void> {
     // (see recordTurnStageMarks's one caller, sandbox-proxy/forward/upstream.ts)
     // — empty, and therefore invisible, on every other request.
     ...formatTurnStageEntries(),
+    // Named points of this request (lib/server-timing.ts markTiming), ms since its start.
+    ...formatMarkEntries(),
   ];
   c.header('Server-Timing', entries.join(', '));
 }

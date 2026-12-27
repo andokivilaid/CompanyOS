@@ -6,6 +6,7 @@ import { assertProjectCapability, loadProjectForUser } from '../lib/access';
 import { projectsApp } from '../lib/app';
 import { verifyProviderConnection } from '../../llm-gateway/provider-verify';
 import { assertGatewayBudget, GatewayBudgetExceededError } from '../../llm-gateway/hooks';
+import { releaseBudgetReservation } from '../../llm-gateway/budgets';
 import { capturePersonEvent } from './product-events';
 import { workspaceIdParam } from '../../shared/route-params';
 
@@ -22,6 +23,9 @@ export function registerGatewayProvidersRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/gateway/providers/{providerId}/verify',
+      operationId: 'gateway.providers.verify',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SECRET_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['gateway'],
       summary: 'Verify a project LLM provider credential',
       ...auth,
@@ -31,7 +35,7 @@ export function registerGatewayProvidersRoutes(): void {
         ...errors(403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const providerId = c.req.param('providerId');
       const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -54,8 +58,9 @@ export function registerGatewayProvidersRoutes(): void {
       // any other gateway call (see playground's identical guard above). Caught
       // rather than left to propagate: a budget block is exactly the "couldn't
       // verify" case this endpoint already models, not a hard failure.
+      let budgetReservationId: string | undefined;
       try {
-        await assertGatewayBudget(principal);
+        budgetReservationId = await assertGatewayBudget(principal);
       } catch (err) {
         if (!(err instanceof GatewayBudgetExceededError)) throw err;
         return c.json({
@@ -64,7 +69,10 @@ export function registerGatewayProvidersRoutes(): void {
           checked_at: new Date().toISOString(),
         });
       }
-      const result = await verifyProviderConnection(principal, providerId);
+      // The ping records no usage, so nothing else releases its admission.
+      const result = await verifyProviderConnection(principal, providerId).finally(() => {
+        if (budgetReservationId) releaseBudgetReservation(projectId, principal.userId, null, budgetReservationId);
+      });
       capturePersonEvent(c, loaded, projectId, 'provider_verified', { provider: providerId, state: result.status });
       return c.json({ ...result, checked_at: new Date().toISOString() });
     },

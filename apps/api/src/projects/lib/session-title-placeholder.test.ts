@@ -12,6 +12,10 @@ describe('sessionTitleFromMetadata', () => {
   test('neither name yields the fallback, null by default, for any metadata shape', () => {
     expect(sessionTitleFromMetadata({ custom_name: '', name: ' ' })).toBeNull();
     expect(sessionTitleFromMetadata({}, 'Untitled session')).toBe('Untitled session');
+    // A name an older generator saved from a cut-off reply, and the runtime's default.
+    expect(sessionTitleFromMetadata({ name: '{"title":"Fern & K' })).toBeNull();
+    expect(sessionTitleFromMetadata({ name: 'New session' }, 'Untitled session')).toBe('Untitled session');
+    expect(sessionTitleFromMetadata({ custom_name: 'New session plan', name: 'Generated' })).toBe('New session plan');
     for (const metadata of [null, undefined, 'text', 4]) expect(sessionTitleFromMetadata(metadata)).toBeNull();
   });
 });

@@ -18,7 +18,7 @@ import {
   WarningIcon,
   XIcon,
 } from '@phosphor-icons/react';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useTranslations } from '../../i18n';
 import { cn } from '../../internal/lib/utils';
@@ -145,7 +145,25 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
   const [filter, setFilter] = useState<TrialFilter>('all');
   const [tab, setTab] = useUrlTab<Tab>(TABS);
   const job = query.data?.job;
-  const trials = query.data?.trials ?? [];
+  const trials = query.data?.trials;
+  const runs = useMemo(() => latestRuns(trials ?? []), [trials]);
+  const { toneCounts, doneCount, hasFailed } = useMemo(() => {
+    const counts = new Map<CellTone, number>();
+    let done = 0;
+    let failed = false;
+    for (const trial of runs) {
+      const tone = trialTone(trial);
+      counts.set(tone, (counts.get(tone) ?? 0) + 1);
+      if (!isOpenTrial(trial)) done += 1;
+    }
+    for (const trial of trials ?? []) {
+      if (!evalTrialScore(trial).passed && trial.status !== 'cancelled') {
+        failed = true;
+        break;
+      }
+    }
+    return { toneCounts: counts, doneCount: done, hasFailed: failed };
+  }, [runs, trials]);
   const dataset = job ? jobDataset(job) : null;
   // The job before this one on the same dataset: what "Compare with previous" opens.
   const siblings = useWorkspaceEvalJobs(
@@ -161,13 +179,22 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
       )
     : undefined;
   const trialId = params.get('trial');
-  const openTrial = (id: string | null) => {
-    const next = new URLSearchParams(params.toString());
-    if (id) next.set('trial', id);
-    else next.delete('trial');
-    const q = next.toString();
-    navigate(`${window.location.pathname}${q ? `?${q}` : ''}`, { replace: !!id === !!trialId });
-  };
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
+  const trialIdRef = useRef(trialId);
+  trialIdRef.current = trialId;
+  const openTrial = useCallback(
+    (id: string | null) => {
+      const next = new URLSearchParams(paramsRef.current.toString());
+      if (id) next.set('trial', id);
+      else next.delete('trial');
+      const q = next.toString();
+      navigate(`${window.location.pathname}${q ? `?${q}` : ''}`, {
+        replace: !!id === !!trialIdRef.current,
+      });
+    },
+    [navigate],
+  );
   const notFound = query.isError && (query.error as { status?: number } | null)?.status === 404;
 
   const rerun = (scope: 'failed' | 'all') =>
@@ -181,13 +208,13 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
         onError: (err) => errorToast(err instanceof Error ? err.message : String(err)),
       },
     );
-  const hasFailed = trials.some(
-    (trial) => !evalTrialScore(trial).passed && trial.status !== 'cancelled',
+  const showTrials = useCallback(
+    (tone: TrialFilter) => {
+      setFilter(tone);
+      setTab('trials');
+    },
+    [setTab],
   );
-  const showTrials = (tone: TrialFilter) => {
-    setFilter(tone);
-    setTab('trials');
-  };
 
   return (
     <SplitSheet
@@ -208,7 +235,7 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
               size="sm"
               title={t('jobNotFound')}
               action={
-                <Button asChild size="sm" variant="outline">
+                <Button asChild variant="outline">
                   <Link href={evalJobsHref(projectId)}>{t('jobsTitle')}</Link>
                 </Button>
               }
@@ -218,7 +245,7 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
               size="sm"
               title={t('loadError')}
               action={
-                <Button size="sm" variant="outline" onClick={() => query.refetch()}>
+                <Button variant="outline" onClick={() => query.refetch()}>
                   {t('retry')}
                 </Button>
               }
@@ -227,8 +254,8 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
             <div className="flex flex-col gap-3" aria-busy>
               <Skeleton className="h-7 w-72" />
               <Skeleton className="h-4 w-96" />
-              <Skeleton className="h-16 w-full rounded-lg" />
-              <Skeleton className="h-40 w-full rounded-lg" />
+              <Skeleton className="h-16 w-full rounded-xl" />
+              <Skeleton className="h-40 w-full rounded-xl" />
             </div>
           ) : (
             <>
@@ -245,7 +272,6 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
                 <div className="flex flex-wrap items-center gap-2">
                   {isOpenJob(job) ? (
                     <Button
-                      size="sm"
                       variant="outline"
                       className="gap-1.5"
                       disabled={actions.cancel.isPending}
@@ -263,7 +289,7 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
                   ) : (
                     <>
                       {previous ? (
-                        <Button asChild size="sm" variant="outline" className="gap-1.5">
+                        <Button asChild variant="outline" className="gap-1.5">
                           <Link
                             href={evalCompareHref(projectId, [previous.job_id, job.job_id])}
                             data-testid="evals-compare-previous"
@@ -275,7 +301,6 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
                       ) : null}
                       {hasFailed ? (
                         <Button
-                          size="sm"
                           variant="outline"
                           className="gap-1.5"
                           disabled={actions.rerun.isPending}
@@ -287,7 +312,6 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
                         </Button>
                       ) : null}
                       <Button
-                        size="sm"
                         variant={hasFailed || previous ? 'ghost' : 'outline'}
                         disabled={actions.rerun.isPending}
                         onClick={() => rerun('all')}
@@ -297,7 +321,7 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
                       </Button>
                       <Hint label={t('delete')}>
                         <Button
-                          size="icon-sm"
+                          size="icon"
                           variant="ghost"
                           aria-label={t('delete')}
                           onClick={() => setDeleting(true)}
@@ -309,9 +333,9 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
                   )}
                 </div>
               </header>
-              <Progress job={job} trials={trials} onShow={showTrials} />
+              <Progress job={job} runsCount={runs.length} done={doneCount} counts={toneCounts} onShow={showTrials} />
               <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)}>
-                <TabsList className="w-fit">
+                <TabsList size="sm" className="w-fit">
                   {TABS.map((value) => (
                     <TabsTrigger key={value} value={value} data-testid={`evals-tab-${value}`}>
                       {t(`jobTab.${value}`)}
@@ -319,16 +343,17 @@ export function EvalJobView({ projectId, jobId }: { projectId: string; jobId: st
                   ))}
                 </TabsList>
                 <TabsContent value="overview" className="flex flex-col gap-6 pt-4">
-                  <StatCards job={job} trials={trials} />
-                  <Scores job={job} trials={trials} compact={!!trialId} />
+                  <StatCards job={job} ended={doneCount} />
+                  <Scores job={job} runs={runs} compact={!!trialId} />
                 </TabsContent>
                 <TabsContent value="health" className="flex flex-col gap-6 pt-4">
-                  <Matrix trials={trials} selected={trialId} onOpen={openTrial} />
-                  <Failures trials={trials} onShow={() => showTrials('error')} />
+                  <Matrix runs={runs} selected={trialId} onOpen={openTrial} />
+                  <Failures runs={runs} onShow={() => showTrials('error')} />
                 </TabsContent>
                 <TabsContent value="trials" className="pt-4">
                   <TrialTable
-                    trials={trials}
+                    runs={runs}
+                    toneCounts={toneCounts}
                     filter={filter}
                     onFilter={setFilter}
                     selected={trialId}
@@ -408,20 +433,20 @@ const BUCKETS: Array<{ tone: CellTone; bar: string }> = [
 /** "18 / 40 finished": one stacked bar over the last run of each attempt; each legend item shows its trials. */
 function Progress({
   job,
-  trials,
+  runsCount,
+  done,
+  counts,
   onShow,
 }: {
   job: WorkspaceEvalJob;
-  trials: WorkspaceEvalTrial[];
+  runsCount: number;
+  done: number;
+  counts: ReadonlyMap<CellTone, number>;
   onShow: (tone: CellTone) => void;
 }) {
   const t = useTranslations('evals');
   // Counted from the trials: the job's stats are recomputed once per runner tick and lag by up to one.
-  const runs = latestRuns(trials);
-  const counts = new Map<CellTone, number>();
-  for (const trial of runs) counts.set(trialTone(trial), (counts.get(trialTone(trial)) ?? 0) + 1);
-  const total = runs.length || job.stats.n_total_trials;
-  const done = runs.filter((trial) => !isOpenTrial(trial)).length;
+  const total = runsCount || job.stats.n_total_trials;
   return (
     <section className={`${EVAL_FRAME} flex flex-col gap-3 px-4 py-3`} aria-label={t('progressLabel')} data-testid="evals-progress">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
@@ -453,7 +478,7 @@ function Progress({
             <button
               type="button"
               onClick={() => onShow(tone)}
-              className="text-muted-foreground hover:text-foreground hover:bg-hover flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 transition-colors"
+              className="text-muted-foreground hover:text-foreground hover:bg-hover flex items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors"
               aria-label={t('showTrials', { count: counts.get(tone) ?? 0, tone: t(`tone.${tone}`) })}
               data-testid={`evals-bucket-${tone}`}
             >
@@ -475,11 +500,10 @@ const isOpenTrial = (trial: WorkspaceEvalTrial) =>
   trial.status === 'verifying';
 
 /** Score, tokens, cost and time, one card each. */
-function StatCards({ job, trials }: { job: WorkspaceEvalJob; trials: WorkspaceEvalTrial[] }) {
+function StatCards({ job, ended }: { job: WorkspaceEvalJob; ended: number }) {
   const t = useTranslations('evals');
   const score = evalJobScore(job);
   const usage = job.stats.usage;
-  const ended = latestRuns(trials).filter((trial) => !isOpenTrial(trial)).length;
   const tokens = usage ? usage.n_input_tokens + usage.n_output_tokens + usage.n_cache_tokens : null;
   const cards: Array<{ label: string; value: ReactNode; hint?: string }> = [
     {
@@ -504,7 +528,7 @@ function StatCards({ job, trials }: { job: WorkspaceEvalJob; trials: WorkspaceEv
     {
       label: t('colDuration'),
       value: duration(job.started_at, job.finished_at),
-      hint: t('concurrencyHint', { n: job.config.n_concurrent_trials }),
+      hint: job.config_withheld ? undefined : t('concurrencyHint', { n: job.config.n_concurrent_trials }),
     },
   ];
   return (
@@ -521,9 +545,9 @@ function StatCards({ job, trials }: { job: WorkspaceEvalJob; trials: WorkspaceEv
 }
 
 /** Where errors concentrate: the top exception types and the tasks with errors. */
-function Failures({ trials, onShow }: { trials: WorkspaceEvalTrial[]; onShow: () => void }) {
+function Failures({ runs, onShow }: { runs: WorkspaceEvalTrial[]; onShow: () => void }) {
   const t = useTranslations('evals');
-  const errored = latestRuns(trials).filter((trial) => trial.exception);
+  const errored = useMemo(() => runs.filter((trial) => trial.exception), [runs]);
   if (errored.length === 0) return null;
   const tally = (key: (trial: WorkspaceEvalTrial) => string) => {
     const counts = new Map<string, number>();
@@ -557,7 +581,7 @@ function Failures({ trials, onShow }: { trials: WorkspaceEvalTrial[]; onShow: ()
         title={t('failures')}
         info={t('failuresInfo')}
         action={
-          <Button size="xs" variant="ghost" onClick={onShow}>
+          <Button variant="ghost" onClick={onShow}>
             {t('reviewErrors', { count: errored.length })}
           </Button>
         }
@@ -573,29 +597,38 @@ function Failures({ trials, onShow }: { trials: WorkspaceEvalTrial[]; onShow: ()
 const FILTERS: TrialFilter[] = ['all', 'pass', 'fail', 'error', 'running', 'queued', 'cancelled'];
 
 /** Every trial (the last run of each attempt), filtered by bucket; a row opens the trial. */
-function TrialTable({
-  trials,
+const TrialTable = memo(function TrialTable({
+  runs,
+  toneCounts,
   filter,
   onFilter,
   selected,
   onOpen,
 }: {
-  trials: WorkspaceEvalTrial[];
+  runs: WorkspaceEvalTrial[];
+  toneCounts: ReadonlyMap<CellTone, number>;
   filter: TrialFilter;
   onFilter: (filter: TrialFilter) => void;
   selected: string | null;
   onOpen: (trialId: string) => void;
 }) {
   const t = useTranslations('evals');
-  const runs = latestRuns(trials).sort(
-    (a, b) => a.task_name.localeCompare(b.task_name) || a.agent.localeCompare(b.agent) || a.attempt - b.attempt,
+  const sortedRuns = useMemo(
+    () =>
+      [...runs].sort(
+        (a, b) => a.task_name.localeCompare(b.task_name) || a.agent.localeCompare(b.agent) || a.attempt - b.attempt,
+      ),
+    [runs],
   );
-  const count = (tone: TrialFilter) => (tone === 'all' ? runs.length : runs.filter((trial) => trialTone(trial) === tone).length);
-  const shown = filter === 'all' ? runs : runs.filter((trial) => trialTone(trial) === filter);
+  const count = (tone: TrialFilter) => (tone === 'all' ? sortedRuns.length : (toneCounts.get(tone) ?? 0));
+  const shown = useMemo(
+    () => (filter === 'all' ? sortedRuns : sortedRuns.filter((trial) => trialTone(trial) === filter)),
+    [sortedRuns, filter],
+  );
   return (
     <div className="flex flex-col gap-3" data-testid="evals-trials">
       <Tabs value={filter} onValueChange={(value) => onFilter(value as TrialFilter)}>
-        <TabsList variant="segmented" className="w-fit max-w-full overflow-x-auto" aria-label={t('trialFilter')}>
+        <TabsList size="sm" className="w-fit max-w-full overflow-x-auto" aria-label={t('trialFilter')}>
           {FILTERS.filter((tone) => tone === 'all' || count(tone) > 0 || tone === filter).map((tone) => (
             <TabsTrigger key={tone} value={tone} data-testid={`evals-trials-filter-${tone}`}>
               {tone === 'all' ? t('allTrials') : t(`tone.${tone}`)}
@@ -687,12 +720,12 @@ function TrialTable({
       )}
     </div>
   );
-}
+});
 
-/** The job config as JSON (secret values come back redacted from the API). */
+/** The job config as JSON (secret values come back redacted from the API; `config_withheld`: part of it is in a file not shared with the reader). */
 function ConfigView({ job }: { job: WorkspaceEvalJob }) {
   const t = useTranslations('evals');
-  const text = JSON.stringify(job.config, null, 2);
+  const text = JSON.stringify(job.config_withheld ? { config_withheld: true, ...job.config } : job.config, null, 2);
   return (
     <div className={EVAL_FRAME} data-testid="evals-config">
       <div className="border-border flex items-center gap-2 border-b px-3 py-1.5">
@@ -717,25 +750,37 @@ const TONE_BADGE = {
 
 function Scores({
   job,
-  trials,
+  runs,
   compact,
 }: {
   job: WorkspaceEvalJob;
-  trials: WorkspaceEvalTrial[];
+  runs: WorkspaceEvalTrial[];
   /** A trial is open beside the page: leave out Pass@k and Valid so the table fits the narrower column. */
   compact: boolean;
 }) {
   const t = useTranslations('evals');
+  const meanByAgent = useMemo(() => {
+    const totals = new Map<string, { sum: number; count: number }>();
+    for (const trial of runs) {
+      const score = evalTrialScore(trial).score;
+      if (score === null) continue;
+      const key = `${trial.agent}\u0000${trial.model ?? ''}`;
+      const acc = totals.get(key);
+      if (acc) {
+        acc.sum += score;
+        acc.count += 1;
+      } else {
+        totals.set(key, { sum: score, count: 1 });
+      }
+    }
+    return totals;
+  }, [runs]);
   if (!job.stats.agents.length) return null;
   // The mean of each valid trial's own score (the mean of its rewards): one number per agent that reads
   // the same whatever reward keys each task writes. Harbor's per-key metrics stay one hover away.
-  const runs = latestRuns(trials);
   const meanScore = (agent: string, model: string | null) => {
-    const scores = runs
-      .filter((trial) => trial.agent === agent && (trial.model ?? null) === (model ?? null))
-      .map((trial) => evalTrialScore(trial).score)
-      .filter((score): score is number => score !== null);
-    return scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+    const acc = meanByAgent.get(`${agent}\u0000${model ?? ''}`);
+    return acc ? acc.sum / acc.count : null;
   };
   return (
     <section className="flex flex-col gap-3" aria-label={t('scores')}>
@@ -814,35 +859,41 @@ function Scores({
   );
 }
 
-function Matrix({
-  trials,
+const Matrix = memo(function Matrix({
+  runs,
   selected,
   onOpen,
 }: {
-  trials: WorkspaceEvalTrial[];
+  runs: WorkspaceEvalTrial[];
   selected: string | null;
   onOpen: (trialId: string) => void;
 }) {
   const t = useTranslations('evals');
-  const runs = latestRuns(trials);
-  const tasks = [...new Set(runs.map((trial) => trial.task_name))].sort();
-  const columns = [
-    ...new Map(
+  const { tasks, columns, cell, agents, multiAttempt } = useMemo(() => {
+    const tasksList = [...new Set(runs.map((trial) => trial.task_name))].sort();
+    const cols = [
+      ...new Map(
+        runs.map((trial) => [
+          `${agentLabel(trial.agent, trial.model)}\u0000${trial.attempt}`,
+          { agent: agentLabel(trial.agent, trial.model), attempt: trial.attempt },
+        ]),
+      ).values(),
+    ].sort((a, b) => a.agent.localeCompare(b.agent) || a.attempt - b.attempt);
+    const cellMap = new Map(
       runs.map((trial) => [
-        `${agentLabel(trial.agent, trial.model)}\u0000${trial.attempt}`,
-        { agent: agentLabel(trial.agent, trial.model), attempt: trial.attempt },
+        `${trial.task_name}\u0000${agentLabel(trial.agent, trial.model)}\u0000${trial.attempt}`,
+        trial,
       ]),
-    ).values(),
-  ].sort((a, b) => a.agent.localeCompare(b.agent) || a.attempt - b.attempt);
-  const cell = new Map(
-    runs.map((trial) => [
-      `${trial.task_name}\u0000${agentLabel(trial.agent, trial.model)}\u0000${trial.attempt}`,
-      trial,
-    ]),
-  );
-  const agents = [...new Set(columns.map((c) => c.agent))];
-  // With one attempt per agent the attempt row says nothing.
-  const multiAttempt = columns.length > agents.length;
+    );
+    const agentList = [...new Set(cols.map((c) => c.agent))];
+    return {
+      tasks: tasksList,
+      columns: cols,
+      cell: cellMap,
+      agents: agentList,
+      multiAttempt: cols.length > agentList.length,
+    };
+  }, [runs]);
   return (
     <section className="flex flex-col gap-3" aria-label={t('matrix')} data-testid="evals-matrix">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -858,7 +909,7 @@ function Matrix({
             <li key={tone} className="flex items-center gap-1.5">
               <span
                 className={cn(
-                  'flex size-4 items-center justify-center rounded-sm [&_svg]:size-2.5',
+                  'flex size-4 items-center justify-center rounded-md [&_svg]:size-2.5',
                   CELL[tone].tint,
                 )}
               >
@@ -919,7 +970,7 @@ function Matrix({
                         aria-pressed={selected === trial.trial_id}
                         aria-label={`${task} · ${c.agent} · ${t('attempt', { n: c.attempt })}: ${t(`tone.${tone}`)}`}
                         className={cn(
-                          'hover:ring-ring focus-visible:ring-ring flex size-7 items-center justify-center rounded-sm outline-none hover:ring-1 focus-visible:ring-2',
+                          'hover:ring-ring focus-visible:ring-ring flex size-7 items-center justify-center rounded-md outline-none hover:ring-1 focus-visible:ring-2',
                           CELL[tone].tint,
                           selected === trial.trial_id && 'ring-foreground ring-2',
                         )}
@@ -938,7 +989,7 @@ function Matrix({
       </div>
     </section>
   );
-}
+});
 
 /** The phases of a trial on one bar: sandbox, agent, verifier. */
 function TimingBar({ trial }: { trial: WorkspaceEvalTrial }) {
@@ -1035,7 +1086,7 @@ function TrialPanel({
                   <p className="text-muted-foreground text-xs">{t('rewardInvalid')}</p>
                 ) : null}
                 {trial.exception ? (
-                  <div className="bg-kortix-orange/15 flex flex-col gap-1 rounded-md p-3 text-xs" data-testid="evals-trial-error">
+                  <div className="bg-kortix-orange/15 flex flex-col gap-1 rounded-lg p-3 text-xs" data-testid="evals-trial-error">
                     <span className="text-foreground font-medium wrap-break-word">{`${trial.exception.exception_type}: ${trial.exception.exception_message}`}</span>
                     <span className="text-muted-foreground">
                       {t('policy', {
@@ -1049,7 +1100,6 @@ function TrialPanel({
                 <div className="flex flex-wrap gap-2 pt-1">
                   {ended ? (
                     <Button
-                      size="sm"
                       variant="outline"
                       className="gap-1.5"
                       disabled={actions.retryTrial.isPending}
@@ -1070,7 +1120,6 @@ function TrialPanel({
                     </Button>
                   ) : (
                     <Button
-                      size="sm"
                       variant="outline"
                       className="gap-1.5"
                       disabled={actions.cancelTrial.isPending}
@@ -1090,12 +1139,12 @@ function TrialPanel({
                     </Button>
                   )}
                   {trial.session_id ? (
-                    <Button asChild size="sm" variant="outline">
+                    <Button asChild variant="outline">
                       <Link href={`/workspaces/${projectId}/sessions/${trial.session_id}`}>{t('openSession')}</Link>
                     </Button>
                   ) : null}
                   {trial.task_id ? (
-                    <Button asChild size="sm" variant="ghost">
+                    <Button asChild variant="ghost">
                       <Link href={evalTaskHref(projectId, trial.task_id)}>{t('openTask')}</Link>
                     </Button>
                   ) : null}
@@ -1140,7 +1189,6 @@ function TrialPanel({
                           key={f.path}
                           role="tab"
                           aria-selected={f.path === path}
-                          size="xs"
                           variant={f.path === path ? 'secondary' : 'ghost'}
                           className="font-mono"
                           onClick={() => setPicked(f.path)}
@@ -1154,7 +1202,7 @@ function TrialPanel({
                         <CopyButton code={file.data} label={t('copyFile')} size="sm" className="absolute top-1.5 right-1.5" />
                       ) : null}
                       <pre
-                        className="bg-muted text-foreground max-h-[28rem] overflow-auto rounded-md p-3 pr-10 font-mono text-xs wrap-break-word whitespace-pre-wrap"
+                        className="bg-muted text-foreground max-h-[28rem] overflow-auto rounded-lg p-3 pr-10 font-mono text-xs wrap-break-word whitespace-pre-wrap"
                         data-testid="evals-trial-file"
                       >
                         {file.isLoading ? '…' : (file.data ?? '')}

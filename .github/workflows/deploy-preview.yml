@@ -195,7 +195,8 @@ jobs:
           submodules: false
           persist-credentials: false
       - name: Set up Docker Buildx
-        # Layers come from the registry cache-from/cache-to on the build step.
+        # No layer cache: this job builds pull request code and gets no OIDC
+        # token, so it has no login to the ECR layer cache.
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -231,7 +232,8 @@ jobs:
           submodules: false
           persist-credentials: false
       - name: Set up Docker Buildx
-        # Layers come from the registry cache-from/cache-to on the build step.
+        # No layer cache: this job builds pull request code and gets no OIDC
+        # token, so it has no login to the ECR layer cache.
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -285,7 +287,8 @@ jobs:
           NEXT_PUBLIC_KORTIX_COMMIT: ${{ needs.authorize.outputs.sha }}
           NEXT_OUTPUT: standalone
       - name: Set up Docker Buildx
-        # Layers come from the registry cache-from/cache-to on the build step.
+        # No layer cache: this job builds pull request code and gets no OIDC
+        # token, so it has no login to the ECR layer cache.
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -353,11 +356,12 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       # Preview runtime credentials. The dedicated preview GitHub App and
-      # managed-Git values are CI-only (kortix-ci-env); the rest are read from
-      # the runtime blob that already holds them. MANAGED_GIT_GITHUB_TOKEN is
-      # optional and takes PRECEDENCE over the App when set: the App can only
-      # create repos if it is installed on the owner AND has administration:
-      # write; a PAT needs neither.
+      # managed-Git values are CI-only (kortix-ci-env); the Stripe test keys
+      # come from the preview blob (kortix-preview-env), never staging; the
+      # rest are read from the runtime blob that already holds them.
+      # MANAGED_GIT_GITHUB_TOKEN is optional and takes PRECEDENCE over the App
+      # when set: the App can only create repos if it is installed on the
+      # owner AND has administration: write; a PAT needs neither.
       - name: Check out the aws-env action
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -370,8 +374,8 @@ jobs:
         with:
           keys: |
             PLATINUM_API_KEY=kortix-dev-env:PLATINUM_API_KEY
-            KE2E_STRIPE_SECRET_KEY=kortix-staging-env:STRIPE_SECRET_KEY
-            KE2E_STRIPE_WEBHOOK_SECRET=kortix-staging-env:STRIPE_WEBHOOK_SECRET
+            KE2E_STRIPE_SECRET_KEY=kortix-preview-env:STRIPE_SECRET_KEY
+            KE2E_STRIPE_WEBHOOK_SECRET=kortix-preview-env:STRIPE_WEBHOOK_SECRET
             KORTIX_GITHUB_APP_ID=kortix-ci-env:PREVIEW_KORTIX_GITHUB_APP_ID
             KORTIX_GITHUB_APP_PRIVATE_KEY=kortix-ci-env:PREVIEW_KORTIX_GITHUB_APP_PRIVATE_KEY
             KORTIX_GITHUB_APP_SLUG=kortix-ci-env:PREVIEW_KORTIX_GITHUB_APP_SLUG
@@ -543,7 +547,7 @@ jobs:
           dir="infra/cloudflare/workers/${WORKER}"
           [ -f "${dir}/wrangler.toml" ] || { echo "::error::${dir}/wrangler.toml does not exist"; exit 1; }
           echo "pointing ${{ needs.authorize.outputs.public_origin }} -> ${target}"
-          (cd "$dir" && npx --yes wrangler@4 deploy --var "TARGET_ORIGIN:${target}")
+          (cd "$dir" && npx --yes wrangler@4.34.0 deploy --var "TARGET_ORIGIN:${target}")
       - name: Publish GitHub deployment result
         # Describes the DEPLOY only, and is posted before the suite runs: the
         # pull request shows "View deployment" as soon as the stack serves.

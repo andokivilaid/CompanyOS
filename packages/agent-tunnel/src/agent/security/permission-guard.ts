@@ -48,6 +48,13 @@ export class PermissionGuard {
     this.permissions.set(permission.permissionId, permission);
   }
 
+  /** The active grants of one capability. */
+  permissionsFor(capability: string): LocalPermission[] {
+    return [...this.permissions.values()].filter(
+      (permission) => permission.capability === capability && this.getPermission(permission.permissionId) !== null,
+    );
+  }
+
   revokePermission(permissionId: string): void {
     this.permissions.delete(permissionId);
   }

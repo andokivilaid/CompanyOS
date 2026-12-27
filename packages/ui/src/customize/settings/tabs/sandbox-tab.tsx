@@ -22,6 +22,7 @@ import { useLocale, useTranslations } from '../../../i18n';
 import { PROJECT_ACTIONS } from '../../../internal/lib/project-actions';
 import { useProjectCans } from '../../../internal/lib/use-project-can';
 import { cn } from '../../../internal/lib/utils';
+import { useLoadReveal } from '../../shared/capability-skeleton';
 import {
   type SandboxTemplate,
   buildSandboxTemplate,
@@ -224,7 +225,7 @@ export function TemplateRuntimeFooter({
   const observedAt = latestObservedAt(coverage);
 
   return (
-    <div className="border-border/60 bg-muted/25 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t px-4 py-2.5">
+    <div className="border-border bg-muted/25 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t px-4 py-2.5">
       <span className="text-muted-foreground shrink-0 text-xs">{runtimeLabel}</span>
       <div className="flex flex-wrap items-center gap-1.5">
         {available.map((item) => (
@@ -288,7 +289,7 @@ function TemplateCard({
     onError: (err: Error) => errorToast(err.message || tI18nComplete('texta422c2e168e4')),
   });
 
-  const stateInfo = describeState(template.provider_state || template.daytona_state, {
+  const stateInfo = describeState(template.provider_state, {
     active: t('states.ready'),
     pulling: t('states.pulling'),
     building: t('states.building'),
@@ -311,7 +312,7 @@ function TemplateCard({
 
   return (
     <>
-      <li className="bg-popover overflow-hidden rounded-md border">
+      <li className="bg-popover border-border/60 overflow-hidden rounded-xl border sm:-mx-4">
         {/* One left edge for the whole card. The header used to lead with a
             `size-9` tile, which pushed the name and status to x=64px while the
             spec grid below started at x=16px — two competing left edges inside
@@ -324,12 +325,12 @@ function TemplateCard({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-foreground truncate text-sm font-medium">{template.name}</span>
               {header.showSlug ? (
-                <Badge variant="secondary" size="sm">
+                <Badge variant="secondary">
                   {template.slug}
                 </Badge>
               ) : null}
               {header.showDefaultBadge ? (
-                <Badge variant="muted" size="sm">
+                <Badge variant="muted">
                   {t('defaultBadge')}
                 </Badge>
               ) : null}
@@ -342,7 +343,7 @@ function TemplateCard({
                 <>
                   <Hint label={t('actions.edit')} side="top">
                     <Button
-                      size="icon-base"
+                      size="icon"
                       variant="ghost"
                       className="transition-transform active:scale-[0.96]"
                       onClick={() => onEdit(template)}
@@ -353,7 +354,7 @@ function TemplateCard({
                   </Hint>
                   <Hint label={t('actions.delete')} side="top">
                     <Button
-                      size="icon-base"
+                      size="icon"
                       variant="ghost"
                       className="text-destructive hover:text-destructive transition-transform active:scale-[0.96]"
                       disabled={deleteMut.isPending}
@@ -371,7 +372,6 @@ function TemplateCard({
               )}
               {templateId && (
                 <Button
-                  size="sm"
                   variant="outline"
                   className="gap-1.5 transition-transform active:scale-[0.96]"
                   disabled={buildMut.isPending}
@@ -401,7 +401,7 @@ function TemplateCard({
             three numbers repeated down every card, so proportional digits make
             the columns wander between cards. Matches `snapshots-tab.tsx`, the
             other half of this split, which pins its timestamps the same way. */}
-        <dl className="border-border/60 grid grid-cols-2 gap-x-4 gap-y-4 border-t px-4 py-4 tabular-nums sm:grid-cols-3">
+        <dl className="border-border grid grid-cols-2 gap-x-4 gap-y-4 border-t px-4 py-4 tabular-nums sm:grid-cols-3">
           <FactCell icon={CpuIcon} label={t('facts.processor')} value={`${template.cpu} vCPU`} />
           <FactCell
             icon={MemoryIcon}
@@ -517,14 +517,25 @@ export function SandboxTabView({
     emptyDescription: t('emptyDescription'),
   };
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const reveal = useLoadReveal(isLoading);
   return (
     <div className="mx-auto w-full max-w-2xl space-y-8">
       <div className="space-y-8">
-        <SettingsTabHeader tab="sandbox" action={headerAction} />
+        <SettingsTabHeader
+          tab="sandbox"
+          action={headerAction}
+          actionInTabs
+          description={
+            <>
+              {copy.descriptionEnd} <code className="font-mono">sandbox.templates</code>{' '}
+              {tI18nComplete.raw('text582967534d0f')} <code className="font-mono">{manifestPath}</code>.
+            </>
+          }
+        />
         {isLoading ? (
-          <div className="space-y-2">
+          <div className="space-y-2" aria-busy aria-hidden>
             {TEMPLATE_SKELETON_ROWS.map((row) => (
-              <Skeleton key={row} className={cn(TEMPLATE_SKELETON_HEIGHT, 'rounded-md')} />
+              <Skeleton key={row} className={cn(TEMPLATE_SKELETON_HEIGHT, 'rounded-lg')} />
             ))}
           </div>
         ) : isError ? (
@@ -533,22 +544,13 @@ export function SandboxTabView({
             title={copy.loadFailed}
             description={errorMessage}
             action={
-              <Button variant="outline" size="sm" onClick={onRetry}>
+              <Button variant="outline" onClick={onRetry}>
                 {copy.retry}
               </Button>
             }
           />
         ) : (
-          <div className="space-y-4">
-            <p className="text-muted-foreground text-sm text-pretty">
-              {copy.descriptionStart} <code className="font-mono">/workspace</code>.{' '}
-              {copy.descriptionEnd}{' '}
-              <code className="font-mono">sandbox.templates</code>{' '}
-              {tI18nComplete.raw('text582967534d0f')}{' '}
-              <code className="font-mono">{manifestPath}</code>
-              .
-            </p>
-
+          <div className={cn('space-y-4', reveal)}>
             {templatesError ? (
               <BannerAlert variant="warning" ><BannerAlertDescription>
                 {copy.configReadFailed} {templatesError}
@@ -577,7 +579,7 @@ export function SandboxTabView({
  *  form's open/edit state) and renders `SandboxTabView` with real data +
  *  the templates slot, plus `SandboxTemplateForm` as a sibling (it owns its
  *  own mutations — see this file's header comment). Only ever mounted while
- *  this tab is active (`SettingsTabPane` in `settings-panel.tsx` returns
+ *  this tab is active (`SettingsTabPane` in `settings-tab-pane.tsx` returns
  *  `null` otherwise), so nothing here fetches on panel open. */
 export function SandboxTab({ projectId }: { projectId: string }) {
   const t = useTranslations('settings.sandbox');
@@ -620,7 +622,6 @@ export function SandboxTab({ projectId }: { projectId: string }) {
 
   const newTemplateAction = canManage ? (
     <Button
-      size="sm"
       variant="outline"
       className="gap-1.5 transition-transform active:scale-[0.96]"
       onClick={openNewForm}
@@ -640,7 +641,6 @@ export function SandboxTab({ projectId }: { projectId: string }) {
         headerAction={
           canManage ? (
             <Button
-              size="sm"
               variant="secondary"
               className="gap-1.5 transition-transform active:scale-[0.96]"
               onClick={openNewForm}

@@ -1,6 +1,7 @@
+import { cliCommand } from './support/cli-command.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 
 // Black-box reproduction of the in-sandbox agent case: the real `kortix`
@@ -16,7 +17,6 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 // Both halves were unusable: the CLI was authenticated (it just made an
 // authenticated request), and the denial never said WHICH identity was refused.
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 
 const PROJECT_ID = '5a1e0c0a-0000-4000-8000-00000000000a';
 const SESSION_ID = '5a1e0c0b-0000-4000-8000-00000000000b';
@@ -103,7 +103,7 @@ function seedWorkspace(apiBase: string): void {
 
 async function runCli(args: string[]) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env: {
       ...process.env,

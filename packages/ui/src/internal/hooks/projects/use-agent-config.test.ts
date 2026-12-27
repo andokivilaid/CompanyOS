@@ -4,7 +4,20 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { agentConfigQueryKey, applyAgentConfigSaveResponse } from './use-agent-config';
+import { agentConfigCanWrite, agentConfigQueryKey, agentConfigSaveOptions, applyAgentConfigSaveResponse } from './use-agent-config';
+
+describe('agentConfigCanWrite', () => {
+  test('a level on the agent file (path_access on) decides, whatever project.agent.write says', () => {
+    const access = { level: 'write' } as unknown as NonNullable<AgentConfigResponse['access']>;
+    expect(agentConfigCanWrite({ access }, false)).toBe(true);
+  });
+  test('without a level, project.agent.write decides', () => {
+    expect(agentConfigCanWrite({}, false)).toBe(false);
+    expect(agentConfigCanWrite({}, true)).toBe(true);
+    expect(agentConfigCanWrite(undefined, true)).toBe(true);
+    expect(agentConfigCanWrite(undefined, false)).toBe(false);
+  });
+});
 
 describe('applyAgentConfigSaveResponse', () => {
   test('replaces a stale all-secrets grant with the explicit saved list', () => {
@@ -55,5 +68,24 @@ describe('agent-config save', () => {
     const onSuccess = hookSource.slice(hookSource.indexOf('onSuccess:'));
     expect(onSuccess).toContain('applyAgentConfigSaveResponse(');
     expect(onSuccess).not.toContain('agentConfigQueryKey(');
+  });
+});
+
+describe('saves of one workspace', () => {
+  test('two saves started together run one after the other, from any mounted editor', async () => {
+    const client = new QueryClient();
+    const log: string[] = [];
+    // The scope `useUpdateAgentConfig` gives every save of a workspace.
+    const save = (name: string) =>
+      client.getMutationCache().build(client, {
+        ...agentConfigSaveOptions('p1'),
+        mutationFn: async () => {
+          log.push(`${name} starts`);
+          await Promise.resolve();
+          log.push(`${name} ends`);
+        },
+      });
+    await Promise.all([save('first').execute(undefined), save('second').execute(undefined)]);
+    expect(log).toEqual(['first starts', 'first ends', 'second starts', 'second ends']);
   });
 });

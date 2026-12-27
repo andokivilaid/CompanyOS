@@ -137,7 +137,7 @@ export default function AdminAnalyticsPage() {
             error instanceof Error ? error.message : tI18nComplete.raw('text59845e809cc9')
           }
           action={
-            <Button variant="outline" size="sm" onClick={refresh}>
+            <Button variant="outline" onClick={refresh}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
@@ -364,10 +364,10 @@ function AnalyticsSkeleton() {
   return (
     <>
       <StatGridSkeleton />
-      <Skeleton className="h-[320px] rounded-md" />
+      <Skeleton className="h-[320px] rounded-lg" />
       <div className="grid gap-5 lg:grid-cols-2">
-        <Skeleton className="h-[280px] rounded-md" />
-        <Skeleton className="h-[280px] rounded-md" />
+        <Skeleton className="h-[280px] rounded-lg" />
+        <Skeleton className="h-[280px] rounded-lg" />
       </div>
     </>
   );

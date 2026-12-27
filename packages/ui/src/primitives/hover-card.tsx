@@ -17,13 +17,17 @@ import {
 import { withPortalContainer } from '../lib/portal-container';
 import { cn } from '../lib/utils';
 import { floatingZ, useDialogDepth } from '../lib/z-stack';
-import { FLOATING_PANEL, FLOATING_PANEL_SURFACE } from './menu-recipe';
+import { FLOATING_PANEL_SURFACE } from './menu-recipe';
 
 const HoverCardPortal = withPortalContainer(HoverCardPrimitive.Portal);
 
-// Radix's defaults, kept so an unconfigured card opens and closes as it did.
-const DEFAULT_OPEN_DELAY = 700;
-const DEFAULT_CLOSE_DELAY = 300;
+// The card opens 10ms after the pointer arrives and closes 100ms after it leaves.
+const DEFAULT_OPEN_DELAY = 10;
+const DEFAULT_CLOSE_DELAY = 100;
+
+// Enter and exit: 100ms, a fade, a 95% zoom and a 2-step slide from the trigger's side.
+const HOVER_CARD_MOTION =
+  'duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95';
 
 /**
  * The card's own context: its delays and its dismiss registry. Its own, not
@@ -102,7 +106,7 @@ function HoverCardTrigger({
  *
  * `menu-recipe.ts` reconciled the dropdown, context menu, select and popover
  * surfaces onto one description of "a hairline-bordered card lifted off the
- * canvas". This one was missed and kept its own `rounded-md` + `shadow-sm`,
+ * canvas". This one was missed and kept its own `rounded-lg` + `shadow-sm`,
  * so a hover card sat a step flatter and 2px tighter than every other floating
  * panel — which is why `token-progress.tsx` had to patch `shadow-md` back on at
  * its call site. The recipe owns the surface and the enter/exit now.
@@ -163,7 +167,8 @@ function HoverCardContent({
         <HoverCardPrimitive.Popup
           data-slot="hover-card-content"
           className={cn(
-            animated ? FLOATING_PANEL : FLOATING_PANEL_SURFACE,
+            FLOATING_PANEL_SURFACE,
+            animated && HOVER_CARD_MOTION,
             'w-64 origin-(--radix-hover-card-content-transform-origin) p-4 outline-hidden motion-reduce:animate-none motion-reduce:transition-none',
             className,
           )}

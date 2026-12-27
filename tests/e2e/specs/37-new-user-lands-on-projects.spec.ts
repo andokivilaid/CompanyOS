@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { queryDatabaseRows, runDatabaseSql } from "../helpers/database";
+import { apiJson } from "../helpers/http";
 import {
   createAuthUser,
   deleteAuthUser,
@@ -8,6 +9,7 @@ import {
   signIn,
 } from "../helpers/session-auth";
 
+const apiBase = process.env.E2E_API_URL || "http://localhost:8008/v1";
 const supabaseUrl = process.env.E2E_SUPABASE_URL || "http://localhost:13740";
 const databaseUrl =
   process.env.KE2E_DATABASE_URL || process.env.E2E_DATABASE_URL;
@@ -33,6 +35,19 @@ test.describe("37 — A new user lands on create-or-join", () => {
 
     try {
       const session = await signIn(email, authOptions);
+      // Advanced is optional, and starts collapsed, only where the instance has
+      // managed Git. Without it (the default local stack) the Git account
+      // choice inside is required, so Advanced stays open.
+      const { configured: managedGit } = await apiJson<{ configured: boolean }>(
+        apiBase,
+        session.access_token,
+        "GET",
+        "/workspaces/git/backend",
+      );
+      const form = page.getByTestId("workspace-create-form");
+      const advanced = page.getByTestId("new-workspace-advanced");
+      const euBoundary = page.getByTestId("create-eu-data-boundary");
+      const eu = euBoundary.getByRole("checkbox");
       await installBrowserSessionDirect(page, session, "/workspaces/start", authOptions);
 
       await test.step("The landing door opens the selector on /workspaces", async () => {
@@ -40,10 +55,13 @@ test.describe("37 — A new user lands on create-or-join", () => {
         await expect(
           page.getByRole("heading", { name: "Create a workspace" }),
         ).toBeVisible({ timeout: 60_000 });
-        // The create form is on the page: a suggested name and one submit button.
-        await expect(page.getByTestId("selector-create-form")).toBeVisible();
+        // The create form `/workspaces/new` renders is on the page (KRTX-5440):
+        // a suggested name, one submit button, and Advanced.
+        await expect(form).toBeVisible();
         await expect(page.getByLabel("Workspace name")).not.toHaveValue("");
-        await expect(page.getByTestId("selector-create")).toHaveAttribute("type", "submit");
+        await expect(form.locator('button[type="submit"]')).toHaveCount(1);
+        await expect(advanced).toHaveAttribute("aria-expanded", managedGit ? "false" : "true");
+        await expect(euBoundary).toHaveCount(managedGit ? 0 : 1);
         await expect(page.getByText(`ask an admin to invite ${email}`)).toBeVisible();
         await expect(page.getByLabel("Account name")).toHaveCount(0);
         const members = await queryDatabaseRows<{ n: string }>(
@@ -58,11 +76,30 @@ test.describe("37 — A new user lands on create-or-join", () => {
         await expect(page).toHaveURL(/\/workspaces(\?|$)/);
       });
 
-      await test.step("More options is the user's own way to /workspaces/new", async () => {
-        await page.getByTestId("selector-create-more").click();
-        await expect(page).toHaveURL(/\/workspaces\/new(\?|$)/, { timeout: 60_000 });
-        await expect(page).not.toHaveURL(/account=/);
-      });
+      if (managedGit) {
+        await test.step("Managed Git: Advanced opens in place and closes again, keeping the EU choice", async () => {
+          await advanced.focus();
+          await page.keyboard.press("Enter");
+          await expect(advanced).toHaveAttribute("aria-expanded", "true");
+          await eu.check();
+          await advanced.focus();
+          await page.keyboard.press("Enter");
+          await expect(euBoundary).toHaveCount(0);
+          await advanced.click();
+          await expect(eu).toBeChecked();
+          await expect(page).toHaveURL(/\/workspaces(\?|$)/);
+        });
+      } else {
+        await test.step("No managed Git: Advanced stays open on the Git account choice, keeping the EU choice", async () => {
+          await expect(form.getByText("Git account", { exact: true })).toBeVisible();
+          await eu.check();
+          await advanced.focus();
+          await page.keyboard.press("Enter");
+          await expect(advanced).toHaveAttribute("aria-expanded", "true");
+          await expect(eu).toBeChecked();
+          await expect(page).toHaveURL(/\/workspaces(\?|$)/);
+        });
+      }
     } finally {
       const rows = await queryDatabaseRows<{ account_id: string }>(
         "select distinct account_id::text from kortix.account_members where user_id = $1::uuid",

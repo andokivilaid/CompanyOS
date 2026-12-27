@@ -141,6 +141,7 @@ export async function claimInPlaceRuntimeRecovery(
     },
     guard: and(
       eq(sessionSandboxes.externalId, externalId),
+      noLiveStopClaim(now),
       sql`CASE WHEN jsonb_typeof(${sessionSandboxes.metadata}->'runtimeRecoveryLeaseExpiresAtMs') = 'number' THEN (${sessionSandboxes.metadata}->>'runtimeRecoveryLeaseExpiresAtMs')::numeric ELSE 0 END < ${now.getTime()}`,
     ),
   });
@@ -383,6 +384,18 @@ type ParkableRuntimeRow = Pick<
  *
  * Returns the parked row, or null when the claim was lost or the stop failed.
  */
+/**
+ * Parks for a runtime that would not boot, wake or come back from a restart.
+ * Their stop keeps only the disk, so the next start cold-boots: a memory image
+ * resumes the same dead runtime on every start (prod 2026-11-28: three starts
+ * of one box resumed 40 runaway processes that starved its daemon).
+ */
+const PARKS_WITHOUT_MEMORY: ReadonlySet<StopReason> = new Set<StopReason>([
+  'runtime_boot_failed',
+  'runtime_wake_failed',
+  'restart_failed',
+]);
+
 export async function parkEstablishedRuntime(
   row: ParkableRuntimeRow,
   reason: string,
@@ -417,7 +430,10 @@ export async function parkEstablishedRuntime(
   if (!claimed) return null;
 
   try {
-    await getProvider(row.provider as ProviderName).stop(externalId);
+    await getProvider(row.provider as ProviderName).stop(
+      externalId,
+      PARKS_WITHOUT_MEMORY.has(stopReason) ? { discardMemory: true } : {},
+    );
   } catch (err) {
     if (!isAlreadyNotRunning(err)) {
       console.warn(

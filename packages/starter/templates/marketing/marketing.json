@@ -1,5 +1,5 @@
 {
-  "$comment": "The Marketing Loop configuration. The marketing agent reads this file at the start of every run. The setup agent writes it with you (onboarding). Change it with a commit; the next run reads the new values. A trigger's enabled switch in marketing.yaml and channels.<name>.enabled here must agree.",
+  "$comment": "The Marketing Factory configuration. The marketing agent reads this file at the start of every run. The setup agent writes it with you (onboarding). Change it with a commit; the next run reads the new values. A trigger's enabled switch in marketing.yaml and channels.<name>.enabled here must agree.",
   "version": 1,
   "repository": {
     "full_name": "{{repoFullName}}",

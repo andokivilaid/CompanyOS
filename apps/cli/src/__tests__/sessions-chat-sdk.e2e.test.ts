@@ -52,7 +52,7 @@ function sessionRow() {
     project_id: PROJECT_ID,
     branch_name: SESSION_ID,
     base_ref: 'main',
-    sandbox_provider: 'daytona',
+    sandbox_provider: 'platinum',
     sandbox_id: provisioning ? null : SESSION_ID,
     sandbox_url: null,
     runtime_session_id: provisioning ? null : ROOT_THREAD_ID,
@@ -259,9 +259,10 @@ describe('sessions chat uses the session-scoped SDK runtime', () => {
     expect(runtimeAuthorization).toBe(`Bearer ${TOKEN}`);
     expect(promptBody).toMatchObject({
       parts: [{ type: 'text', text: 'hello from the CLI' }],
-      overrides: { agent: 'default' },
       remint_on_delivery: true,
     });
+    // The session's saved agent runs without being named: a named agent is a switch (KRTX-5912).
+    expect(promptBody?.overrides).toBeUndefined();
     expect(JSON.parse(stdout).text).toBe('Runtime reply');
 
     stdout = '';

@@ -63,8 +63,9 @@ export function useFirstChatPending(projectId: string): boolean {
 
 /**
  * The first chat opens only when asked for: the sidebar's "Your first chat
- * with Kortix" row, or the onboarding exit. Plain project home and "New
- * session" show the normal home, so a new session never reopens the welcome.
+ * with Kortix" row, the onboarding exit, or the signup trial's return. Plain
+ * project home and "New session" show the normal home, so a new session never
+ * reopens the welcome.
  */
 const FIRST_CHAT_PARAM = 'chat';
 const FIRST_CHAT_VALUE = 'first';

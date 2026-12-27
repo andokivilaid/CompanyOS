@@ -11,6 +11,14 @@ let reserveCalls = 0;
 let upstream: Array<{ url: string; body: any }> = [];
 let currentBody = '';
 
+// No account here has the EU data boundary on (integration-web-search-eu.test.ts covers it).
+mock.module('../../../accounts/data-boundary-core', () => ({
+  accountDataBoundary: async () => null,
+  dataBoundaryRefusal: () => ({}),
+  EU_WEB_SEARCH_FROM: '9999-12-31',
+  euWebSearchState: () => 'no_key',
+}));
+
 mock.module('./helpers', () => ({
   tryAuthenticate: async () => ({ isKortixUser: true, accountId: 'acct-synthetic' }),
   buildForwardHeaders: () => new Headers(),

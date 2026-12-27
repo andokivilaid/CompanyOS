@@ -57,7 +57,8 @@ export interface MessageTimeOptions {
   timeZone?: string;
   /**
    * BCP-47 locale. Omit for the viewer's own — it decides 12- vs 24-hour, which
-   * is the whole reason not to hardcode `en-US` on the client.
+   * is the whole reason not to hardcode `en-US` on the client. Ages follow a
+   * given locale too ("vor 3 Stunden"); omitted, they are English.
    */
   locale?: string;
 }
@@ -88,26 +89,44 @@ function zoneOffsetMs(date: Date): number {
   return date.getTime() - utc.getTime();
 }
 
+const ageFormatters = new Map<string, Intl.RelativeTimeFormat>();
+
+/**
+ * "3 hours ago", or "vor 3 Stunden" in `locale`; a count of 0 is "just now".
+ * Hermes (React Native) has no `Intl.RelativeTimeFormat`: ages stay English there.
+ */
+function ago(count: number, unit: 'minute' | 'hour' | 'day', locale = 'en'): string {
+  if (/^en\b/i.test(locale) || !('RelativeTimeFormat' in Intl)) {
+    return count === 0 ? 'just now' : `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+  }
+  const numeric = count === 0 ? 'auto' : 'always';
+  const key = `${locale}|${numeric}`;
+  let cached = ageFormatters.get(key);
+  if (!cached) {
+    cached = new Intl.RelativeTimeFormat(locale, { numeric });
+    ageFormatters.set(key, cached);
+  }
+  return cached.format(-count, count === 0 ? 'second' : unit);
+}
+
 /**
  * `date` → "N minutes ago" / "N hours ago" / "N days ago", for a `date` at
  * least one minute and under one week before `now`.
  *
  * This is `date-fns`' `formatDistanceStrict(date, now, { addSuffix: true })`
- * for the en-US locale, restricted to the range `formatMessageDay` calls it
+ * with the text in `locale`, restricted to the range `formatMessageDay` calls it
  * with: the same unit thresholds, the same `Math.round`, and the same DST
  * normalisation for days. It lives here so the SDK carries no date library.
  */
-function relativePast(date: Date, now: Date): string {
+function relativePast(date: Date, now: Date, locale?: string): string {
   const milliseconds = now.getTime() - date.getTime();
   const minutes = milliseconds / MINUTE;
-  const plural = (count: number, unit: string) =>
-    `${count} ${unit}${count === 1 ? '' : 's'} ago`;
 
-  if (minutes < 60) return plural(Math.round(minutes), 'minute');
-  if (minutes < MINUTES_IN_DAY) return plural(Math.round(minutes / 60), 'hour');
+  if (minutes < 60) return ago(Math.round(minutes), 'minute', locale);
+  if (minutes < MINUTES_IN_DAY) return ago(Math.round(minutes / 60), 'hour', locale);
 
   const dstNormalizedMinutes = (milliseconds - (zoneOffsetMs(now) - zoneOffsetMs(date))) / MINUTE;
-  return plural(Math.round(dstNormalizedMinutes / MINUTES_IN_DAY), 'day');
+  return ago(Math.round(dstNormalizedMinutes / MINUTES_IN_DAY), 'day', locale);
 }
 
 /** A usable instant, or `null`. One guard, used by both formatters. */
@@ -218,8 +237,8 @@ export function formatMessageDay(
 
   // Under a minute, a strict distance says "8 seconds ago" and then
   // "9 seconds ago" — motion that carries nothing. One word covers it.
-  if (elapsed < MINUTE) return 'just now';
-  if (elapsed < WEEK) return relativePast(date, new Date(now));
+  if (elapsed < MINUTE) return ago(0, 'minute', opts.locale);
+  if (elapsed < WEEK) return relativePast(date, new Date(now), opts.locale);
 
   return dated(yearIn(date, opts) !== yearIn(new Date(now), opts));
 }

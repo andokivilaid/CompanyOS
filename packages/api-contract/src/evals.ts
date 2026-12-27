@@ -399,6 +399,11 @@ export const EvalJobSchema = z.object({
   commit: z.string().nullable(),
   ref: z.string().nullable(),
   config: EvalJobConfigSchema,
+  /**
+   * True when `config` leaves out what is in a config file that is not shared
+   * with the caller: a field left out reads as its default.
+   */
+  config_withheld: z.boolean().optional(),
   stats: EvalJobStatsSchema,
   /** The job this one re-ran trials of. */
   rerun_of: z.string().nullable(),

@@ -72,9 +72,10 @@ export async function writeWatcher(input: {
 /**
  * Append one event to a space's feed when its watcher is on. A repeated
  * `dedupeKey` writes nothing. Keeps at most `SPACE_EVENTS_KEEP` rows per
- * space. Returns the new row's id, or null (off, or a repeat). Never throws.
+ * space. Returns the new row's id, or null (out of scope, off, or a repeat). Never throws.
  */
 export async function recordSpaceEvent(input: {
+  projectId: string;
   spaceId: string;
   kind: SpaceEventKind;
   line: string;
@@ -86,7 +87,7 @@ export async function recordSpaceEvent(input: {
       .select({ enabled: projectSpaceWatchers.enabled, metadata: projectsView.metadata })
       .from(projectSpaceWatchers)
       .innerJoin(projectsView, eq(projectsView.projectId, projectSpaceWatchers.projectId))
-      .where(eq(projectSpaceWatchers.spaceId, input.spaceId))
+      .where(and(eq(projectSpaceWatchers.spaceId, input.spaceId), eq(projectSpaceWatchers.projectId, input.projectId)))
       .limit(1);
     if (!watch?.enabled || !proactiveOn(watch.metadata)) return null;
     const [row] = await db

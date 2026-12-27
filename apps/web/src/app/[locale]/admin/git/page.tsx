@@ -40,7 +40,7 @@ export default function AdminGitPage() {
           needs a Suspense boundary of its own — `useSearchParams` opts its
           subtree into client rendering and Next refuses to prerender the page
           without one. */}
-      <Suspense fallback={<Skeleton className="h-44 w-full rounded-md" />}>
+      <Suspense fallback={<Skeleton className="h-44 w-full rounded-lg" />}>
         <GitHubAppSetupCard />
       </Suspense>
     </AdminPageShell>

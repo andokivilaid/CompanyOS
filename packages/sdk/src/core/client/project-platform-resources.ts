@@ -23,6 +23,10 @@ export function bindProjectPlatformResources(projectId: string) {
         set: (policy: Parameters<typeof P.setGatewayRoutingPolicy>[1]) =>
           P.setGatewayRoutingPolicy(projectId, policy),
         reset: () => P.resetGatewayRoutingPolicy(projectId),
+        /** One agent's own fallback chain, in place of the workspace's. */
+        setAgent: (agentName: string, chain: Parameters<typeof P.setGatewayAgentFallback>[2]) =>
+          P.setGatewayAgentFallback(projectId, agentName, chain),
+        resetAgent: (agentName: string) => P.resetGatewayAgentFallback(projectId, agentName),
         preview: (input: Parameters<typeof P.previewGatewayRoute>[1]) =>
           P.previewGatewayRoute(projectId, input),
       },

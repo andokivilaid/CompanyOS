@@ -21,9 +21,9 @@ const SETS: ConnectorPolicySet[] = [
   { name: 'outreach', description: null, policies: [], agents: [] },
 ];
 
-function render(value: string | null) {
+function render(value: string | null, sets: ConnectorPolicySet[] = SETS) {
   const client = new QueryClient();
-  client.setQueryData(connectorPolicySetsKey('p1', 'gmail'), { sets: SETS });
+  client.setQueryData(connectorPolicySetsKey('p1', 'gmail'), { sets });
   client.setQueryData(connectorPoliciesKey('p1', 'gmail', null), {
     policies: [{ match: 'list_labels', action: 'always_run' }],
     effective: [],
@@ -48,10 +48,16 @@ describe('ConnectorPolicySetBar', () => {
     const markup = render(null);
     expect(markup).toContain('role="tablist"');
     const tabs = [...markup.matchAll(/role="tab"[^>]*>(.*?)<\/button>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, ''));
-    expect(tabs).toEqual(['Base rules', 'Read only · 1 agent', 'Outreach · 0 agents']);
+    expect(tabs).toEqual(['Default rules', 'Read only · 1 agent', 'Outreach · 0 agents']);
     expect(markup).toContain('title="read_only"');
     expect(markup).toContain('1 rule');
     expect(markup).toContain('New rule set');
+  });
+
+  test("an agent's own set inline in its YAML block (@<agent>) is never offered here", () => {
+    const stored: ConnectorPolicySet[] = [...SETS, { name: '@support', description: null, policies: [{ match: 'send_*', action: 'block' }], agents: ['support'] }];
+    const tabs = [...render(null, stored).matchAll(/role="tab"[^>]*>(.*?)<\/button>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, ''));
+    expect(tabs).toEqual(['Default rules', 'Read only · 1 agent', 'Outreach · 0 agents']);
   });
 
   test('the base view says who it applies to and offers no set actions', () => {
@@ -64,7 +70,7 @@ describe('ConnectorPolicySetBar', () => {
     const markup = render('read_only');
     expect(markup).toContain('Read and search, never send · Used by');
     expect(markup).toContain('2 rules');
-    expect(markup).toContain('href="/workspaces/p1/admin/agents/support?section=connectors"');
+    expect(markup).toContain('href="/workspaces/p1/settings/agents/support?section=connectors"');
     expect(markup).toMatch(/aria-label="Delete rule set"[^>]*disabled=""|disabled=""[^>]*aria-label="Delete rule set"/);
   });
 

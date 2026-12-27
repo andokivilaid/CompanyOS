@@ -111,3 +111,44 @@ describe('project env store — what a push may carry', () => {
     expect(store.snapshot().env).toEqual({ API_KEY: 'v', NOTE: 'ok' })
   })
 })
+
+/**
+ * A value no env var can carry must never reach the daemon's process.env:
+ * every child inherits it, so one NUL byte (Bun refuses the spawn and prints
+ * the value) or one 1 MiB value (E2BIG) made every shell, tool call and
+ * subagent in the sandbox fail. Reproduced on dev 2026-12-02.
+ */
+describe('reconcileProjectEnv — values an env var cannot carry', () => {
+  const NUL = String.fromCharCode(0)
+
+  test('a NUL value and a 1 MiB value are withheld, the good ones arrive, and a child still spawns', () => {
+    const store = createProjectEnvStore({})
+    const env: Record<string, string> = {}
+    for (let i = 0; i < 8; i++) env[`GOOD_${i}`] = `value-${i}`
+    env.KV_T_NUL = `before${NUL}after`
+    env.KV_T_1M = 'C'.repeat(1024 * 1024)
+    store.apply({ revision: 'r1', env, names: Object.keys(env) })
+
+    const merged = mergeProjectEnv({ PATH: process.env.PATH }, store)
+    expect(merged.KV_T_NUL).toBeUndefined()
+    expect(merged.KV_T_1M).toBeUndefined()
+    for (let i = 0; i < 8; i++) expect(merged[`GOOD_${i}`]).toBe(`value-${i}`)
+
+    const child = Bun.spawnSync(['/bin/sh', '-c', 'printf %s "$GOOD_3"'], { env: merged as Record<string, string> })
+    expect(child.exitCode).toBe(0)
+    expect(child.stdout.toString()).toBe('value-3')
+  })
+
+  test('a value that was delivered and is replaced by a NUL value is cleared from process.env', () => {
+    const store = createProjectEnvStore({})
+    store.apply({ revision: 'r1', env: { TOKEN: 'ok' }, names: ['TOKEN'] })
+    const target: NodeJS.ProcessEnv = { PATH: process.env.PATH }
+    reconcileProjectEnv(target, store)
+    expect(target.TOKEN).toBe('ok')
+
+    store.apply({ revision: 'r2', env: { TOKEN: `x${NUL}` }, names: ['TOKEN'] })
+    reconcileProjectEnv(target, store)
+    expect(target.TOKEN).toBeUndefined()
+    expect(Bun.spawnSync(['/bin/true'], { env: target as Record<string, string> }).exitCode).toBe(0)
+  })
+})

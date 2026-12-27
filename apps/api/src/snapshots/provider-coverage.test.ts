@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { KNOWN_PROVIDERS } from '../config';
 import {
   enabledTemplateBuildProviders,
   observeTemplateProviderCoverage,
@@ -9,89 +10,84 @@ import {
 
 describe('sandbox template provider coverage', () => {
   test('every canonical provider is registered as a template-build provider (parity guard)', () => {
-    // Extends automatically as SANDBOX_TEMPLATE_PROVIDERS grows — this is the
-    // test the reinforcement asked for: adding a provider without wiring it
-    // in here fails loudly instead of silently under-covering it.
-    expect(SANDBOX_TEMPLATE_PROVIDERS).toEqual(['platinum', 'daytona', 'e2b']);
+    // Adding a provider to KNOWN_PROVIDERS without wiring it in here fails
+    // loudly instead of silently under-covering it.
+    expect([...SANDBOX_TEMPLATE_PROVIDERS]).toEqual([...KNOWN_PROVIDERS]);
+    expect([...SANDBOX_TEMPLATE_PROVIDERS]).toEqual(['platinum', 'e2b']);
   });
 
   test('synchronizes reusable templates to every enabled provider regardless of routing pins', () => {
     expect(enabledTemplateBuildProviders({
-      allowed: ['daytona', 'platinum', 'e2b'],
+      allowed: ['e2b', 'platinum'],
       isEnabled: () => true,
-    })).toEqual(['platinum', 'daytona', 'e2b']);
+    })).toEqual(['platinum', 'e2b']);
     expect(enabledTemplateBuildProviders({
-      allowed: ['daytona', 'platinum'],
+      allowed: ['platinum'],
       isEnabled: (provider) => provider !== 'platinum',
-    })).toEqual(['daytona']);
+    })).toEqual([]);
     expect(enabledTemplateBuildProviders({
-      allowed: ['platinum', 'e2b'],
+      allowed: [],
+      isEnabled: () => true,
+    })).toEqual([]);
+    // A removed provider's entry (`daytona`) is never a build provider.
+    expect(enabledTemplateBuildProviders({
+      allowed: ['daytona', 'platinum', 'e2b'],
       isEnabled: () => true,
     })).toEqual(['platinum', 'e2b']);
   });
 
-  test('observes the current image independently on Platinum, Daytona, and E2B', async () => {
+  test.each([
+    ['building', 'building', false],
+    ['active', 'ready', true],
+    ['build_failed', 'failed', false],
+    ['missing', 'not_built', false],
+  ] as const)('observes the current image on every provider: %s reads as %s', async (state, status, launchReady) => {
     const calls: string[] = [];
-    const states = { daytona: 'active', platinum: 'building', e2b: 'active' } as const;
 
     const result = await observeTemplateProviderCoverage('kortix-default-current', {
       isProviderEnabled: () => true,
       getProvider: (provider) => ({
         getSnapshotState: async (snapshotName: string) => {
           calls.push(`${provider}:${snapshotName}`);
-          return states[provider];
+          return state;
         },
       }),
       now: () => new Date('2026-07-13T12:00:00.000Z'),
     });
 
-    expect(calls).toEqual([
-      'platinum:kortix-default-current',
-      'daytona:kortix-default-current',
-      'e2b:kortix-default-current',
-    ]);
-    expect(result.map(({ provider, status, launch_ready }) => ({ provider, status, launch_ready })))
-      .toEqual([
-        { provider: 'platinum', status: 'building', launch_ready: false },
-        { provider: 'daytona', status: 'ready', launch_ready: true },
-        { provider: 'e2b', status: 'ready', launch_ready: true },
-      ]);
+    expect(calls).toEqual(['platinum:kortix-default-current', 'e2b:kortix-default-current']);
+    expect(result.map(({ provider, status, launch_ready, observed_at }) => ({ provider, status, launch_ready, observed_at })))
+      .toEqual(SANDBOX_TEMPLATE_PROVIDERS.map((provider) => (
+        { provider, status, launch_ready: launchReady, observed_at: '2026-07-13T12:00:00.000Z' }
+      )));
   });
 
-  test.each(['missing', 'building', 'unknown', 'build_failed', 'removing'] as const)(
-    'Automatic reports active with Platinum active and another provider %s', (state) => {
-      const coverage = [
-        { provider: 'daytona', available: true, state },
-        { provider: 'platinum', available: true, state: 'active' },
-      ] as const;
-      expect(resolveRoutedTemplateState(coverage, null)).toBe('active');
-      expect(resolveRoutedTemplateState(coverage, 'daytona')).toBe(state);
+  test.each(['active', 'missing', 'building', 'unknown', 'build_failed', 'removing'] as const)(
+    'Automatic and a Platinum pin both report the Platinum state %s', (state) => {
+      const coverage = [{ provider: 'platinum', available: true, state }] as const;
+      expect(resolveRoutedTemplateState(coverage, null)).toBe(state);
+      expect(resolveRoutedTemplateState(coverage, 'platinum')).toBe(state);
     },
   );
 
-  test('automatic routing is ready while another enabled provider builds', () => {
-    const coverage = [
-      { provider: 'platinum', available: true, state: 'active' },
-      { provider: 'daytona', available: true, state: 'building' },
-    ] as const;
-
-    expect(resolveRoutedTemplateState(coverage, null)).toBe('active');
-    expect(resolveRoutedTemplateState(coverage, 'platinum')).toBe('active');
-  });
-
-  test('disabled providers are unavailable and do not block automatic readiness', async () => {
+  test('a disabled provider is unavailable: Automatic reports missing, a pin reports unknown', async () => {
     const result = await observeTemplateProviderCoverage('snapshot', {
-      isProviderEnabled: (provider) => provider === 'platinum',
+      isProviderEnabled: () => false,
       getProvider: () => ({ getSnapshotState: async () => 'active' }),
       now: () => new Date('2026-07-13T12:00:00.000Z'),
     });
 
-    expect(result.find((item) => item.provider === 'daytona')).toMatchObject({
+    expect(result).toEqual(SANDBOX_TEMPLATE_PROVIDERS.map((provider) => ({
+      provider,
       available: false,
+      snapshot_name: 'snapshot',
+      state: null,
       status: 'unavailable',
+      launch_ready: false,
       observed_at: null,
-    });
-    expect(resolveRoutedTemplateState(result, null)).toBe('active');
+    })));
+    expect(resolveRoutedTemplateState(result, null)).toBe('missing');
+    expect(resolveRoutedTemplateState(result, 'platinum')).toBe('unknown');
   });
 
   test('provider probe failures stay unknown rather than claiming not built', async () => {
@@ -101,34 +97,40 @@ describe('sandbox template provider coverage', () => {
       now: () => new Date('2026-07-13T12:00:00.000Z'),
     });
 
+    expect(result).toHaveLength(SANDBOX_TEMPLATE_PROVIDERS.length);
     expect(result.every((item) => item.status === 'unknown')).toBe(true);
     expect(result.every((item) => item.state === null)).toBe(true);
+    expect(resolveRoutedTemplateState(result, null)).toBe('unknown');
   });
 
   test('bounds a hung provider observation and reports unknown', async () => {
     const result = await observeTemplateProviderCoverage('snapshot', {
-      isProviderEnabled: (provider) => provider === 'daytona',
+      isProviderEnabled: (provider) => provider === 'platinum',
       getProvider: () => ({ getSnapshotState: () => new Promise(() => {}) }),
       now: () => new Date('2026-07-13T12:00:00.000Z'),
       observationTimeoutMs: 5,
     });
 
-    expect(result.find((item) => item.provider === 'daytona')).toMatchObject({
+    expect(result.find((item) => item.provider === 'platinum')).toMatchObject({
       status: 'unknown',
       state: null,
       launch_ready: false,
     });
   });
 
-  test('retains a valid configured pin for presentation while unavailable', () => {
-    expect(resolveConfiguredProjectProviderPin({ default_sandbox_provider: 'daytona' }))
-      .toBe('daytona');
+  test('retains a valid configured pin for presentation while unavailable; a removed provider pin is dropped', () => {
+    expect(resolveConfiguredProjectProviderPin({ default_sandbox_provider: 'platinum' }))
+      .toBe('platinum');
     expect(resolveConfiguredProjectProviderPin({ default_sandbox_provider: 'managed' }))
+      .toBeNull();
+    // A pin on a removed provider is no longer valid.
+    expect(resolveConfiguredProjectProviderPin({ default_sandbox_provider: 'daytona' }))
       .toBeNull();
     expect(resolveConfiguredProjectProviderPin({ default_sandbox_provider: 'e2b' }))
       .toBe('e2b');
+    expect(resolveConfiguredProjectProviderPin(null)).toBeNull();
     expect(resolveRoutedTemplateState([
-      { provider: 'daytona', available: false, state: null },
-    ], 'daytona')).toBe('unknown');
+      { provider: 'platinum', available: false, state: null },
+    ], 'platinum')).toBe('unknown');
   });
 });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { beforeEach, describe, expect, jest, mock, test } from 'bun:test';
 import { configureKortix } from '../../http/config';
 import { type SavedCopyStore, setSavedCopyStore } from '../../session-sync/saved-copy-store';
 import { clearSessionFresh, isSessionFresh } from '../../http/fresh-sessions';
@@ -29,7 +29,6 @@ import {
   deleteSessionPrompt,
   editSessionPrompt,
   interruptSessionPrompt,
-  findActiveTranscriptShare,
   getTurnShare,
   shareTurn,
   unshareTurn,
@@ -42,8 +41,6 @@ import {
   getSessionOpenBundle,
   getSessionParticipants,
   getSessionPreviewCandidates,
-  getSessionTranscript,
-  getSessionTranscriptSync,
   getSessionTurn,
   getSessionModelUsage,
   getSessionUsage,
@@ -56,6 +53,7 @@ import {
   reloadWorkspaceSessionConfig,
   reloadWorkspaceSessionConfigStream,
   resolvePublicShareUrl,
+  resizeWorkspaceSession,
   restartWorkspaceSession,
   recoverWorkspaceSession,
   restoreWorkspaceSession,
@@ -258,6 +256,32 @@ test('setProjectSessionSharing PUTs the sharing intent', async () => {
   expect(last().body).toEqual({ mode: 'project' });
 });
 
+test('session sharing times out if the response stops after headers, without repeating the PUT', async () => {
+  jest.useFakeTimers();
+  try {
+    const { promise: readingBody, resolve: bodyStarted } = Promise.withResolvers<void>();
+    const fetch = mock(async () => {
+      const response = Response.json({});
+      response.json = () => {
+        bodyStarted();
+        return new Promise(() => {});
+      };
+      return response;
+    });
+    globalThis.fetch = Object.assign(fetch, { preconnect: globalThis.fetch.preconnect });
+    let failure: unknown;
+    void setWorkspaceSessionSharing('P1', 'S1', { mode: 'members', memberIds: ['U2'] })
+      .catch((error: unknown) => { failure = error; });
+    await readingBody;
+    jest.advanceTimersByTime(30_000);
+    for (let tick = 0; tick < 50; tick++) await Promise.resolve();
+    expect(failure).toMatchObject({ code: 'TIMEOUT' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 const OWNER = {
   user_id: 'U1',
   name: 'Owner',
@@ -341,45 +365,6 @@ function share(overrides: Partial<SessionPublicShare>): SessionPublicShare {
     ...overrides,
   };
 }
-
-test('findActiveTranscriptShare returns the newest live transcript share', () => {
-  const now = new Date('2026-09-26T00:00:00.000Z');
-  const shares = [
-    share({ share_id: 'preview', resource_type: 'preview', port: 3000 }),
-    share({ share_id: 'old', created_at: '2026-09-01T00:00:00.000Z' }),
-    share({
-      share_id: 'new',
-      created_at: '2026-09-20T00:00:00.000Z',
-      expires_at: '2026-10-01T00:00:00.000Z',
-    }),
-    share({
-      share_id: 'revoked',
-      created_at: '2026-09-25T00:00:00.000Z',
-      revoked_at: '2026-09-25T01:00:00.000Z',
-    }),
-    share({
-      share_id: 'expired',
-      created_at: '2026-09-24T00:00:00.000Z',
-      expires_at: '2026-09-25T00:00:00.000Z',
-    }),
-  ];
-  expect(findActiveTranscriptShare(shares, now)?.share_id).toBe('new');
-});
-
-test('findActiveTranscriptShare is null when no transcript share is live', () => {
-  const now = new Date('2026-09-26T00:00:00.000Z');
-  expect(findActiveTranscriptShare([], now)).toBeNull();
-  expect(
-    findActiveTranscriptShare(
-      [
-        share({ resource_type: 'file', file_path: '/workspace/a.md' }),
-        share({ revoked_at: '2026-09-02T00:00:00.000Z' }),
-        share({ expires_at: '2026-09-26T00:00:00.000Z' }),
-      ],
-      now,
-    ),
-  ).toBeNull();
-});
 
 test('revokeSessionPublicShare DELETEs the specific share', async () => {
   nextResponse = { status: 200, body: { share: { share_id: 'SH1' } } };
@@ -578,92 +563,6 @@ test('getSessionAudit can poll approvals without refetching historical events', 
   );
 });
 
-test('getSessionTranscript builds the query string from limit/chars options', async () => {
-  nextResponse = {
-    status: 200,
-    body: {
-      available: true,
-      reason: null,
-      runtime_session_id: 'ocs-1',
-      message_count: 0,
-      messages: [],
-    },
-  };
-  await getSessionTranscript('P1', 'S1', { limit: 5, chars: 200 });
-  expect(last().url).toContain('/workspaces/P1/sessions/S1/transcript?limit=5&chars=200');
-
-  await getSessionTranscript('P1', 'S1');
-  expect(last().url).toBe('http://test.local/workspaces/P1/sessions/S1/transcript');
-});
-
-test('getSessionTranscriptSync pages older windows with the previous window cursor', async () => {
-  // The mirror retains a whole history and every reader asks for a tail, so
-  // without a cursor everything before that tail is stored and unreachable.
-  nextResponse = {
-    status: 200,
-    body: {
-      available: true,
-      reason: null,
-      source: 'mirror',
-      complete: false,
-      captured_at: '2026-09-21T00:00:00.000Z',
-      runtime_session_id: 'ocs-1',
-      message_count: 40,
-      total: 242,
-      next_cursor: 'msg_older',
-      messages: [],
-    },
-  };
-  const envelope = await getSessionTranscriptSync('P1', 'S1', {
-    limit: 40,
-    before: 'msg_tail',
-  });
-  expect(last().url).toContain('before=msg_tail');
-  expect(last().url).toContain('shape=sync');
-  // `complete: false` says the window is partial; these two say by how much and
-  // how to reach the rest.
-  expect(envelope.total).toBe(242);
-  expect(envelope.next_cursor).toBe('msg_older');
-});
-
-test("getSessionTranscriptSync reads a sub-agent's own window with `child`", async () => {
-  nextResponse = {
-    status: 200,
-    body: {
-      available: false,
-      reason: null,
-      source: 'none',
-      complete: false,
-      captured_at: null,
-      runtime_session_id: 'ses_sub',
-      message_count: 0,
-      messages: [],
-    },
-  };
-  await getSessionTranscriptSync('P1', 'S1', { limit: 40, child: 'ses_sub' });
-  expect(last().url).toContain('child=ses_sub');
-  await getSessionTranscriptSync('P1', 'S1', { limit: 40 });
-  expect(last().url).not.toContain('child=');
-});
-
-test('getSessionTranscriptSync omits the cursor on a first window', async () => {
-  nextResponse = {
-    status: 200,
-    body: {
-      available: false,
-      reason: null,
-      source: 'none',
-      complete: false,
-      captured_at: null,
-      runtime_session_id: null,
-      message_count: 0,
-      messages: [],
-    },
-  };
-  await getSessionTranscriptSync('P1', 'S1', { limit: 40 });
-  expect(last().url).not.toContain('before=');
-});
-
 test('getSessionTurn hits GET /projects/:id/sessions/:id/turn', async () => {
   nextResponse = { status: 200, body: { turns: [] } };
   await getSessionTurn('P1', 'S1');
@@ -853,6 +752,22 @@ test('restartProjectSession sends no reset: persistent machines are gone, reset_
   nextResponse = { status: 200, body: { ok: true, session_id: 'S1', status: 'provisioning' } };
   await restartWorkspaceSession('P1', 'S1', { reset_machine: true, discard_state: true });
   expect(last().body).toEqual({});
+});
+
+test('resizeWorkspaceSession POSTs only the given fields to /resize and returns the size', async () => {
+  nextResponse = { status: 202, body: { size: { cpu: 8, memoryGb: 16, diskGb: 40 }, restarting: true } };
+  const result = await resizeWorkspaceSession('P1', 'S1', { memory: 16 });
+  expect(last().url).toContain('/workspaces/P1/sessions/S1/resize');
+  expect(last().method).toBe('POST');
+  expect(last().body).toEqual({ memory: 16 });
+  expect(result).toEqual({ size: { cpu: 8, memoryGb: 16, diskGb: 40 }, restarting: true });
+});
+
+test('resizeWorkspaceSession: a saved size answers restarted false', async () => {
+  nextResponse = { status: 200, body: { size: { cpu: 4, memoryGb: 8, diskGb: 20 }, restarted: false } };
+  const result = await resizeWorkspaceSession('P1', 'S1', { cpu: 4, memory: 8, disk: 20 });
+  expect(last().body).toEqual({ cpu: 4, memory: 8, disk: 20 });
+  expect(result.restarted).toBe(false);
 });
 
 test('getProjectSessionConfigState GETs /config', async () => {
@@ -1319,6 +1234,26 @@ test('getProjectSessionScope reads canonical session scope', async () => {
   expect(result.required_connectors).toBeNull();
 });
 
+test('getWorkspaceSessionScope refusal for an unreadable repository raises no error toast', async () => {
+  const onError = mock(() => {});
+  configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'tok', onError });
+  try {
+    nextResponse = {
+      status: 409,
+      body: {
+        error: 'This repository could not be read, so the session scope cannot be determined.',
+        code: 'AGENT_GRANT_UNRESOLVED',
+      },
+    };
+    await expect(getWorkspaceSessionScope('P1', 'S1')).rejects.toMatchObject({
+      code: 'AGENT_GRANT_UNRESOLVED',
+    });
+    expect(onError).not.toHaveBeenCalled();
+  } finally {
+    configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'tok' });
+  }
+});
+
 test('setProjectSessionScope clears a connector override with null', async () => {
   nextResponse = {
     status: 200,
@@ -1412,6 +1347,31 @@ test('createSessionPrompt POSTs the submission name, the wire id, the parts and 
     message_id: 'msg_a',
     deduped: false,
   });
+});
+
+test('createSessionPrompt sends save_model only when the caller opts in', async () => {
+  nextResponse = {
+    status: 202,
+    body: { prompt_id: 'cmd-1', state: 'queued', message_id: 'msg_a', deduped: false },
+  };
+  await createSessionPrompt('P1', 'S1', {
+    clientMessageId: 'q_1',
+    messageId: 'msg_a',
+    parts: [{ type: 'text', text: 'say hi' }],
+    overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+    saveModel: true,
+  });
+  expect(last().body).toMatchObject({
+    overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+    save_model: true,
+  });
+  await createSessionPrompt('P1', 'S1', {
+    clientMessageId: 'q_2',
+    messageId: 'msg_a',
+    parts: [{ type: 'text', text: 'say hi' }],
+    overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+  });
+  expect(last().body).not.toHaveProperty('save_model');
 });
 
 test('createSessionPrompt preserves explicit queue placement on the wire', async () => {
@@ -1730,12 +1690,13 @@ test('getSessionOpenBundle hits GET /projects/:id/sessions/:sid/snapshot', async
   expect(bundle.observed_at).toBe('now');
 });
 
-test('getSessionOpenBundle asks for the transcript window it was given', async () => {
+test('getSessionOpenBundle always asks for the transcript pointer only', async () => {
   nextResponse = { status: 200, body: { observed_at: 'now' } };
-  await getSessionOpenBundle('P1', 'S1', { transcript: 0 });
-  // `transcript=0` is the POINTER-only read a client with a warm store wants.
-  // Omitting the parameter would silently ask for 40 messages it already has.
-  expect(last().url).toContain('snapshot?transcript=0');
+  await getSessionOpenBundle('P1', 'S1');
+  // `transcript=0`: the leg is the pointer (`requested: false`), the only shape
+  // `SessionOpenBundleTranscript` has. An API older than the v1 removal answers a
+  // 40-message v1 window without it.
+  expect(last().url).toBe('http://test.local/workspaces/P1/sessions/S1/snapshot?transcript=0');
 });
 
 test('getSessionOpenBundle throws when the response is unsuccessful', async () => {
@@ -1800,7 +1761,7 @@ test('listProjectSessionsPage forwards parent, startedBy and q as parent, starte
   expect(url.searchParams.get('parent')).toBe('root');
   expect(url.searchParams.get('started_by')).toBe('automated');
   expect(url.searchParams.get('q')).toBe('nightly');
-  // KRTX-4705: the person-started default of the mobile Sessions page.
+  // KRTX-4705: every person-started session, the viewer's and others'.
   await listWorkspaceSessionsPage('P1', { startedBy: 'humans' });
   expect(new URL(last().url).searchParams.get('started_by')).toBe('humans');
 });

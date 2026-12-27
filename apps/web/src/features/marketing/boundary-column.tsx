@@ -15,7 +15,7 @@ export function BoundaryColumn({
   return (
     <div
       className={cn(
-        'flex h-full flex-col rounded-sm p-5 sm:p-7',
+        'flex h-full flex-col rounded-md p-5 sm:p-7',
         emphasis
           ? 'border-border bg-background border'
           : 'border-border bg-background/40 border',

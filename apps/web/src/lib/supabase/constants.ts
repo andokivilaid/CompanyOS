@@ -50,3 +50,15 @@ function resolveAuthCookieName() {
 }
 
 export const KORTIX_SUPABASE_AUTH_COOKIE = resolveAuthCookieName();
+
+/**
+ * A script-readable "a session cookie exists" hint, next to the HttpOnly
+ * session cookie. Value `1`, no token: the landing route's paint hold
+ * (`lib/auth/landing-hold.ts`) reads it, because it cannot see the session
+ * cookie itself. It grants nothing; the server writes and expires it together
+ * with the session cookie (`session-cookie-options.ts`).
+ */
+export const KORTIX_SESSION_PRESENT_COOKIE = KORTIX_SUPABASE_AUTH_COOKIE.replace(
+  'sb-kortix-auth-token',
+  'kortix-session-present',
+);

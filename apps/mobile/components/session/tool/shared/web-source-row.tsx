@@ -10,7 +10,8 @@
  */
 
 import { useState } from 'react';
-import { Image, View } from 'react-native';
+import { Image } from 'expo-image';
+import { View } from 'react-native';
 import { wsDomain, wsFavicon } from '@kortix/sdk';
 import { safeHttpUrl } from '@kortix/shared';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
@@ -21,11 +22,10 @@ import { TURN_SPACE, TURN_TYPE, useTurnPalette } from './styles';
 import { useToolNavigation } from './navigation';
 
 /** Web `FaviconAvatar size="xs"`. */
-export function FaviconAvatar({ value }: { value: string }) {
+export function FaviconAvatar({ value, size = TURN_SPACE.icon }: { value: string; size?: number }) {
   const palette = useTurnPalette();
   const [failed, setFailed] = useState(false);
   const favicon = safeHttpUrl(value) ? wsFavicon(value) : null;
-  const size = TURN_SPACE.icon;
   return (
     <View
       style={{
@@ -40,9 +40,15 @@ export function FaviconAvatar({ value }: { value: string }) {
       }}
     >
       {favicon && !failed ? (
-        <Image source={{ uri: favicon }} style={{ width: size, height: size }} onError={() => setFailed(true)} />
+        <Image
+          source={{ uri: favicon }}
+          style={{ width: size, height: size }}
+          cachePolicy="memory-disk"
+          recyclingKey={favicon}
+          onError={() => setFailed(true)}
+        />
       ) : (
-        <GlobeIcon size={webSpace(3)} color={palette.muted50} />
+        <GlobeIcon size={Math.round(size * 0.75)} color={palette.muted50} />
       )}
     </View>
   );

@@ -184,3 +184,20 @@ describe('offersComposerCall', () => {
     });
   }
 });
+
+// KRTX-5754: a first send that waits on a large upload held the slot with a disabled spinner.
+describe('a send in flight', () => {
+  test('offers Cancel while the host can still take it back', () => {
+    const markup = renderToStaticMarkup(
+      <SendStopControl {...idle} isSending disabled onCancelSend={() => {}} />,
+    );
+    expect(markup).toContain('aria-label="Cancel"');
+    expect(markup).not.toMatch(/<button[^>]*\sdisabled=""/);
+  });
+
+  test('is a disabled spinner once it cannot', () => {
+    const markup = renderToStaticMarkup(<SendStopControl {...idle} isSending disabled />);
+    expect(markup).toContain('aria-label="Sending"');
+    expect(markup).toMatch(/<button[^>]*\sdisabled=""/);
+  });
+});

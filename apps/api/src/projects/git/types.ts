@@ -30,6 +30,11 @@ export interface ProjectConfigSummary {
   /** Server-decided manifest health: what a client renders about kortix.yaml
    *  (it never parses the manifest itself). See `../lib/manifest-health`. */
   manifest_health: ManifestHealth;
+  /** The OpenCode folder a legacy manifest names (`opencode.config_dir`), when
+   *  it names one. The agent and skill scope hides a closed agent's prompt
+   *  files there too (`legacyAgentPromptFiles`). Server-side only: `GET
+   *  detail` leaves it out. */
+  legacy_opencode_dir?: string;
   env: { required: string[]; optional: string[] };
   /** The project's default agent. */
   default_agent: string | null;
@@ -45,8 +50,11 @@ export interface ProjectConfigSummary {
     /** `agents.<name>.title`: the name people read. null: derive it from `name`. */
     title?: string | null;
     description: string | null;
+    /** `primary: true` (or the deprecated `mode: primary`): shown up front, in the sidebar and the composer's agent list. */
+    primary?: boolean;
+    /** @deprecated Read `primary`. `primary` for a primary agent, else the declared `mode`, for clients that predate `primary`. */
     mode: string | null;
-    /** Internal automation remains registered but is not offered by agent pickers. */
+    /** @deprecated Changes nothing; never set. */
     hidden?: boolean;
     /** The agent's `model:` frontmatter (`provider/model`), null when it
      *  follows the project default. */
@@ -81,7 +89,11 @@ export interface ProjectConfigSummary {
     };
   }>;
   skills: Array<{ name: string; path: string; description: string | null }>;
-  commands: Array<{ name: string; path: string; description: string | null }>;
+  /** `declared_in`: the file that declares the command, when the root manifest
+   *  has `imports:`. The read scope hides a command with that file. Absent in a
+   *  summary saved before 2026-12-14. Server-side only: `GET detail` leaves it
+   *  out. */
+  commands: Array<{ name: string; path: string; description: string | null; declared_in?: string }>;
   /** The spaces from the manifest's top-level `spaces:` map, sorted by
    *  `order`, then slug. Each one is a channel with its `tabs`. */
   spaces?: Array<SpaceV3 & { name: string }>;
@@ -148,6 +160,8 @@ export interface ListCommitsOptions {
 export interface GetCommitDiffOptions {
   /** When set, only emit the diff for this single path. */
   path?: string | null;
+  /** When set, the patch leaves out a changed file `isDenied` accepts, under its new or its old name. */
+  hide?: { isDenied: (path: string) => boolean };
 }
 
 export interface CommitDiff {
@@ -191,6 +205,20 @@ export interface MergeOptions {
   authorName?: string;
   authorEmail?: string;
   message?: string;
+  /**
+   * The head commit the caller checked. The merge lands it or nothing: a head
+   * that moved since the check throws `HeadMovedError`.
+   */
+  expectedHeadSha?: string;
+  /** The base commit the caller checked; a base that moved throws `HeadMovedError` too. */
+  expectedBaseSha?: string;
+  /** The longest the push of the base may take, all attempts (`moveBaseBranch`). */
+  pushBudgetMs?: number;
+  /**
+   * Runs once the move is built, right before its push: the commit the base
+   * moves to. A throw stops the merge; nothing is pushed.
+   */
+  beforeMove?: (move: { commitSha: string; baseShaBefore: string; headSha: string; fastForward: boolean }) => Promise<void>;
 }
 
 export interface MergeResult {

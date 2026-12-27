@@ -136,28 +136,12 @@ describe('only the desktop shell shows Back', () => {
     return [match.index, i];
   });
   const unlayered = (index: number) =>
-    layers.every(([start, end]) => index < start || index >= end);
+    layers.length > 0 && layers.every(([start, end]) => index < start || index >= end);
 
-  const hidden = css.match(/(?:^|\n)\.kx-desktop-back\s*\{([^}]*)\}/);
-  const shown = css.match(/html\[data-desktop='true'\]\s+\.kx-desktop-back\s*\{([^}]*)\}/);
   const logo = css.match(/html\[data-desktop='true'\]\s+\.kx-auth-mobile-logo\s*\{([^}]*)\}/);
 
-  test('hidden by default, shown under data-desktop', () => {
-    expect(hidden?.[1]).toMatch(/display:\s*none/);
-    expect(shown?.[1]).toMatch(/display:\s*flex/);
-  });
-
-  // Tailwind utilities live in a cascade layer, and unlayered rules beat every
-  // layer. The Button carries a `flex` utility: if either rule moved into a
-  // layer, that utility would win and Back would show on the web.
-  test('all three rules are unlayered', () => {
-    const optOut = css.match(/body:has\(\[data-kx-titlebar-owner\]\)\s+\.kx-desktop-back\s*\{/);
-    expect(layers.length).toBeGreaterThan(0);
-    expect(unlayered(hidden!.index!)).toBe(true);
-    expect(unlayered(shown!.index!)).toBe(true);
-    expect(optOut).not.toBeNull();
-    expect(unlayered(optOut!.index!)).toBe(true);
-  });
+  // Back visibility and layer precedence run in the web desktop-titlebar
+  // Chromium test, alongside the drag band that overlaps this control.
 
   // A positioned top row on a full-screen frame (`/workspaces/new`, the `/workspaces/start`
   // sign-out) starts in the title-bar band: traffic lights on macOS, the
@@ -214,7 +198,6 @@ describe('hasBackDestination', () => {
 describe('every screen has Back by default', () => {
   const layout = codeOnly(readFileSync(join(webSrc, 'app/[locale]/layout.tsx'), 'utf8'));
   const shell = codeOnly(readFileSync(join(import.meta.dir, '../auth/auth-card-shell.tsx'), 'utf8'));
-  const back = codeOnly(readFileSync(join(import.meta.dir, 'desktop-back-button.tsx'), 'utf8'));
   const css = codeOnly(readFileSync(join(webSrc, 'app/globals.css'), 'utf8'));
   const primitives = codeOnly(
     readFileSync(join(import.meta.dir, '../auth/auth-primitives.tsx'), 'utf8'),
@@ -234,10 +217,6 @@ describe('every screen has Back by default', () => {
   });
 
   test('a shell that navigates opts out through the owner marker', () => {
-    const optOut = css.match(
-      /html\[data-desktop='true'\]\s+body:has\(\[data-kx-titlebar-owner\]\)\s+\.kx-desktop-back\s*\{([^}]*)\}/,
-    );
-    expect(optOut?.[1]).toMatch(/display:\s*none/);
     for (const file of [
       'features/workspace/project-layout/project-shell.tsx',
       'app/[locale]/admin/_components/admin-shell.tsx',

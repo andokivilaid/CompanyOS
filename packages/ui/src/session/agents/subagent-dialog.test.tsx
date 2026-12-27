@@ -86,7 +86,7 @@ mock.module('@kortix/sdk', () => ({
 const realTranscript = await import('../thread/transcript');
 mock.module('../thread/transcript', () => ({
   ...realTranscript,
-  SessionTurn: ({ turn }: { turn: { id: string } }) => <div data-turn={turn.id} />,
+  SessionTurn: ({ turn }: { turn: { id: string } }) => <TurnFile turnId={turn.id} />,
 }));
 mock.module('./legacy-subagent-chat', () => ({
   LegacySubagentChat: ({ sessionId }: { sessionId: string }) => <div data-legacy-chat={sessionId} />,
@@ -109,6 +109,15 @@ const { TestUiHost } = await import('../../test-utils/ui-host');
 const { SubagentDialogContent, SubagentPanel } = await import('./subagent-dialog-content');
 const { SubagentDialog } = await import('./subagent-view');
 const { AgentActivateContext } = await import('../tool/shared/infrastructure-contexts');
+const { useFilePreview, useFilePreviewStore } = await import('../../internal/stores/file-preview-store');
+const { useKortixComputerStore } = await import('../../internal/stores/kortix-computer-store');
+const { useSessionBrowserStore } = await import('../../internal/stores/session-browser-store');
+
+const REPORT = '/workspace/output/report.md';
+function TurnFile({ turnId }: { turnId: string }) {
+  const { openPreview, owner } = useFilePreview();
+  return <button type="button" data-turn={turnId} data-owner={owner?.sessionId} onClick={() => openPreview(REPORT)}>Preview report</button>;
+}
 
 const PROJECT = 'proj_1';
 const LEAD = 'ses_lead';
@@ -268,6 +277,29 @@ describe('SubagentDialog: a child that is not a project session', () => {
 });
 
 describe('SubagentPanel: an agent beside the chat', () => {
+  test('the file preview targets the displayed child even before a main computer is attached, and follows a different child', async () => {
+    const computer = useKortixComputerStore.getState();
+    const browser = useSessionBrowserStore.getState();
+    useKortixComputerStore.setState({ _activeProjectSessionId: null });
+    useSessionBrowserStore.getState().setActiveSessionId(LEAD);
+    try {
+      for (const sessionId of [CHILD, 'ses_sibling']) {
+        const dom = await open(<SubagentPanel sessionId={sessionId} onClose={() => {}} />);
+        const button = dom.q('[data-turn="u0"]')!;
+        expect(button.getAttribute('data-owner')).toBe(sessionId);
+        await act(async () => button.click());
+        expect(useFilePreviewStore.getState()).toMatchObject({ filePath: REPORT, owner: { projectId: PROJECT, sessionId } });
+        expect(useSessionBrowserStore.getState().fileOpenBySession[LEAD]).toBeUndefined();
+        await act(async () => roots.pop()!.unmount());
+      }
+      expect(useKortixComputerStore.getState()._activeProjectSessionId).toBeNull();
+    } finally {
+      useFilePreviewStore.getState().closePreview();
+      useSessionBrowserStore.setState(browser);
+      useKortixComputerStore.setState(computer);
+    }
+  });
+
   test('its face, name and state head the panel, with Open page, Stop and Close; its conversation and a message box below', async () => {
     let closed = 0;
     row = { data: childRow({ name: 'Name the release' }) };

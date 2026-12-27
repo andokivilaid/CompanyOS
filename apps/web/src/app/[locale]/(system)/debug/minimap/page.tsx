@@ -126,7 +126,7 @@ export default function DebugMinimapPage() {
                 data-turn-id={t.id}
                 className="flex h-64 shrink-0 items-center justify-end"
               >
-                <div className="bg-sidebar text-foreground max-w-[80%] rounded-lg px-3 py-2.5 text-sm">
+                <div className="bg-sidebar text-foreground max-w-[80%] rounded-xl px-3 py-2.5 text-sm">
                   {t.id}
                 </div>
               </div>

@@ -9,6 +9,7 @@ import { flow } from '../core/flow';
 import { waitFor } from '../core/poll';
 import { createDatabaseSession } from '../fixtures/database-project';
 import { lockProjectFirst } from '../fixtures/token-binding-lock';
+import { openFlowDb } from '../fixtures/turn-end';
 
 // Synthetic: the shape `claude setup-token` prints, not a real token.
 const TOKEN = `sk-ant-oat01-${'e2eSyntheticClaudeToken_'.repeat(3)}0123456789`;
@@ -133,6 +134,7 @@ flow(
       'PUT /v1/workspaces/:projectId/model-defaults',
       'POST /v1/workspaces/:projectId/sessions',
       'PUT /v1/workspaces/:projectId/sessions/:sessionId/model',
+      'GET /v1/workspaces/:projectId/sessions/:sessionId',
       'POST /v1/workspaces/:projectId/sessions/:sessionId/prompts',
       'PUT /v1/workspaces/:projectId/claude-subscription/token',
       'DELETE /v1/workspaces/:projectId/claude-subscription',
@@ -181,14 +183,36 @@ flow(
         .status(409).body().has('$.code', 'claude_subscription_required').has('$.model', 'claude-agent/opus');
     });
 
-    await ctx.step('session model change: a known Claude id is stored as-is; an unknown one → 400', async () => {
-      const changed = await owner.put('/v1/workspaces/:projectId/sessions/:sessionId/model', { model: 'claude-agent/haiku' }, { params: sessionParams });
-      if (changed.statusCode !== 200 && changed.statusCode !== 202) throw new Error(`model change returned ${changed.statusCode}: ${changed.text()}`);
-      if (!changed.text().includes('claude-agent/haiku') || changed.text().includes('kortix/claude-agent')) {
-        throw new Error(`the stored model is not claude-agent/haiku as-is: ${changed.text()}`);
+    await ctx.step('a pre-existing session is stopped with Opus saved, without a Claude login', async () => {
+      const db = await openFlowDb(ctx.env);
+      try {
+        await db.query(
+          `UPDATE kortix.project_sessions SET status = 'stopped',
+             metadata = coalesce(metadata, '{}'::jsonb) || '{"model":"claude-agent/opus"}'::jsonb
+           WHERE session_id = $1 AND project_id = $2::uuid`,
+          [session, project.id],
+        );
+      } finally {
+        await db.end();
       }
-      const refused = await owner.put('/v1/workspaces/:projectId/sessions/:sessionId/model', { model: 'claude-agent/gpt-9' }, { params: sessionParams });
-      refused.status(400).body().has('$.code', 'INVALID_SESSION_MODEL');
+      (await owner.get('/v1/workspaces/:projectId/sessions/:sessionId', { params: sessionParams }))
+        .status(200).body().has('$.status', 'stopped').has('$.metadata.model', 'claude-agent/opus');
+    });
+
+    for (const model of ['claude-agent/sonnet', 'claude-agent/opus']) {
+      await ctx.step(`the stopped session switches to ${model} → 200, read-back persists it and stays stopped`, async () => {
+        (await owner.put('/v1/workspaces/:projectId/sessions/:sessionId/model', { model }, { params: sessionParams }))
+          .status(200).body().has('$.model', model).has('$.applied_live', false);
+        (await owner.get('/v1/workspaces/:projectId/sessions/:sessionId', { params: sessionParams }))
+          .status(200).body().has('$.metadata.model', model).has('$.status', 'stopped');
+      });
+    }
+
+    await ctx.step('an unknown model on the stopped session → 400, preserving Opus and stopped status', async () => {
+      (await owner.put('/v1/workspaces/:projectId/sessions/:sessionId/model', { model: 'claude-agent/gpt-9' }, { params: sessionParams }))
+        .status(400).body().has('$.code', 'INVALID_SESSION_MODEL');
+      (await owner.get('/v1/workspaces/:projectId/sessions/:sessionId', { params: sessionParams }))
+        .status(200).body().has('$.metadata.model', 'claude-agent/opus').has('$.status', 'stopped');
     });
 
     await ctx.step('a prompt on a Claude model without a login → 409 claude_subscription_required, nothing queued', async () => {
@@ -213,6 +237,23 @@ flow(
       (await owner.put('/v1/workspaces/:projectId/claude-subscription/token', { token: TOKEN }, { params })).status(200);
       (await owner.get('/v1/workspaces/:projectId/model-picker', { params })).status(200).body()
         .has('$.claudeSubscription.connected', true).has('$.claudeSubscription.models[0].connected', true);
+      const inherited = await owner.post('/v1/workspaces/:projectId/sessions/:sessionId/prompts', {
+        client_message_id: 'stopped-saved-pin', parts: [{ type: 'text', text: 'Use the saved model' }],
+      }, { params: sessionParams });
+      inherited.status(202);
+      const db = await openFlowDb(ctx.env);
+      try {
+        const queued = await db.query<{ payload: { overrides: { model: { providerID: string; modelID: string } } } }>(
+          `SELECT payload FROM kortix.session_lifecycle_commands WHERE idempotency_key = $1`,
+          [`prompt:${session}:stopped-saved-pin`],
+        );
+        const model = queued.rows[0]?.payload.overrides.model;
+        if (model?.providerID !== 'claude-agent' || model.modelID !== 'opus') {
+          throw new Error(`model-less prompt lost saved pin: ${JSON.stringify(model)}`);
+        }
+      } finally {
+        await db.end();
+      }
       const passed = await prompt({ providerID: 'claude-agent', modelID: 'opus' }, 'claude-gate-2');
       if (passed.statusCode === 409 && passed.text().includes('claude_subscription_required')) throw new Error('the gate refused a connected person');
       (await owner.del('/v1/workspaces/:projectId/claude-subscription', { params })).status(200);

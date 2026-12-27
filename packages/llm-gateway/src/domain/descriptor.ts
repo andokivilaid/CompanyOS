@@ -34,11 +34,13 @@ export interface UpstreamDescriptor {
   /**
    * Set only for an account-secret pool member: an explicitly selected session
    * pool, or the project-shared accounts a session without a pool falls back to.
-   * A 429 records the key's cooldown and moves the request to the next member.
+   * A 429 records the key's cooldown and moves the request to the next member;
+   * so does a ChatGPT account that does not run the model, without a cooldown.
    */
   poolSecretId?: string;
   /**
-   * The login behind `apiKey` can be refreshed (a ChatGPT OAuth login). A 401
+   * The login behind `apiKey` can be refreshed (a ChatGPT, OpenCode or Google
+   * AI Ultra plan OAuth login: Gemini gets it as a bearer, not an API key). A 401
    * asks the host for a fresh descriptor once and retries with it.
    */
   refreshableCredential?: boolean;
@@ -84,4 +86,8 @@ export interface UpstreamDescriptor {
   // auth still comes from `apiKey`; region only selects the endpoint host).
   // Ignored by every other provider/engine.
   region?: string;
+  // Set when the request's account keeps its data inside this boundary (the
+  // EU). Dispatch never moves an EU endpoint out of it: a Bedrock
+  // inference-profile retry on an `eu-*` endpoint tries only `eu.`, never `global.`.
+  dataBoundary?: 'eu';
 }

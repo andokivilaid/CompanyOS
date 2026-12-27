@@ -16,12 +16,16 @@ import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 const SESSION_ID = 'sess-fail-open-1';
 const OC_SESSION_ID = 'oc-fail-open-1';
 
+// Spread the real module: `mock.module` replaces it wholesale, and the session
+// runtime's import graph reads other exports (the Kortix Toolbox prices).
+import * as realConfig from '../config';
 mock.module('../config', () => ({
+  ...realConfig,
   config: { KORTIX_URL: 'https://api.test' },
   SANDBOX_VERSION: 'test',
   RELEASE_VERSION: 'test',
   RELEASE_COMMIT: '',
-  KNOWN_PROVIDERS: ['platinum', 'daytona'],
+  KNOWN_PROVIDERS: ['platinum'],
   childProcessEnv: (extra: Record<string, string> = {}) => ({ ...process.env, ...extra }),
 }));
 

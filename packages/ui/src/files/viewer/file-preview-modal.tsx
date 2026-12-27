@@ -1,5 +1,6 @@
 "use client";
 
+import { RequestAccess } from "../../access/grant-requests/request-access";
 import { Button } from "../../primitives/button";
 import { ButtonGroup } from "../../primitives/button-group";
 import Hint from "../../primitives/hint";
@@ -21,6 +22,7 @@ import {
   ClockCounterClockwiseIcon as History,
   ArrowsOutSimpleIcon as Maximize2,
   ArrowsInSimpleIcon as Minimize2,
+  LockSimpleIcon,
   XIcon as X,
 } from "@phosphor-icons/react";
 import {
@@ -29,6 +31,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentType,
   type ReactNode,
 } from "react";
@@ -38,6 +41,7 @@ import {
   FileSourceProvider,
   type FileRefreshResult,
   type FileSource,
+  type ListedRefusal,
 } from "./file-source";
 import { getLanguageFromExt } from "./preview-policy";
 import { SaveAsPdfButton } from "./save-as-pdf-button";
@@ -72,8 +76,12 @@ export interface FilePreviewModalProps extends FilePreviewState {
   onPrev: () => void;
   /** Data access for the file body + the toolbar download button. */
   source: FileSource;
-  /** Feature-specific history popover (worded "commits" vs "checkpoints"). */
-  HistoryContent: ComponentType<{ filePath: string; onClose: () => void }>;
+  /** Whether the open file holds unsaved edits (the host can keep its source while it does). */
+  onUnsavedChange?: (unsaved: boolean) => void;
+  /** Feature-specific history popover (worded "commits" vs "checkpoints").
+   *  Omit for a fixed set of files with no history to browse (a change's
+   *  outputs): the History control does not render. */
+  HistoryContent?: ComponentType<{ filePath: string; onClose: () => void }>;
   /** Renders the file-type icon (kept as a prop so this module stays decoupled). */
   renderFileIcon: (fileName: string) => ReactNode;
   /** Optional chip shown next to the filename (e.g. git status). */
@@ -84,6 +92,8 @@ export interface FilePreviewModalProps extends FilePreviewState {
   shareContext?: { projectId: string; sessionId: string };
   /** History button tooltip. */
   historyLabel?: string;
+  /** Where this file sits in the list ("2 of 5"), shown beside previous / next. */
+  positionLabel?: string;
   /** 1-based line to scroll to, e.g. a content-search match. Opens Markdown as source. */
   targetLine?: number | null;
   /**
@@ -93,17 +103,56 @@ export interface FilePreviewModalProps extends FilePreviewState {
    * by the session side panel so files open in the panel, not over the page.
    */
   embedded?: boolean;
+  /** A Markdown file reads and edits as a doc (`FileContentRenderer` `docMarkdown`): the artifact editors' flag. */
+  docMarkdown?: boolean;
+  /**
+   * A column at the right of the file, beside the content (Review's comment
+   * rail). Absent: the file takes the full width.
+   */
+  rail?: ReactNode;
+  /** Drawn over the content, inside its frame (`absolute inset-0`), e.g. comment pins. */
+  contentOverlay?: ReactNode;
+  /** The content frame's element, for a host that listens to clicks on the file. */
+  onContentElement?: (el: HTMLDivElement | null) => void;
+  /** Extra classes on the content frame (a crosshair cursor while commenting). */
+  contentClassName?: string;
 }
+
+const subscribeNoop = () => () => {};
 
 /** A fixed source (a git ref) has nothing to re-read. */
 function useNoRefresh(_filePath: string | null): FileRefreshResult {
   return NO_REFRESH;
 }
 const NO_REFRESH: FileRefreshResult = {
-  refresh: () => {},
+  refresh: () => { },
   refreshing: false,
   reloadKey: 0,
 };
+
+/** A source whose files never show by name only. */
+function useNoListedRefusal(_filePath: string | null): ListedRefusal | null {
+  return null;
+}
+
+/**
+ * A file the caller sees by name only ("Can list", decision AD82), in place
+ * of its content: the request for access the Files grid opens for it, as the
+ * other states of the viewer show (a file not found).
+ */
+function ListedFileState({ fileName, refusal }: { fileName: string; refusal: ListedRefusal }) {
+  const t = useTranslations("drives.listed");
+  return (
+    <div data-testid="listed-file" className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+      <div className="bg-muted/50 flex h-12 w-12 items-center justify-center rounded-md">
+        <LockSimpleIcon className="text-muted-foreground h-6 w-6" />
+      </div>
+      <p className="text-muted-foreground text-sm font-medium">{t("title", { name: fileName })}</p>
+      <p className="text-muted-foreground max-w-sm text-xs">{t("fileDescription")}</p>
+      <RequestAccess workspaceId={refusal.workspaceId} request={refusal.request} />
+    </div>
+  );
+}
 
 /**
  * The single full-screen file preview modal shared by every surface (the
@@ -138,12 +187,26 @@ export function FilePreviewModal({
   extraActions,
   shareContext,
   historyLabel = "History",
+  positionLabel,
   embedded = false,
   targetLine = null,
+  onUnsavedChange,
+  docMarkdown = false,
+  rail,
+  contentOverlay,
+  onContentElement,
+  contentClassName,
 }: FilePreviewModalProps) {
   const tI18nHardcoded = useTranslations("hardcodedUi");
   const isOpen = panelMode === "viewer" && !!selectedFilePath;
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirtyState] = useState(false);
+  const setDirty = useCallback(
+    (unsaved: boolean) => {
+      setDirtyState(unsaved);
+      onUnsavedChange?.(unsaved);
+    },
+    [onUnsavedChange],
+  );
   const leave = (action: () => void) => {
     if (dirty && !window.confirm('Discard unsaved changes?')) return;
     setDirty(false);
@@ -153,6 +216,11 @@ export function FilePreviewModal({
   const onNext = () => leave(nextPreview);
   const onPrev = () => leave(prevPreview);
 
+  const isClient = useSyncExternalStore(
+    subscribeNoop,
+    () => true,
+    () => false,
+  );
   // Embedded viewers start inline (in the side panel); "Expand" pops them to
   // the full-screen overlay. Non-embedded viewers are always full-screen.
   const [expanded, setExpanded] = useState(false);
@@ -169,6 +237,10 @@ export function FilePreviewModal({
   // renders — the same pattern `FileContentRenderer` uses for `useFileContent`.
   const useRefresh = source.useRefresh ?? useNoRefresh;
   const { refresh, refreshing, reloadKey } = useRefresh(selectedFilePath);
+  // "Can list" (AD82): the read of a file seen by name only answers 403 `list_only`. The preview asks for access in
+  // place of the file, with nothing to download and no history to browse.
+  const useListedRefusal = source.useListedRefusal ?? useNoListedRefusal;
+  const listed = useListedRefusal(selectedFilePath);
   const [markdownPreview, setMarkdownPreview] = useState(true);
   // Markdown and Mermaid files both open rendered, with a Source toggle.
   const isMarkdownFile = ["markdown", "mermaid"].includes(
@@ -308,6 +380,15 @@ export function FilePreviewModal({
   // preventDefault it. Native listener (not React onWheel) so it fires during
   // real DOM bubbling, ahead of any document-level listener.
   const contentRef = useRef<HTMLDivElement | null>(null);
+  // Stable, so the host hears about the element once per mount, not per render.
+  const onContentElementRef = useRef(onContentElement);
+  useLayoutEffect(() => {
+    onContentElementRef.current = onContentElement;
+  });
+  const setContentEl = useCallback((el: HTMLDivElement | null) => {
+    contentRef.current = el;
+    onContentElementRef.current?.(el);
+  }, []);
   // A host theme with larger controls, or a narrow panel: the toolbar drops the
   // Download label, the previous/next pair (the arrow keys still step), the
   // git status chip (the Changes tab carries it), Save as PDF and Copy link
@@ -344,11 +425,12 @@ export function FilePreviewModal({
     }
   }, [selectedFilePath, source, fileName, tI18nHardcoded]);
 
-  if (!isOpen) return null;
   // Portal to <body>: this fixed overlay is rendered inside constrained
   // containers (session side panel / Customize section) whose overflow-hidden
   // or display:none would clip or collapse it. React context is preserved.
-  if (typeof document === "undefined") return null;
+  // Embedded mode renders inline without a portal, so only fullscreen needs
+  // `isClient` to avoid SSR/hydration divergence on `document.body`.
+  if (!isOpen || (fullscreen && !isClient)) return null;
 
   const toolbar = (
     <>
@@ -375,7 +457,7 @@ export function FilePreviewModal({
       <div className="flex shrink-0 items-center gap-1">
         {/* The editor's unsaved state, Save and Discard (FileContentRenderer portals them here). */}
         <div ref={editSlotRef} className="flex items-center empty:hidden" />
-        {isMarkdownFile && (
+        {isMarkdownFile && !listed && (
           <Hint
             label={
               markdownPreview
@@ -394,7 +476,7 @@ export function FilePreviewModal({
               }
               aria-pressed={markdownPreview}
               className={cn(
-                "h-8 w-8 active:scale-[0.96]",
+                "active:scale-[0.96]",
                 markdownPreview
                   ? "text-muted-foreground hover:text-foreground"
                   : "text-foreground bg-muted",
@@ -411,6 +493,15 @@ export function FilePreviewModal({
         )}
         {filePathList.length > 1 && !compactToolbar && (
           // Previous / next live with the other actions; the arrow keys still work.
+          <>
+          {positionLabel ? (
+            <span
+              data-file-position=""
+              className="text-muted-foreground px-1.5 text-xs whitespace-nowrap tabular-nums"
+            >
+              {positionLabel}
+            </span>
+          ) : null}
           <ButtonGroup>
             <Hint
               label={tI18nHardcoded.raw(
@@ -420,7 +511,7 @@ export function FilePreviewModal({
             >
               <Button
                 variant="secondary"
-                size="icon-base"
+                size="icon"
                 disabled={!hasPrev}
                 aria-label={tI18nHardcoded.raw(
                   "autoFeaturesFileViewerFilePreviewModalJsxAttrAriaLabel03ab3a76",
@@ -439,7 +530,7 @@ export function FilePreviewModal({
             >
               <Button
                 variant="secondary"
-                size="icon-base"
+                size="icon"
                 disabled={!hasNext}
                 aria-label={tI18nHardcoded.raw(
                   "autoFeaturesFileViewerFilePreviewModalJsxAttrAriaLabelda6ea7e4",
@@ -451,12 +542,15 @@ export function FilePreviewModal({
               </Button>
             </Hint>
           </ButtonGroup>
+          </>
         )}
+        {listed ? null : (
         <ButtonGroup>
+          {HistoryContent ? (
           <Hint label={historyLabel} side="bottom">
             <Button
               variant="secondary"
-              size="icon-base"
+              size="icon"
               aria-label={historyLabel}
               aria-pressed={!!historyPath}
               className={cn("active:scale-[0.96]", historyPath && "bg-accent")}
@@ -467,6 +561,7 @@ export function FilePreviewModal({
               <History className="h-4 w-4" />
             </Button>
           </Hint>
+          ) : null}
           {exportsPdf && !compactToolbar && (
             <SaveAsPdfButton
               fileName={fileName}
@@ -474,13 +569,11 @@ export function FilePreviewModal({
                 pdfSource?.type === "text" ? pdfSource.content : undefined
               }
               variant="secondary"
-              className="h-8 w-8"
               iconClassName="h-4 w-4"
             />
           )}
           <Button
             variant="secondary"
-            size="sm"
             className="gap-1.5 active:scale-[0.96]"
             onClick={handleDownload}
             aria-label={tI18nHardcoded.raw("i18nComplete.textd6eafe823591")}
@@ -490,6 +583,7 @@ export function FilePreviewModal({
               tI18nHardcoded.raw("i18nComplete.textd6eafe823591")}
           </Button>
         </ButtonGroup>
+        )}
         {extraActions}
         {embedded && (
           <Hint
@@ -509,7 +603,7 @@ export function FilePreviewModal({
                   : "Expand"
               }
               aria-pressed={expanded}
-              className="text-muted-foreground hover:text-foreground h-8 w-8 active:scale-[0.96]"
+              className="text-muted-foreground hover:text-foreground active:scale-[0.96]"
               onClick={() => setExpanded((v) => !v)}
             >
               {expanded ? (
@@ -529,7 +623,7 @@ export function FilePreviewModal({
           >
             <Button
               variant="secondary"
-              size="icon-base"
+              size="icon"
               aria-label={tI18nHardcoded.raw(
                 "autoFeaturesFileViewerFilePreviewModalJsxAttrTitleClosea40d0510",
               )}
@@ -548,10 +642,15 @@ export function FilePreviewModal({
     <>
       {/* Breathing room on every side, so line numbers and content never touch the frame. */}
       <div className="h-full w-full overflow-hidden px-3 pt-3 pb-2">
+        {listed ? (
+          // A fresh form per file: a request sent for one never reads as sent for the next.
+          <ListedFileState key={selectedFilePath} fileName={fileName} refusal={listed} />
+        ) : (
         <FileSourceProvider value={source}>
           <FileContentRenderer
             filePath={selectedFilePath!}
             showCaption
+            docMarkdown={docMarkdown}
             reloadKey={reloadKey}
             onUnsavedChange={setDirty}
             showHeader={!!source.editablePreview}
@@ -562,10 +661,11 @@ export function FilePreviewModal({
             onMarkdownPreviewChange={setMarkdownPreview}
           />
         </FileSourceProvider>
+        )}
       </div>
 
-      {historyPath && (
-        <div className="bg-popover border-border/60 animate-in slide-in-from-bottom-4 fade-in-0 absolute right-4 bottom-4 z-30 overflow-hidden rounded-md border shadow-md duration-normal">
+      {historyPath && HistoryContent && (
+        <div className="bg-popover border-border animate-in slide-in-from-bottom-4 fade-in-0 absolute right-4 bottom-4 z-30 overflow-hidden rounded-lg border shadow-md duration-normal">
           <HistoryContent
             filePath={historyPath}
             onClose={() => setHistoryPath(null)}
@@ -580,12 +680,20 @@ export function FilePreviewModal({
       <div
         ref={toolbarRef}
         data-file-toolbar=""
-        className="border-border/40 bg-background/95 flex h-12 shrink-0 items-center gap-2 border-b px-3 backdrop-blur-sm"
+        className="border-border bg-background/95 flex py-2 shrink-0 items-center gap-2 border-b px-2 backdrop-blur-sm"
       >
         {toolbar}
       </div>
-      <div ref={contentRef} className="relative min-h-0 flex-1 overflow-hidden">
-        {body}
+      <div className="flex min-h-0 flex-1">
+        <div
+          ref={setContentEl}
+          data-file-preview-content=""
+          className={cn("relative min-h-0 min-w-0 flex-1 overflow-hidden", contentClassName)}
+        >
+          {body}
+          {contentOverlay}
+        </div>
+        {rail}
       </div>
     </>
   );
@@ -627,7 +735,7 @@ export function FilePreviewModal({
           value0: fileName ? `: ${fileName}` : "",
         })}
         tabIndex={-1}
-        className="kx-fullscreen-modal border-border/60 bg-background animate-in fade-in-0 zoom-in-[0.98] pointer-events-auto fixed inset-3 flex flex-col overflow-hidden rounded-xl border shadow-lg duration-normal outline-none sm:inset-4"
+        className="kx-fullscreen-modal border-border bg-background animate-in fade-in-0 zoom-in-[0.98] pointer-events-auto fixed inset-3 flex flex-col overflow-hidden rounded-2xl border shadow-md duration-normal outline-none sm:inset-4"
         style={{ zIndex: dialogContentZ(dialogDepth) }}
       >
         {panelInner}

@@ -35,6 +35,7 @@ import { platformConfig } from '../http/config';
 import type { SessionPrompt, SessionSentPrompt } from '../rest/projects-client/sessions';
 import type { RuntimeEvent } from '../stream/event-stream';
 import { platformEventTransport } from '../stream/platform-event-transport';
+import { onHostSignal } from './host-signals';
 import { isParkedRuntimeDownReason, type SessionControlFrameType } from '../wire-values';
 
 /** The payload of a `kortix.control.queue` frame: the whole inbox. */
@@ -43,6 +44,12 @@ export interface SessionControlQueue {
   prompts: SessionPrompt[];
   /** Accepted prompts the session log does not hold yet. An older API omits it. */
   sent?: SessionSentPrompt[];
+  /**
+   * Each send delivered in the last 2 min under a `clientMessageId`: the client's id with the id
+   * the log holds it under (`message_id`) and the id it was sent under, held or not. Ids only:
+   * a host pairs its send by it and never draws a message from it. An older API omits it.
+   */
+  paired?: Array<{ client_message_id: string; message_id: string; wire_message_id: string | null }>;
   held: boolean;
   /** The server clock when the reconciler asked for this list. */
   observed_at?: string;
@@ -96,6 +103,26 @@ export interface SessionStreamEnd {
   at: number;
 }
 
+/**
+ * The chat message the agent writes now (`kortix.chat.draft`): the text of a
+ * `kortix board post` while the model still writes it. An agent whose computer
+ * is older sends none, and its message shows when it is stored.
+ */
+export interface SessionChatDraft {
+  /** One id for the whole life of the draft. */
+  draftId: string;
+  /** `writing`; then `sent` once it is posted, or `failed` when it never was. */
+  state: 'writing' | 'sent' | 'failed';
+  /** The whole text so far, never a piece of it. */
+  text: string;
+}
+
+function chatDraftOf(payload: unknown): SessionChatDraft | null {
+  const { draft_id: draftId, state, text } = (payload ?? {}) as Record<string, unknown>;
+  if (typeof draftId !== 'string' || typeof text !== 'string') return null;
+  return state === 'writing' || state === 'sent' || state === 'failed' ? { draftId, state, text } : null;
+}
+
 export interface SessionControlStreamTiming {
   /** Reconnect delays in ms; the last one repeats. */
   backoffMs?: readonly number[];
@@ -136,6 +163,8 @@ export interface SessionControlStreamOptions {
   onControl?: (frame: SessionControlFrame) => void;
   /** Runtime events (`runtime: true` only), shaped as the runtime's own wire. */
   onRuntimeEvent?: (event: RuntimeEvent) => void;
+  /** The chat message the agent writes now (`runtime: true` only). */
+  onChatDraft?: (draft: SessionChatDraft) => void;
   onRuntimeStatus?: (status: SessionRuntimeStatus) => void;
   /** The box's `GET /kortix/health` document, pushed by the API on change. */
   onRuntimeHealth?: (health: Record<string, unknown>) => void;
@@ -207,6 +236,25 @@ interface SharedStream {
   /** Ends the current attempt only (an upgrade), not the stream. */
   attempt: AbortController | null;
   abort: AbortController;
+}
+
+const MAX_TRACKED_SESSIONS = 64;
+
+function lruSet<V>(
+  map: Map<string, V>,
+  key: string,
+  value: V,
+  canEvict?: (candidate: string) => boolean,
+): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size <= MAX_TRACKED_SESSIONS) return;
+  for (const candidate of map.keys()) {
+    if (map.size <= MAX_TRACKED_SESSIONS) break;
+    if (candidate === key) continue;
+    if (canEvict && !canEvict(candidate)) continue;
+    map.delete(candidate);
+  }
 }
 
 // replica-local: one shared connection per session in this client.
@@ -398,6 +446,19 @@ async function run(options: SessionControlStreamOptions, shared: SharedStream): 
   let failures = 0;
   let unauthorized = 0;
   let ending: SessionStreamEnd | null = null;
+  // A host's Reconnect, or the app back from a while in the background,
+  // replaces the connection now at the same cursors: the socket may have died
+  // without an error yet. The network back only skips a backoff.
+  let skipBackoff: (() => void) | null = null;
+  const stopHostSignals = onHostSignal((signal) => {
+    if (skipBackoff) {
+      if (signal !== 'visible') skipBackoff();
+      return;
+    }
+    if (signal !== 'retry' || !shared.attempt) return;
+    shared.reconnectNow = true;
+    shared.attempt.abort();
+  });
 
   while (!stop.aborted && !ending) {
     const attempt = new AbortController();
@@ -405,9 +466,23 @@ async function run(options: SessionControlStreamOptions, shared: SharedStream): 
     const end = () => attempt.abort();
     stop.addEventListener('abort', end);
     let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let lastActivityAt = Date.now();
+    const scheduleWatchdog = (delayMs: number) => {
+      watchdog = setTimeout(() => {
+        watchdog = undefined;
+        const now = Date.now();
+        const remaining = livenessMs - (now - lastActivityAt);
+        if (remaining > 0) {
+          if (remaining > livenessMs) lastActivityAt = now;
+          scheduleWatchdog(Math.min(livenessMs, remaining));
+          return;
+        }
+        end();
+      }, delayMs);
+    };
     const arm = () => {
-      clearTimeout(watchdog);
-      watchdog = setTimeout(end, livenessMs);
+      lastActivityAt = Date.now();
+      if (watchdog === undefined) scheduleWatchdog(livenessMs);
     };
     arm();
     // Read at connect time: a runtime subscriber that joins later upgrades.
@@ -472,6 +547,15 @@ async function run(options: SessionControlStreamOptions, shared: SharedStream): 
           }
           if (typeof frame.epoch === 'string') epoch = frame.epoch;
           if (typeof frame.seq === 'number') seq = frame.seq;
+          if (type === 'kortix.chat.draft') {
+            const draft = chatDraftOf(frame.payload);
+            if (draft) {
+              each(shared, (subscriber) => {
+                if (subscriber.runtime) subscriber.onChatDraft?.(draft);
+              });
+            }
+            continue;
+          }
           // Daemon bookkeeping (`kortix.hello`, `kortix.turn`, `kortix.heartbeat`,
           // `kortix.boot`) is the server's to read, not the reducer's.
           if (!type || type.startsWith('kortix.') || typeof frame.seq !== 'number') continue;
@@ -580,11 +664,14 @@ async function run(options: SessionControlStreamOptions, shared: SharedStream): 
       function done(): void {
         clearTimeout(timer);
         stop.removeEventListener('abort', done);
+        skipBackoff = null;
         resolve();
       }
       stop.addEventListener('abort', done);
+      skipBackoff = done;
     });
   }
+  stopHostSignals();
 }
 
 /** End a stream for good: tell every subscriber, forget the connection, keep the reason. */
@@ -595,7 +682,7 @@ function finish(options: SessionControlStreamOptions, shared: SharedStream, end:
   clearAuthority(shared);
   shared.authoritative = false;
   if (streams.get(key) === shared) streams.delete(key);
-  endedStreams.set(key, end);
+  lruSet(endedStreams, key, end);
   if (shared.connected) setConnected(shared, false);
   else notifyConnectionListeners();
   each(shared, (subscriber) => subscriber.onEnded?.(end));
@@ -631,7 +718,7 @@ export interface SessionStreamEventClient {
 // replica-local: one adapter per session in this client, so `openEventStream`
 // (which shares a connection per client OBJECT) fans one machine out to every
 // mount instead of running one per mount and dispatching each event twice.
-// ponytail: never evicted; bounded by the sessions one tab opens.
+// Bounded LRU so long-lived tabs / Electron windows never leak entries.
 const eventClients = new Map<string, SessionStreamEventClient>();
 
 export function sessionStreamEventClient(
@@ -645,10 +732,14 @@ export function sessionStreamEventClient(
   const key = `${projectId}/${sessionId}`;
   if (!hooks.onResync) {
     const cached = eventClients.get(key);
-    if (cached) return cached;
+    if (cached) {
+      lruSet(eventClients, key, cached, (candidate) => !streams.has(candidate));
+      return cached;
+    }
   }
   async function* iterate(signal: AbortSignal): AsyncGenerator<unknown> {
-    const queue: unknown[] = [];
+    let queue: unknown[] = [];
+    let head = 0;
     let wake: () => void = () => {};
     const handle = openSessionStream({
       projectId,
@@ -664,13 +755,24 @@ export function sessionStreamEventClient(
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       while (!signal.aborted) {
-        if (queue.length === 0) {
+        if (head >= queue.length) {
+          if (head > 0) {
+            queue = [];
+            head = 0;
+          }
           await new Promise<void>((resolve) => {
             wake = resolve;
           });
           continue;
         }
-        yield queue.shift();
+        const item = queue[head];
+        queue[head] = undefined;
+        head += 1;
+        if (head >= 64 && head * 2 >= queue.length) {
+          queue = queue.slice(head);
+          head = 0;
+        }
+        yield item;
       }
     } finally {
       signal.removeEventListener('abort', onAbort);
@@ -682,6 +784,6 @@ export function sessionStreamEventClient(
       event: async ({ signal }) => ({ stream: iterate(signal) }),
     },
   };
-  if (!hooks.onResync) eventClients.set(key, client);
+  if (!hooks.onResync) lruSet(eventClients, key, client, (candidate) => !streams.has(candidate));
   return client;
 }

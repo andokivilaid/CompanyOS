@@ -276,7 +276,9 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
   }
 
   function sendState() {
-    if (win && !win.isDestroyed() && !win.webContents.isLoading()) win.webContents.send(CHANNEL.state, barState());
+    if (win && !win.isDestroyed() && win.isVisible() && !win.webContents.isLoading()) {
+      win.webContents.send(CHANNEL.state, barState());
+    }
   }
 
   /** The picker: a native menu under the button, so keys and VoiceOver work as everywhere else. */
@@ -381,11 +383,11 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
     capturing = true;
     hide({ animate: false });
     const file = path.join(os.tmpdir(), `kortix-quick-entry-${process.pid}-${Date.now()}.png`);
-    execFile('/usr/sbin/screencapture', ['-i', '-x', '-o', '-t', 'png', file], () => {
+    execFile('/usr/sbin/screencapture', ['-i', '-x', '-o', '-t', 'png', file], async () => {
       let bytes = null;
       try {
-        bytes = new Uint8Array(fs.readFileSync(file));
-        fs.rmSync(file, { force: true });
+        bytes = new Uint8Array(await fs.promises.readFile(file));
+        await fs.promises.rm(file, { force: true }).catch(() => {});
       } catch {
         /* cancelled: no file */
       }
@@ -450,7 +452,9 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
   // The page reports its height as it grows; the window fits it, bottom edge fixed.
   ipcMain.on(CHANNEL.resize, (event, next) => {
     if (!fromBar(event)) return;
-    height = Math.min(560, Math.max(80, Math.round(Number(next) || 0)));
+    const clamped = Math.min(560, Math.max(80, Math.round(Number(next) || 0)));
+    if (clamped === height) return;
+    height = clamped;
     const bounds = win.getBounds();
     win.setBounds({ x: bounds.x, y: bounds.y + bounds.height - height, width: bounds.width, height });
   });
@@ -499,6 +503,12 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
       }
       register();
       return registered || !shortcut;
+    },
+    /** Mod+W on the bar: hide it as Esc does, the typed text kept. False for any other window. */
+    dismissWindow(window) {
+      if (!window || window !== win) return false;
+      dismiss();
+      return true;
     },
     /**
      * Destroy the hidden bar. A hidden window still counts as open, so without

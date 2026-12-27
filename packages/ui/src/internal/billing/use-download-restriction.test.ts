@@ -39,10 +39,14 @@ mock.module('../stores/subscription-store', () => ({
     selector({ accountState }),
 }));
 mock.module('../stores/upgrade-dialog-store', () => ({
-  useUpgradeDialogStore: () => ({
-    openUpgradeDialog: (opts: { reason: string; message: string }) =>
-      calls.push(`dialog:${opts.reason}:${opts.message}`),
-  }),
+  useUpgradeDialogStore: <T,>(selector?: (state: { openUpgradeDialog: (opts: { reason: string; message: string }) => void }) => T) => {
+    const state = {
+      openUpgradeDialog: (opts: { reason: string; message: string }) => {
+        calls.push(`dialog:${opts.reason}:${opts.message}`);
+      },
+    };
+    return selector ? selector(state) : state;
+  },
 }));
 mock.module('../../i18n', () => ({
   useTranslations: () =>

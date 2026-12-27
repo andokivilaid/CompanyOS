@@ -1,8 +1,9 @@
 import { appReleaseInputFromBlock, fixManifestText } from '@kortix/manifest-schema';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { APP_TEMPLATES, appTemplate, type AppTemplateSecret } from '@kortix/shared/app-templates';
+import { closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { APP_TEMPLATES, appTemplate, shellWord, type AppTemplateSecret } from '@kortix/shared/app-templates';
 import { parseDocument } from 'yaml';
-import { dirname, resolve } from 'node:path';
+import { basename, join, posix, resolve, sep } from 'node:path';
 import type { App, AppDeployment, CreateAppInput, UpdateAppInput } from '@kortix/sdk';
 
 import { splitHelp, toWorkspaceAlias } from '../command-argv.ts';
@@ -14,12 +15,19 @@ import {
   takeFlagValue,
 } from '../command-helpers.ts';
 import { C, help, pad, status } from '../style.ts';
+import { insideFolder } from '../inside-folder.ts';
 import { terminalSafe } from '../token-denial.ts';
 import { accessCommand, accessLinkCommand } from './apps-access.ts';
 import { eventsCommand } from './apps-events.ts';
+import {
+  copyProjectFolderApp, createAppFile, linkedFolderNote, projectFolderImportSha, projectFolderLive, projectFolderMountFor,
+  projectFolderMountOf, resolveProjectFolderMount, sourceFolder, usedFolder,
+} from './apps-source.ts';
+import { sourceCommand, stageCommand } from './apps-source-command.ts';
 import { addAppBlocks } from './apps-launch-yaml.ts';
 import { authEnvCommand, execCommand, labelsCommand, machinesCommand, releasesCommand, scaleCommand, volumesCommand } from './apps-fleet.ts';
 import { connectCommand, deployOrder, deployableBlocks, linkCommand, tokenCommand, usesList } from './apps-capabilities.ts';
+import { domainsCommand } from './apps-domains.ts';
 import {
   type ContextOptions,
   commandArg,
@@ -77,10 +85,41 @@ Subcommands:
                                     HTTP-action services, an admins-only dashboard);
                                     watcher (a 24/7 watcher: Kortix calls its check
                                     on a schedule; it posts App events only on a
-                                    change; edit apps/<slug>/watch.js).
+                                    change; edit watch.js in its source folder);
+                                    connector (your own connector: the events it
+                                    emits and the actions agents call; edit
+                                    connector.js in its source folder, then
+                                    declare it with provider: app).
+                                    Run it from the checkout: it writes kortix.yaml
+                                    in the folder it runs in, and is refused inside
+                                    the project folder. Once the project folder is
+                                    live, the template's files go to the App's
+                                    folder there, and the steps it prints install
+                                    and build in the stage folder (see stage).
     --name <slug>                   Default: the template's default (convex: backend,
-                                    watcher: watcher).
+                                    watcher: watcher, connector: connector).
     --no-deploy                     Write kortix.yaml only.
+  source [<slug>]                   Print the folder that holds an App's source: the
+                                    manifest path (default apps/<slug>) in the
+                                    checkout, or in the workspace's project folder
+                                    (/drives/project/Apps/<slug>) once it is live:
+                                    flag config_volume on and the folder imported.
+                                    Live and not mounted is an error. A config path
+                                    (tools/, skills/, ...) stays in the checkout.
+                                    With no slug: the folder of every App. Run it
+                                    from the checkout. --json.
+  stage <slug>                      Print the folder to install and build in: the
+                                    source folder in the checkout, or a copy of the
+                                    project folder's source in a stage folder
+                                    outside every git work tree (no node_modules
+                                    from the Drive; its own kept between runs).
+                                    Run it after every edit. A deploy of the
+                                    stage folder or its build is a path deploy:
+                                    it records no Drive source.
+    --to <dir>                      Default: ~/.cache/kortix/build/<slug>. Refused
+                                    when it is not empty and stage did not make it,
+                                    when a git work tree there does not ignore it,
+                                    or when it is inside the project folder.
   deploy [path]                     Deploy a directory or .tar.gz archive. With no
                                     path and a kortix.yaml of several apps,
                                     deploys every App in link order: each after
@@ -88,6 +127,14 @@ Subcommands:
     --manifest-app <name>           Use one apps.<name> block from kortix.yaml.
                                     Default: the block named by --app, or the
                                     block whose path is the deployed path.
+                                    With no path, the block's source folder
+                                    deploys; a block with neither path nor
+                                    image is refused. Once the project
+                                    folder is live that is
+                                    /drives/project/Apps/<slug>, and the
+                                    deploy records source_ref
+                                    drive:/Project/Apps/<slug>. A deploy of a
+                                    path never records a drive: ref.
     --app <id|slug>                 Existing App. Omit to create one.
     --slug <slug> --name <name>     New App identity.
     --type static|bundle|dockerfile Source type. Auto-detected for directories.
@@ -186,6 +233,15 @@ Subcommands:
                                     A new, unattached copy (instant).
   volumes destroy <id|slug> <volume> --yes
                                     Admins. A final snapshot is kept 7 days.
+  domains [ls] <id|slug>            Custom domains: domain, status, what is next.
+  domains add <id|slug> <domain>    Connect a domain you own (app.acme.com). Prints the two
+                                    DNS records to add: TXT (ownership), CNAME (routing).
+                                    An active domain costs 30 credits per 30 days. Max 5.
+  domains show <id|slug> <domain>   The domain's DNS records and what is missing.
+  domains verify <id|slug> <domain> Check DNS now. --wait[=<s>]: check every 10 s until
+                                    active (exit 0) or failed (exit 1), default 600 s.
+  domains remove <id|slug> <domain> --yes
+                                    Disconnect: the App stops answering there; the charge stops.
   labels <id|slug> [a,b]            Show or replace labels (e.g. backend). --clear.
   auth-env <id|slug>                What verifies the App's sign-in tokens offline, as
                                     dotenv lines: KORTIX_AUTH_ISSUER, _AUDIENCE, _JWKS
@@ -293,6 +349,10 @@ export async function runApps(argv: string[]): Promise<number> {
       case 'set':
       case 'update':
         return await setCommand(rest, common.options, common.json);
+      case 'source':
+        return await sourceCommand(rest, common.options, common.json);
+      case 'stage':
+        return await stageCommand(rest, common.options, common.json);
       case 'launch':
         return await launchCommand(rest, common.options, common.json);
       case 'deploy':
@@ -328,6 +388,9 @@ export async function runApps(argv: string[]): Promise<number> {
       case 'volumes':
       case 'volume':
         return await volumesCommand(rest, common.options, common.json);
+      case 'domains':
+      case 'domain':
+        return await domainsCommand(rest, common.options, common.json);
       case 'auth-env':
         return await authEnvCommand(rest, common.options, common.json);
       case 'labels':
@@ -414,6 +477,16 @@ function displaySummary(app: App): string | null {
   return parts.length ? parts.join(' · ') : null;
 }
 
+/**
+ * Whether Kortix found the App's icon: a static release reads it from its
+ * index.html at publish. A server App has none to find, so it prints nothing.
+ */
+function iconSummary(app: App): string | null {
+  if (app.icon_url) return 'yes';
+  if (app.hosting_type !== 'static' || !app.active_deployment_id) return null;
+  return 'none: link one in index.html, then deploy (kortix system-skills file kortix-apps references/web-static.md)';
+}
+
 /** The facts `show`, `create` and `set` print about an App. */
 function appLines(app: App): string {
   const row = (label: string, value: string | null | undefined) =>
@@ -425,6 +498,7 @@ function appLines(app: App): string {
     row('uses', app.uses?.length ? app.uses.join(', ') : 'none') +
     row('used by', app.used_by?.length ? app.used_by.join(', ') : null) +
     row('shown', displaySummary(app)) +
+    row('icon', iconSummary(app)) +
     (app.external_url ? '' : row('machine', `${app.machine.cpu} vCPU · ${app.machine.memory_gb} GB · ${app.machine.disk_gb} GB disk`)) +
     runModeRows(app)
   );
@@ -539,27 +613,47 @@ async function launchCommand(rest: string[], options: ContextOptions, json: bool
   const template = appTemplate(templateName);
   if (!template) return fail(`no template "${templateName}"; there is ${Object.keys(APP_TEMPLATES).join(', ')}`);
   const slug = slugFrom(slugFlag ?? template.defaultName);
+  // The project folder this box mounts, if any: the template's files go there (apps-source.ts).
+  const folder = await projectFolderMountFor(options, 'kortix apps launch');
+  if (folder === undefined) return 1;
+  // kortix.yaml is config: it belongs in the checkout, never in the folder every session shares.
+  const holding = folder ? projectFolderMountOf(folder, process.cwd()) : null;
+  if (holding) {
+    return fail(terminalSafe(`kortix apps launch writes kortix.yaml in the folder it runs in, and ${process.cwd()} is inside the project folder ${holding}, which every session of the workspace shares. Run it from the checkout.`));
+  }
+  // The files the Apps build from (a Dockerfile, a start script), each in an App folder that is checked first.
+  const files = Object.entries(template.files?.(slug) ?? {}).map(([file, content]) => ({ file, content, at: sourceFolder(process.cwd(), posix.dirname(file), folder) }));
+  const readOnly = files.find(({ at }) => at.mount?.readOnly)?.at.mount;
+  if (readOnly) return fail(`the project folder ${readOnly.mountPath} is read-only in this session, so the App's source cannot be written there`);
   const path = resolve(process.cwd(), 'kortix.yaml');
+  // AD91: a committed kortix.yaml link never leads the write out of the checkout (inside-folder.ts).
+  try {
+    insideFolder(process.cwd(), path);
+  } catch (error) {
+    return fail(terminalSafe((error as Error).message));
+  }
   const text = readManifestOrNew(path);
   const doc = parseDocument(text);
   const blocks = template.blocks(slug);
   const taken = Object.keys(blocks).filter((name) => doc.hasIn(['apps', name]));
   if (taken.length > 0) return fail(`kortix.yaml already has apps.${taken.join(', apps.')}; pick another --name`);
-  writeFileSync(path, fixManifestText(addAppBlocks(text, blocks)).text);
-  if (!json) process.stdout.write(`\n  ${status.ok(`added ${Object.keys(blocks).map((name) => `apps.${name}`).join(', ')} to kortix.yaml`)}\n`);
-  // The files the Apps build from (a Dockerfile, a start script). One that exists is the user's: kept.
-  for (const [file, content] of Object.entries(template.files?.(slug) ?? {})) {
-    const target = resolve(process.cwd(), file);
-    mkdirSync(dirname(target), { recursive: true });
-    // `wx` creates only: no check-then-write window in which a user's file could be replaced.
-    try {
-      writeFileSync(target, content, { flag: 'wx' });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-      throw error;
-    }
-    if (!json) process.stdout.write(`  ${status.ok(`wrote ${file}`)}\n`);
+  if (!json) process.stdout.write('\n');
+  // The files first: a refused file leaves kortix.yaml as it was, so the same launch can run again.
+  for (const { file, content, at } of files) {
+    const name = posix.basename(file);
+    // The project folder is shared: the file goes only into the folder the check saw (apps-source.ts). One that exists is the user's: kept.
+    if (!createAppFile(at.mount ? at.mount.mountPath : process.cwd(), at.real!, name, content)) continue;
+    // Through a link, the folder it leads to: the file is there.
+    if (!json) process.stdout.write(`  ${status.ok(`wrote ${at.location === 'drive' ? join(usedFolder(at), name) : file}`)}\n`);
   }
+  // No link at the path, also one made since the check.
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o666);
+  try {
+    writeFileSync(fd, fixManifestText(addAppBlocks(text, blocks)).text);
+  } finally {
+    closeSync(fd);
+  }
+  if (!json) process.stdout.write(`  ${status.ok(`added ${Object.keys(blocks).map((name) => `apps.${name}`).join(', ')} to kortix.yaml`)}\n`);
   if (!noDeploy) {
     const secrets = template.secrets?.(slug) ?? [];
     const ctx = secrets.length > 0 ? await context(options) : null;
@@ -573,9 +667,12 @@ async function launchCommand(rest: string[], options: ContextOptions, json: bool
       }
     }
   }
-  if (json) emitJson({ template: template.name, apps: Object.keys(blocks), next_steps: template.nextSteps(slug) });
+  // Live, the steps name the App's folder in the project folder and install and build only in its stage folder.
+  const app = folder ? sourceFolder(process.cwd(), `apps/${slug}`, folder) : null;
+  const steps = template.nextSteps(slug, app?.location === 'drive' ? usedFolder(app) : null);
+  if (json) emitJson({ template: template.name, apps: Object.keys(blocks), next_steps: steps });
   else {
-    process.stdout.write(`\n  Next:\n${template.nextSteps(slug).map((line) => `    ${line}\n`).join('')}\n`);
+    process.stdout.write(`\n  Next:\n${steps.map((line) => `    ${line}\n`).join('')}\n`);
   }
   return 0;
 }
@@ -615,14 +712,15 @@ async function deployCommand(
   const { deploy: deployable, skipped } = manifestApps ? deployableBlocks(manifestApps.blocks) : { deploy: [], skipped: [] };
   if (manifestApps && Object.keys(manifestApps.blocks).length > 1) {
     const order = deployOrder(manifestApps.blocks).filter((name) => deployable.includes(name));
+    // An App's name is a key of kortix.yaml, which any member who commits may write.
     for (const name of skipped) {
-      if (!json) process.stderr.write(`${C.dim}Skipping apps.${name}: it declares settings only (no path or image)${C.reset}\n`);
+      if (!json) process.stderr.write(`${C.dim}Skipping apps.${terminalSafe(name)}: it declares settings only (no path or image)${C.reset}\n`);
     }
     const ctx = await context(options);
     if (!ctx) return 1;
     const results: unknown[] = [];
     for (const name of order) {
-      if (!json) process.stderr.write(`${C.dim}Deploying apps.${name}${C.reset}\n`);
+      if (!json) process.stderr.write(`${C.dim}Deploying apps.${terminalSafe(name)}${C.reset}\n`);
       const code = await deployOne(ctx, { ...flags, manifestApp: name }, undefined, json, results);
       if (code !== 0) return code;
     }
@@ -653,18 +751,51 @@ async function deployOne(
   const manifestBlock = manifestDefaults?.block;
   const flags = mergeManifestDefaults(parsed, manifestBlock);
   if (flags.image && pathArgument) throw new Error('Use a source path or --image, not both');
+  // A deploy with no path takes the folder its block names. A block with no path names none, and the
+  // repository root is the checkout of whoever deploys, untracked files included.
+  if (manifestDefaults && !pathArgument && !flags.image && manifestBlock?.path == null) {
+    throw new Error(`apps.${terminalSafe(manifestDefaults.name)} in kortix.yaml names no path. Name the App's folder (path: apps/<slug>), or deploy a folder by its path: kortix apps deploy <folder>`);
+  }
+  // The project folder (apps-source.ts) matters only to an App of the manifest that has source: an
+  // --image deploy, an explicit path outside the manifest and another workspace read no folders.
+  const folder = !flags.image && manifestDefaults ? await resolveProjectFolderMount({ ...ctx, command: 'kortix apps deploy' }) : null;
+  const root = manifestDefaults?.root ?? process.cwd();
+  // With no kortix.yaml block and no path, the folder the command runs in, as on the base branch.
   const sourcePath = flags.image
     ? undefined
     : pathArgument
       ? resolve(pathArgument)
-      : resolve(manifestDefaults?.root ?? process.cwd(), manifestBlock?.path ?? '.');
-  if (sourcePath && !existsSync(sourcePath))
-    throw new Error(`Source path does not exist: ${sourcePath}`);
+      : manifestBlock
+        ? sourceFolder(root, manifestBlock.path, folder).path
+        : resolve(root);
+  if (sourcePath && !existsSync(sourcePath)) throw new Error(`Source path does not exist: ${sourcePath}`);
+  // The block's source when the project folder holds it (a config path stays in the checkout).
+  const block = folder && manifestBlock?.path ? sourceFolder(root, manifestBlock.path, folder) : null;
+  const onDrive = block?.location === 'drive' ? block : null;
+  // The checkout copy of an App whose source is in the project folder can be older than the Drive.
+  const checkoutCopy = onDrive ? resolve(root, manifestBlock!.path!) : undefined;
+  const fromCheckout = Boolean(checkoutCopy && sourcePath && (sourcePath === checkoutCopy || sourcePath.startsWith(`${checkoutCopy}${sep}`)));
+  if (fromCheckout && !flags.force) {
+    const name = manifestDefaults!.name;
+    // `name` is a key of kortix.yaml, which any member who commits may write: one shell word in each command the reader may paste.
+    const word = shellWord(name);
+    throw new Error(terminalSafe(`${sourcePath} is the checkout copy of ${name}. Its source is in the project folder: ${onDrive!.path}. Deploy that with \`kortix apps deploy --manifest-app ${word}\` (no path), or deploy a build of it (\`kortix apps stage ${word}\` prints the folder to build in), or pass --force`));
+  }
+  // `drive:` provenance is only what the CLI resolved itself: the block's folder in the live
+  // project folder, deployed with no path. A path (a stage folder, a build, the Drive folder
+  // itself) is a path deploy: no file in or above it says where its bytes came from.
+  const driveRef = onDrive && !pathArgument ? `drive:${onDrive.drivePath}` : undefined;
 
   return scoped(ctx, async () => {
     let app = await provisionDeployApp(ctx.apps, flags, manifestDefaults, sourcePath);
 
-    const provenance = await deployProvenance(ctx.apps, app, sourcePath, flags.force);
+    const provenance = await deployProvenance(ctx.apps, app, sourcePath, flags.force, {
+      ref: driveRef,
+      live: projectFolderLive(ctx.project),
+      importSha: projectFolderImportSha(ctx.project),
+      project: ctx.project,
+      checkout: root,
+    });
 
     if (flags.accessMode) {
       await ctx.apps.access.update(app.app_id, {
@@ -690,8 +821,25 @@ async function deployOne(
     const releaseConfig = appReleaseInputFromBlock(manifestBlock);
 
     let cleanup: (() => Promise<void>) | undefined;
+    let copy: string | undefined;
     try {
-      const staged = await stageArtifact(ctx.apps, flags, sourcePath, json);
+      // The project folder is shared: a member can put a link in place of a folder of it at any time.
+      // The Drive source is archived from a private copy, and the copy reads only what it checks
+      // (apps-source.ts copyProjectFolderApp).
+      let archived = sourcePath;
+      if (onDrive && !pathArgument) {
+        // Through a link, the deploy uses and records (drive:<path>) the folder the link leads to.
+        const linked = linkedFolderNote(onDrive);
+        if (linked) process.stderr.write(linked);
+        copy = mkdtempSync(join(tmpdir(), 'kortix-app-source-'));
+        archived = join(copy, basename(onDrive.path));
+        // Files the archive leaves out anyway (apps-deploy.ts archiveAppDirectory) are not copied.
+        const notArchived = (name: string) => name === '.git' || name === '.kortix-stage' || (name === 'node_modules' && !flags.includeNodeModules);
+        const left = copyProjectFolderApp(onDrive.mount!, onDrive.drivePath!, onDrive.real!, archived, notArchived);
+        // A warning, not progress: also with --json (stdout keeps the JSON).
+        if (left.length) process.stderr.write(`note: ${left.length} symlink(s) point out of the App's folder and were not deployed: ${terminalSafe(left.join(', '))}\n`);
+      }
+      const staged = await stageArtifact(ctx.apps, flags, archived, json);
       cleanup = staged.cleanup;
       let deployment = await ctx.apps.deployments.create(app.app_id, {
         ...provenance,
@@ -715,6 +863,7 @@ async function deployOne(
       return 0;
     } finally {
       await cleanup?.();
+      if (copy) rmSync(copy, { recursive: true, force: true });
     }
   });
 }

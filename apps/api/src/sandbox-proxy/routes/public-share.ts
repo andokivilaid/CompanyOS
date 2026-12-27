@@ -1,4 +1,6 @@
-import { Context, Hono } from 'hono';
+import { createRoute, z } from '@hono/zod-openapi';
+import { Context } from 'hono';
+import { errors, json, makeOpenApiApp } from '../../openapi';
 import { normalizeForwardedHeader } from '../../lib/request-url';
 import {
   PUBLIC_SHARE_BLOCKED_PORTS,
@@ -11,10 +13,11 @@ import {
   touchPublicShare,
   transcriptShareViewerUrl,
 } from '../../shared/session-public-shares';
-import { previewOriginFor } from '../preview-hosts';
+import { previewOriginFor, sandboxHostLabel } from '../preview-hosts';
+import { notePreviewPortInUse } from '../preview-ports-in-use';
 import { forwardToSandbox, stripFrameAncestors } from './preview';
 
-const publicShareApp = new Hono();
+const publicShareApp = makeOpenApiApp();
 
 /**
  * The path form serves share-author content on the API origin. That origin
@@ -50,9 +53,11 @@ export function publicResponseHeaders(upstreamHeaders: Headers, origin: string):
   headers.append('Content-Security-Policy', PUBLIC_SHARE_SANDBOX_CSP);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'no-referrer');
+  // A public share carries no credential, so any page may read it: answer `*`,
+  // never the caller's own Origin (a reflected Origin reads like an allowlist bypass).
   if (origin) {
-    headers.set('Access-Control-Allow-Origin', origin);
-    headers.set('Access-Control-Allow-Credentials', 'false');
+    headers.set('Access-Control-Allow-Origin', '*');
+    headers.delete('Access-Control-Allow-Credentials');
   }
   return headers;
 }
@@ -91,8 +96,21 @@ function publicOrigin(c: Context): string {
   return `${proto}://${host}`;
 }
 
-publicShareApp.get('/:token', async (c) => {
-  const token = c.req.param('token');
+publicShareApp.openapi(createRoute({
+  method: 'get',
+  path: '/{token}',
+  operationId: 'preview.public_shares.get',
+  'x-kortix-action': 'none',
+  'x-kortix-exposure': 'agent',
+  tags: ['preview'],
+  summary: 'Resolve a public share link: what it shares and the URL that opens it',
+  request: { params: z.object({ token: z.string() }) },
+  responses: {
+    200: json(z.object({ share: z.record(z.string(), z.any()) }), 'The share'),
+    ...errors(404, 410),
+  },
+}), async (c) => {
+  const { token } = c.req.valid('param');
   const resolved = await resolvePublicShare(token);
   if (!resolved.ok) return c.json({ error: resolved.error }, resolved.status as any);
   const row = resolved.row;
@@ -112,6 +130,16 @@ publicShareApp.get('/:token', async (c) => {
         ? previewOriginFor(row.externalId, STATIC_FILE_SHARE_PORT)
         : null
     : null;
+  // Whoever opens the link next reaches this port's own host: its certificate
+  // may be issued (the self-host TLS gate, preview-ports-in-use.ts).
+  if (previewOrigin && row.externalId) {
+    await notePreviewPortInUse({
+      sandboxLabel: sandboxHostLabel(row.externalId),
+      externalId: row.externalId,
+      port: row.resourceType === 'file' ? STATIC_FILE_SHARE_PORT : row.port!,
+      opener: `account:${row.accountId}`,
+    }).catch(() => false);
+  }
   // A transcript share is rendered by the web app, not by the sandbox.
   const publicUrl = row.resourceType === 'transcript'
     ? transcriptShareViewerUrl(token)

@@ -173,9 +173,10 @@ pnpm install
 ./bin/kortix hosts use cloud
 ```
 
-`self-host start` creates the config when needed and only asks for external
-connections: GitHub and Pipedream. Run `self-host configure` later
-to change those credentials.
+`self-host start` creates the config when needed and asks only for external
+connections: the Platinum API key for sandboxes and, optionally, a Composio API
+key. Configure GitHub in the dashboard (Settings → Git). Run
+`self-host configure` later to change those credentials.
 
 The generated Docker distribution embeds a pinned copy of the official full
 Supabase stack: PostgreSQL 17, Auth, REST, Realtime, Storage, imgproxy, Meta,

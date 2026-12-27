@@ -11,12 +11,14 @@
  * thread sends to that sub-agent's own runtime session.
  */
 
+import { SessionFileScope, useOpenSessionFile } from './SessionFileScope';
 import { HeldMessages } from './HeldMessages';
+import { SessionPendingApprovals } from './SessionPendingApprovals';
+import { SessionPendingChangeRequests } from './SessionPendingChangeRequests';
 import React, { useMemo, useCallback, useRef, useEffect, useLayoutEffect, useState } from 'react';
 import {
   View,
   FlatList,
-  ScrollView,
   Animated,
   Easing,
   Platform,
@@ -27,26 +29,33 @@ import {
 } from 'react-native';
 import {
   KeyboardController,
-  KeyboardEvents,
   KeyboardGestureArea,
   useKeyboardHandler,
   useReanimatedKeyboardAnimation,
 } from 'react-native-keyboard-controller';
+import { sessionWebUrl } from '@/lib/kortix-web';
+import { BUSY_WORKING_LABEL } from '@/lib/session/busy-status';
 import { nextKeyboardInset } from '@/lib/session/keyboard-inset';
 import Reanimated, {
   Easing as ReanimatedEasing,
+  useAnimatedReaction,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
+import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { useColorScheme } from 'nativewind';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { XIcon, CaretUpIcon, CaretDownIcon } from '@/lib/icons';
+import { CaretDownIcon } from '@/lib/icons';
 import type { SheetRef } from '@/components/kortix/sheet';
 import { FLOATING_MENU_CLEARANCE, FloatingMenuButton } from '@/components/session/FloatingMenuButton';
+import { HEADER_BUTTON_PT } from '@/components/kortix/header-button';
 import { ConnectProviderSheet } from '@/components/session/ConnectProviderSheet';
 import { ConnectorAuthSheet } from '@/components/session/ConnectorAuthSheet';
 import {
@@ -58,33 +67,35 @@ import { SessionThreadTitle } from '@/components/session/SessionThreadTitle';
 import { SessionParticipantStack } from '@/components/session/SessionParticipantStack';
 import { SessionParticipantsSheet } from '@/components/session/SessionParticipantsSheet';
 import { SubAgentHeaderChip } from '@/components/session/SubAgentHeaderChip';
-import { SubAgentListSheet } from '@/components/session/SubAgentListSheet';
 import { useComposerModels, useProjectDetail, useSessionMessageAuthors, useSessionParticipants } from '@/lib/projects/hooks';
 import { messageAvatarPerson, messageSessionAuthor, type AvatarPerson } from '@/lib/session/participants';
 import { stopRefusalMessage, turnStoppedBy, viewerMayStop } from '@/lib/session/turn-stop';
-import { ParticipantAvatar } from '@/components/session/ParticipantAvatar';
 import { latestAssistantAgent, threadAgents } from '@/lib/session/composer-config';
-import { isModelUnavailable } from '@/lib/session/composer-model';
+import { agentRunsProgram, isModelUnavailable } from '@/lib/session/composer-model';
 import { offeredModelCount } from '@/lib/session/model-picker';
 import type { SubAgentRelation } from '@/lib/session/sub-agents';
 import { anchorChangeRequests, sessionChangeRequests } from '@/lib/session/session-change-requests';
-import { useReviewItems } from '@/lib/review/use-review';
+import { useQueryClient } from '@tanstack/react-query';
+import { reviewKeys, useReviewItems } from '@/lib/review/use-review';
 import type { ProjectSession } from '@/lib/projects/projects-client';
 import { haptics } from '@/lib/haptics';
+import { subscribeOnlineStatus } from '@/lib/network/use-online-status';
 import { playSound } from '@/lib/sounds';
-import { ReviewDetailSheet } from '@/components/review/ReviewDetailSheet';
+import { ReviewDetailSheet, type ReviewDetailSheetRef } from '@/components/review/ReviewDetailSheet';
 import { requestPushPermissionOnce } from '@/lib/notifications/registration';
 import { Icon } from '@/components/ui/icon';
-import { MOTION, THEME, withAlpha } from '@/lib/utils/theme';
+import { MOTION, THEME } from '@/lib/utils/theme';
 import { ComposerBottomFade, composerSafeAreaPadding } from '@/components/session/composer-bottom-fade';
 import { GlassButtons, LIQUID_GLASS_AVAILABLE } from '@/components/kortix/liquid-glass';
 
+import { seededPromptOf, useThreadWithoutEchoedSeed } from '@/lib/session/first-prompt-seed';
 import {
   addOptimisticMessage,
   markOptimisticAccepted,
   removeOptimisticMessage,
   removeSessionMessage,
   sessionMessageIds,
+  isOptimisticMessage,
   sessionStatus as readSessionStatus,
   setLocalSessionStatus,
   usePendingPermissions,
@@ -101,7 +112,10 @@ import {
   promptRuntimeMessage,
   rejectQuestion,
   usePermissionSelfHeal,
+  useAnswerSessionAsk,
   useQuestionSelfHeal,
+  useSessionAsks,
+  useSessionNeedsYou,
   useSessionPrompts,
   useSessionStreamConnected,
   useRuntimeCommands,
@@ -113,18 +127,20 @@ import {
   useSessionLogThread,
   useSessionMessages,
   useSessionSync,
+  useSessionTurnOutcome,
   useSessionWorkingStore,
+  useSessionAgentSwitch,
 } from '@kortix/sdk/react';
 import {
   createSessionPrompt,
-  deleteSessionPrompt,
   latestPromptModel,
-  listSessionPrompts,
-  retrySessionPrompt,
+  notifyHostSignal,
   SESSION_LOG_MINOR,
   SESSION_LOG_SCHEMA,
   sessionLogTurns,
+  sessionLogMessageDelivery,
   sessionPromptActions,
+  type SessionLogMessage,
   type SessionLogThread,
   type SessionLogTurn,
   type SessionPrompt,
@@ -132,7 +148,7 @@ import {
 } from '@kortix/sdk';
 import * as Crypto from 'expo-crypto';
 import { promptParts } from '@/lib/session/prompt-parts';
-import type { QuestionRequest, Session } from '@/lib/session/types';
+import type { QuestionRequest, Session, SessionStatus } from '@/lib/session/types';
 import {
   reuseStableTurns,
   shouldFollowNewTurn,
@@ -143,23 +159,30 @@ import {
   GLIDE_QUIET_MS,
   OWN_SCROLL_MS,
   SEND_GLIDE_ARM_MS,
-  TURN_TOP_OFFSET,
-  anchorSpan,
   chevronVisible,
   distanceFromEnd,
   extentShortfall,
   isAtEnd,
   momentumFollows,
   nextFollow,
-  pickAnchorIndex,
-  roomUnderNewestTurn,
   scrollEnd,
   settleMotion,
   turnTopGap,
 } from '@/lib/session/auto-scroll';
 import { mintWireMessageId } from '@/lib/session/wire-message-id';
+import { TRANSCRIPT_LOAD_TIMEOUT_MS, transcriptPlaceholder } from '@/lib/session/transcript-placeholder';
 import { recordTimeMs } from '@/lib/session/turn-meta';
-import { failedSendMessages, sendIdsFor, useFailedSendStore, useFailedSends, type SendIds } from '@/lib/session/failed-sends';
+import {
+  sendIdsFor,
+  serverHeldSendIds,
+  threadWithFailedSends,
+  unsentFailedSends,
+  autoRetryableSends,
+  useFailedSendStore,
+  useFailedSends,
+  type SendIds,
+  type ServerHeldSendIds,
+} from '@/lib/session/failed-sends';
 import { optimisticUserParts } from '@/lib/session/optimistic-parts';
 import { draftKey } from '@/lib/session/composer-draft';
 import {
@@ -181,13 +204,14 @@ import { useToast } from '@/components/kortix/toast-provider';
 import { pinnedPermission } from '@/lib/session/permission-prompt';
 import { useTabStore } from '@/stores/tab-store';
 import { useMessageQueueStore } from '@/stores/message-queue-store';
-import { queueHeaderLabel, queueRowCaption, queueRowText } from '@/lib/session/queue-undo';
+import { QueuePanel } from './QueuePanel';
+import { pendingQueueRows } from '@/lib/session/queue-undo';
 import { useSessionPromptRequestStore } from '@/stores/session-prompt-request-store';
 import { useSandboxContext } from '@/contexts/SandboxContext';
 import { useAuthContext } from '@/contexts/AuthContext';
 import { useTranslation } from 'react-i18next';
 import type { Command } from '@/lib/session/runtime-data';
-import { useResolvedConfig } from '@/lib/session/local-config';
+import { useResolvedConfig, type ResolvedConfig } from '@/lib/session/local-config';
 import { log } from '@/lib/logger';
 
 import {
@@ -197,18 +221,18 @@ import {
   type TrackedMention,
 } from './SessionChatInput';
 import { SandboxHealthPill } from './SandboxHealthPill';
-import { LiveUpdatesPausedPill } from './LiveUpdatesPausedPill';
-import { useLiveUpdates } from '@/hooks/useLiveUpdates';
 import { OLDER_HOLD_POSITION_MS, olderHistoryControl } from '@/lib/session/older-history';
 import { useRouter } from 'expo-router';
 import { SessionTurn } from './SessionTurn';
-import { useAgentRunLayout } from '@/lib/session/agent-runs';
+import { useAgentRunLayout, type AgentRunLayout, type AgentRunRowProps } from '@/lib/session/agent-runs';
+import { createRowStore, useRowStore, type RowStore } from '@/lib/session/turn-row-store';
 import { SessionBusyIndicator } from './session-busy-indicator';
 import { CompactionMarker } from './turn/compaction-divider';
 import { QuestionPrompt } from './QuestionPrompt';
 import { PermissionPromptCard } from './PermissionPromptCard';
 import { MarkdownActionsProvider } from '@/components/markdown/inline-code';
-import { ToolFilePreviewHost, useToolFilePreviewStore } from '@/components/session/tool/shared/navigation';
+import { SessionChangeRequestsProvider } from './SessionChangeRequestsProvider';
+import { ToolFilePreviewHost } from '@/components/session/tool/shared/navigation';
 import { SandboxPreviewSheet } from '@/components/session/SandboxPreviewSheet';
 import { ActivitySheetHost } from '@/components/session/turn/activity-sheet';
 import type { PermissionReply } from '@/components/session/tool/tool-part-renderer';
@@ -232,21 +256,28 @@ interface SessionPageProps {
    */
   onRenamePress?: () => void;
   /**
+   * Opens the same sheet, straight to its Share view: the People sheet's Add
+   * people. Omit when the viewer may not change the session's access.
+   */
+  onAddPeople?: () => void;
+  /**
    * The title to show in the header (COR-140): `sessionDisplayTitle` of the
    * project session, when the caller has resolved one. Falls back to the
    * runtime session's own `title` — the only signal available for a
    * sub-agent thread, which has no project-session row of its own.
    */
   sessionTitle?: string;
+  /** A mark before the header title: the Bot's pixel mark when the thread is a Bot chat. */
+  sessionTitleLeading?: React.ReactNode;
   /**
    * The open session's sub-agent relation (COR-162): `subAgentRelation` over
    * the project session rows — the relation the session list nests by. The
    * caller computes it; this page only renders it.
    */
   subAgentRelation?: SubAgentRelation | null;
-  /** The project sessions this session spawned (`subAgentsOf`), for the "N sub-agents" sheet. */
-  subAgents?: ProjectSession[];
-  /** Opens a project session — the parent, or a sub-agent picked in the sheet. */
+  /** Opens the sub-agent list (ProjectScreen's `SubAgentListSheet`), for a thread with no `···` menu to hold it. */
+  onOpenSubAgents?: () => void;
+  /** Opens a project session: the parent. */
   onOpenProjectSession?: (session: ProjectSession) => void;
   /** The model sheet's Agent tab `+`: starts a new session that creates an agent. */
   onCreateAgent?: () => void;
@@ -268,8 +299,9 @@ const EMPTY_MESSAGES = frozenEmpty<SessionLogThread['messages'][number]>();
 const EMPTY_SESSIONS = frozenEmpty<Session>();
 const EMPTY_COMMANDS = frozenEmpty<Command>();
 const EMPTY_IDS = frozenEmpty<string>();
-const EMPTY_PROJECT_SESSIONS = frozenEmpty<ProjectSession>();
 const EMPTY_PROMPTS = frozenEmpty<SessionPrompt>();
+/** No failed send to check: nothing to look up. */
+const NOTHING_HELD: ServerHeldSendIds = { messageIds: new Set(), clientMessageIds: new Set() };
 /** No runtime session: `useSessionMessages` reads nothing and never re-renders. */
 const DETACHED_ROWS = { projectId: '', sessionId: '', runtimeSessionId: null };
 
@@ -279,6 +311,11 @@ function emptyThread(threadId: string): SessionLogThread {
     schema: SESSION_LOG_SCHEMA, v: SESSION_LOG_MINOR, thread_id: threadId, parent_thread_id: null, spawned_by: null,
     agent: null, title: null, created_at: '', messages: [],
   };
+}
+
+/** A user bubble painted for a prompt the log does not hold yet: this device's optimistic send or the SDK's inbox copy. */
+function isPaintedPrompt(sessionId: string, message: SessionLogMessage): boolean {
+  return isOptimisticMessage(sessionId, message.message_id) || sessionLogMessageDelivery(message) !== null;
 }
 
 /** Returns the previous array while its elements are reference-equal to `next`. */
@@ -302,17 +339,13 @@ const SESSION_CHANGES_LIMIT = 200;
 /** The transcript re-renders at most once per this interval while a reply streams. */
 const TRANSCRIPT_RENDER_INTERVAL_MS = 64;
 
-/** A keyboard motion with no end event ends after this (a keyboard animation takes ~250 ms). */
-const KEYBOARD_MOTION_MAX_MS = 1000;
-
 /** How long a pull-to-refresh shows its spinner: the re-read is one bounded tail page. */
 const PULL_REFRESH_SPINNER_MS = 800;
 
 /**
- * Keeps the first visible turn in place while older turns prepend (COR-144).
- * Never always on: iOS anchors the first cell whose top is on screen, so a
- * fold opened in a taller turn above it ("Worked for", a burst) moved the
- * whole thread on every tap (2026-10-20).
+ * Keeps the first visible turn in place while older turns prepend, and while
+ * the reader scrolls up into them (COR-144, KRTX-6207). Off for a thread that
+ * follows its end: it would move the list under the auto-scroll physics.
  */
 const MAINTAIN_FIRST_VISIBLE = { minIndexForVisible: 0 } as const;
 const VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 1 } as const;
@@ -336,7 +369,7 @@ function readSavedScrollOffset(sessionId: string): number {
   return typeof saved?.scrollOffset === 'number' ? saved.scrollOffset : 0;
 }
 
-function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpenDrawer, onOpenRightDrawer, onRenamePress, sessionTitle, subAgentRelation: subAgentRelationValue, subAgents, onOpenProjectSession, onCreateAgent, boundAgentName, projectSession }: SessionPageProps) {
+function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpenDrawer, onOpenRightDrawer, onRenamePress, onAddPeople, sessionTitle, sessionTitleLeading, subAgentRelation: subAgentRelationValue, onOpenSubAgents, onOpenProjectSession, onCreateAgent, boundAgentName, projectSession }: SessionPageProps) {
   const router = useRouter();
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
@@ -409,17 +442,9 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // under it, the same expression as `bottomAreaStyle`. It runs on the UI
   // thread: a line wrap or a keyboard frame renders nothing.
   const composerAreaHeight = useSharedValue(0);
-  const composerAreaHeightRef = useRef(0);
-  const bottomInsetRef = useRef(bottomInset);
-  bottomInsetRef.current = bottomInset;
   const endPaddingStyle = useAnimatedStyle(() => ({
     height: composerAreaHeight.value + bottomInset * (1 - keyboardProgress.value) + LIST_END_GAP,
   }));
-  /** The end padding as the room reads it (the UI thread's last value). */
-  const endPaddingNow = useCallback(
-    () => composerAreaHeightRef.current + bottomInsetRef.current * (1 - keyboardProgress.value) + LIST_END_GAP,
-    [keyboardProgress],
-  );
   const { sandboxUrl } = useSandboxContext();
   // Declared early: `handleStop` (below) needs it for a failed-abort toast.
   const toast = useToast();
@@ -487,10 +512,6 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   const loadOlderRef = useRef(loadOlder);
   loadOlderRef.current = loadOlder;
 
-  // Live stream health (COR-144): "Last update … ago" in the header and the
-  // "Live updates paused · Reconnect" pill above the composer.
-  const liveUpdates = useLiveUpdates();
-
   // Pull to refresh (Jay, 2026-09-23): re-reads this session's transcript
   // (the SDK's tail reconcile) — the chat refreshes, the page does not
   // remount. Only a pull shows the spinner.
@@ -519,23 +540,61 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     () => ({ projectId: projectId ?? '', sessionId: projectSessionId ?? '', runtimeSessionId: sessionId }),
     [projectId, projectSessionId, sessionId],
   );
-  const storeThread = useSessionLogThread(threadSource, isSubThread ? sessionId : undefined, {
-    throttleMs: TRANSCRIPT_RENDER_INTERVAL_MS,
-  });
-  // A failed send is not in the transcript (the server never had it): it
-  // stays in the thread from its own store, with "Not sent · Try again".
-  const failedSends = useFailedSends(sessionId);
-  const thread = useMemo(() => {
-    const failed = failedSendMessages(storeThread?.thread_id ?? sessionId, failedSends);
-    if (failed.length === 0) return storeThread;
-    const base = storeThread ?? emptyThread(sessionId);
-    return { ...base, messages: [...base.messages, ...failed] };
-  }, [sessionId, storeThread, failedSends]);
-  // Handlers read the thread at call time (an edit's rewind).
-  const threadRef = useRef(thread);
-  threadRef.current = thread;
+  // The prompt inbox. The SDK already merges stamped polls, actions and
+  // stream observations; a second list reader could overwrite a fresh frame
+  // with a stale snapshot.
+  const { prompts: inboxRows, sent, paired, refetch: refreshQueue, remove: removeQueued, retry: retryQueued } = useSessionPrompts(
+    projectId, projectSessionId, { enabled: !isSubThread },
+  );
+  const inbox = useMemo(() => ({ prompts: inboxRows, sent }), [inboxRows, sent]);
+  // Without the first prompt's seed once the log holds its echo. The inbox
+  // lets the SDK pair a re-minted echo with the bubble sent under the old id,
+  // and paint the prompts the log does not hold yet.
+  const storeThread = useThreadWithoutEchoedSeed(
+    sessionId,
+    useSessionLogThread(threadSource, isSubThread ? sessionId : undefined, {
+      throttleMs: TRANSCRIPT_RENDER_INTERVAL_MS,
+      prompts: inbox,
+    })
+  );
   const sessionStatus = useSessionStatus(sessionId);
-  const pendingQuestions = usePendingQuestions(sessionId);
+  const liveQuestions = usePendingQuestions(sessionId);
+  // Asks that parked (web's `parkedAsks`): a message sent while a question
+  // is open, such as a clarification, parks the question server-side and
+  // drops it from the live list. It still waits on the user, so it keeps its
+  // card, and it is answered through the asks API.
+  const asksEnabled = Boolean(projectId && projectSessionId);
+  const parkedAsks = useSessionNeedsYou(projectId ?? '', projectSessionId ?? '', { enabled: asksEnabled }).asks;
+  const refetchAsks = useSessionAsks(projectId ?? '', { enabled: asksEnabled }).refetch;
+  const answerParkedAsk = useAnswerSessionAsk(projectId ?? '');
+  // The question a clarification was just sent about: shown while it moves
+  // from the live list to the parked asks, so its card (and the picks in it)
+  // does not drop out in between.
+  const [heldQuestion, setHeldQuestion] = useState<QuestionRequest | null>(null);
+  const pendingQuestions = useMemo(() => {
+    const live = new Set(liveQuestions.map((q) => q.id));
+    const parked = parkedAsks
+      .filter((ask) => ask.kind === 'question' && ask.question && !live.has(ask.request_id))
+      .map((ask): QuestionRequest => ({
+        id: ask.request_id,
+        sessionID: sessionId,
+        questions: ask.question!.questions as QuestionRequest['questions'],
+      }));
+    const merged = parked.length ? [...liveQuestions, ...parked] : liveQuestions;
+    if (heldQuestion && !merged.some((q) => q.id === heldQuestion.id)) return [heldQuestion, ...merged];
+    return merged;
+  }, [liveQuestions, parkedAsks, sessionId, heldQuestion]);
+  // The hold ends once the parked asks list the question, or after 20 s.
+  // While the question is still live the hold adds nothing (the id is listed once).
+  useEffect(() => {
+    if (!heldQuestion) return;
+    if (parkedAsks.some((ask) => ask.request_id === heldQuestion.id)) {
+      setHeldQuestion(null);
+      return;
+    }
+    const timer = setTimeout(() => setHeldQuestion(null), 20_000);
+    return () => clearTimeout(timer);
+  }, [heldQuestion, parkedAsks]);
   const pendingPermissions = usePendingPermissions(sessionId);
 
   // Is the thread working? The session's own thread reads the SDK's projection
@@ -567,25 +626,19 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   usePermissionSelfHeal(sessionId, healRows, { enabled: runtimeReady && !streamConnected });
 
   // ── Message Queue ──────────────────────────────────────────────────────
-  const [queuedMessages, setQueuedMessages] = useState<SessionPrompt[]>(EMPTY_PROMPTS);
-  // A read with the same rows keeps the previous array, so a poll that finds
-  // nothing new renders nothing.
-  const setQueueRows = useCallback((prompts: SessionPrompt[]) => {
-    setQueuedMessages((prev) => (JSON.stringify(prev) === JSON.stringify(prompts) ? prev : prompts));
-  }, []);
-  const refreshQueue = useCallback(async () => {
-    if (!projectId || !projectSessionId) { setQueueRows(EMPTY_PROMPTS); return; }
-    try {
-      const { prompts } = await listSessionPrompts(projectId, projectSessionId);
-      setQueueRows(prompts);
-    } catch (error) {
-      log.error('[SessionPage] Could not read prompt inbox:', error);
-    }
-  }, [projectId, projectSessionId, setQueueRows]);
+  const queuedMessages = useShallowStableArray(useMemo(() => {
+    if (inboxRows.length === 0 || isSubThread) return EMPTY_PROMPTS;
+    const confirmedIds = new Set(
+      // Any real message claims its id, whatever its role: a row naming an
+      // id the transcript already holds is not waiting.
+      storeThread?.messages.filter((message) => !isPaintedPrompt(sessionId, message)).map((message) => message.message_id),
+    );
+    return pendingQueueRows(inboxRows, sent, confirmedIds);
+  }, [inboxRows, isSubThread, sent, sessionId, storeThread]));
 
   // Move pre-upgrade local rows into the durable inbox before removing them.
   useEffect(() => {
-    if (!projectId || !projectSessionId) return;
+    if (!projectId || !projectSessionId || isSubThread) return;
     let cancelled = false;
     void (async () => {
       await useMessageQueueStore.getState().hydrate();
@@ -604,19 +657,74 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       }
     })();
     return () => { cancelled = true; };
-  }, [projectId, projectSessionId, sessionId, refreshQueue]);
+  }, [projectId, projectSessionId, sessionId, isSubThread, refreshQueue]);
 
-  // The SDK's queue (R5.3): every inbox write arrives on the session stream
-  // as a `kortix.control.queue` frame, and it polls only while that stream is
-  // down. A send and a queue action still read the list at once.
-  const sdkQueue = useSessionPrompts(projectId, projectSessionId);
+  // A failed send is not in the transcript (the server never had it): it
+  // stays in the thread from its own store, with "Not sent · Try again",
+  // where the user sent it (`threadWithFailedSends`). A send the server holds
+  // is not failed: its request arrived and only the answer was lost (a
+  // timeout, a dropped connection). Its log message, inbox row or `sent` entry
+  // proves it, and the copy leaves the store.
+  const storedFailedSends = useFailedSends(sessionId);
+  const serverHeld = useMemo(
+    () =>
+      Object.keys(storedFailedSends).length === 0
+        ? NOTHING_HELD
+        : serverHeldSendIds({ messages: storeThread?.messages, prompts: inboxRows, sent }),
+    [storedFailedSends, storeThread, inboxRows, sent],
+  );
+  const failedSends = useMemo(() => unsentFailedSends(storedFailedSends, serverHeld), [storedFailedSends, serverHeld]);
   useEffect(() => {
-    setQueueRows(sdkQueue.prompts);
-  }, [sdkQueue.prompts, setQueueRows]);
-  // One read when the page opens, so the queue paints with the page.
+    if (failedSends === storedFailedSends) return;
+    for (const messageId of Object.keys(storedFailedSends)) {
+      if (!(messageId in failedSends)) useFailedSendStore.getState().take(sessionId, messageId);
+    }
+  }, [sessionId, storedFailedSends, failedSends]);
+  const thread = useMemo(() => {
+    // One place per prompt: a queue row's bubble waits in the queue. Only a
+    // bubble painted for a prompt (this device's send, or the SDK's copy of an
+    // inbox row) is hidden; any member can pick a row's ids, so a real
+    // message is never dropped by one.
+    let shown = storeThread;
+    const queuedIds = new Set(queuedMessages.flatMap((row) => [row.message_id, row.wire_message_id]));
+    const kept = shown?.messages.filter((message) => !(queuedIds.has(message.message_id) && isPaintedPrompt(sessionId, message)));
+    if (shown && kept && kept.length < shown.messages.length) shown = { ...shown, messages: kept };
+    if (Object.keys(failedSends).length === 0) return shown;
+    return threadWithFailedSends(shown ?? emptyThread(sessionId), failedSends);
+  }, [sessionId, storeThread, failedSends, queuedMessages]);
+  // Handlers read the thread at call time (an edit's rewind).
+  const threadRef = useRef(thread);
+  threadRef.current = thread;
+
+  const { switchAgent, pendingSwitch } = useSessionAgentSwitch(projectId, projectSessionId, (error) =>
+    toast.error(extractSendErrorMessage(error) || 'Could not switch the agent.'),
+  );
+  // What a send names. A pick that is still switching the session settles
+  // first (KRTX-5912): the message runs the picked agent, with its model, or
+  // is not sent. The row names the agent, so the send names none.
+  const shownSessionRef = useRef(sessionId);
+  shownSessionRef.current = sessionId;
   useEffect(() => {
-    void refreshQueue();
-  }, [refreshQueue]);
+    shownSessionRef.current = sessionId;
+    return () => { shownSessionRef.current = ''; };
+  }, [sessionId]);
+  // By thread id, also once its page closed or shows another thread: the agent
+  // it runs, the last one picked here, and the session's own models.
+  const threadConfigs = useRef<Record<string, { agent?: string; picked?: string; models?: ResolvedConfig['sessionModels'] }>>({});
+  const promptOverrides = useCallback(async (options: PromptOptions) => {
+    const picked = pendingSwitch();
+    if (picked && !(await picked)) throw new Error('The agent switch was refused');
+    const named = (model?: PromptOptions['model'] | null, variant?: string | null) => ({ agent: null, model: model ?? null, variant: variant ?? null });
+    const shown = shownSessionRef.current === sessionId;
+    const config = threadConfigs.current[sessionId];
+    // Also a pick that settled while this send's uploads ran.
+    const switched = picked || (options.agent && options.agent !== config?.agent);
+    if (!switched) return named(options.model, options.variant);
+    if (shown) return named(resolvedRef.current.modelKey, resolvedRef.current.variant);
+    // Nothing here resolved the new agent's default: only the session's own model is still right.
+    const keeps = config?.models?.some((own) => own.providerID === options.model?.providerID && own.modelID === options.model.modelID);
+    return keeps ? named(options.model, options.variant) : named();
+  }, [pendingSwitch, sessionId]);
 
   // The composer calls this while a turn runs: the running turn reads the
   // message at its next step (`steer`, D9.1). A prompt request from another
@@ -626,6 +734,9 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     options: PromptOptions,
     mentions?: TrackedMention[],
     delivery: SessionPromptDelivery = 'steer',
+    // False: the caller holds no draft, so a message that was not queued stays
+    // in the thread with "Not sent · Try again".
+    draftKept = true,
   ) => {
     if (!projectId || !projectSessionId) {
       toast.error('No session to queue a prompt');
@@ -641,24 +752,32 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     const finalText = sessionMentions?.length
       ? `${text}\n\n${buildSessionRefsBlock(sessionMentions.map((m) => ({ id: m.value ?? '', title: m.label })))}`
       : text;
+    const keep = () => {
+      if (draftKept) return;
+      useFailedSendStore.getState().markFailed(sessionId, messageId, { text, options, mentions, clientMessageId, messageId, failedAtMs: nowMs });
+    };
+    // Outside the `try`: a refused pick says why in its own toast.
+    const overrides = await promptOverrides(options).catch((error) => { keep(); throw error; });
     try {
       const result = await createSessionPrompt(projectId, projectSessionId, {
         clientMessageId, messageId, parts: [{ type: 'text', text: finalText }],
         delivery, clientSentAtMs: nowMs,
-        overrides: { agent: options.agent ?? null, model: options.model ?? null, variant: options.variant ?? null },
+        overrides,
       });
       if (result.state === 'failed') throw new Error('Prompt delivery was refused');
       void refreshQueue();
     } catch (error) {
       log.error('[SessionPage] Could not queue prompt:', error);
       toast.error('Could not queue the message. Try again.');
+      keep();
       throw error;
     }
-  }, [projectId, projectSessionId, sessionId, refreshQueue, toast]);
+  }, [projectId, projectSessionId, sessionId, refreshQueue, toast, promptOverrides]);
 
-  // Queue expanded/collapsed state
-  const [queueExpanded, setQueueExpanded] = useState(false);
-  const [savedInputText, setSavedInputText] = useState('');
+  // The draft a question set aside, with the thread it belongs to: an in-place
+  // thread swap must not hand it to another thread's composer.
+  const [savedInput, setSavedInput] = useState<{ sessionId: string; text: string } | null>(null);
+  const savedInputText = savedInput?.sessionId === sessionId ? savedInput.text : '';
   const inputTextRef = useRef('');
   // Wire ids this device sent: their author is the viewer before the server records it.
   const sentHereIds = useRef(new Set<string>());
@@ -681,11 +800,11 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // Save input text when question appears, clear after it's restored
   useEffect(() => {
     if (hasQuestion) {
-      setSavedInputText(inputTextRef.current);
+      setSavedInput({ sessionId, text: inputTextRef.current });
     } else {
       // Question dismissed — savedInputText will be consumed by SessionChatInput's initialText
       // Clear it after a tick so it doesn't persist across future mounts
-      const t = setTimeout(() => setSavedInputText(''), 100);
+      const t = setTimeout(() => setSavedInput(null), 100);
       return () => clearTimeout(t);
     }
   }, [hasQuestion]);
@@ -695,6 +814,15 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
 
   // ── Send / Stop handlers (defined early so queue drain logic can reference them) ──
 
+  // The prompt this device acknowledges with Starting: its last idle send, or
+  // the connecting view's accepted first send (`messageId: null`, the first turn).
+  // Neither a saved transcript nor someone else's queue can create this identity,
+  // and a follow-up queued behind it does not replace it.
+  const [startingSend, setStartingSend] = useState<{ sessionId: string; messageId: string | null; worked?: true } | null>(
+    () => (seededPromptOf(sessionId) ? { sessionId, messageId: null } : null),
+  );
+  // A failed row stays listed until someone removes it, but nothing waits behind it.
+  const hasWaitingPrompts = inboxRows.some((row) => row.state !== 'failed');
   const handleSend = useCallback(
     async (
       text: string,
@@ -702,7 +830,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       mentions?: TrackedMention[],
       attachments?: SendAttachments,
       /** A retry's ids (`FailedSend`): the same prompt keeps the same ids. */
-      retryIds?: Partial<SendIds>,
+      retryIds?: Partial<SendIds> & { autoRetried?: boolean; failedAtMs?: number },
     ) => {
       // No early return when the runtime is not bound yet: the composer has
       // already cleared its draft and files, so a dropped send would lose
@@ -743,6 +871,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
         info: { id: messageId, role: 'user', sessionID: sessionId, time: { created: sentAtMs } },
         parts: optimisticUserParts(finalText, attachments?.files ?? [], sentAtMs),
       });
+      if (!isSubThread && !isBusy && !hasWaitingPrompts) setStartingSend({ sessionId, messageId });
       setLocalSessionStatus(sessionId, { type: 'busy' });
       // The receipt holds the session's thread on "working" from this instant
       // until the server's turn answers for the send (`useSession().isBusy`).
@@ -757,6 +886,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       // with "Not sent · Try again" (COR-143).
       const markFailed = () => {
         userSentRef.current = false;
+        setStartingSend((sent) => (sent?.messageId === messageId ? null : sent));
         setLocalSessionStatus(sessionId, { type: 'idle' });
         if (receiptSessionId) useSessionWorkingStore.getState().clearSendReceipt(receiptSessionId, messageId);
         removeOptimisticMessage(sessionId, messageId);
@@ -768,7 +898,11 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
           localFiles: attachments?.files,
           clientMessageId,
           messageId,
-          failedAtMs: sentAtMs,
+          // A retry that fails again keeps the first failure's time: the
+          // 24 h expiry counts from it.
+          failedAtMs: retryIds?.failedAtMs ?? sentAtMs,
+          // A send that already went out again on its own is not retried again.
+          ...(retryIds?.autoRetried ? { autoRetried: true } : {}),
         });
       };
 
@@ -816,11 +950,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
           clientMessageId,
           messageId,
           parts: promptParts(finalText, attachments?.fileParts ?? []),
-          overrides: {
-            agent: options.agent ?? null,
-            model: options.model ?? null,
-            variant: options.variant ?? null,
-          },
+          overrides: await promptOverrides(options),
           clientSentAtMs: sentAtMs,
         });
         if (result.state === 'failed') throw new Error('Prompt delivery was refused');
@@ -835,7 +965,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
         markFailed();
       }
     },
-    [sessionId, projectId, projectSessionId, isSubThread, toast],
+    [sessionId, projectId, projectSessionId, isSubThread, isBusy, hasWaitingPrompts, toast, promptOverrides],
   );
 
   // "Try again" on a failed send: the failed copy leaves the thread and the
@@ -861,6 +991,26 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     [sessionId, handleSend],
   );
 
+  // Back online: each failed send of this thread goes out again once, on its
+  // own, under the same ids (the server dedupes on `clientMessageId`). One
+  // that fails again stays with "Not sent · Try again".
+  const failedSendsRef = useRef(failedSends);
+  failedSendsRef.current = failedSends;
+  useEffect(() => {
+    const stop = subscribeOnlineStatus((isOnline) => {
+      if (!isOnline) return;
+      for (const messageId of autoRetryableSends(failedSendsRef.current, Date.now())) {
+        const failed = useFailedSendStore.getState().bySession[sessionId]?.[messageId];
+        if (!failed) continue;
+        useFailedSendStore.getState().markFailed(sessionId, messageId, { ...failed, autoRetried: true });
+        handleRetrySend(messageId);
+      }
+    });
+    return () => {
+      stop?.();
+    };
+  }, [sessionId, handleRetrySend]);
+
   const handleStop = useCallback(async () => {
     if (!runtimeReady) return;
     // Optimistic idle, same as the success path always showed. On failure
@@ -868,6 +1018,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     // server — roll the status back and say so, instead of leaving the UI
     // idle for work that never stopped (COR-146).
     const previousStatus = readSessionStatus(sessionId);
+    setStartingSend(null);
     setLocalSessionStatus(sessionId, { type: 'idle' });
     const failed = (reason: unknown) => {
       log.error('[SessionPage] Abort failed:', reason instanceof Error ? reason.message : reason);
@@ -894,13 +1045,12 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   const handleQueueSendNow = useCallback(async (promptId: string) => {
     if (!projectId || !projectSessionId) return;
     try {
-      await retrySessionPrompt(projectId, projectSessionId, promptId);
-      await refreshQueue();
+      await retryQueued(promptId);
     } catch (error) {
       log.error('[SessionPage] Could not prioritize prompt:', error);
       toast.error('Could not send this message now. Try again.');
     }
-  }, [projectId, projectSessionId, refreshQueue, toast]);
+  }, [projectId, projectSessionId, retryQueued, toast]);
 
   // Agent/model/variant config — web's inputs, `@kortix/sdk`'s rules.
   // Agents: the project's own, from the Kortix project config (`threadAgents`,
@@ -933,6 +1083,8 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   const modelUnavailable = isModelUnavailable({
     loading: modelsLoading,
     modelCount: offeredModelCount(models),
+    // The session's agent: the one it was created with, else the project default.
+    programAgent: agentRunsProgram(projectConfig, boundAgentName ?? projectConfig?.default_agent),
   });
   const connectSheetRef = useRef<SheetRef>(null);
   const handleConnectModel = useCallback(() => {
@@ -949,8 +1101,8 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     connectorAuthSheetRef.current?.open();
   }, []);
   const connectorHandoffApi = useMemo(
-    () => ({ projectId: projectId ?? null, requestConnect: requestConnectorConnect }),
-    [projectId, requestConnectorConnect],
+    () => ({ projectId: projectId ?? null, sessionId: projectSessionId ?? null, requestConnect: requestConnectorConnect }),
+    [projectId, projectSessionId, requestConnectorConnect],
   );
   // Only a runtime that lists `session.config` is asked for it (the SDK's
   // rule); pi does not, and the project's model defaults cover the composer.
@@ -964,7 +1116,9 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
 
   const resolved = useResolvedConfig({
     agents: rawAgents,
-    boundAgent: boundAgentName,
+    // A root thread runs its project session's saved agent, else the workspace
+    // default: never this phone's older pick (KRTX-5912).
+    boundAgent: boundAgentName ?? (projectSessionId && !isSubThread ? projectConfig?.default_agent : null),
     latestAgent,
     defaultAgent: projectConfig?.default_agent,
     models,
@@ -986,6 +1140,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // through a ref that always calls the latest resolved config.
   const resolvedRef = useRef(resolved);
   resolvedRef.current = resolved;
+  Object.assign((threadConfigs.current[sessionId] ??= {}), { agent: resolved.agent?.name, models: resolved.sessionModels });
 
   // A prompt the session actions sheet asks this thread to send (Open change
   // request): sent as the composer sends it — at once when idle, with the
@@ -1005,7 +1160,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     const request = store.take(sessionId) ?? (projectSessionId ? store.take(projectSessionId) : null);
     if (!request) return;
     if (isBusy || hasQuestion) {
-      void handleEnqueue(request.text, {}, undefined, 'steer').catch(() => {});
+      void handleEnqueue(request.text, {}, undefined, 'steer', false).catch(() => {});
       return;
     }
     const { agent, modelKey, variant } = resolvedRef.current;
@@ -1027,7 +1182,20 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
         : null,
     [resolvedProviderID, resolvedModelID],
   );
-  const handleAgentChange = useCallback((name: string) => resolvedRef.current.setAgent(name), []);
+  // A root thread's agent is its project session's: a pick switches the
+  // session through the server's one contract (KRTX-5912), which every client
+  // reads back. A refusal says why and keeps the agent. A sub-agent thread keeps a local pick.
+  const handleAgentChange = useCallback((name: string) => {
+    if (!projectId || !projectSessionId || isSubThread) {
+      resolvedRef.current.setAgent(name);
+      return;
+    }
+    switchAgent(name);
+    const config = (threadConfigs.current[sessionId] ??= {});
+    config.picked = name;
+    // Of two quick picks the last one decides, whichever hears of it first.
+    void pendingSwitch()?.then((ran) => { if (ran) config.agent = config.picked; });
+  }, [projectId, projectSessionId, sessionId, isSubThread, switchAgent, pendingSwitch]);
   const handleModelChange = useCallback(
     (providerID: string, modelID: string) => resolvedRef.current.setModel(providerID, modelID),
     [],
@@ -1036,6 +1204,13 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   const handleTextChange = useCallback((t: string) => {
     inputTextRef.current = t;
   }, []);
+  // A thread swap mounts a new composer: the old thread's text is not this
+  // one's. Reset during render, before the new composer's effects report its text.
+  const inputTextSessionRef = useRef(sessionId);
+  if (inputTextSessionRef.current !== sessionId) {
+    inputTextSessionRef.current = sessionId;
+    inputTextRef.current = '';
+  }
 
   // Agent names for mention highlighting in user bubbles
   const agentNames = useMemo(() => resolvedAgents.map((a) => a.name), [resolvedAgents]);
@@ -1047,9 +1222,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
 
   // A file mention or attachment tile opens the transcript's file preview
   // (`ToolFilePreviewHost`, the Recent files sheet), like a tool row's file.
-  const handleFileMention = useCallback((path: string) => {
-    useToolFilePreviewStore.getState().openPreview(path);
-  }, []);
+  const handleFileMention = useOpenSessionFile();
 
   // ── Edit a sent message ────────────────────────────────────────────────
   // Same mechanism as apps/web `session-chat.tsx` `handleEditSend`: rewind the
@@ -1075,6 +1248,13 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       if (!current || !runtimeReady || editPendingRef.current) return;
       editPendingRef.current = true;
       setEditPending(true);
+      // Before the rewind: a refused switch leaves the editor open and nothing staged.
+      const picked = pendingSwitch();
+      if (picked && !(await picked)) {
+        editPendingRef.current = false;
+        setEditPending(false);
+        return;
+      }
       try {
         await current.rewind(messageId);
       } catch (err: any) {
@@ -1103,7 +1283,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       const { fileParts, text: sendText } = editResendAttachments(kept, text);
       await handleSend(sendText, options, undefined, { fileParts, files: [] });
     },
-    [runtimeReady, sessionId, handleSend, toast],
+    [runtimeReady, sessionId, handleSend, pendingSwitch, toast],
   );
 
   // The thread's turns (`sessionLogTurns`): `live` marks the working turn
@@ -1111,10 +1291,51 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // A turn whose messages did not change keeps its object, so memoized
   // SessionTurn rows skip stream renders; an unchanged list keeps its array.
   const prevTurnsRef = useRef<SessionLogTurn[]>(EMPTY_TURNS);
+  // A prompt waiting in the inbox/wake queue (pendingDelivery) is not a model
+  // turn: it draws no busy/thinking row until the agent really runs. A turn the
+  // server holds whose newest reply is open does run, although the word that
+  // the runtime accepted it was lost.
+  const working = runtime && !isSubThread ? runtime.working : null;
+  const stoppedHere = useSessionWorkingStore((s) => !!projectSessionId && !!s.aborts[projectSessionId]);
+  const newestReply = thread?.messages.findLast((message) => message.role === 'assistant');
+  const writes = !!working?.serverOpenTurnToken && newestReply?.completed_at === null && !newestReply.error;
+  const turnBusy = isBusy && (!working?.pendingDelivery || writes);
   const turns = useMemo(
-    () => reuseStableTurns(prevTurnsRef.current, thread ? sessionLogTurns(thread, { busy: isBusy }) : EMPTY_TURNS),
-    [thread, isBusy],
+    () => reuseStableTurns(prevTurnsRef.current, thread ? sessionLogTurns(thread, { busy: turnBusy }) : EMPTY_TURNS),
+    [thread, turnBusy],
   );
+  // A reply under a later prompt (a follow-up that joined the run) means the
+  // session already works: only the last replied turn or a newer one can start.
+  const lastRepliedIndex = turns.findLastIndex((turn) => turn.assistant.length > 0);
+  // The server may place the send under a new id; its row, then `paired`, names both.
+  const placedSend = [...inboxRows, ...sent, ...paired].find((prompt) => prompt.wire_message_id && prompt.wire_message_id === startingSend?.messageId);
+  const startupTurn = startingSend?.sessionId === sessionId
+    ? turns.find((turn, index) => index >= lastRepliedIndex &&
+        (startingSend.messageId ? turn.id === startingSend.messageId || turn.id === placedSend?.message_id : index === 0))
+    : undefined;
+  const startupPrompt = startupTurn && inboxRows.find((prompt) =>
+    prompt.message_id === startupTurn.id || prompt.wire_message_id === startupTurn.id ||
+    (!startingSend?.messageId && prompt.client_message_id === `pending:${projectSessionId}`),
+  );
+  // A startup is over once its turn ended, or once the session worked on it and then went
+  // idle. That is final, also with no reply (a Stop on another device): the next turn must
+  // not show it again. Any end reason but these two is a delivery that never ran. A prompt
+  // the inbox still has to send is not over, and a failed one can be retried.
+  const lastEnded = useSessionTurnOutcome(projectId ?? '', projectSessionId ?? '').last_ended;
+  // `held`: Stop parked the prompt. The runtime can still take it before the turn ends.
+  const startupEnded = startupPrompt?.reason === 'held' || (!!startupTurn && lastEnded?.message_id === startupTurn.id &&
+    (lastEnded.end_reason === 'completed' || lastEnded.end_reason === 'failed'));
+  const startupWorks = (!!startupPrompt && startupPrompt.state !== 'waiting') || (isBusy && !startupEnded);
+  if (working && startingSend?.sessionId === sessionId) {
+    if (startupWorks && !startingSend.worked) setStartingSend({ ...startingSend, worked: true });
+    else if (!startupWorks && (startingSend.worked || startupEnded)) setStartingSend(null);
+  }
+  const startingTurnId = startupTurn && isBusy && !stoppedHere && !runtime?.isError &&
+    pendingPermissions.length === 0 && pendingQuestions.length === 0 &&
+    !startupTurn.error && !startupTurn.assistant.some((reply) => reply.completed_at !== null) && !failedSends[startupTurn.id] &&
+    (!startupPrompt || (!startupPrompt.no_reply && !startupPrompt.synthetic &&
+      startupPrompt.state !== 'failed' && startupPrompt.state !== 'waiting'))
+    ? startupTurn.id : null;
   // A person's agents report back as one unit: the turns of a run fold into the turn that answers it.
   const agentRunLayout = useAgentRunLayout(turns);
   useEffect(() => {
@@ -1123,12 +1344,33 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
 
   // The change requests this session opened, each at the end of the turn that
   // opened it (web `anchorOutcomes`; KRTX-1678). The server filters the Review
-  // list to this session's changes (KRTX-2316); the 8 s poll shows a change
-  // the agent opens mid-session.
+  // list to this session's changes (KRTX-2316). Only the agent opens a change
+  // mid-session, so the 8 s poll runs only while a turn runs, and one read
+  // after the turn ends catches a change opened in its last step.
+  const reviewQuery = useMemo(
+    () => ({ sessionId: projectSessionId, kind: 'change' as const, limit: SESSION_CHANGES_LIMIT }),
+    [projectSessionId],
+  );
   const { data: reviewItems } = useReviewItems(projectId ?? null, {
-    query: { sessionId: projectSessionId, kind: 'change', limit: SESSION_CHANGES_LIMIT },
+    query: reviewQuery,
     enabled: Boolean(projectSessionId),
+    poll: isBusy,
   });
+  const queryClient = useQueryClient();
+  const reviewWasBusyRef = useRef(isBusy);
+  useEffect(() => {
+    const wasBusy = reviewWasBusyRef.current;
+    reviewWasBusyRef.current = isBusy;
+    if (!wasBusy || isBusy || !projectSessionId) return;
+    // Bound to this thread's key: a swap to another thread does not move it.
+    // A read already in flight began before the turn ended, so it is awaited
+    // (not joined as the final read) and one more read follows it.
+    const filters = { queryKey: reviewKeys.pages(projectId ?? null, reviewQuery), exact: true };
+    const inFlight = queryClient.isFetching(filters) > 0;
+    void queryClient
+      .refetchQueries(filters, { cancelRefetch: false })
+      .then(() => (inFlight ? queryClient.refetchQueries(filters, { cancelRefetch: false }) : undefined));
+  }, [isBusy, projectId, projectSessionId, queryClient, reviewQuery]);
   const sessionChanges = useMemo(
     () => sessionChangeRequests(reviewItems, projectSessionId),
     [reviewItems, projectSessionId],
@@ -1150,7 +1392,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       : [];
     return anchorChangeRequests(sessionChanges, starts);
   }, [sessionChanges, turnStartsKey]);
-  const changeSheetRef = useRef<SheetRef>(null);
+  const changeSheetRef = useRef<ReviewDetailSheetRef>(null);
   const [selectedChangeId, setSelectedChangeId] = useState<string | null>(null);
   // Read from the live list, so a merge made elsewhere updates the open sheet.
   const selectedChange = useMemo(
@@ -1166,13 +1408,24 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // Who can open this session, and who wrote each prompt. A new prompt with
   // no recorded author yet makes the authors hook ask once more.
   const participants = useSessionParticipants(projectId, projectSessionId).data;
+  // Keyed by the ids, not by `turns`: a stream delta makes a new `turns` array
+  // with the same ids, and a new array here would re-sort wanted author ids
+  // every 64 ms and remake `renderItem` per delta.
+  const userMessageIdsKey = turns.map((turn) => turn.id).join('\n');
+  const userMessageIds = useMemo(
+    () => (userMessageIdsKey ? userMessageIdsKey.split('\n') : EMPTY_IDS),
+    [userMessageIdsKey],
+  );
+  const queuedAuthorIdsKey = queuedMessages
+    .map((prompt) => (prompt.wire_message_id ? `${prompt.message_id}\n${prompt.wire_message_id}` : prompt.message_id))
+    .join('\n');
   // Every user message and queued prompt on screen wants an author.
   const wantedAuthorIds = useMemo(
     () => [
-      ...turns.map((turn) => turn.id),
-      ...queuedMessages.flatMap((prompt) => [prompt.message_id, ...(prompt.wire_message_id ? [prompt.wire_message_id] : [])]),
+      ...userMessageIds,
+      ...(queuedAuthorIdsKey ? queuedAuthorIdsKey.split('\n') : EMPTY_IDS),
     ],
-    [turns, queuedMessages],
+    [userMessageIds, queuedAuthorIdsKey],
   );
   // `isBusy`: a turn's end reads the authors again, for who stopped it.
   const messageAuthors = useSessionMessageAuthors(projectId, projectSessionId, wantedAuthorIds, isBusy).data;
@@ -1207,13 +1460,6 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   }, [messageAuthors, viewerPerson]);
   // The Kortix session that sent a message (a coordinator, a spawn), same
   // memo rule as `senderOf`.
-  // Keyed by the ids, not by `turns`: a stream delta makes a new `turns` array
-  // with the same ids, and a new array here would remake `renderItem` per delta.
-  const userMessageIdsKey = turns.map((turn) => turn.id).join('\n');
-  const userMessageIds = useMemo(
-    () => (userMessageIdsKey ? userMessageIdsKey.split('\n') : []),
-    [userMessageIdsKey],
-  );
   const sessionAuthorOf = useMemo(() => {
     const cache = new Map<string, ReturnType<typeof messageSessionAuthor>>();
     return (messageId: string) => {
@@ -1260,7 +1506,36 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // does not either: a rewind belongs to the session's own conversation.
   const rewindDisabled =
     !canRewind || isSubThread || isBusy || queuedMessages.length > 0 || editPending || !runtimeReady;
-  const showFreshHero = isFreshSession && !hasQuestion && queuedMessages.length === 0 && !isBusy;
+  // A thread with no turns yet is loading, not empty: a spinner, then Try
+  // again if nothing answers (`transcriptPlaceholder`). The hero is only for
+  // a read that answered with nothing.
+  const [transcriptWaitedOut, setTranscriptWaitedOut] = useState(false);
+  // Each Try again starts a new wait.
+  const [transcriptAttempt, setTranscriptAttempt] = useState(0);
+  useEffect(() => {
+    if (!isFreshSession) return;
+    setTranscriptWaitedOut(false);
+    const timer = setTimeout(() => setTranscriptWaitedOut(true), TRANSCRIPT_LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [isFreshSession, sessionId, transcriptAttempt]);
+  // A sub-agent's thread keeps its previous behaviour: the SDK exposes no
+  // load state for a child log page, so it cannot tell loading from empty.
+  const placeholder = isSubThread ? 'none' : transcriptPlaceholder({
+    turnCount: turns.length,
+    logAnswered: onLog,
+    runtimeAnswered: !sync.isLoading,
+    freshness: sync.freshness,
+    waitedMs: transcriptWaitedOut ? TRANSCRIPT_LOAD_TIMEOUT_MS : 0,
+  });
+  const retryTranscriptLoad = useCallback(() => {
+    haptics.tap();
+    setTranscriptAttempt((attempt) => attempt + 1);
+    retryTranscript();
+    // `visible` re-reads the saved session log the thread draws from.
+    notifyHostSignal('visible');
+  }, [retryTranscript]);
+  const showFreshHero =
+    isFreshSession && placeholder === 'none' && !hasQuestion && queuedMessages.length === 0 && !isBusy;
   const heroOpacity = useRef(new Animated.Value(showFreshHero ? 1 : 0)).current;
   // The hero stays mounted only while it shows or fades out: its logo shader
   // and tilt sensor run while mounted, even at opacity 0.
@@ -1283,19 +1558,14 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // in `lib/session/auto-scroll.ts`; this block only feeds them geometry and
   // applies the result to the FlatList.
   //
-  // FACT 1 — the room: the footer spacer under the newest reached turn is
-  //   max(24, viewport − end padding − span(anchor turn → content end) −
-  //   topOffset), so that turn can sit `topOffset` below the top of the list.
-  //   The end padding is the height the floating composer covers.
-  // FACT 2 — the end: because of the room, `content − viewport` IS that turn
-  //   at the top while the answer fits, and the answer's tail once it does not.
+  // End = the laid-out transcript plus measured composer clearance.
   // THE RULE — follow: while on, every layout change puts the list at the end.
   //   Off: a drag; a foreign scroll away from the end (iOS status-bar tap); a
   //   touch on an idle thread (so a card the reader expands opens in place).
   //   On: coming to rest at the end; momentum arriving at the end; a send; the
   //   scroll-to-bottom button; a new turn while the thread was effectively at
   //   its end.
-  // THE MOTION — a send or a newly reached turn moves the list in ONE animated
+  // THE MOTION — a send moves the list in ONE animated
   //   scroll (≤ GLIDE_MAX_MS), re-aimed if the end moves in flight.
   const followRef = useRef(true);
   const draggingRef = useRef(false);
@@ -1316,13 +1586,6 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   const viewportHeightRef = useRef(0);
   const contentHeightRef = useRef(0);
   const scrollGeometryRef = useRef({ contentHeight: 0, viewportHeight: 0 });
-  const turnHeightsRef = useRef(new Map<string, number>());
-  const footerContentHeightRef = useRef(0);
-  // The spacer: `room` is the committed value, `roomRef` the latest computed
-  // one, `renderedRoomRef` the height the spacer was last laid out at.
-  const [room, setRoom] = useState(0);
-  const roomRef = useRef(0);
-  const renderedRoomRef = useRef(0);
   // iOS (KRTX-4899): the native scroll extent (scroll events' `contentSize`)
   // can end short of the laid-out content (`onContentSizeChange`). The list
   // then rests with the newest answer's tail under the composer, and a swipe
@@ -1331,15 +1594,6 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   const [extentInset, setExtentInset] = useState(0);
   const extentInsetRef = useRef(0);
   const extentContentInset = useMemo(() => ({ bottom: extentInset }), [extentInset]);
-  // The last room handed to `setRoom`. While the keyboard moves, the list's
-  // height changes every frame (the page's `keyboardInset` padding), and a
-  // room per frame is a page render per frame. A room that shrinks is blank
-  // space the smaller list clips anyway, so it waits for the keyboard to stop.
-  // A room that grows is set at once: the list cannot scroll past its content.
-  const committedRoomRef = useRef(0);
-  const keyboardMovingRef = useRef(false);
-  const lastAnchorRef = useRef<{ id: string; reached: boolean } | null>(null);
-
   const glideRef = useRef<{
     target: number;
     quiet: ReturnType<typeof setTimeout> | null;
@@ -1347,13 +1601,19 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   } | null>(null);
   const sendGlideUntilRef = useRef(0);
 
-  const [showScrollButton, setShowScrollButton] = useState(false);
+  // The ↓ button's visibility lives in a shared value, not React state: a
+  // flip used to re-render this whole page from a scroll event. The button
+  // animates from it on the UI thread and re-renders only itself.
+  const scrollButtonVisible = useSharedValue(0);
   const showScrollButtonRef = useRef(false);
-  const setScrollButton = useCallback((visible: boolean) => {
-    if (showScrollButtonRef.current === visible) return;
-    showScrollButtonRef.current = visible;
-    setShowScrollButton(visible);
-  }, []);
+  const setScrollButton = useCallback(
+    (visible: boolean) => {
+      if (showScrollButtonRef.current === visible) return;
+      showScrollButtonRef.current = visible;
+      scrollButtonVisible.value = visible ? 1 : 0;
+    },
+    [scrollButtonVisible],
+  );
 
   const reduceMotion = useReducedMotion();
   const reduceMotionRef = useRef(reduceMotion);
@@ -1362,7 +1622,9 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // The working turn (`live`) and the prompts the agent has not reached yet
   // (`queued`), while the session works. Only the working turn reads the
   // session status.
-  const workingTurnId = turns.find((turn) => turn.live)?.id ?? null;
+  // The row that draws the working turn: a report hosted on a person's prompt draws there (KRTX-5377).
+  const liveTurnId = turns.find((turn) => turn.live)?.id ?? null;
+  const workingTurnId = liveTurnId ? (agentRunLayout.anchorOf.get(liveTurnId) ?? liveTurnId) : null;
   // Stable by content, so rows do not re-render on every stream delta.
   const pendingTurnIdList = useShallowStableArray(
     useMemo(() => (isBusy ? turns.filter((turn) => turn.queued).map((turn) => turn.id) : EMPTY_IDS), [isBusy, turns]),
@@ -1372,24 +1634,10 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   // the busy row, the transcript end draws it.
   const suppressWorkingBusy = useMemo(() => findSuppressWorkingTurnBusy(turns), [turns]);
   const showTranscriptBusyRow = transcriptBusyRowVisible({
-    isBusy,
+    isBusy: turnBusy,
     workingTurnId,
     suppressWorkingTurnBusy: suppressWorkingBusy,
   });
-  // TEMP busy-trace (dev only): which signal holds the busy row back at session start.
-  useEffect(() => {
-    log.log('[busy-trace]', {
-      sessionId,
-      runtimeReady,
-      isBusy,
-      status: sessionStatus?.type ?? 'unknown',
-      turns: turns.length,
-      workingTurnId,
-      suppressWorkingBusy,
-      showTranscriptBusyRow,
-      queued: queuedMessages.length,
-    });
-  }, [sessionId, runtimeReady, isBusy, sessionStatus?.type, turns.length, workingTurnId, suppressWorkingBusy, showTranscriptBusyRow, queuedMessages.length]);
   // Web `hasCompactionTurn` / `lastCompactionTurnIndex`: a real compaction turn
   // replaces the optimistic marker; failed attempts before the last compaction
   // turn render nothing.
@@ -1402,98 +1650,34 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     (list: readonly SessionLogTurn[], index: number) =>
       turnTopGap({
         index,
-        working: isBusy,
+        working: turnBusy,
         pending: pendingTurnIds.has(list[index].id),
         previousPending: index > 0 && pendingTurnIds.has(list[index - 1].id),
       }),
-    [isBusy, pendingTurnIds],
+    [turnBusy, pendingTurnIds],
   );
 
   // Read by the layout callbacks, which must not re-create on every delta.
-  const layoutInputsRef = useRef({ turns, turnGapAt, pendingTurnIds, interruptedIds, isBusy, topOffset: 0 });
-  layoutInputsRef.current = {
-    turns,
-    turnGapAt,
-    pendingTurnIds,
-    interruptedIds,
-    isBusy,
-    // Floating chrome has no header: the list runs under the status bar and
-    // the menu button, so the newest turn pins below them, where the first
-    // turn sits.
-    topOffset: Math.max(TURN_TOP_OFFSET, listTopInset),
-  };
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
 
-  /** FACT 1: size the room. `measured` is false while the anchor span is unknown. */
-  const sizeRoom = useCallback((): { measured: boolean; anchorChanged: boolean } => {
-    const { turns: list, turnGapAt: gapAt, pendingTurnIds: pending, interruptedIds: interrupted, isBusy: busy, topOffset } =
-      layoutInputsRef.current;
-    const viewportHeight = viewportHeightRef.current;
-    if (viewportHeight <= 0) return { measured: false, anchorChanged: false };
-
-    let next = 0;
-    let anchorChanged = false;
-    if (list.length > 0) {
-      // Web marks a queued or never-run prompt `data-turn-pending`; the anchor skips those.
-      const isPending = (i: number) => {
-        const id = list[i].id;
-        return (busy && pending.has(id)) || interrupted.has(id);
-      };
-      const previous = lastAnchorRef.current;
-      const index = pickAnchorIndex(
-        list.length,
-        isPending,
-        previous
-          ? { index: list.findIndex((t) => t.id === previous.id), reached: previous.reached }
-          : null,
-      );
-      const span = anchorSpan({
-        anchorIndex: index,
-        count: list.length,
-        heightAt: (i) => turnHeightsRef.current.get(list[i].id),
-        gapAt: (i) => gapAt(list, i),
-        footerHeight: footerContentHeightRef.current,
-      });
-      // A turn in the span has not laid out yet: keep the room until it has.
-      if (span === null) return { measured: false, anchorChanged: false };
-      // The composer covers the end of the list: the room is sized in the
-      // part above it.
-      next = Math.round(roomUnderNewestTurn(viewportHeight - endPaddingNow(), span, topOffset));
-      const anchorId = list[index].id;
-      anchorChanged = previous !== null && previous.id !== anchorId;
-      lastAnchorRef.current = {
-        id: anchorId,
-        // Reached once, reached for good.
-        reached: (previous?.id === anchorId && previous.reached) || !isPending(index),
-      };
-    } else {
-      lastAnchorRef.current = null;
-    }
-    roomRef.current = next;
-    if (next !== committedRoomRef.current && (!keyboardMovingRef.current || next > committedRoomRef.current)) {
-      committedRoomRef.current = next;
-      setRoom(next);
-    }
-    return { measured: true, anchorChanged };
-  }, [endPaddingNow]);
-
-  /** The end the list settles at once the latest room is laid out. */
   const settledEnd = useCallback(
-    () =>
-      scrollEnd(
-        contentHeightRef.current - renderedRoomRef.current + roomRef.current,
-        viewportHeightRef.current,
-      ),
+    () => scrollEnd(contentHeightRef.current, viewportHeightRef.current),
     [],
   );
 
   const updateScrollButton = useCallback(
     (distance: number) => {
       setScrollButton(
-        chevronVisible({ following: followRef.current, distanceFromEnd: distance, room: renderedRoomRef.current }),
+        chevronVisible({ following: followRef.current, distanceFromEnd: distance }),
       );
     },
     [setScrollButton],
   );
+
+  // Native position hold (`MAINTAIN_FIRST_VISIBLE`): on from an older page's
+  // load until the thread follows its end again.
+  const [holdPosition, setHoldPosition] = useState(false);
 
   const setFollow = useCallback(
     (next: boolean) => {
@@ -1501,6 +1685,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       if (next) {
         releasedByTouchRef.current = false;
         setScrollButton(false);
+        setHoldPosition(false);
       }
     },
     [setScrollButton],
@@ -1542,46 +1727,11 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   const handleComposerAreaLayout = useCallback(
     (e: LayoutChangeEvent) => {
       const height = Math.round(e.nativeEvent.layout.height);
-      composerAreaHeightRef.current = height;
       composerAreaHeight.value = height;
       scheduleSettle();
     },
     [composerAreaHeight, scheduleSettle],
   );
-
-  // The keyboard's start and end events bound its motion. The end sets the
-  // room the motion held back, then settles once. The fallback ends a motion
-  // whose end event does not come.
-  useEffect(() => {
-    let fallback: ReturnType<typeof setTimeout> | null = null;
-    const stop = () => {
-      if (fallback) clearTimeout(fallback);
-      fallback = null;
-      if (!keyboardMovingRef.current) return;
-      keyboardMovingRef.current = false;
-      if (committedRoomRef.current !== roomRef.current) {
-        committedRoomRef.current = roomRef.current;
-        setRoom(roomRef.current);
-      }
-      scheduleSettle();
-    };
-    const start = () => {
-      keyboardMovingRef.current = true;
-      if (fallback) clearTimeout(fallback);
-      fallback = setTimeout(stop, KEYBOARD_MOTION_MAX_MS);
-    };
-    const subscriptions = [
-      KeyboardEvents.addListener('keyboardWillShow', start),
-      KeyboardEvents.addListener('keyboardWillHide', start),
-      KeyboardEvents.addListener('keyboardDidShow', stop),
-      KeyboardEvents.addListener('keyboardDidHide', stop),
-    ];
-    return () => {
-      for (const subscription of subscriptions) subscription.remove();
-      if (fallback) clearTimeout(fallback);
-      keyboardMovingRef.current = false;
-    };
-  }, [scheduleSettle]);
 
   const cancelGlide = useCallback(() => {
     const glide = glideRef.current;
@@ -1620,19 +1770,14 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     [endGlide, markOwnScroll],
   );
 
-  /** FACT 2 + THE RULE: after any layout change, a following list is at the end. */
+  /** Follow: after any layout change, a following list is at the end. */
   const settle = useCallback(() => {
-    const { measured, anchorChanged } = sizeRoom();
     if (!followRef.current || viewportHeightRef.current <= 0) return;
     const glideArmed = Date.now() < sendGlideUntilRef.current;
-    // A send's glide waits for its turn's own layout, so it starts once, at
-    // the right target, instead of starting short and re-aiming.
-    if (glideArmed && !measured) return;
     const end = settledEnd();
     const motion = settleMotion({
       distance: Math.abs(currentOffsetRef.current - end),
       end,
-      anchorChanged,
       glideArmed,
       glideTarget: glideRef.current?.target ?? null,
       reduceMotion: reduceMotionRef.current,
@@ -1646,7 +1791,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     }
     markOwnScroll(OWN_SCROLL_MS);
     flatListRef.current?.scrollToOffset({ offset: end, animated: false });
-  }, [sizeRoom, settledEnd, glideTo, markOwnScroll]);
+  }, [settledEnd, glideTo, markOwnScroll]);
   settleRef.current = settle;
 
   useEffect(
@@ -1667,7 +1812,6 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   /** The scroll-to-bottom button: glide to the end and follow from here. */
   const jumpToEnd = useCallback(() => {
     setFollow(nextFollow(followRef.current, { type: 'jump-to-end' }));
-    sizeRoom();
     const end = settledEnd();
     if (reduceMotionRef.current) {
       cancelGlide();
@@ -1676,10 +1820,10 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       return;
     }
     glideTo(end);
-  }, [setFollow, sizeRoom, settledEnd, cancelGlide, markOwnScroll, glideTo]);
+  }, [setFollow, settledEnd, cancelGlide, markOwnScroll, glideTo]);
 
   // When turns appear:
-  // - a turn the reader just sent glides to the top of the list in one motion;
+  // - a turn the reader just sent glides into view in one motion;
   // - an opened session follows its end, unless a saved offset is restored;
   // - any other new turn (another client, a trigger) is followed when the
   //   thread was effectively at its end.
@@ -1704,8 +1848,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     if (firstOpen) {
       releasedByTouchRef.current = false;
       settledAtEndRef.current = false;
-      lastAnchorRef.current = null;
-      turnHeightsRef.current.clear();
+      setHoldPosition(false);
       cancelGlide();
       if (savedScrollOffset > 0) {
         followRef.current = false;
@@ -1833,15 +1976,21 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     [endGlide, handleScrollRest],
   );
 
-  // A drag is reader intent: follow off, any glide or armed glide dropped.
-  const handleScrollBeginDrag = useCallback(() => {
-    draggingRef.current = true;
+  // Reader intent: follow off, any glide or armed glide dropped, and no turn
+  // that arrives before the next rest at the end pulls the reader back to it.
+  const leaveEnd = useCallback(() => {
     setFollow(nextFollow(followRef.current, { type: 'drag-begin' }));
     releasedByTouchRef.current = false;
+    settledAtEndRef.current = false;
     sendGlideUntilRef.current = 0;
     cancelGlide();
-    ownScrollUntilRef.current = 0;
   }, [setFollow, cancelGlide]);
+
+  const handleScrollBeginDrag = useCallback(() => {
+    draggingRef.current = true;
+    leaveEnd();
+    ownScrollUntilRef.current = 0;
+  }, [leaveEnd]);
 
   // A touch on an idle thread releases follow, so a card the reader expands
   // opens in place. While busy, touches keep following the stream.
@@ -1908,9 +2057,20 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   const handleContentSizeChange = useCallback(
     (_width: number, height: number) => {
       contentHeightRef.current = height;
+      // A reader resting a little above the end sees no scroll event when
+      // the thread grows under them: the chevron is judged here too.
+      if (!followRef.current && viewportHeightRef.current > 0) {
+        updateScrollButton(
+          distanceFromEnd({
+            offset: currentOffsetRef.current,
+            contentHeight: height + extentInsetRef.current,
+            viewportHeight: viewportHeightRef.current,
+          }),
+        );
+      }
       scheduleSettle();
     },
-    [scheduleSettle],
+    [scheduleSettle, updateScrollButton],
   );
 
   // The viewport shrinks when the keyboard opens.
@@ -1922,39 +2082,33 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     [scheduleSettle],
   );
 
-  const handleTurnLayout = useCallback(
-    (id: string, height: number) => {
-      const prev = turnHeightsRef.current.get(id);
-      if (prev !== undefined && Math.abs(prev - height) < 0.5) return;
-      turnHeightsRef.current.set(id, height);
-      scheduleSettle();
-    },
-    [scheduleSettle],
-  );
-
-  // Footer content above the spacer (compaction marker, busy row) is part of
-  // the span. The wrapper always mounts, so an emptied footer reports 0.
-  const handleFooterContentLayout = useCallback(
-    (e: LayoutChangeEvent) => {
-      const height = e.nativeEvent.layout.height;
-      if (Math.abs(footerContentHeightRef.current - height) < 0.5) return;
-      footerContentHeightRef.current = height;
-      scheduleSettle();
-    },
-    [scheduleSettle],
-  );
-
-  const handleSpacerLayout = useCallback((e: LayoutChangeEvent) => {
-    renderedRoomRef.current = e.nativeEvent.layout.height;
-  }, []);
-
   // Question reply/reject handlers
+  /** The asks API id of a parked question, refetching the asks once when it is not listed yet. */
+  const parkedAskIdFor = useCallback(
+    async (requestId: string): Promise<string | undefined> => {
+      const listed = parkedAsks.find((ask) => ask.request_id === requestId);
+      if (listed) return listed.id;
+      const { data } = await refetchAsks();
+      return data?.asks.find((ask) => ask.kind === 'question' && ask.request_id === requestId)?.id;
+    },
+    [parkedAsks, refetchAsks],
+  );
+
   const handleQuestionReply = useCallback(
     async (requestId: string, answers: string[][]) => {
+      // A live question is answered on the runtime; a parked one through the asks API.
+      if (!liveQuestions.some((q) => q.id === requestId)) {
+        const askId = await parkedAskIdFor(requestId);
+        if (askId) {
+          await answerParkedAsk.mutateAsync({ askId, answer: { answers } });
+          setHeldQuestion((held) => (held?.id === requestId ? null : held));
+          return;
+        }
+      }
       if (!runtimeReady) throw new Error('Runtime not ready');
       await answerQuestion(requestId, answers);
     },
-    [runtimeReady],
+    [runtimeReady, liveQuestions, parkedAskIdFor, answerParkedAsk],
   );
 
   // Permission reply — the Deny / Allow always / Allow once prompt under a
@@ -1979,12 +2133,57 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
 
   const handleQuestionReject = useCallback(
     async (requestId: string) => {
+      // Skipping a parked question closes it; nothing runs, so nothing is stopped.
+      if (!liveQuestions.some((q) => q.id === requestId)) {
+        const askId = await parkedAskIdFor(requestId);
+        if (askId) {
+          await answerParkedAsk.mutateAsync({ askId, answer: { dismiss: true } });
+          setHeldQuestion((held) => (held?.id === requestId ? null : held));
+          return;
+        }
+      }
       if (!runtimeReady) throw new Error('Runtime not ready');
       await rejectQuestion(requestId);
       // A member who may not stop the run only dismisses the question.
       if (canStop) handleStop();
     },
-    [runtimeReady, canStop, handleStop],
+    [runtimeReady, canStop, handleStop, liveQuestions, parkedAskIdFor, answerParkedAsk],
+  );
+
+  // The question step on screen, so a clarification names that question.
+  const questionStepRef = useRef(0);
+  const handleQuestionStepChange = useCallback((step: number) => {
+    questionStepRef.current = step;
+  }, []);
+  useEffect(() => {
+    questionStepRef.current = 0;
+  }, [activeQuestion?.id]);
+
+  // The chat input while a question is open: a clarification, sent as a
+  // steer (web's `onDiscuss`), never an answer. The question stays open.
+  const handleQuestionClarify = useCallback(
+    (text: string, options: PromptOptions) => {
+      const trimmed = text.trim();
+      if (!trimmed || !activeQuestion) return;
+      // The send parks the question: hold its card until the asks list has it.
+      setHeldQuestion(activeQuestion);
+      // Sent: the keyboard goes down (iOS and Android), so the question card
+      // and the agent's reply are in view.
+      KeyboardController.dismiss();
+      const asked =
+        activeQuestion.questions[questionStepRef.current]?.question ??
+        activeQuestion.questions.map((q) => q.question).join('\n');
+      void handleEnqueue(
+        `Please clarify this question (this is not my answer):\n${asked}\n\n${trimmed}`,
+        options,
+        undefined,
+        'steer',
+        false,
+      )
+        .then(() => void refetchAsks())
+        .catch(() => setHeldQuestion(null));
+    },
+    [activeQuestion, handleEnqueue, refetchAsks],
   );
 
   // Command handler — executes a slash command via the server
@@ -2016,9 +2215,21 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     [runtimeReady, sessionId, stickToEnd, toast],
   );
 
+  // A pick that is still switching the session keeps a command in the composer.
+  const handleComposerCommand = useCallback(
+    (cmd: Command, args?: string) => {
+      if (pendingSwitch()) {
+        toast.info('The agent is switching. Send the command again in a moment.');
+        return false;
+      }
+      void handleCommand(cmd, args);
+    },
+    [handleCommand, pendingSwitch, toast],
+  );
+
   // Only the working turn (`SessionLogTurn.live`) receives the status;
   // other turns get stable values, so their memoized rows skip stream renders.
-  // The room follows the displayed order. Every turn gets `pendingQuestions`
+  // Every turn gets `pendingQuestions`
   // (one stable store array) so a pending question tool part is hidden in
   // whichever turn holds it.
   // Whether the working turn's row is inside the viewport: off screen, its
@@ -2046,35 +2257,41 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     setWorkingTurnOnScreen(id == null || keys.has(id));
   }).current;
 
-  const renderTurn = useCallback(
-    ({ item, index }: { item: SessionLogTurn; index: number }) => {
+  // The agent-run layout and the session status reach the rows through a
+  // store, not through `renderTurn`: a new `renderTurn` re-renders every
+  // mounted cell, and both change while a reply streams. Each row selects its
+  // own slice (`TurnRow`); only a row whose slice changed re-renders.
+  const [turnLiveStore] = useState(() => createRowStore<TurnLive>({ layout: agentRunLayout, status: sessionStatus }));
+  useLayoutEffect(() => {
+    turnLiveStore.set({ layout: agentRunLayout, status: sessionStatus });
+  }, [turnLiveStore, agentRunLayout, sessionStatus]);
+
+  const renderTurnBody = useCallback<TurnBodyRender>(
+    (item, index, runProps, absorbed, isWorkingTurn, status) => {
       const id = item.id;
-      const isWorkingTurn = item.live;
       // Web: a failed compaction attempt with a later compaction turn is
       // history — it keeps its row (stable keys, layout) but renders nothing.
       const suppressed =
         lastCompactionTurnIndex > index &&
         isSuppressedFailedCompaction({
           compaction: item.compaction,
-          isTurnWorking: isWorkingTurn,
+          isTurnWorking: item.live,
           turnIndex: index,
           lastCompactionTurnIndex,
         });
       // The turn list is read through the ref: depending on `turns` would
       // re-render every row on each stream delta.
       // An agent run's other turns draw nothing: the run's anchor folds them (KRTX-4732).
-      const absorbed = agentRunLayout.absorbed.has(id);
-      const gap = suppressed || absorbed ? 0 : turnGapAt(layoutInputsRef.current.turns, index);
+      const gap = suppressed || absorbed ? 0 : turnGapAt(turnsRef.current, index);
       return (
-        <View
-          style={gap > 0 ? { marginTop: gap } : undefined}
-          onLayout={(e) => handleTurnLayout(id, e.nativeEvent.layout.height)}>
+        <View style={gap > 0 ? { marginTop: gap } : undefined}>
           {suppressed || absorbed ? null : (
           <SessionTurn
             turn={item}
-            {...agentRunLayout.propsOf(id)}
-            sessionStatus={isWorkingTurn ? sessionStatus : undefined}
+            {...runProps}
+            sessionStatus={status}
             suppressBusyIndicator={isWorkingTurn && suppressWorkingBusy}
+            startingLabel={startingTurnId === id ? t('bots.chat.starting') : undefined}
             sessionId={sessionId}
             permissions={pendingPermissions}
             pendingQuestions={pendingQuestions}
@@ -2096,24 +2313,31 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
             stoppedBy={stoppedByOf(id)}
             onScreen={isWorkingTurn ? workingTurnOnScreen : true}
             changeRequests={changesByTurn.get(id)}
-            changeRequestsOf={agentRunLayout.propsOf(id).runTurns ? changeRequestsOf : undefined}
+            changeRequestsOf={runProps.runTurns ? changeRequestsOf : undefined}
             onOpenChangeRequest={openChangeRequest}
           />
           )}
         </View>
       );
     },
-    [agentRunLayout, lastCompactionTurnIndex, suppressWorkingBusy, turnGapAt, handleTurnLayout, sessionStatus, sessionId, pendingPermissions, pendingQuestions, handlePermissionReply, agentNames, handleFileMention, handleSessionMention, commands, rewindTarget, editPending, handleEditStart, handleEditCancel, handleEditSend, rewindDisabled, interruptedIds, failedSends, handleRetrySend, senderOf, workingTurnOnScreen, changesByTurn, changeRequestsOf, openChangeRequest, sessionAuthorOf, stoppedByOf],
+    [lastCompactionTurnIndex, suppressWorkingBusy, startingTurnId, t, turnGapAt, sessionId, pendingPermissions, pendingQuestions, handlePermissionReply, agentNames, handleFileMention, handleSessionMention, commands, rewindTarget, editPending, handleEditStart, handleEditCancel, handleEditSend, rewindDisabled, interruptedIds, failedSends, handleRetrySend, senderOf, workingTurnOnScreen, changesByTurn, changeRequestsOf, openChangeRequest, sessionAuthorOf, stoppedByOf],
+  );
+
+  const renderTurn = useCallback(
+    ({ item, index }: { item: SessionLogTurn; index: number }) => (
+      <TurnRow store={turnLiveStore} item={item} index={index} render={renderTurnBody} />
+    ),
+    [turnLiveStore, renderTurnBody],
   );
 
   const keyExtractor = useCallback((item: SessionLogTurn) => item.id, []);
 
-  const handleToggleQueue = useCallback(() => setQueueExpanded((v) => !v), []);
   const handleRemoveQueued = useCallback(async (promptId: string) => {
     if (!projectId || !projectSessionId) return;
     try {
-      const removed = await deleteSessionPrompt(projectId, projectSessionId, promptId);
-      await refreshQueue();
+      const removed = await removeQueued(promptId);
+      // Its bubble waited with it: nothing will echo it now.
+      for (const id of removed.removed_message_ids ?? [removed.message_id]) removeOptimisticMessage(sessionId, id);
       toast.info('Removed from queue', {
         action: {
           label: 'Undo',
@@ -2132,7 +2356,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       log.error('[SessionPage] Could not remove prompt:', error);
       toast.error('Could not remove message. Try again.');
     }
-  }, [projectId, projectSessionId, refreshQueue, toast]);
+  }, [projectId, projectSessionId, sessionId, removeQueued, refreshQueue, toast]);
   // The oldest pending permission, pinned above the composer (COR-137 Task 7)
   // — above the queue panel in the same top slot, so it is never missed
   // off-screen while a tool call waits on it.
@@ -2151,14 +2375,10 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     if (queuedMessages.length > 0) {
       slots.push(
         <QueuePanel
-          key="queue"
+          key={`queue-${sessionId}`}
           messages={queuedMessages}
-          expanded={queueExpanded}
-          busy={isBusy}
-          onToggle={handleToggleQueue}
           onRemove={handleRemoveQueued}
           onSendNow={handleQueueSendNow}
-          isDark={isDark}
           senderOf={queuedSender}
           actionsOf={queuedActions}
         />,
@@ -2169,44 +2389,30 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     pinnedPermissionRequest,
     handlePermissionReply,
     queuedMessages,
-    queueExpanded,
-    handleToggleQueue,
-    isBusy,
+    sessionId,
     handleRemoveQueued,
     handleQueueSendNow,
-    isDark,
     queuedSender,
     queuedActions,
   ]);
 
   // ── Older history (COR-144) ─────────────────────────────────────────────
-  // "Show 100 earlier messages" above the first turn. While a page loads and
-  // lays out, `maintainVisibleContentPosition` keeps the turn the reader sees
-  // in place as older turns prepend above it. It is on only for that window:
-  // always on, it would move the list under the auto-scroll physics above.
-  const [holdPosition, setHoldPosition] = useState(false);
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-  }, []);
+  // "Show 100 earlier messages" above the first turn. The older turns prepend
+  // above the reader, and most of them mount only as the reader scrolls up: the
+  // list holds a guess of their height until then. `holdPosition` keeps the turn
+  // the reader sees in place through both.
   const handleLoadOlder = useCallback(() => {
     haptics.tap();
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    leaveEnd();
     setHoldPosition(true);
     void loadOlderRef.current()
       .catch((error: unknown) => {
         log.warn('[SessionPage] Loading older messages failed:', error instanceof Error ? error.message : error);
         toast.error('Could not load earlier messages');
       })
-      .finally(() => {
-        // The native position fix scrolls the list: not the reader's scroll.
-        markOwnScroll(OLDER_HOLD_POSITION_MS);
-        holdTimerRef.current = setTimeout(() => {
-          holdTimerRef.current = null;
-          setHoldPosition(false);
-        }, OLDER_HOLD_POSITION_MS);
-      });
-  }, [markOwnScroll, toast]);
+      // The native position fix scrolls the list: not the reader's scroll.
+      .finally(() => markOwnScroll(OLDER_HOLD_POSITION_MS));
+  }, [leaveEnd, markOwnScroll, toast]);
   const olderControl = olderHistoryControl({ hasOlder, isLoadingOlder, turnCount: turns.length });
   const olderHistoryHeader = useMemo(
     () =>
@@ -2225,17 +2431,67 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     [olderControl?.label, olderControl?.disabled, handleLoadOlder],
   );
 
+  // The list's footer, memoized: an inline element is a new footer on every
+  // page render (each stream tick), and the list re-renders it each time.
+  const hasTurns = turns.length > 0;
+  const listFooter = useMemo(
+    () => (
+      <View>
+        <View className="px-4">
+          {/* Web: the optimistic compaction marker, where the real
+              compaction turn will mount, until that turn exists. */}
+          {isCompacting && !hasCompactionTurn ? (
+            <View style={{ marginTop: hasTurns ? webSpace(12) : webSpace(2) }}>
+              <CompactionMarker running />
+            </View>
+          ) : null}
+          {/* Web: busy with no turn to attach the row to. */}
+          {showTranscriptBusyRow ? (
+            <SessionBusyIndicator
+              sessionId={sessionId}
+              statusText={BUSY_WORKING_LABEL}
+              style={hasTurns ? { marginTop: webSpace(2.5) } : undefined}
+            />
+          ) : null}
+          {/* Web `HeldMessageList` above the composer: messages another agent sent that wait on the person. */}
+          {projectId && projectSessionId ? <HeldMessages projectId={projectId} sessionId={projectSessionId} live={isBusy} /> : null}
+        </View>
+        {/* The height the floating composer covers. */}
+        <Reanimated.View testID="session-list-end-padding" style={endPaddingStyle} />
+      </View>
+    ),
+    [isCompacting, hasCompactionTurn, hasTurns, showTranscriptBusyRow, sessionId, projectId, projectSessionId, isBusy, endPaddingStyle],
+  );
+
+  const listContentContainerStyle = useMemo(() => ({ paddingTop: listTopInset }), [listTopInset]);
+  const refreshControl = useMemo(
+    () => (
+      <RefreshControl
+        refreshing={pulling}
+        onRefresh={handlePullRefresh}
+        // Android draws the spinner over the list: start it below the
+        // floating header and its fade, not under them.
+        progressViewOffset={listTopInset}
+      />
+    ),
+    [pulling, handlePullRefresh, listTopInset],
+  );
+
   const title = sessionTitle ?? (session?.title || 'New Session');
 
   // ── Sub-agent relationship (COR-162) ────────────────────────────────────
   // The same relation as the session list (`metadata.spawned_by_session`,
   // `lib/session/sub-agents.ts`), computed by `ProjectScreen` over the
-  // project session rows. The parent and every sub-agent open through the
-  // project-session open path (`onOpenProjectSession`), like a drawer row.
-  const subAgentListSheetRef = useRef<SheetRef>(null);
+  // project session rows. The parent opens through the project-session open
+  // path (`onOpenProjectSession`), like a drawer row; the sub-agent list is
+  // ProjectScreen's (`onOpenSubAgents`), also opened by the `···` menus.
   // The header's avatar stack opens who can open this session.
   const participantsSheetRef = useRef<SheetRef>(null);
   const openParticipantsSheet = useCallback(() => participantsSheetRef.current?.open(), []);
+  const participantsLink = useMemo(
+    () => (projectId && projectSessionId ? { url: sessionWebUrl(projectId, projectSessionId), title } : null),
+    [projectId, projectSessionId, title],
+  );
   // No open path, nothing to open: the chip hides rather than dead-ends.
   const headerRelation = onOpenProjectSession ? (subAgentRelationValue ?? null) : null;
   const handleSubAgentRelationPress = useCallback(() => {
@@ -2243,13 +2499,9 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     if (headerRelation.type === 'child') {
       onOpenProjectSession?.(headerRelation.parent);
     } else {
-      subAgentListSheetRef.current?.open();
+      onOpenSubAgents?.();
     }
-  }, [headerRelation, onOpenProjectSession]);
-  const handleSubAgentSelect = useCallback(
-    (child: ProjectSession) => onOpenProjectSession?.(child),
-    [onOpenProjectSession],
-  );
+  }, [headerRelation, onOpenProjectSession, onOpenSubAgents]);
 
   return (
     <Reanimated.View style={pageStyle} className="bg-background">
@@ -2268,8 +2520,8 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
         title={
           <SessionThreadTitle
             title={title}
+            leading={sessionTitleLeading}
             onPress={onRenamePress}
-            status={liveUpdates.paused ? liveUpdates.statusLabel : null}
           />
         }
       >
@@ -2277,23 +2529,32 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
             2026-09-23), not here. The `···` button opens the session actions
             sheet (COR-140 Task 5) for the open thread's session. A thread
             whose project session has not loaded yet has no `···`, so the
-            relation chip (or nothing) holds the edge there. */}
+            relation chip (or nothing) holds the edge there. With the `···`,
+            the sub-agent count is its Subagents item (KRTX-5564): the chip
+            keeps only the link up to the parent. */}
         {onOpenRightDrawer ? (
           <ProjectHeaderActions onOpenMore={onOpenRightDrawer}>
             <SessionParticipantStack participants={participants} onPress={openParticipantsSheet} />
-            <SubAgentHeaderChip relation={headerRelation} onPress={handleSubAgentRelationPress} />
+            <SubAgentHeaderChip relation={headerRelation} countInMenu onPress={handleSubAgentRelationPress} />
           </ProjectHeaderActions>
         ) : (
           <SubAgentHeaderChip relation={headerRelation} onPress={handleSubAgentRelationPress} />
         )}
       </FloatingMenuButton>
-      <SubAgentListSheet ref={subAgentListSheetRef} subAgents={subAgents ?? EMPTY_PROJECT_SESSIONS} onSelect={handleSubAgentSelect} />
-      <SessionParticipantsSheet ref={participantsSheetRef} participants={participants} />
+      <SessionParticipantsSheet
+        ref={participantsSheetRef}
+        participants={participants}
+        link={participantsLink}
+        onAddPeople={onAddPeople}
+      />
       {projectId ? <ReviewDetailSheet ref={changeSheetRef} projectId={projectId} item={selectedChange} /> : null}
 
       {/* Messages + Fresh Session Hero — flat continuation of the page
           surface (the rounded "sheet" card treatment was removed app-wide). */}
       <View style={{ flex: 1 }} className="bg-background">
+        {/* Around the list and the composer: the turns' rows and the ask above
+            the chat input read the same change requests. */}
+        <SessionChangeRequestsProvider projectId={projectId} sessionId={projectSessionId} busy={isBusy}>
         {/* iOS: the list's drag-to-dismiss starts at the top of the composer.
             Only the list sits inside: below Android 11 this renders its
             children alone, so the absolute siblings keep the View above. */}
@@ -2314,9 +2575,11 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
           viewabilityConfig={VIEWABILITY_CONFIG}
           initialNumToRender={INITIAL_TURNS_TO_RENDER}
           maxToRenderPerBatch={5}
-          windowSize={11}
+          // 7 screens (3 above, 3 below the viewport): a turn is a tall
+          // render unit, so 11 kept far more mounted turns than a fling needs.
+          windowSize={7}
           updateCellsBatchingPeriod={32}
-          contentContainerStyle={{ paddingTop: listTopInset }}
+          contentContainerStyle={listContentContainerStyle}
           ListHeaderComponent={olderHistoryHeader ?? undefined}
           maintainVisibleContentPosition={holdPosition ? MAINTAIN_FIRST_VISIBLE : undefined}
           showsVerticalScrollIndicator={false}
@@ -2333,42 +2596,8 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
           // falls back to 'on-drag' (closes once the user starts scrolling).
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           keyboardShouldPersistTaps="handled"
-          refreshControl={
-            <RefreshControl
-              refreshing={pulling}
-              onRefresh={handlePullRefresh}
-              // Android draws the spinner over the list: start it below the
-              // floating header and its fade, not under them.
-              progressViewOffset={listTopInset}
-            />
-          }
-          ListFooterComponent={
-            <View>
-              {/* Footer content above the spacer — part of the anchor span. */}
-              <View onLayout={handleFooterContentLayout} className="px-4">
-                {/* Web: the optimistic compaction marker, where the real
-                    compaction turn will mount, until that turn exists. */}
-                {isCompacting && !hasCompactionTurn ? (
-                  <View style={{ marginTop: turns.length > 0 ? webSpace(12) : webSpace(2) }}>
-                    <CompactionMarker running />
-                  </View>
-                ) : null}
-                {/* Web: busy with no turn to attach the row to. */}
-                {showTranscriptBusyRow ? (
-                  <SessionBusyIndicator
-                    sessionId={sessionId}
-                    style={turns.length > 0 ? { marginTop: webSpace(6) } : undefined}
-                  />
-                ) : null}
-                {/* Web `HeldMessageList` above the composer: messages another agent sent that wait on the person. */}
-                {projectId && projectSessionId ? <HeldMessages projectId={projectId} sessionId={projectSessionId} live={isBusy} /> : null}
-              </View>
-              {/* The room (FACT 1): lets the newest turn pin near the top. */}
-              <View onLayout={handleSpacerLayout} style={{ height: room }} />
-              {/* The height the floating composer covers. */}
-              <Reanimated.View testID="session-list-end-padding" style={endPaddingStyle} />
-            </View>
-          }
+          refreshControl={refreshControl}
+          ListFooterComponent={listFooter}
           onScrollToIndexFailed={handleScrollToIndexFailed}
         />
         </MarkdownActionsProvider>
@@ -2382,9 +2611,29 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
         <View pointerEvents="box-none" style={COMPOSER_OVERLAY}>
         <ComposerBottomFade testID="session-composer-fade" background={pageBackground} bottomInset={insets.bottom} />
         <View pointerEvents="box-none" style={FILL}>
-        {heroMounted ? <FreshSessionHero opacity={heroOpacity} visible={showFreshHero} /> : null}
+        {heroMounted && !hasQuestion ? <FreshSessionHero opacity={heroOpacity} visible={showFreshHero} /> : null}
+        {placeholder !== 'none' && !isBusy && queuedMessages.length === 0 && !hasQuestion ? (
+          <TranscriptPlaceholder state={placeholder} onRetry={retryTranscriptLoad} />
+        ) : null}
 
-        <ScrollToBottomButton visible={showScrollButton} onPress={jumpToEnd} />
+        {/* The agent's question takes the whole space between the header and
+            the chat input, which stays: answers are given in the card, and the
+            chat input asks the agent about the question (a clarification,
+            never an answer), as on web. */}
+        {hasQuestion && activeQuestion ? (
+          <View style={[FILL, { paddingTop: insets.top + QUESTION_TOP_GAP }]}>
+            <QuestionPrompt
+              key={activeQuestion.id}
+              request={activeQuestion}
+              onReply={handleQuestionReply}
+              onReject={handleQuestionReject}
+              onStepChange={handleQuestionStepChange}
+              fill
+            />
+          </View>
+        ) : (
+          <ScrollToBottomButton visible={scrollButtonVisible} reduceMotion={reduceMotion} onPress={jumpToEnd} />
+        )}
         </View>
 
       {/* No fill of its own: the fade behind it is the project drawer's. */}
@@ -2394,34 +2643,42 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
       {/* Sandbox health pill — full-width row immediately above the chat
           input. Self-hides (returns null) when the sandbox is reachable,
           so it takes no layout space the rest of the time. */}
-      {!hasQuestion && (
-        <SandboxHealthPill
-          whenReachable={
-            liveUpdates.paused ? <LiveUpdatesPausedPill onReconnect={liveUpdates.reconnect} /> : null
-          }
-        />
-      )}
+      {!hasQuestion && <SandboxHealthPill />}
 
       {/* Bottom area — question prompt OR chat input, above the safe area. */}
         <View onLayout={handleBottomAreaLayout}>
-        {hasQuestion && activeQuestion ? (
-          <QuestionPrompt
-            key={activeQuestion.id}
-            request={activeQuestion}
-            onReply={handleQuestionReply}
-            onReject={handleQuestionReject}
-            autoFocus={bottomSwap.keepKeyboard}
-          />
-        ) : (
+          {projectId && projectSessionId ? (
+            <SessionPendingApprovals
+              key={`approvals-${projectId}-${projectSessionId}`}
+              projectId={projectId}
+              sessionId={projectSessionId}
+              isBusy={isBusy}
+              streamConnected={streamConnected}
+            />
+          ) : null}
+          {!hasQuestion && !isSubThread ? (
+            <SessionPendingChangeRequests
+              key={`changes-${projectSessionId}`}
+              items={sessionChanges}
+              onOpen={openChangeRequest}
+            />
+          ) : null}
           <SessionChatInput
+            // A new field per question: the draft typed before it waits (and
+            // comes back after), and the keyboard stays as it was. A new field
+            // per session too: SessionPage is not remounted on an in-place
+            // thread swap, and a kept field would carry the old thread's text
+            // and attachments into the new one (and save them under its draft
+            // key). The old text is already scheduled under its own key.
+            key={activeQuestion ? `clarify-${activeQuestion.id}` : `composer-${sessionId}`}
             autoFocus={bottomSwap.keepKeyboard}
             inputNativeID={composerInputNativeID}
-            onSend={handleSend}
-            onStop={canStop ? handleStop : undefined}
-            isBusy={isBusy}
-            initialText={savedInputText}
-            onTextChange={handleTextChange}
-            draftKey={draftKey({ kind: 'session', sessionId })}
+            onSend={hasQuestion ? handleQuestionClarify : handleSend}
+            onStop={hasQuestion ? undefined : canStop ? handleStop : undefined}
+            isBusy={hasQuestion ? false : isBusy}
+            initialText={hasQuestion ? '' : savedInputText}
+            onTextChange={hasQuestion ? undefined : handleTextChange}
+            draftKey={hasQuestion ? null : draftKey({ kind: 'session', sessionId })}
             agent={resolved.agent}
             agents={resolvedAgents}
             onAgentChange={handleAgentChange}
@@ -2443,19 +2700,25 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
             projectId={projectId}
             // Files go through the prompt inbox, which delivers to the
             // session's root: a sub-agent's thread sends text only.
-            canAttach={Boolean(projectId && projectSessionId) && !isSubThread}
+            canAttach={Boolean(projectId && projectSessionId) && !isSubThread && !hasQuestion}
             disabled={subThreadReadOnly}
-            placeholder={subThreadReadOnly ? 'This sub-agent takes no messages' : undefined}
-            onEnqueue={handleEnqueue}
-            commands={composerCommands}
-            onCommand={handleCommand}
+            placeholder={
+              subThreadReadOnly
+                ? 'This sub-agent takes no messages'
+                : hasQuestion
+                  ? 'Have a question? Ask for clarification'
+                  : undefined
+            }
+            onEnqueue={hasQuestion ? undefined : handleEnqueue}
+            commands={hasQuestion ? undefined : composerCommands}
+            onCommand={hasQuestion ? undefined : handleComposerCommand}
             inputSlot={inputSlot}
           />
-        )}
         </View>
       </View>
       </Reanimated.View>
         </View>
+        </SessionChangeRequestsProvider>
       </View>
 
       <ConnectProviderSheet
@@ -2485,9 +2748,18 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
  * Memoized so a parent render with unchanged props does not re-render the
  * thread. Callers pass stable callbacks.
  */
-export const SessionPage = React.memo(SessionPageImpl);
+export const SessionPage = React.memo(function SessionPage(props: SessionPageProps) {
+  const { user } = useAuthContext();
+  return (
+    <SessionFileScope projectId={props.projectId} sessionId={props.projectSessionId} userId={user?.id}>
+      <SessionPageImpl {...props} />
+    </SessionFileScope>
+  );
+});
 
 const FILL = { flex: 1 } as const;
+/** The question card starts under the floating header row: its 8pt offset, the button, and an 8pt gap. */
+const QUESTION_TOP_GAP = 8 + HEADER_BUTTON_PT + 8;
 /** Fills its parent: the overlay over the message area. */
 const COMPOSER_OVERLAY = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as const;
 
@@ -2522,14 +2794,61 @@ function ComposerGestureArea({
   );
 }
 
+/** What the transcript's rows read through `TurnRow` instead of `renderTurn`. */
+interface TurnLive {
+  layout: AgentRunLayout;
+  status: SessionStatus | undefined;
+}
+
+type TurnBodyRender = (
+  item: SessionLogTurn,
+  index: number,
+  runProps: AgentRunRowProps,
+  absorbed: boolean,
+  isWorkingTurn: boolean,
+  sessionStatus: SessionStatus | undefined,
+) => React.ReactElement;
+
+/**
+ * One transcript row. It reads its agent-run props and, for the working
+ * turn only, the session status from the page's store. A status change
+ * re-renders the working row alone; a run change re-renders the rows whose
+ * run props changed (`useAgentRunLayout` keeps the others' objects).
+ */
+const TurnRow = React.memo(function TurnRow({
+  store,
+  item,
+  index,
+  render,
+}: {
+  store: RowStore<TurnLive>;
+  item: SessionLogTurn;
+  index: number;
+  render: TurnBodyRender;
+}) {
+  const id = item.id;
+  const runProps = useRowStore(store, (live) => live.layout.propsOf(id));
+  const absorbed = useRowStore(store, (live) => live.layout.absorbed.has(id));
+  // A hosted run's report that still works draws inside this row (KRTX-5377).
+  const isWorkingTurn = item.live || (!!runProps.runHosted && !!runProps.runTurns?.some((turn) => turn.live));
+  const sessionStatus = useRowStore(store, (live) => (isWorkingTurn ? live.status : undefined));
+  return render(item, index, runProps, absorbed, isWorkingTurn, sessionStatus);
+});
+
 /** Web: `ease-[cubic-bezier(0.23,1,0.32,1)]` on the scroll-to-bottom button. */
 const SCROLL_BUTTON_EASING = ReanimatedEasing.bezier(0.23, 1, 0.32, 1);
 
 /**
  * ScrollToBottomButton — apps/web `session-chat.tsx`'s chevron: a round glass
  * button at the bottom-right corner, directly above the composer, shown once the reader is more than 120pt
- * of content away from the end. Opacity + scale 0.97 → 1, `duration-normal`
- * in, `duration-fast` out. Tapping glides to the end and follows from there.
+ * of content away from the end. In: opacity + scale 0.97 → 1 on a ~200 ms
+ * critically damped spring (no bounce). Out: `duration-fast` on the web
+ * ease-out. Reduce Motion: opacity only, no scale. Tapping glides to the end
+ * and follows from there.
+ *
+ * `visible` (0 or 1) is a shared value the page writes when the button's
+ * state flips. The animation runs on the UI thread; only this component
+ * re-renders, for its touch and accessibility state.
  *
  * iOS 26+: the ghost button draws its caret inside the system glass
  * (`GlassButtons`, 40pt circle, system press response), the same recipe as every hamburger (`MenuButton`) and the
@@ -2538,19 +2857,45 @@ const SCROLL_BUTTON_EASING = ReanimatedEasing.bezier(0.23, 1, 0.32, 1);
  * `border-border` ring (Jay, 2026-09-22), so it separates from the prose
  * scrolling under it.
  */
-function ScrollToBottomButton({ visible, onPress }: { visible: boolean; onPress: () => void }) {
-  const progress = useSharedValue(visible ? 1 : 0);
+/** The ↓ button's entrance: a short spring with no overshoot (damping ratio 1). */
+const SCROLL_BUTTON_SPRING = { duration: 200, dampingRatio: 1 } as const;
 
-  useEffect(() => {
-    progress.value = withTiming(visible ? 1 : 0, {
-      duration: visible ? MOTION.duration.normal : MOTION.duration.fast,
-      easing: SCROLL_BUTTON_EASING,
-    });
-  }, [visible, progress]);
+function ScrollToBottomButton({
+  visible: visibleValue,
+  reduceMotion,
+  onPress,
+}: {
+  visible: SharedValue<number>;
+  reduceMotion: boolean;
+  onPress: () => void;
+}) {
+  const progress = useSharedValue(0);
+  // Touch and screen-reader state follow the shared value: one re-render of
+  // this button per flip, never of the page.
+  const [visible, setVisible] = useState(false);
+
+  useAnimatedReaction(
+    () => visibleValue.value,
+    (next, previous) => {
+      if (next === previous) return;
+      const fade = { duration: MOTION.duration.fast, easing: SCROLL_BUTTON_EASING };
+      if (previous === null) {
+        // First run (a remount after a question card): the current state, no motion.
+        progress.value = next;
+      } else if (next === 1 && !reduceMotion) {
+        progress.value = withSpring(1, SCROLL_BUTTON_SPRING);
+      } else {
+        // The exit, and the entrance under Reduce Motion: a fade (the style drops the scale).
+        progress.value = withTiming(next, fade);
+      }
+      scheduleOnRN(setVisible, next === 1);
+    },
+    [reduceMotion],
+  );
 
   const style = useAnimatedStyle(() => ({
     opacity: progress.value,
-    transform: [{ scale: 0.97 + 0.03 * progress.value }],
+    transform: [{ scale: reduceMotion ? 1 : 0.97 + 0.03 * progress.value }],
   }));
 
   return (
@@ -2577,6 +2922,40 @@ function ScrollToBottomButton({ visible, onPress }: { visible: boolean; onPress:
     </Reanimated.View>
   );
 }
+
+/**
+ * TranscriptPlaceholder — a thread whose messages have not arrived: the
+ * spinner while they load, then one line and Try again when the read failed
+ * or never answered.
+ */
+function TranscriptPlaceholder({ state, onRetry }: { state: 'loading' | 'slow' | 'error'; onRetry: () => void }) {
+  return (
+    <View pointerEvents="box-none" style={TRANSCRIPT_PLACEHOLDER}>
+      {state === 'loading' ? (
+        <View accessible accessibilityRole="progressbar" accessibilityLabel="Loading messages">
+          <KortixLoader />
+        </View>
+      ) : (
+        <View className="items-center gap-3">
+          <Text variant="muted">{state === 'error' ? "Couldn't load messages" : 'Still loading messages'}</Text>
+          <Button variant="secondary" size="sm" onPress={onRetry}>
+            <Text>Try again</Text>
+          </Button>
+        </View>
+      )}
+    </View>
+  );
+}
+
+const TRANSCRIPT_PLACEHOLDER = {
+  position: 'absolute' as const,
+  top: 0,
+  left: 0,
+  right: 0,
+  bottom: 0,
+  alignItems: 'center' as const,
+  justifyContent: 'center' as const,
+};
 
 /**
  * FreshSessionHero — the Kortix symbol centred in the message area of a
@@ -2622,143 +3001,5 @@ function FreshSessionHero({
         <ProjectHero />
       </Animated.View>
     </Animated.View>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// QueuePanel — the messages waiting to send, above the text input. Header
-// "Up next · N" toggles the list. Each row: the message, a "Send now" pill,
-// and a 44pt remove. Remove acts at once; the caller shows a toast with Undo.
-// No Clear-all (Jay, 2026-09-25): the per-row X is enough.
-// ---------------------------------------------------------------------------
-
-function QueuePanel({
-  messages,
-  expanded,
-  busy,
-  onToggle,
-  onRemove,
-  onSendNow,
-  isDark,
-  senderOf,
-  actionsOf,
-}: {
-  messages: SessionPrompt[];
-  /** The prompt's sender avatar in a shared session, else null. */
-  senderOf?: (prompt: SessionPrompt) => AvatarPerson | null;
-  /** What the viewer may do to the prompt (`sessionPromptActions`). */
-  actionsOf?: (prompt: SessionPrompt) => { own: boolean; removable: boolean };
-  expanded: boolean;
-  /** The agent is working: Send now stops the current reply first. */
-  busy: boolean;
-  onToggle: () => void;
-  onRemove: (id: string) => void;
-  onSendNow: (id: string) => void;
-  isDark: boolean;
-}) {
-  const bgColor = isDark ? withAlpha(THEME.dark.foreground, 0.04) : withAlpha(THEME.light.foreground, 0.03);
-  const borderColor = isDark ? withAlpha(THEME.dark.foreground, 0.08) : withAlpha(THEME.light.foreground, 0.06);
-  const mutedText = isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground;
-  const first = messages[0]?.text ?? '';
-
-  return (
-    <View
-      style={{
-        borderRadius: 12,
-        backgroundColor: bgColor,
-        borderWidth: 1,
-        borderColor,
-        marginBottom: 8,
-        overflow: 'hidden',
-      }}
-    >
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingRight: 4 }}>
-        <Button
-          variant="ghost"
-          onPress={onToggle}
-          accessibilityState={{ expanded }}
-          accessibilityLabel={`${queueHeaderLabel(messages.length)}. ${expanded ? 'Hide' : 'Show'} queued messages`}
-          className="h-auto w-auto flex-1 flex-row items-center justify-start gap-2 rounded-none active:opacity-70"
-          style={{ minHeight: 44, paddingLeft: 12, paddingRight: 4, paddingVertical: 10 }}
-        >
-          <Text variant="small" className="leading-5">
-            {queueHeaderLabel(messages.length)}
-          </Text>
-          <Text variant="muted" numberOfLines={1} className="flex-1">
-            {expanded ? '' : first}
-          </Text>
-          {expanded ? (
-            <CaretUpIcon size={14} color={mutedText} />
-          ) : (
-            <CaretDownIcon size={14} color={mutedText} />
-          )}
-        </Button>
-      </View>
-
-      {expanded && messages.length > 0 && (
-        <View style={{ maxHeight: 176 }}>
-          <ScrollView showsVerticalScrollIndicator={false} nestedScrollEnabled>
-            {messages.map((qm) => {
-              const actions = actionsOf?.(qm) ?? { own: true, removable: true };
-              return (
-              <View
-                key={qm.prompt_id}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 8,
-                  paddingLeft: 12,
-                  paddingRight: 4,
-                  paddingVertical: 2,
-                  borderTopWidth: 1,
-                  borderTopColor: borderColor,
-                }}
-              >
-                {(() => {
-                  // Queued prompts show their sender too, like the transcript.
-                  const sender = senderOf?.(qm);
-                  return sender ? <ParticipantAvatar person={sender} /> : null;
-                })()}
-                <View className="flex-1">
-                  <Text variant="small" numberOfLines={1} className="leading-5">
-                    {queueRowText(qm.text)}
-                  </Text>
-                  {queueRowCaption(qm) ? (
-                    <Text variant="muted" numberOfLines={2}>
-                      {queueRowCaption(qm)}
-                    </Text>
-                  ) : null}
-                </View>
-                {actions.own && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="rounded-full"
-                    onPress={() => onSendNow(qm.prompt_id)}
-                    accessibilityLabel="Send now"
-                    accessibilityHint={busy ? 'Stops the current reply and sends this message' : undefined}
-                  >
-                    <Text>Send now</Text>
-                  </Button>
-                )}
-                {/* 40pt box + the Button's default 2pt hit slop = 44pt target. */}
-                {actions.removable && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="rounded-full"
-                    onPress={() => onRemove(qm.prompt_id)}
-                    accessibilityLabel="Remove from queue"
-                  >
-                    <XIcon size={16} color={mutedText} />
-                  </Button>
-                )}
-              </View>
-              );
-            })}
-          </ScrollView>
-        </View>
-      )}
-    </View>
   );
 }

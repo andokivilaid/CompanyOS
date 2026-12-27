@@ -1,10 +1,49 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
+import { discoverDbSuites, selectDbSuiteShard } from '../src/core/db-suites';
 import { buildLocalTestPlan } from '../src/core/local-runner';
 
 const root = resolve(import.meta.dirname, '../..');
 const testWorkflow = readFileSync(resolve(root, '.github/workflows/tests.yml'), 'utf8');
+const workflow: {
+  jobs: {
+    lane: {
+      strategy: { matrix: { include: Record<string, string>[] } };
+      env: Record<string, string>;
+      steps: { name?: string; run?: string }[];
+    };
+  };
+} = JSON.parse(execFileSync('bun', ['-e', 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))'], {
+  input: testWorkflow,
+  encoding: 'utf8',
+}));
+
+// Execute the actual YAML shell; intercept only the final pnpm boundary so no
+// database or package suite starts. Dead exports must not satisfy this contract.
+const laneInvocations = () => {
+  const job = workflow.jobs.lane;
+  const script = job.steps.find((step) => step.name === 'Run the root test lane')?.run;
+  expect(script).toBeTypeOf('string');
+  return job.strategy.matrix.include.map((row) => {
+    const env = Object.fromEntries(['TEST_LANE', 'TEST_ARGS', 'TEST_DB_SHARD'].map((key) => [
+      key,
+      job.env[key].replace(/\$\{\{ matrix\.(\w+) \}\}/g, (_, field: string) => row[field] ?? ''),
+    ]));
+    const output = execFileSync('bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', `
+      pnpm() {
+        '${process.execPath}' -e 'console.log(JSON.stringify({args: process.argv.slice(1), shard: process.env.KORTIX_DB_SUITE_SHARD, workers: process.env.KORTIX_DB_SUITE_WORKERS, skipSdk: process.env.KORTIX_PACKAGE_SKIP_SDK_TESTS}))' "$@"
+      }
+      ${script}
+    `], { encoding: 'utf8', env: { PATH: process.env.PATH, TEST_SHA: 'synthetic-sha', ...env } });
+    const calls = output.trim().split('\n').filter((line) => line.startsWith('{'));
+    expect(calls).toHaveLength(1);
+    const invocation: { args: string[]; shard?: string; workers?: string; skipSdk?: string } = JSON.parse(calls[0]);
+    expect(invocation.args.slice(0, 2)).toEqual(['test', '--']);
+    return { row, ...invocation, plan: buildLocalTestPlan(invocation.args.slice(2)) };
+  });
+};
 
 // One `lane` job step, from its `- name:` to the next step at the same indent.
 // Asserting on the whole file cannot tell `if: always()` on the Supabase stop
@@ -18,17 +57,14 @@ const laneStep = (name: string): string => {
 };
 
 describe('native test-lane workflow', () => {
-  test('runs seven contract lanes natively on the runner at the pull request head SHA', () => {
+  test('runs the contract lanes natively on the runner at the pull request head SHA', () => {
     // Since 2026-08-26 the lanes run on the runner itself. The old
     // sandbox-worker path failed on ~every third lane the day before.
     expect(testWorkflow).toContain(
       'TEST_SHA: ${{ github.event.pull_request.head.sha || github.sha }}',
     );
     expect(testWorkflow).toContain("runs-on: ${{ vars.CI_RUNNER_L || 'ubuntu-24.04' }}");
-    // The core run in two halves on two runners since 2026-10-16: flows and
-    // DB suites shared 4 vCPU for 11-12 min (run 38932470058).
     expect(testWorkflow).toMatch(/- lane: core-flows\n\s+mode: core\n\s+args: --core-group=flows\n/);
-    expect(testWorkflow).toMatch(/- lane: core-db\n\s+mode: core\n\s+args: --core-group=db\n/);
     expect(testWorkflow).not.toContain('- lane: core\n');
     // Package quality in five slices on five runners: the API, CLI and kortixd
     // suites shared 4 vCPU on one runner (run 38777589705), and the npm package
@@ -58,23 +94,51 @@ describe('native test-lane workflow', () => {
   });
 
   test('the matrix lanes together run exactly the lanes of `pnpm test -- --full`', () => {
-    const matrixArgs = [...testWorkflow.matchAll(/^ {12}args: (.+)$/gm)].map((m) => m[1]!.split(' '));
-    expect(matrixArgs).toHaveLength(7);
-    const ran = matrixArgs.flatMap((args) => buildLocalTestPlan(args).lanes.map((lane) => lane.name));
+    const invocations = laneInvocations();
+    expect(invocations).toHaveLength(18);
+    for (const invocation of invocations) {
+      const packages = invocation.row.lane.startsWith('packages-');
+      expect(invocation.skipSdk).toBe(packages ? '1' : undefined);
+      if (!invocation.row.db_shard) {
+        expect(invocation.shard).toBeUndefined();
+        expect(invocation.workers).toBeUndefined();
+      }
+    }
+    const ran = invocations.flatMap(({ plan }) => plan.lanes.map((lane) => lane.name));
     // Everything `--full` runs except the browser journeys, which run against
     // deployed staging in the release suite.
     const full = buildLocalTestPlan(['--full']).lanes.map((lane) => lane.name).filter((name) => name !== 'browser');
     expect(new Set(ran)).toEqual(new Set(full));
-    // Sliced lanes (browser shards, package groups) repeat by design; every
-    // other lane runs on exactly one runner.
-    const sliced = new Set(['browser', 'package-quality']);
+    // DB shards and package groups repeat by design; all other lanes run once.
+    const sliced = new Set(['db-suites', 'package-quality']);
     const once = ran.filter((name) => !sliced.has(name));
     expect(once.sort()).toEqual(full.filter((name) => !sliced.has(name)).sort());
   });
 
-  test('gives packages-rest Chromium (apps/web layout test) and no lane a browser prestart', () => {
-    expect(testWorkflow).toContain('pnpm --dir tests exec playwright install --with-deps chromium');
-    expect(testWorkflow).toContain("if: matrix.lane == 'packages-rest'");
+  test('partitions every discovered database file across twelve bounded runners', () => {
+    const dbRows = laneInvocations().filter(({ plan }) => plan.lanes.some((lane) => lane.name === 'db-suites'));
+    const partitions = dbRows.map((invocation) => invocation.shard);
+    expect(partitions).toEqual(Array.from({ length: 12 }, (_, i) => `${i + 1}/12`));
+    expect(dbRows.map(({ args }) => args.slice(2))).toEqual([
+      ['--core-group=db'], ...Array.from({ length: 11 }, () => ['--db-only']),
+    ]);
+    expect(dbRows.map(({ row }) => row.lane)).toEqual([
+      'core-db',
+      ...Array.from({ length: 11 }, (_, i) => `core-db-${i + 2}`),
+    ]);
+    expect(dbRows.map(({ workers }) => workers)).toEqual(Array(12).fill('2'));
+    const suites = discoverDbSuites(root);
+    const shards = partitions.map((partition) => selectDbSuiteShard(suites, partition));
+    const shardLimit = Math.ceil(suites.length / partitions.length);
+    expect(shards.every((shard) => shard.length > 0 && shard.length <= shardLimit)).toBe(true);
+    expect(shards.flat().map((suite) => suite.file).sort()).toEqual(suites.map((suite) => suite.file).sort());
+  });
+
+  test('gives packages-rest (apps/web layout test) and core-db (runner unit tests) Chromium, and no lane a browser prestart', () => {
+    expect(laneStep('Install Chromium')).toContain('pnpm --dir tests exec playwright install --with-deps chromium');
+    for (const step of ['Restore Chromium', 'Install Chromium']) {
+      expect(laneStep(step)).toContain("if: matrix.lane == 'packages-rest' || matrix.lane == 'core-db'");
+    }
     expect(testWorkflow).not.toContain('Prestart Supabase for the browser lane');
   });
 
@@ -270,12 +334,21 @@ describe('native test-lane workflow', () => {
     expect(testWorkflow).not.toMatch(/^  decide:/m);
   });
 
-  test('no workflow runs a job on a pull request into dev by itself', () => {
-    // A pull request into `dev` is mergeable the moment it opens. CI runs on
-    // pull requests into `staging` and `prod`, and after the merge on `dev`.
-    // Two workflows listen to pull requests into `dev`, and each runs a job
-    // only when a person adds its label: tests.yml (`test`) and
-    // deploy-preview.yml (`preview`). Both gates are pinned above.
+  test('only the isolated authorization fixture runs on ordinary dev pull request updates', () => {
+    const fixture = testWorkflow.slice(testWorkflow.indexOf('\n  authorization-fixture:'), testWorkflow.indexOf('\n  trunk-report:'));
+    expect(fixture).toContain("if: github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.action != 'labeled' && !github.event.pull_request.draft");
+    expect(fixture).toContain('run: pnpm test -- --db-only integration-authorization-http-matrix');
+    expect(fixture).toContain('shard: [1, 2, 3, 4]');
+    expect(fixture).toContain('KORTIX_DB_SUITE_SHARD: ${{ matrix.shard }}/4');
+    expect(fixture).toContain('KORTIX_DB_SUITE_WORKERS: 2');
+    expect(fixture).toContain('name: authorization-http-matrix-${{ matrix.shard }}');
+    expect(fixture).toContain('needs: authorization-fixture');
+    expect(fixture).toContain('name: Authorization HTTP fixture');
+    expect(fixture).toContain('run: bun tests/bin/authorization-http-artifact.ts');
+    expect(fixture).toMatch(/^    timeout-minutes: 40$/m);
+    expect(fixture).toContain('persist-credentials: false');
+    expect(fixture).not.toContain('secrets.');
+    // The full contract lanes and preview retain their explicit label gates.
     const labelGated = new Set(['tests.yml', 'deploy-preview.yml']);
     const dir = resolve(root, '.github/workflows');
     const offenders = readdirSync(dir)
@@ -514,7 +587,7 @@ describe('native test-lane workflow', () => {
     expect(hook).not.toContain('verify-attestation');
   });
 
-  test('a push to dev triggers guards, path-gated infra, and the requested TestFlight build', () => {
+  test('a push to dev triggers guards and path-gated infra', () => {
     // 2026-10-03 (Actions minutes). Dev deploy, CI, CodeQL, Drata and the
     // desktop build are dispatch, schedule, or release-branch only. Tests runs
     // nightly and on the staging pull request (testing reset, 2026-10-16).
@@ -539,7 +612,7 @@ describe('native test-lane workflow', () => {
       'db-migrations.yml', // path-gated: packages/db/**
       'deploy-api-router-dev.yml', // path-gated: the router worker
       'i18n-catalogs.yml', // path-gated: translations
-      'mobile-testflight.yml', // requested: mobile inputs, TestFlight only
+      'kortixd-lockfile.yml', // path-gated: the daemon's package.json and bun.lock
       'secret-scan.yml', // ~15 s
       'secrets-guard.yml', // ~15 s
       'terraform-apply-global.yml', // path-gated: infra/terraform roots
@@ -548,6 +621,8 @@ describe('native test-lane workflow', () => {
     for (const file of ['ci.yml', 'secret-scan.yml', 'secrets-guard.yml', 'codeql.yml']) {
       expect(readFileSync(resolve(dir, file), 'utf8'), file).toMatch(/pull_request:[\s\S]*?branches: \[prod\]/);
     }
+    // One EAS iOS build a day at most, not one per mobile merge (2026-12-15).
+    expect(readFileSync(resolve(dir, 'mobile-testflight.yml'), 'utf8')).toMatch(/^ {2}schedule:\n {4}- cron: '/m);
     const deployDev = readFileSync(resolve(dir, 'deploy-dev.yml'), 'utf8');
     expect(deployDev).toContain('workflow_dispatch:');
     expect(deployDev).toMatch(/^ {6}surface:\n(?:.*\n)*? {8}default: changed/m);
@@ -560,7 +635,7 @@ describe('native test-lane workflow', () => {
 
     const release = readFileSync(resolve(root, '.github/workflows/tests-release.yml'), 'utf8');
     expect(release.match(/uses: \.\/\.github\/workflows\/tests\.yml/g)).toHaveLength(1);
-    expect(release).toContain('needs: [api, browser, contract]');
+    expect(release).toContain('needs: [api, browser, contract, classical-crypto]');
     expect(release).not.toContain('mode: full');
   });
 

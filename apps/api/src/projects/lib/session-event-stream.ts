@@ -162,56 +162,10 @@ export function openSessionEventStream(args: OpenSessionEventStreamArgs): Readab
   } = args;
   const accountId = String(loaded.row.accountId);
 
-  const abort = new AbortController();
   const runtime: StreamCursor = { epoch: cursor.epoch, seq: cursor.seq };
 
-  const encoder = new TextEncoder();
-  let closed = false;
-  let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
-
-  const writeRaw = (payload: string): void => {
-    if (closed || !controllerRef) return;
-    try {
-      controllerRef.enqueue(encoder.encode(payload));
-      if ((controllerRef.desiredSize ?? 0) < STREAM_BUFFER_BYTES - STREAM_MAX_BACKLOG_BYTES) {
-        // A client this far behind has stopped reading. End the stream;
-        // its reconnect resumes at its cursor.
-        closed = true;
-        abort.abort();
-        controllerRef.error(new Error('slow consumer'));
-      }
-    } catch {
-      closed = true;
-      abort.abort();
-    }
-  };
-
-  // Backpressure: the runtime pump awaits this before it reads the next
-  // daemon frame. `pull` fires when the client has drained the buffer.
-  let roomWaiters: Array<() => void> = [];
-  const wakeRoomWaiters = (): void => {
-    const waiters = roomWaiters;
-    roomWaiters = [];
-    for (const wake of waiters) wake();
-  };
-  abort.signal.addEventListener('abort', wakeRoomWaiters, { once: true });
-  const room = (): Promise<void> => {
-    if (closed || !controllerRef || (controllerRef.desiredSize ?? 1) > 0) return Promise.resolve();
-    return new Promise<void>((resolve) => roomWaiters.push(resolve));
-  };
-
-  /** A frame that advances neither cursor (status, hello, our heartbeat). */
-  const writeMeta = (event: string, data: Record<string, unknown>): void => {
-    writeRaw(`event: ${event}\ndata: ${JSON.stringify({ ...data, channel: 'stream' })}\n\n`);
-  };
-
-  const writeControl = (event: ControlEvent): void => {
-    writeRaw(
-      `event: ${event.type}\nid: ${encodeStreamId(runtime, CONTROL_EPOCH, event.cseq)}\n` +
-        `data: ${JSON.stringify(viewerControlEvent(event, stopViewer))}\n\n`,
-    );
-  };
-
+  const writer = sessionWriter(runtime, stopViewer);
+  const { abort, writeRaw, writeMeta, writeControl } = writer;
   // A client resuming inside THIS process's control epoch has already applied
   // everything up to its cursor. Seeding the write watermark from it is what
   // stops the open-snapshot from re-sending four frames the client already
@@ -228,8 +182,7 @@ export function openSessionEventStream(args: OpenSessionEventStreamArgs): Readab
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      controllerRef = controller;
-
+      writer.start(controller);
       const reconciler = acquireControlReconciler(
         sessionId,
         projectId,
@@ -286,7 +239,7 @@ export function openSessionEventStream(args: OpenSessionEventStreamArgs): Readab
         // has read them at least once. A client therefore never has to wait a
         // reconcile interval to learn the queue it already knows how to draw.
         await reconciler.ready();
-        if (closed) return;
+        if (writer.isClosed()) return;
         for (const event of reconciler.snapshot()) writeControlOnce(event);
         replaying = false;
         for (const event of queued) writeControlOnce(event);
@@ -301,12 +254,12 @@ export function openSessionEventStream(args: OpenSessionEventStreamArgs): Readab
       // receiving it.
       const stopAccessRecheck = recheckStreamAccess(
         sessionStreamAccessCheck(loaded.row.projectId, sessionId, async () => {
-          const still = await loadVisibleSession(loaded, sessionId, callerSessionId, callerSessionId);
+          const still = await loadVisibleSession(loaded, sessionId, callerSessionId, callerSessionId, { oversight: true });
           return Boolean(still && !sessionIsTombstoned(still.row));
         }),
         () => {
           writeMeta('kortix.stream.revoked', { type: 'kortix.stream.revoked', session_id: sessionId, at: Date.now() });
-          abort.abort();
+          writer.close();
         },
       );
       abort.signal.addEventListener('abort', stopAccessRecheck, { once: true });
@@ -359,13 +312,8 @@ export function openSessionEventStream(args: OpenSessionEventStreamArgs): Readab
         projectId,
         accountId,
         userId,
-        runtime,
-        abort,
-        isClosed: () => closed,
+        writer,
         controlCseq: () => lastControlCseq,
-        writeMeta,
-        writeRaw,
-        room,
         onRuntimeTurnEnd: (runtimeSessionId) =>
           reconciler.noteRuntimeTurnEnd(runtimeSessionId, Date.now()),
         onReachability: (reachable, reason) =>
@@ -378,28 +326,80 @@ export function openSessionEventStream(args: OpenSessionEventStreamArgs): Readab
         subscription.unsubscribe();
         reconciler.release();
         replaying = false;
-        if (!closed) {
-          closed = true;
-          try {
-            controller.close();
-          } catch {
-            // Already closed by the client hanging up.
-          }
-        }
-      });
+      }, { once: true });
     },
-    pull() {
-      wakeRoomWaiters();
-    },
-    cancel() {
-      closed = true;
-      abort.abort();
-    },
+    pull: writer.wakeRoomWaiters,
+    cancel: () => writer.close(),
   }, {
     highWaterMark: STREAM_BUFFER_BYTES,
     size: (chunk) => chunk?.byteLength ?? 0,
   });
+}
 
+function sessionWriter(runtime: StreamCursor, stopViewer: OpenSessionEventStreamArgs['stopViewer']) {
+  const abort = new AbortController();
+  const encoder = new TextEncoder();
+  let closed = false;
+  let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+  const writeRaw = (payload: string): void => {
+    if (closed || !controllerRef) return;
+    try {
+      controllerRef.enqueue(encoder.encode(payload));
+      if ((controllerRef.desiredSize ?? 0) < STREAM_BUFFER_BYTES - STREAM_MAX_BACKLOG_BYTES) {
+        // A client this far behind has stopped reading. End the stream;
+        // its reconnect resumes at its cursor.
+        close(new Error('slow consumer'));
+      }
+    } catch {
+      close();
+    }
+  };
+
+  // Backpressure: the runtime pump awaits this before it reads the next
+  // daemon frame. `pull` fires when the client has drained the buffer.
+  let roomWaiters: Array<() => void> = [];
+  const wakeRoomWaiters = (): void => {
+    const waiters = roomWaiters;
+    roomWaiters = [];
+    for (const wake of waiters) wake();
+  };
+
+  /** Resolves when the client buffer has room (backpressure). */
+  const room = (): Promise<void> => {
+    if (closed || !controllerRef || (controllerRef.desiredSize ?? 1) > 0) return Promise.resolve();
+    return new Promise<void>((resolve) => roomWaiters.push(resolve));
+  };
+
+  /** A frame that advances neither cursor (status, hello, our heartbeat). */
+  const writeMeta = (event: string, data: Record<string, unknown>): void => {
+    writeRaw(`event: ${event}\ndata: ${JSON.stringify({ ...data, channel: 'stream' })}\n\n`);
+  };
+
+  const writeControl = (event: ControlEvent): void => {
+    writeRaw(
+      `event: ${event.type}\nid: ${encodeStreamId(runtime, CONTROL_EPOCH, event.cseq)}\n` +
+        `data: ${JSON.stringify(viewerControlEvent(event, stopViewer))}\n\n`,
+    );
+  };
+
+  const close = (error?: Error): void => {
+    if (closed) return;
+    closed = true;
+    abort.abort();
+    wakeRoomWaiters();
+    try {
+      if (error) controllerRef?.error(error);
+      else controllerRef?.close();
+    } catch {
+      // Already closed by the client hanging up.
+    }
+  };
+  return {
+    abort, runtime, writeRaw, writeMeta, writeControl, room, close, wakeRoomWaiters,
+    isClosed: () => closed,
+    start: (controller: ReadableStreamDefaultController<Uint8Array>) => { controllerRef = controller; },
+  };
 }
 
 interface PumpArgs {
@@ -409,16 +409,10 @@ interface PumpArgs {
   projectId: string;
   accountId: string;
   userId: string;
-  runtime: StreamCursor;
-  abort: AbortController;
-  isClosed: () => boolean;
+  writer: ReturnType<typeof sessionWriter>;
   /** The control cursor this connection has written, so a runtime frame's
    *  `id:` still restores BOTH channels on a `Last-Event-ID` reconnect. */
   controlCseq: () => number | null;
-  writeMeta: (event: string, data: Record<string, unknown>) => void;
-  writeRaw: (payload: string) => void;
-  /** Resolves when the client buffer has room (backpressure). */
-  room: () => Promise<void>;
   /** A LIVE `kortix.turn` frame: the runtime ended a turn of this session id. */
   onRuntimeTurnEnd: (runtimeSessionId: string) => void;
   /** The harness answered ready (`true`), or the box went away (`false`, reason). */
@@ -447,7 +441,7 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
     if (announcedDownReason === reason) return;
     announcedDownReason = reason;
     args.onReachability(false, reason);
-    args.writeMeta('kortix.runtime.status', {
+    args.writer.writeMeta('kortix.runtime.status', {
       type: 'kortix.runtime.status',
       state: 'down',
       reason,
@@ -457,7 +451,7 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
     });
   };
 
-  while (!args.isClosed() && !args.abort.signal.aborted) {
+  while (!args.writer.isClosed() && !args.writer.abort.signal.aborted) {
     let sandbox: { externalId: string | null; status: string } | undefined;
     try {
       [sandbox] = await db
@@ -468,7 +462,7 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
     } catch {
       // A DB blip must not end the stream. Say so and re-check on the ladder.
       announceDown('control_plane_unavailable');
-      await sleep(RUNTIME_IDLE_RECHECK_MS, args.abort.signal);
+      await sleep(RUNTIME_IDLE_RECHECK_MS, args.writer.abort.signal);
       continue;
     }
 
@@ -496,7 +490,7 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
       await waitForSessionChange(
         args.sessionId,
         isPgBroadcastListening() ? RUNTIME_IDLE_BACKSTOP_MS : RUNTIME_IDLE_RECHECK_MS,
-        args.abort.signal,
+        args.writer.abort.signal,
       );
       continue;
     }
@@ -504,8 +498,8 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
     // One controller per attachment: the caller's abort and the stall watchdog
     // both end THIS attempt, and the next loop pass re-attaches on the ladder.
     const attachment = new AbortController();
-    const onCallerAbort = (): void => attachment.abort(args.abort.signal.reason);
-    args.abort.signal.addEventListener('abort', onCallerAbort, { once: true });
+    const onCallerAbort = (): void => attachment.abort(args.writer.abort.signal.reason);
+    args.writer.abort.signal.addEventListener('abort', onCallerAbort, { once: true });
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
     const armStallWatchdog = (): void => {
       clearTimeout(stallTimer);
@@ -516,13 +510,13 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
     };
     const endAttachment = (): void => {
       clearTimeout(stallTimer);
-      args.abort.signal.removeEventListener('abort', onCallerAbort);
+      args.writer.abort.signal.removeEventListener('abort', onCallerAbort);
     };
 
     const target = { externalId: sandbox.externalId, userId: args.userId };
     const opened = await openRuntimeEventStream(target, {
-      since: args.runtime.seq,
-      epoch: args.runtime.epoch,
+      since: args.writer.runtime.seq,
+      epoch: args.writer.runtime.epoch,
       ...(args.sessionLog && { schema: 'v2' as const }),
       signal: attachment.signal,
     });
@@ -533,18 +527,18 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
         RUNTIME_ATTACH_BACKOFF_MS[Math.min(attempt, RUNTIME_ATTACH_BACKOFF_MS.length - 1)]!;
       attempt += 1;
       // A box that stops while it is unreachable ends the backoff early.
-      await waitForSessionChange(args.sessionId, delay, args.abort.signal);
+      await waitForSessionChange(args.sessionId, delay, args.writer.abort.signal);
       continue;
     }
 
     attempt = 0;
     announcedDownReason = null;
-    if (opened.epoch) args.runtime.epoch = opened.epoch;
-    args.writeMeta('kortix.runtime.status', {
+    if (opened.epoch) args.writer.runtime.epoch = opened.epoch;
+    args.writer.writeMeta('kortix.runtime.status', {
       type: 'kortix.runtime.status',
       state: 'up',
-      epoch: args.runtime.epoch,
-      since: args.runtime.seq,
+      epoch: args.writer.runtime.epoch,
+      since: args.writer.runtime.seq,
       at: Date.now(),
     });
 
@@ -554,23 +548,23 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
     void refreshProjection(args, 'attach');
     const attachAbort = new AbortController();
     const stopHealth = () => attachAbort.abort();
-    args.abort.signal.addEventListener('abort', stopHealth, { once: true });
+    args.writer.abort.signal.addEventListener('abort', stopHealth, { once: true });
     args.refreshHealth = watchRuntimeHealth(args, sandbox.externalId, attachAbort.signal);
     args.refreshHealth();
 
     armStallWatchdog();
     try {
-      for await (const frame of parseSseFrames(opened.body, args.abort.signal)) {
-        if (args.isClosed() || args.abort.signal.aborted) break;
+      for await (const frame of parseSseFrames(opened.body, args.writer.abort.signal)) {
+        if (args.writer.isClosed() || args.writer.abort.signal.aborted) break;
         armStallWatchdog();
         await forwardRuntimeFrame(args, frame.event, frame.data);
-        await args.room();
+        await args.writer.room();
       }
       announceDown('stream_ended');
     } catch (error) {
       // The watchdog aborted the attempt (the caller did not): name it, whatever
       // text the transport put on the resulting read error.
-      const stalled = attachment.signal.aborted && !args.abort.signal.aborted;
+      const stalled = attachment.signal.aborted && !args.writer.abort.signal.aborted;
       announceDown(
         stalled
           ? 'runtime_stream_stalled'
@@ -582,9 +576,9 @@ async function pumpRuntime(args: PumpArgs): Promise<void> {
       endAttachment();
     }
     attachAbort.abort();
-    args.abort.signal.removeEventListener('abort', stopHealth);
+    args.writer.abort.signal.removeEventListener('abort', stopHealth);
     args.refreshHealth = undefined;
-    await sleep(RUNTIME_ATTACH_BACKOFF_MS[0]!, args.abort.signal);
+    await sleep(RUNTIME_ATTACH_BACKOFF_MS[0]!, args.writer.abort.signal);
   }
 }
 
@@ -610,12 +604,12 @@ function watchRuntimeHealth(args: PumpArgs, externalId: string, signal: AbortSig
     try {
       for (let attempt = 0; !signal.aborted; attempt += 1) {
         const result = await fetchRuntimeHealth({ externalId, userId: args.userId }, signal);
-        if (signal.aborted || args.isClosed()) return;
+        if (signal.aborted || args.writer.isClosed()) return;
         if (result.ok) {
           const serialized = JSON.stringify(result.health);
           if (serialized !== lastPushed) {
             lastPushed = serialized;
-            args.writeMeta('kortix.runtime.health', {
+            args.writer.writeMeta('kortix.runtime.health', {
               type: 'kortix.runtime.health',
               health: result.health,
               at: Date.now(),
@@ -656,7 +650,7 @@ async function forwardRuntimeFrame(args: PumpArgs, event: string | null, data: s
     // through under a name that says what happened rather than dropping them.
     // A v2 stream never carries a v1 transcript frame, parsed or not.
     if (args.sessionLog && isV1TranscriptEvent(String(event))) return;
-    args.writeRaw(`event: ${event ?? 'message'}\ndata: ${data}\n\n`);
+    args.writer.writeRaw(`event: ${event ?? 'message'}\ndata: ${data}\n\n`);
     return;
   }
 
@@ -666,18 +660,18 @@ async function forwardRuntimeFrame(args: PumpArgs, event: string | null, data: s
   if (type === 'kortix.hello') {
     args.liveAfterSeq = typeof parsed.head_seq === 'number' ? parsed.head_seq : null;
     const epoch = typeof parsed.epoch === 'string' ? parsed.epoch : null;
-    if (epoch && epoch !== args.runtime.epoch) {
+    if (epoch && epoch !== args.writer.runtime.epoch) {
       // A new daemon boot invalidates our seq. Adopt the epoch and forget the
       // cursor; the daemon has already decided what to replay.
-      args.runtime.seq = null;
+      args.writer.runtime.seq = null;
     }
-    args.runtime.epoch = epoch ?? args.runtime.epoch;
+    args.writer.runtime.epoch = epoch ?? args.writer.runtime.epoch;
   }
 
   if (type === 'kortix.resync') {
     // The daemon could not replay the gap. Its own frame carries the recovery
     // instructions, so it is forwarded UNCHANGED and the cursor is dropped.
-    args.runtime.seq = null;
+    args.writer.runtime.seq = null;
   }
 
   if (PROJECTION_INVALIDATING_EVENTS.has(type)) {
@@ -700,14 +694,14 @@ async function forwardRuntimeFrame(args: PumpArgs, event: string | null, data: s
     if (runtimeSessionId) args.onRuntimeTurnEnd(runtimeSessionId);
   }
 
-  if (seq !== null) args.runtime.seq = seq;
+  if (seq !== null) args.writer.runtime.seq = seq;
 
   const id =
-    seq === null ? null : encodeStreamId(args.runtime, CONTROL_EPOCH, args.controlCseq());
+    seq === null ? null : encodeStreamId(args.writer.runtime, CONTROL_EPOCH, args.controlCseq());
   // A v2 stream never carries a v1 transcript frame; its seq still moves the cursor.
   if (args.sessionLog && isV1TranscriptEvent(type)) return;
-  const envelope = { ...parsed, channel: 'runtime', epoch: args.runtime.epoch };
-  args.writeRaw(`event: ${type}\n${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(envelope)}\n\n`);
+  const envelope = { ...parsed, channel: 'runtime', epoch: args.writer.runtime.epoch };
+  args.writer.writeRaw(`event: ${type}\n${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(envelope)}\n\n`);
 }
 
 /**
@@ -731,7 +725,7 @@ async function refreshProjection(args: PumpArgs, trigger: string): Promise<void>
     );
     if (!outcome.refreshed) return;
     const leg = await readRuntimeLeg(args.sessionId);
-    if (args.isClosed()) return;
+    if (args.writer.isClosed()) return;
     publishRuntimeStateFrame(args.sessionId, leg);
   } catch {
     // A projection refresh is an optimisation. It never degrades the stream.

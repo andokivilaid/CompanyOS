@@ -44,18 +44,30 @@ export interface UiStrings {
   cancel: string;
   /** Screen-reader label of the Dialog and Sheet close button. */
   close: string;
+  /** A phone menu sheet's Back, from a submenu to its parent. */
+  back: string;
+  /** Screen-reader label of a search field's clear button. */
+  clear: string;
   /** CommandDialog screen-reader title. */
   commandPaletteTitle: string;
   /** CommandDialog screen-reader description. */
   commandPaletteDescription: string;
+  /** Image preview, while the picture loads. */
+  imageLoading: string;
+  /** Image preview, when the picture cannot load. */
+  imageUnavailable: string;
 }
 
 export const defaultUiStrings: UiStrings = {
   confirm: 'Confirm',
   cancel: 'Cancel',
   close: 'Close',
+  back: 'Back',
+  clear: 'Clear',
   commandPaletteTitle: 'Command Palette',
   commandPaletteDescription: 'Search for a command to run...',
+  imageLoading: 'Loading image',
+  imageUnavailable: 'Image unavailable',
 };
 
 /** What a host passes as `strings`: any subset. */
@@ -212,6 +224,12 @@ export const defaultUiNavigation: UiNavigation = {
 
 /** Values the host knows and the UI reads. Every field has a default. */
 export interface UiHostConfig {
+  /** Show the standalone Goals list, creation, and discovery. Existing goal links still work. */
+  standaloneGoalsEnabled?: boolean;
+  /** Same-origin route prefix for authenticated stored audio/video (no token in the URL). */
+  sessionAttachmentMediaPath?: string;
+  /** Same-origin media range requests for a session workspace volume. */
+  sessionWorkspaceMediaPath?: string;
   /**
    * The backend serves the hosted app-connector catalog ("Easy connect").
    * False hides that catalog; custom connectors stay. Default: true.
@@ -393,6 +411,16 @@ export type UpdateUiViewerMetadata = (patch: Record<string, unknown>) => Promise
  */
 export interface UiHostComponents {
   /**
+   * An agent's Kortix Apps (the editor's Apps row) with its grant. Without it,
+   * the agent editor dialog links to the full page for Apps.
+   */
+  AgentAppsView?: React.ComponentType<{
+    projectId: string;
+    agentName: string;
+    grant: import('../customize/shared/agent-resource-scope').AgentGrant;
+    needsAppRead: boolean;
+  }>;
+  /**
    * Lists, connects and removes the viewer's own accounts for one pooled
    * provider in a project. Without it, the "connect your account" controls are hidden.
    */
@@ -431,7 +459,40 @@ export interface UiHostComponents {
    * The full artifact viewer (doc editor, history, share, PDF export) for a
    * session panel. Without it, the panel shows the artifact's page read-only.
    */
-  ArtifactViewer?: React.ComponentType<{ projectId: string; artifactId: string; onClose: () => void }>;
+  ArtifactViewer?: React.ComponentType<{
+    projectId: string;
+    artifactId: string;
+    onClose: () => void;
+    /** The session whose panel shows it: in the session that made it, the panel has no Chat of its own. */
+    sessionId?: string;
+    /** The panel sits beside the chat that made it (an Agent chat, a channel): no Chat of its own either. */
+    besideChat?: boolean;
+    /** The panel can fill the window (desktop): the expand control does that instead of leaving the session. */
+    expandable?: boolean;
+  }>;
+  /** One goal beside a chat (an Agent's kept goal tab). Without it, the tab opens the goal's own page. */
+  GoalViewer?: React.ComponentType<{ projectId: string; goalId: string; onClose: () => void }>;
+  /** A Drive folder beside a chat, with every folder under it. Without it, a plain list of the folder's files. */
+  DriveFolderView?: React.ComponentType<{
+    projectId: string;
+    /** `/`: the whole Drive. */
+    path: string;
+    label: string;
+    /** The start of its toolbar, in every state. */
+    leading?: React.ReactNode;
+    /** Shown for a folder that does not exist: opening it never makes it. */
+    missing: React.ReactNode;
+    /** A Drive path: `/Company/report.pdf`. */
+    onOpenFile: (path: string) => void;
+  }>;
+  /** One Drive file by its Drive path, read only. */
+  DriveFileView?: React.ComponentType<{
+    projectId: string;
+    path: string;
+    title: string;
+    missing: React.ReactNode;
+    loading?: React.ReactNode;
+  }>;
   /** The decorative background of an empty session. Without it, the plain surface. */
   Wallpaper?: React.ComponentType;
   /**
@@ -490,21 +551,7 @@ const UiContext = React.createContext<UiContextValue>({
   resolvePreviewUrl: undefined,
 });
 
-export function UiProvider({
-  strings,
-  link,
-  image,
-  useBrand,
-  navigation,
-  i18n,
-  useViewerId,
-  useViewer,
-  updateViewerMetadata,
-  config,
-  components,
-  resolvePreviewUrl,
-  children,
-}: {
+interface UiProviderProps {
   strings?: UiStringsInput;
   link?: UiLinkComponent;
   /** Default: a plain <img>. apps/web passes `next/image`. */
@@ -533,7 +580,29 @@ export function UiProvider({
   /** Default: the SDK's preview URL. Pass a stable function. */
   resolvePreviewUrl?: UiPreviewUrlResolver;
   children: React.ReactNode;
-}) {
+}
+
+/**
+ * The host adapters alone, without the animation engine. The components animate
+ * with `m.*`, which does nothing outside a `LazyMotion` boundary: a host that
+ * mounts this instead of `UiProvider` mounts `InteractionProvider` around every
+ * route that renders one, and its other pages never download the engine.
+ */
+export function UiHostProvider({
+  strings,
+  link,
+  image,
+  useBrand,
+  navigation,
+  i18n,
+  useViewerId,
+  useViewer,
+  updateViewerMetadata,
+  config,
+  components,
+  resolvePreviewUrl,
+  children,
+}: UiProviderProps) {
   const value = React.useMemo<UiContextValue>(
     () => ({
       strings: { ...defaultUiStrings, ...strings },
@@ -564,11 +633,15 @@ export function UiProvider({
       resolvePreviewUrl,
     ],
   );
+  return <UiContext.Provider value={value}>{children}</UiContext.Provider>;
+}
+
+/** The host adapters and the animation engine, for a whole host. */
+export function UiProvider({ children, ...host }: UiProviderProps) {
   return (
-    <UiContext.Provider value={value}>
-      {/* The components animate with `m.*`, which does nothing outside a LazyMotion boundary. */}
+    <UiHostProvider {...host}>
       <LazyMotion features={loadMotionFeatures}>{children}</LazyMotion>
-    </UiContext.Provider>
+    </UiHostProvider>
   );
 }
 

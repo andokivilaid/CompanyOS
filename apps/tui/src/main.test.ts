@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 
 import type { ResolvedHost } from './auth/hosts.ts';
 import { initKortix, resetKortixForTest } from './kortix.ts';
-import { bootSession, resolveProjectId } from './main.tsx';
+import { bootPlan, bootSession, checkBoot, resolveProjectId } from './main.tsx';
 
 /**
  * `runTui()` itself needs a renderer and a real tty, so it is proved by the
@@ -181,5 +181,58 @@ describe('bootSession (kortixt --new)', () => {
     expect(await bootSession(null, {}, (t) => notes.push(t))).toBeNull();
     expect(notes[0]).toContain('--new needs a workspace');
     expect(notes[0]).toContain('kortix workspaces create <name>');
+  });
+});
+
+describe('bootPlan: what opens before any network read', () => {
+  const host = (over: Partial<ResolvedHost> = {}): ResolvedHost => ({
+    ...stubHost('http://x'),
+    defaultProjectId: 'proj_saved',
+    defaultProjectAccountId: 'acct_saved',
+    ...over,
+  });
+
+  test('no host → the login screen', () => {
+    expect(bootPlan(null, {})).toEqual({ kind: 'login' });
+  });
+
+  test('the saved workspace opens at once with its saved account', () => {
+    expect(bootPlan(host(), { newSession: { agentName: 'engineering' } })).toEqual({
+      kind: 'app',
+      projectId: 'proj_saved',
+      accountId: 'acct_saved',
+    });
+  });
+
+  test('--workspace wins; its account is not known until the check', () => {
+    expect(bootPlan(host(), { projectId: ' proj_flag ' })).toEqual({ kind: 'app', projectId: 'proj_flag', accountId: null });
+  });
+
+  test('no saved workspace, or --new --terminal, waits on the boot screen', () => {
+    expect(bootPlan(host({ defaultProjectId: undefined }), {})).toEqual({ kind: 'resolve' });
+    expect(bootPlan(host(), { newSession: {}, openTerminal: true })).toEqual({ kind: 'resolve' });
+  });
+});
+
+describe('checkBoot: the token and the workspace, after the first frame', () => {
+  test('a good token and a live workspace → no notice, the workspace account', async () => {
+    server = Bun.serve({ port: 0, fetch: () => Response.json({ account_id: 'acct_1' }) });
+    const h = stubHost(`http://localhost:${server.port}/v1`);
+    initKortix(h);
+    const check = await checkBoot(h, { projectId: 'proj_1' }, { getProject: async () => ({ account_id: 'acct_1' }) });
+    expect(check).toEqual({ notice: null, projectOk: true, accountId: 'acct_1' });
+  });
+
+  test('a rejected token → a notice; a dead workspace → projectOk false', async () => {
+    server = Bun.serve({ port: 0, fetch: () => Response.json({ message: 'bad token' }, { status: 401 }) });
+    const h = stubHost(`http://localhost:${server.port}/v1`);
+    initKortix(h);
+    const check = await checkBoot(h, { projectId: 'proj_1' }, {
+      getProject: async () => {
+        throw new Error('404');
+      },
+    });
+    expect(check.notice).toBeTruthy();
+    expect(check.projectOk).toBe(false);
   });
 });

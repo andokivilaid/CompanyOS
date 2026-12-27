@@ -39,6 +39,10 @@ case "$COSIGN_TEST_MODE:$count" in
     echo '[409] createLogEntryConflict {"message":"an equivalent entry already exists in the transparency log"}' >&2
     exit 1
     ;;
+  registry-limit:1)
+    echo 'GET https://registry-1.docker.io/v2/: 429 Too Many Requests: toomanyrequests' >&2
+    exit 1
+    ;;
   fatal:*)
     echo 'unauthorized: invalid identity' >&2
     exit 1
@@ -86,6 +90,14 @@ describe("keyless image signing", () => {
     expect(`${result.stdout}${result.stderr}`).toContain(
       "equivalent Rekor entry already exists",
     );
+  });
+
+  it("retries when the image registry answers with its rate limit", () => {
+    const result = runSigner("registry-limit");
+
+    expect(result.status).toBe(0);
+    expect(result.attempts).toBe(2);
+    expect(`${result.stdout}${result.stderr}`).toContain("registry rate limit on attempt 1/3");
   });
 
   it("does not hide a non-Rekor signing failure", () => {

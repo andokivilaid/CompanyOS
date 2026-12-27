@@ -20,7 +20,7 @@ export function Window({
   return (
     <div
       className={cn(
-        'bg-background flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border',
+        'bg-background flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border',
         className,
       )}
     >

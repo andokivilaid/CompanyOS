@@ -22,6 +22,7 @@ import {
 } from '@phosphor-icons/react';
 import type { SessionAuditAction } from '@kortix/sdk';
 import { approvalReviewable } from './session-approval-review';
+import { NEEDS_INPUT_PRIMARY_BUTTON } from './needs-input-status';
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
 
 /** Matches `Date#toLocaleString()` with no options — date + time, default locale. */
@@ -633,7 +634,7 @@ function NativeEmail({
           return (
             <span
               key={index}
-              className="bg-muted flex max-w-full items-center gap-2 self-start rounded-md py-1.5 pr-2.5 pl-2 text-xs"
+              className="bg-muted flex max-w-full items-center gap-2 self-start rounded-lg py-1.5 pr-2.5 pl-2 text-xs"
             >
               <FileIcon aria-hidden className="text-foreground size-4 shrink-0" />
               <span className="text-foreground min-w-0 truncate">
@@ -663,9 +664,9 @@ function NativeMerge({ view }: { view: NonNullable<ReturnType<typeof mergeView>>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {view.head && view.base ? (
               <>
-                <code className="bg-muted text-foreground rounded-sm px-1.5 py-0.5 font-mono">{view.head}</code>
+                <code className="bg-muted text-foreground rounded-md px-1.5 py-0.5 font-mono">{view.head}</code>
                 <ArrowRightIcon aria-hidden className="text-muted-foreground size-3.5 shrink-0" />
-                <code className="bg-muted text-foreground rounded-sm px-1.5 py-0.5 font-mono">{view.base}</code>
+                <code className="bg-muted text-foreground rounded-md px-1.5 py-0.5 font-mono">{view.base}</code>
               </>
             ) : null}
             {view.method ? (
@@ -722,7 +723,7 @@ function PullRequestFact({ icon, children }: { icon: React.ReactNode; children: 
 /** One property of a new issue, as a small outlined chip. */
 function IssueChip({ icon, children }: { icon: React.ReactNode; children: React.ReactNode }) {
   return (
-    <span className="border-border text-foreground flex h-6 items-center gap-1.5 rounded-sm border px-2 text-xs">
+    <span className="border-border text-foreground flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs">
       {icon}
       {children}
     </span>
@@ -833,11 +834,11 @@ export function ApprovalParameters({
   const email = emailView(action, argsPreview, loaded);
   const frame = cn(
     'divide-border divide-y',
-    dense ? 'border-border overflow-hidden rounded-sm border' : 'border-border border-t',
+    dense ? 'border-border overflow-hidden rounded-md border' : 'border-border border-t',
     className,
   );
   if (native) {
-    const card = 'border-border divide-border divide-y overflow-hidden rounded-lg border';
+    const card = 'border-border divide-border divide-y overflow-hidden rounded-xl border';
     if (email) {
       const incomplete = reviewComplete ? null : tI18nComplete.raw('text877c39a121a9');
       const unavailable = resolvedError
@@ -952,12 +953,12 @@ export function ApprovalAgentContext({
   const trigger = (
     <>
       {/* The hover card opens on pointer hover and on keyboard focus. */}
-      <HoverCard openDelay={150}>
+      <HoverCard>
         <HoverCardTrigger asChild>
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
+            size="icon"
             className="text-muted-foreground shrink-0"
             aria-label={t('aboutDescription')}
             aria-describedby={noteId}
@@ -994,7 +995,7 @@ export function ApprovalAgentContext({
   return (
     <div
       className={cn(
-        dense ? 'border-border rounded-sm border px-3 py-2' : 'border-border border-t px-4 py-3',
+        dense ? 'border-border rounded-md border px-3 py-2' : 'border-border border-t px-4 py-3',
         className,
       )}
     >
@@ -1125,7 +1126,7 @@ export function ApprovalDecisionActions({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const [note, setNote] = useState('');
-  const size = dense ? 'sm' : 'default';
+  const size = dense ? 'default' : 'lg';
   const decide = (decision: ApprovalDecisionValue) =>
     onDecision(decision, note.trim() || undefined);
 
@@ -1161,6 +1162,7 @@ export function ApprovalDecisionActions({
           <Button
             type="button"
             size={size}
+            className={NEEDS_INPUT_PRIMARY_BUTTON}
             disabled={disabled || busyDecision !== null}
             onClick={() => decide('approve')}
           >
@@ -1201,11 +1203,11 @@ export function ApprovalRequest({
   const positiveResolution = resolutionTone === 'success';
 
   return (
-    <section className={cn('bg-popover overflow-hidden rounded-md border', className)}>
+    <section className={cn('bg-popover overflow-hidden rounded-lg border', className)}>
       <header className="flex items-start gap-3 px-4 py-4">
         <span
           className={cn(
-            'flex size-9 shrink-0 items-center justify-center rounded-sm',
+            'flex size-9 shrink-0 items-center justify-center rounded-md',
             resolved
               ? positiveResolution
                 ? 'bg-kortix-green/15 text-kortix-green'

@@ -2,7 +2,7 @@
 
 import { ProjectPendingScreen } from '@/components/projects/project-pending-screen';
 import { useAuth } from '@/features/providers/auth-provider';
-import { KORTIX_SUPABASE_AUTH_COOKIE } from '@/lib/supabase/constants';
+import { browserHoldsSessionCookie } from '@/lib/auth/session-present';
 import {
   LANDING_HOLD_ATTRIBUTE,
   LANDING_HOLD_CSS,
@@ -21,8 +21,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
  * is expired or inside the refresh margin it must not create an auth client —
  * a middleware-side refresh rotates the single-use refresh token on a response
  * surface whose Set-Cookie can be dropped (KRTX-2111) — so that request falls
- * through to the statically prerendered landing. The browser client then
- * refreshes the session legally, the navbar flips to signed-in, and without
+ * through to the statically prerendered landing. The page then refreshes the
+ * session through `GET /api/auth/session`, the navbar flips to signed-in, and without
  * this gate nothing navigates: the visitor stays on the marketing home
  * indefinitely (the founder-reported state on dev.kortix.com).
  *
@@ -105,13 +105,4 @@ export function LandingAuthGate({ children }: { children: ReactNode }) {
       )}
     </>
   );
-}
-
-/** The exact check: the session cookie (or one of its chunks) is present. */
-function browserHoldsSessionCookie(): boolean {
-  return document.cookie.split('; ').some((entry) => {
-    if (!entry.startsWith(KORTIX_SUPABASE_AUTH_COOKIE)) return false;
-    const rest = entry.slice(KORTIX_SUPABASE_AUTH_COOKIE.length);
-    return rest.startsWith('=') || /^\.\d+=/.test(rest);
-  });
 }

@@ -10,7 +10,7 @@ import type { CommandContext } from '../../../commands/registry.ts';
 import { sessionLogOfV1Rows } from '@kortix/sdk';
 
 import { message, toolPart } from '../transcript/test-session.ts';
-import { Composer, NO_OUTPUTS, type SessionState, exportFileName } from './composer.tsx';
+import { Composer, NO_OUTPUTS, type SessionState, exportFileName, forgetSessionDrafts } from './composer.tsx';
 
 // React 19 needs this before `act`. See docs/opentui-notes.md.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -129,6 +129,7 @@ async function mountComposer(
   session: SessionState,
   spies: Spies,
   onToast?: (message: string) => void,
+  sessionId = 'session-1',
 ): Promise<TestRendererSetup> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, gcTime: 0 } },
@@ -138,7 +139,7 @@ async function mountComposer(
       <Composer
         session={session}
         projectId="project-1"
-        sessionId="session-1"
+        sessionId={sessionId}
         focused
         width={60}
         context={CONTEXT}
@@ -154,6 +155,7 @@ async function mountComposer(
 }
 
 afterEach(() => {
+  forgetSessionDrafts();
   active?.renderer.destroy();
   active = null;
 });
@@ -858,4 +860,70 @@ describe('/shown', () => {
     expect(text).toContain('Web page');
     expect(spies.onCommand).not.toHaveBeenCalled();
   });
+});
+
+describe('prompt recall from the session log', () => {
+  test('recalls only the newest user text, not the assistant reply, and sends an edit once', async () => {
+    const spies = newSpies();
+    const messages =
+      sessionLogOfV1Rows('session-1', 'session-1', [
+        message('m1', 'user', [
+          { id: 'p1', sessionID: 's1', messageID: 'm1', type: 'text', text: 'older prompt' },
+        ]),
+        message('m2', 'user', [
+          { id: 'p2', sessionID: 's1', messageID: 'm2', type: 'text', text: 'newest prompt' },
+        ]),
+        message('m3', 'assistant', [
+          { id: 'p3', sessionID: 's1', messageID: 'm3', type: 'text', text: 'assistant reply' },
+        ]),
+      ]).threads[0]?.messages ?? [];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const setup = await testRender(
+      <QueryClientProvider client={queryClient}>
+        <Composer
+          session={fakeSession(spies)}
+          projectId="project-1"
+          sessionId="session-1"
+          focused
+          width={60}
+          context={CONTEXT}
+          onCommand={spies.onCommand}
+          messages={messages}
+        />
+      </QueryClientProvider>,
+      { width: 60, height: 30 },
+    );
+    active = setup;
+    await setup.flush();
+    await act(async () => setup.mockInput.pressArrow('up'));
+    await setup.flush();
+    expect(frame(setup)).toContain('newest prompt');
+    expect(frame(setup)).not.toContain('assistant reply');
+    expect(spies.send).not.toHaveBeenCalled();
+    await act(async () => setup.mockInput.typeText(' edited'));
+    await act(async () => setup.mockInput.pressEnter());
+    await setup.flush();
+    expect(spies.send.mock.calls).toEqual([['newest prompt edited']]);
+  });
+});
+
+test("each session keeps its own unsent draft: it comes back, and never shows in another session", async () => {
+  const spies = newSpies();
+  const first = await mountComposer(fakeSession(spies), spies, undefined, 'draft-a');
+  await act(async () => first.mockInput.typeText('half a thought'));
+  await first.renderOnce();
+  first.renderer.destroy();
+
+  const other = await mountComposer(fakeSession(spies), spies, undefined, 'draft-b');
+  await other.renderOnce();
+  expect(other.captureCharFrame()).not.toContain('half a thought');
+  other.renderer.destroy();
+
+  const back = await mountComposer(fakeSession(spies), spies, undefined, 'draft-a');
+  await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+  await back.renderOnce();
+  expect(back.captureCharFrame()).toContain('half a thought');
+  expect(spies.send).not.toHaveBeenCalled();
 });

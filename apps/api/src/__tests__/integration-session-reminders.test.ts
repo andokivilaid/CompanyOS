@@ -235,7 +235,7 @@ describe('session reminders on the trigger tables', () => {
 
     const result = await fireGitTrigger({ spec, project: await projectRow(), payload: {}, renderedPrompt: '', source: 'cron' });
 
-    expect(result).toMatchObject({ status: 'failed', errorCode: 'reminder_author_left' });
+    expect(result).toMatchObject({ status: 'failed', errorCode: 'reminder_author_left', error: "The trigger's author is no longer a member of this account, so the trigger is now paused" });
     const commands = await db.select().from(sessionLifecycleCommands).where(eq(sessionLifecycleCommands.sessionId, sessionId));
     expect(commands).toHaveLength(0);
     const row = await getSessionReminder(PROJECT, sessionId, spec.slug);
@@ -249,7 +249,7 @@ describe('session reminders on the trigger tables', () => {
 
     const result = await fireGitTrigger({ spec, project: await projectRow(), payload: {}, renderedPrompt: '', source: 'cron' });
 
-    expect(result).toMatchObject({ status: 'failed', errorCode: 'reminder_session_gone' });
+    expect(result).toMatchObject({ status: 'failed', errorCode: 'reminder_session_gone', error: "The trigger's session is deleted or failed, so the trigger is now paused" });
     const commands = await db.select().from(sessionLifecycleCommands).where(eq(sessionLifecycleCommands.sessionId, sessionId));
     expect(commands).toHaveLength(0);
     // No fresh session was created as a fallback.
@@ -273,7 +273,7 @@ describe('session reminders on the trigger tables', () => {
     expect(result).toMatchObject({ status: 'queued' });
     const [create] = await db.select().from(sessionLifecycleCommands).where(eq(sessionLifecycleCommands.commandId, result.commandId!));
     const payload = create?.payload as { body: Record<string, unknown>; postCreate: unknown[] };
-    expect(String(payload.body.initial_prompt)).toContain(`belonged to session ${failed}, which failed`);
+    expect(String(payload.body.initial_prompt)).toContain(`This trigger belonged to session ${failed}, which failed`);
     expect(payload.postCreate).toEqual([
       { type: 'repin_reminder', reminderId: spec.slug },
       { type: 'adopt_chat_threads', fromSessionId: failed },
@@ -396,6 +396,6 @@ describe('session reminders on the trigger tables', () => {
       for (let i = 0; i < REMINDER_MAX_ACTIVE_PER_SESSION; i++) expect('row' in (await add(sessionId))).toBe(true);
     }
     const over = await add(sessions.at(-1)!);
-    expect(over).toEqual({ error: `This project already has ${REMINDER_MAX_ACTIVE_PER_PROJECT} active loops. Stop one first.` });
+    expect(over).toEqual({ error: `This project already has ${REMINDER_MAX_ACTIVE_PER_PROJECT} active triggers. Pause or remove one first.` });
   });
 });

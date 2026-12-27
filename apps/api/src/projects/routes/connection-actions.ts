@@ -1,4 +1,5 @@
 /** Actions on one connector connection: rename, credential, revoke, activate, default, connect. */
+import { kortixAgentServiceForUrl } from '../../connectors/kortix-agent/host';
 import { reconcileEventSubscriptionsFromCatalog } from '../trigger-events/subscriptions';
 import { createRoute, z } from '@hono/zod-openapi';
 import {
@@ -14,9 +15,8 @@ import {
   upsertConnectionOAuth2Credential,
 } from '../../connectors/credentials';
 import { validateConnectionLabel } from '../../connectors/connection-identity';
-import { oauth2ConnectionStatus, revokeConnectionOAuth2, startConnectionSignIn } from '../../connectors/oauth2-store';
+import { connectionSignInFinished, revokeConnectionOAuth2, startConnectionSignIn } from '../../connectors/oauth2-store';
 import { composioConfigured, setComposioConnectedAccountEnabled } from '../../connectors/composio';
-import { pipedreamConfigured } from '../../connectors/pipedream';
 import { rematerializeCatalogAfterCredentialUpdate } from '../../connectors/sync';
 import { SecretUndecryptableError } from '../../secrets/undecryptable';
 import { auth, errors, json } from '../../openapi';
@@ -25,6 +25,7 @@ import { connectConnection, revokeConnections } from '../../connectors/connectio
 import { isUniqueViolation } from '../../shared/postgres-errors';
 import { projectsApp } from '../lib/app';
 import { loadMutableConnection } from '../lib/connection-mutation';
+import { assertNoAccountDataBoundary } from '../../accounts/data-boundary-core';
 import { readJsonObject } from '../../shared/http-body';
 import { ConnectionViewSchema, serializeConnection } from '../lib/connection-view';
 import { actorOf } from '../../iam/actor';
@@ -35,8 +36,6 @@ import { assignRole } from '../../iam/assignments';
 import {
   startComposioConnect,
   finalizeComposioConnect,
-  startPipedreamConnect,
-  finalizePipedreamConnect,
   parseRedirects,
 } from '../lib/connection-hosted-connect';
 import { rethrowDatabaseError } from '../../shared/database-errors';
@@ -128,6 +127,9 @@ export function registerConnectionActionsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/connections/{connectionId}/share',
+      operationId: 'connections.share',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['connectors'],
       summary: 'Share your own private connection',
       description:
@@ -146,7 +148,7 @@ export function registerConnectionActionsRoutes(): void {
         ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const connectionId = c.req.param('connectionId');
       const parsed = ShareConnectionInput.safeParse(await readJsonObject(c));
@@ -286,14 +288,18 @@ export function registerConnectionActionsRoutes(): void {
     },
   );
 
-  for (const [method, path] of [
-    ['put', '/{workspaceId}/connections/{connectionId}/label'],
-    ['patch', '/{workspaceId}/connections/{connectionId}'],
+  for (const [method, path, operationId] of [
+    ['put', '/{workspaceId}/connections/{connectionId}/label', 'connections.label.set'],
+    ['patch', '/{workspaceId}/connections/{connectionId}', 'connections.update'],
   ] as const) {
     projectsApp.openapi(
       createRoute({
         method,
         path,
+        operationId,
+        // Strictest case: a shared account needs the manage permission; the caller's own private account needs only `read`.
+        'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE,
+        'x-kortix-exposure': 'agent',
         tags: ['connectors'],
         summary: 'Rename connection',
         description:
@@ -312,11 +318,20 @@ export function registerConnectionActionsRoutes(): void {
     );
   }
 
+  const CONNECTION_STATE_OPERATION_IDS = {
+    credential: 'connections.credential.set',
+    revoke: 'connections.revoke',
+    activate: 'connections.activate',
+    default: 'connections.default.set',
+  } as const;
   for (const operation of ['credential', 'revoke', 'activate', 'default'] as const) {
     projectsApp.openapi(
       createRoute({
         method: 'put',
         path: `/{workspaceId}/connections/{connectionId}/${operation}`,
+        operationId: CONNECTION_STATE_OPERATION_IDS[operation],
+        'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE,
+        'x-kortix-exposure': 'agent',
         tags: ['connectors'],
         summary: `${operation} connection`,
         ...auth,
@@ -328,17 +343,19 @@ export function registerConnectionActionsRoutes(): void {
                 schema:
                   operation === 'credential'
                     ? UpdateConnectionCredentialInputSchema
-                    : z.object({}).strict(),
+                    : operation === 'revoke'
+                      ? z.object({ pending_only: z.boolean().optional() }).strict()
+                      : z.object({}).strict(),
               },
             },
           },
         },
         responses: {
-          200: json(z.object({ ok: z.literal(true) }), 'Updated'),
+          200: json(z.object({ ok: z.boolean() }), 'Updated'),
           ...errors(400, 403, 404, 409),
         },
       }),
-      async (c: any) => {
+      async (c) => {
         const projectId = workspaceIdParam(c);
         const connectionId = c.req.param('connectionId');
         const mutable = await loadMutableConnection(c, projectId, connectionId);
@@ -350,6 +367,19 @@ export function registerConnectionActionsRoutes(): void {
         if (
           operation !== 'default' &&
           connection.providerType === 'channel' &&
+          (connection.connectorConfig as Record<string, unknown> | null)?.platform === 'phone'
+        ) {
+          return c.json(
+            {
+              error: 'This account is a phone number. Manage it with /channels/phone/numbers.',
+              code: 'phone_number_account',
+            },
+            409,
+          );
+        }
+        if (
+          operation !== 'default' &&
+          connection.providerType === 'channel' &&
           (connection.connectorConfig as Record<string, unknown> | null)?.platform === 'email'
         ) {
           return c.json(
@@ -357,6 +387,18 @@ export function registerConnectionActionsRoutes(): void {
               error: 'This account is an email inbox. Manage it with /channels/email/inboxes.',
               code: 'email_inbox_account',
             },
+            409,
+          );
+        }
+        // A Kortix agent-identity account's credential IS its encrypted key
+        // ring, minted by Kortix: a pasted value would replace it.
+        if (
+          operation === 'credential' &&
+          connection.providerType === 'mcp' &&
+          kortixAgentServiceForUrl(String((connection.connectorConfig as { url?: unknown } | null)?.url ?? ''))
+        ) {
+          return c.json(
+            { error: "Kortix creates this account's credential: it takes none.", code: 'kortix_minted_credential' },
             409,
           );
         }
@@ -470,9 +512,22 @@ export function registerConnectionActionsRoutes(): void {
           });
         } else {
           if (operation === 'revoke') {
-            await revokeConnectionOAuth2(connectionId);
-            await revokeConnections(eq(connectorConnections.connectionId, connectionId));
+            const body = await readJsonObject(c);
+            const parsed = z.object({ pending_only: z.boolean().optional() }).strict().safeParse(body);
+            if (!parsed.success) return c.json({ error: 'Invalid revoke options' }, 400);
+            // Abandoning consent must not disconnect an account whose callback won the race.
+            if (!parsed.data.pending_only) await revokeConnectionOAuth2(connectionId);
+            const revoked = await revokeConnections(eq(connectorConnections.connectionId, connectionId), {
+              pendingOnly: parsed.data.pending_only,
+            });
+            if (revoked.length === 0) return c.json({ ok: true });
           } else {
+            // A Composio account delivers its events on its own:
+            // under the EU data boundary it stays off (the database write
+            // guard refuses the row too).
+            if (connection.providerType === 'composio') {
+              await assertNoAccountDataBoundary(loaded.row.accountId, 'connectors');
+            }
             // A deliberate turn-on: offboarding's revokedReason
             // (connectors/computers.ts) no longer holds. `loadMutableConnection`
             // above decided who may do it.
@@ -492,7 +547,7 @@ export function registerConnectionActionsRoutes(): void {
         }
         // The default shared account may have changed: activate or park pending event triggers.
         await reconcileEventSubscriptionsFromCatalog(projectId, loaded.row.accountId);
-        return c.json({ ok: true });
+        return c.json({ ok: true }, 200);
       },
     );
   }
@@ -502,11 +557,15 @@ export function registerConnectionActionsRoutes(): void {
       createRoute({
         method: 'post',
         path: `/{workspaceId}/connections/{connectionId}/${operation}`,
+        operationId: operation === 'connect' ? 'connections.connect' : 'connections.connect.finalize',
+        'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE,
+        // An agent starts the sign-in and hands the link to its person, then finalizes it.
+        'x-kortix-exposure': 'agent',
         tags: ['connectors'],
         summary:
           operation === 'connect'
-            ? 'Start Pipedream OAuth for a connection'
-            : 'Finalize Pipedream OAuth for a connection',
+            ? 'Start the hosted sign-in for a connection'
+            : 'Finalize the hosted sign-in for a connection',
         ...auth,
         request: {
           params: z.object({ workspaceId: z.string(), connectionId: z.string().uuid() }),
@@ -527,11 +586,11 @@ export function registerConnectionActionsRoutes(): void {
           },
         },
         responses: {
-          200: json(z.any(), 'Pipedream connection result'),
+          200: json(z.any(), 'Connection sign-in result'),
           ...errors(400, 403, 404, 409, 501),
         },
       }),
-      async (c: any) => {
+      async (c) => {
         const projectId = workspaceIdParam(c);
         const connectionId = c.req.param('connectionId');
         const mutable = await loadMutableConnection(c, projectId, connectionId);
@@ -559,48 +618,28 @@ export function registerConnectionActionsRoutes(): void {
             const connectUrl = await startConnectionSignIn({
               identity: { accountId: loaded.row.accountId, projectId, connectorId: connection.connectorId, connectionId },
               initiatedBy: loaded.userId,
-              redirects: parseRedirects(await readJsonObject(c)),
+              redirects: parseRedirects(await readJsonObject(c), projectId),
             });
             if (!connectUrl) return c.json({ error: 'This MCP server has no one-click sign-in' }, 409);
-            return c.json({ app: connection.connectorAlias, connectUrl });
+            return c.json({ app: connection.connectorAlias, connectUrl }, 200);
           }
-          return c.json({ connected: (await oauth2ConnectionStatus(connectionId)).status === 'active' });
+          return c.json({ connected: await connectionSignInFinished(connectionId) }, 200);
         }
-        // Provider-neutral, like the connector-scoped route and the connect-link
-        // intake. This was Pipedream-only, so a Composio connector's labelled
-        // (non-default) connection answered "not a pipedream connector" — the
-        // multi-account path silently had no Composio support at all.
-        if (!composioConfigured() && !pipedreamConfigured()) {
+        // A managed account signs in on Composio's hosted page, like the
+        // connector-scoped route and the connect-link intake.
+        if (!composioConfigured()) {
           return c.json({ error: 'no hosted connector authorization provider is configured' }, 501);
         }
         const app = (connection.connectorConfig as Record<string, unknown> | null)?.app;
         if (typeof app !== 'string' || !app) {
           return c.json({ error: 'connector names no provider app' }, 404);
         }
-        if (connection.providerType === 'composio') {
-          if (!composioConfigured()) return c.json({ error: 'composio not configured' }, 501);
-          if (operation === 'connect') {
-            return c.json(
-              await startComposioConnect(
-                projectId,
-                connectionId,
-                connection,
-                app,
-                await readJsonObject(c),
-              ),
-            );
-          }
-          return c.json(await finalizeComposioConnect(projectId, connectionId, connection, app, loaded.userId));
-        }
-        if (!pipedreamConfigured()) {
-          return c.json({ error: 'pipedream not configured' }, 501);
-        }
-        if (connection.providerType !== 'pipedream') {
-          return c.json({ error: 'not a pipedream connector' }, 404);
+        if (connection.providerType !== 'composio') {
+          return c.json({ error: 'connector has no hosted sign-in' }, 404);
         }
         if (operation === 'connect') {
           return c.json(
-            await startPipedreamConnect(
+            await startComposioConnect(
               projectId,
               connectionId,
               connection,
@@ -609,9 +648,7 @@ export function registerConnectionActionsRoutes(): void {
             ),
           );
         }
-        return c.json(
-          await finalizePipedreamConnect(projectId, connectionId, connection, app, loaded.userId),
-        );
+        return c.json(await finalizeComposioConnect(projectId, connectionId, connection, app, loaded.userId), 200);
       },
     );
   }

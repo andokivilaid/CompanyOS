@@ -236,6 +236,50 @@ describe('createKortixAuth — the sign-in flow', () => {
 });
 
 describe('createKortixAuth — expiry, refresh, sign-out, abuse', () => {
+  for (const scenario of ['missing', 'live', 'expired', 'invalid', 'network'] as const) {
+    test(`/refresh preserves redirects, cookie policy and token calls: ${scenario}`, async () => {
+      let now = Date.parse('2026-08-26T10:00:00Z');
+      const auth = makeAuth({
+        now: () => now,
+        fetch: (input, init) => {
+          if (scenario === 'network' && now > Date.parse('2026-08-26T10:00:00Z')) {
+            calls.push({ url: String(input), method: init?.method ?? 'GET', body: null, auth: null });
+            return Promise.reject(new Error('synthetic upstream unavailable'));
+          }
+          return fakeFetch(input, init);
+        },
+      });
+      const { jar } = await signIn(auth);
+      if (scenario !== 'live') now += 90 * 60 * 1000;
+      if (scenario === 'invalid') revokedTokens.push('kortix_ort_1');
+      calls = [];
+      const returnTo = '/reports/weekly?view=compact&sort=desc';
+      const response = await auth.handler(new Request(
+        `${APP}/api/kortix/auth/refresh?return_to=${encodeURIComponent(returnTo)}`,
+        { headers: { cookie: scenario === 'missing' ? '' : cookieHeader(jar) } },
+      ));
+      const succeeds = scenario === 'live' || scenario === 'expired';
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe(succeeds ? returnTo : auth.signInUrl(returnTo));
+      expect(calls.map((call) => call.url)).toEqual(
+        scenario === 'missing' || scenario === 'live' ? [] : [`${BACKEND}/oauth/token`],
+      );
+      const cookies = response.headers.getSetCookie();
+      if (scenario === 'live') {
+        expect(cookies).toEqual([]);
+      } else if (scenario === 'expired') {
+        expect(cookies).toHaveLength(1);
+        expect(cookies[0]).toMatch(/^__Host-kortix_session=[^;]+; /);
+        expect(cookies[0]).not.toContain('Max-Age=0');
+        Object.assign(jar, cookiesFrom(response));
+        const viewer = await auth.viewer(new Request(`${APP}/reports`, { headers: { cookie: cookieHeader(jar) } }));
+        expect(viewer?.token).toBe('kortix_oat_2');
+      } else {
+        expect(cookies).toEqual(['__Host-kortix_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure']);
+      }
+    });
+  }
+
   test('an expired access token: viewer() is null, requireViewer redirects to /refresh, /refresh rotates and sets a new cookie', async () => {
     const auth = makeAuth({ now: () => Date.parse('2026-08-26T10:00:00Z') });
     const { jar } = await signIn(auth);
@@ -288,6 +332,45 @@ describe('createKortixAuth — expiry, refresh, sign-out, abuse', () => {
     const revoke = calls.find((c) => c.url.endsWith('/oauth/revoke'))!;
     expect(revoke.body).toMatchObject({ token: 'kortix_ort_1', client_id: CLIENT_ID, client_secret: SECRET });
     expect(await auth.viewer(new Request(`${APP}/x`, { headers: { cookie: cookieHeader(jar) } }))).toBeNull();
+  });
+
+  test('cross-site proxy mutations, sign-out and refresh are refused before any Kortix call', async () => {
+    const auth = makeAuth();
+    const { jar } = await signIn(auth);
+    calls = [];
+    const cookie = cookieHeader(jar);
+    for (const [method, path] of [
+      ['POST', '/api/kortix/auth/proxy/workspaces'],
+      ['DELETE', '/api/kortix/auth/proxy/workspaces/p-1'],
+      ['GET', '/api/kortix/auth/proxy/workspaces'],
+      ['GET', '/api/kortix/auth/signout?return_to=/bye'],
+      ['GET', '/api/kortix/auth/refresh?return_to=/reports'],
+    ] as const) {
+      const res = await auth.handler(new Request(`${APP}${path}`, { method, headers: { cookie, origin: 'https://evil.test' } }));
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'cross_site_request', error_description: 'Cross-site requests are not accepted.' });
+    }
+    for (const site of ['cross-site', 'same-site']) {
+      const secFetch = await auth.handler(new Request(`${APP}/api/kortix/auth/proxy/workspaces`, {
+        method: 'POST',
+        headers: { cookie, 'sec-fetch-site': site },
+      }));
+      expect(secFetch.status).toBe(403);
+    }
+    expect(calls.filter((c) => c.url.startsWith(BACKEND))).toEqual([]);
+    expect(await auth.viewer(new Request(`${APP}/x`, { headers: { cookie } }))).not.toBeNull();
+  });
+
+  test('same-origin proxy mutations and sign-out keep working with browser origin headers', async () => {
+    const auth = makeAuth();
+    const { jar } = await signIn(auth);
+    const cookie = cookieHeader(jar);
+    const sameOrigin = { cookie, origin: APP, 'sec-fetch-site': 'same-origin' };
+    const proxied = await auth.handler(new Request(`${APP}/api/kortix/auth/proxy/workspaces`, { method: 'POST', headers: sameOrigin }));
+    expect(proxied.status).toBe(200);
+    const out = await auth.handler(new Request(`${APP}/api/kortix/auth/signout?return_to=/bye`, { headers: sameOrigin }));
+    expect(out.status).toBe(302);
+    expect(out.headers.getSetCookie().find((l) => l.startsWith('__Host-kortix_session'))).toContain('Max-Age=0');
   });
 
   test('state mismatch, a forged callback without the transaction cookie, and a tampered cookie are all refused', async () => {

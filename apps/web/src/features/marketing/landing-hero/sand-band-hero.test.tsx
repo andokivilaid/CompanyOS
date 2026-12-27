@@ -1,11 +1,9 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
+import { NextIntlClientProvider } from 'next-intl';
 import { renderToStaticMarkup } from 'react-dom/server';
+import de from '../../../../translations/de.json';
 
-// SandBandHero reads the demo-dialog opener from its provider. The hero never
-// renders inside it in this test, so the collaborator is stubbed.
-mock.module('@/features/contact/request-demo-provider', () => ({
-  useRequestDemo: () => () => {},
-}));
+import { homeCatalog } from '@/i18n/home-catalog';
 
 const { SandBandHero } = await import('./sand-band-hero');
 
@@ -15,10 +13,26 @@ const TRAIT_LABELS = ['Open Source', 'Extensible', 'Multiplayer', 'Sovereign'];
 
 describe('SandBandHero characterization', () => {
   test('renders the headline and subcopy without a trait block', () => {
-    const html = renderToStaticMarkup(<SandBandHero />);
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="en" messages={homeCatalog()} timeZone="UTC">
+        <SandBandHero />
+      </NextIntlClientProvider>,
+    );
     expect(html).toContain('id="hero"');
     expect(html).toContain('The CompanyOS');
-    expect(html).toContain('The cloud-native agent harness for companies.');
+    expect(html).toContain(
+      'The operating system for the AI-native company. Connect every data source, orchestrate agents, and keep their skills, memory and connectors in one place, shared across your whole team. Open source, any model (BYOK), managed in our cloud or self-hosted on your infra.',
+    );
+  });
+
+  test('renders the German hero for German visitors', () => {
+    const html = renderToStaticMarkup(
+      <NextIntlClientProvider locale="de" messages={de} timeZone="UTC">
+        <SandBandHero />
+      </NextIntlClientProvider>,
+    );
+    expect(html).toContain('Das Betriebssystem für KI-native Unternehmen.');
+    expect(html).not.toContain('The operating system for the AI-native company.');
   });
 
   test('the removed trait labels and their icon list are gone', () => {
@@ -30,8 +44,16 @@ describe('SandBandHero characterization', () => {
 
   test('the hero keeps its CTAs and the band with the session window', () => {
     const html = renderToStaticMarkup(<SandBandHero />);
-    expect(html).toContain('Talk to sales');
-    expect(html).toContain('Start for free');
+    expect(html).toContain('Book a working session');
+    expect(html).toContain('type="email"');
+    expect(html).toContain('Get started');
     expect(html).toContain('id="demo"');
+  });
+
+  test('the hero offers the coding-agent setup as a second way in (KRTX-5433)', () => {
+    const html = renderToStaticMarkup(<SandBandHero />);
+    expect(html).toContain('Set up with your coding agent');
+    // The setup link follows self-serve signup.
+    expect(html.indexOf('Get started')).toBeLessThan(html.indexOf('Set up with your coding agent'));
   });
 });

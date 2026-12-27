@@ -27,6 +27,7 @@
 // deletes the rows of sources that every target finished, and the drives
 // delete trigger queues their volumes for the cleanup worker.
 
+import { failureText } from '../shared/error-cause';
 import { logger } from '../lib/logger';
 import { driveGrants, drives, projectSessions, sessionSandboxes } from '@kortix/db';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -45,6 +46,7 @@ import {
   type DriveVolume,
   DriveStorageError,
   commitVolumeUpload,
+  isKortixInternalPath,
   listVolumeFilesPage,
   planVolumeUpload,
   putVolumeUploadBlock,
@@ -77,7 +79,8 @@ export const volumeFoldStorage: FoldStorage = {
     let cursor: string | undefined;
     do {
       const page = await listVolumeFilesPage(volume, '/', { recursive: true, ...(cursor ? { cursor } : {}) });
-      for (const e of page.entries) if (e.type === 'file') out.push({ path: e.path, size: Number(e.size ?? 0) });
+      // Kortix's own bookkeeping (staging, markers) is not the source's files.
+      for (const e of page.entries) if (e.type === 'file' && !isKortixInternalPath(e.path)) out.push({ path: e.path, size: Number(e.size ?? 0) });
       cursor = page.next_cursor ?? undefined;
     } while (cursor);
     return out;
@@ -300,7 +303,7 @@ export async function foldAll(opts: { accountId?: string; storage?: FoldStorage;
         opts.log?.(r);
       }
     } catch (err) {
-      logger.error(`[drives] folding drive ${source.driveId} (${source.kind}) failed; run again to resume:`, { error: err instanceof Error ? err.message : String(err) });
+      logger.error(`[drives] folding drive ${source.driveId} (${source.kind}) failed; run again to resume:`, { error: failureText(err) });
     }
   }
   return out;

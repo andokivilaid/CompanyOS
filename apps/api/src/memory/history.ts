@@ -79,7 +79,7 @@ async function fileRuns(layer: Layer, path: string): Promise<Run[]> {
   return runsOf(pairs);
 }
 
-export async function pageHistory(layer: Layer, rel: string): Promise<{ versions: MemoryVersion[] }> {
+export async function pageHistory(layer: Layer, rel: string, previousRel?: string): Promise<{ versions: MemoryVersion[] }> {
   const path = pagePath(layer, rel);
   const runs = await fileRuns(layer, path);
   const live = runs.map((run, i) => ({ run, i })).filter(({ run }) => run.stat !== null);
@@ -95,5 +95,12 @@ export async function pageHistory(layer: Layer, rel: string): Promise<{ versions
       snapshot: { type: page.type, title: page.title, summary: page.summary, body: page.body, related: page.related, deleted: false },
     };
   });
+  const first = versions.at(-1);
+  if (previousRel && first?.op === 'create' && versions.length < ENTRIES) {
+    // The source remains in place for rollback. Its later v1 edits are not
+    // revisions of the v2 copy.
+    const previous = await pageHistory(layer, previousRel);
+    versions.push(...previous.versions.filter((version) => version.version_no < first.version_no).slice(0, ENTRIES - versions.length));
+  }
   return { versions };
 }

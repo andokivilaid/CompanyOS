@@ -26,6 +26,10 @@ describe("localWebEnvironment", () => {
     expect(localWebEnvironment(options).KORTIX_TURBOPACK_FS_CACHE).toBe("off");
   });
 
+  it("keeps the upstream Turbopack defaults instead of the laptop memory settings", () => {
+    expect(localWebEnvironment(options).KORTIX_TURBOPACK_LAZY).toBe("off");
+  });
+
   it("points the web app at the local api, supabase, and its own origin", () => {
     const env = localWebEnvironment(options);
     expect(env.NEXT_PUBLIC_BACKEND_URL).toBe("http://127.0.0.1:8008/v1");

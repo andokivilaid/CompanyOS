@@ -123,7 +123,7 @@ export function WorkflowEditor({ workflow, onClose, defaultType = 'assistant' }:
                     onClick={() => setType(value)}
                     aria-pressed={type === value}
                     className={cn(
-                      'h-auto flex-col items-start gap-1 rounded-md p-3 text-left font-normal whitespace-normal',
+                      'h-auto flex-col items-start gap-1 rounded-lg p-3 text-left font-normal whitespace-normal',
                       type === value && 'border-brand ring-1 ring-brand',
                     )}
                   >
@@ -160,7 +160,7 @@ export function WorkflowEditor({ workflow, onClose, defaultType = 'assistant' }:
                   <Input id="wf-jur" value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)} placeholder="e.g. England and Wales" maxLength={80} />
                 </div>
               </div>
-              <div className="flex items-center justify-between rounded-md border border-border px-3 py-2.5">
+              <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
                 <div>
                   <p className="text-sm font-medium">Share with the firm</p>
                   <p className="text-xs text-muted-foreground">{shared ? 'Everyone at the firm can use it; you and admins can edit it.' : 'Only you can see and use it.'}</p>

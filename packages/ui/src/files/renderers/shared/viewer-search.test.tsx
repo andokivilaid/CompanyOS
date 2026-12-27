@@ -16,9 +16,7 @@ const host = (name: string) =>
   };
 for (const [path, names] of Object.entries({
   '../../../primitives/button': ['Button'],
-  '../../../primitives/input': ['Input'],
   '../../../primitives/popover': ['Popover', 'PopoverContent', 'PopoverTrigger'],
-  '../../../primitives/tooltip': ['Tooltip', 'TooltipContent', 'TooltipTrigger', 'TooltipProvider'],
   '../../../primitives/select': [
     'Select',
     'SelectContent',
@@ -47,6 +45,17 @@ for (const [path, names] of Object.entries({
   './viewer-copy-menu': ['ViewerCopyMenu'],
 }))
   mock.module(path, () => Object.fromEntries(names.map((name) => [name, host(name)])));
+// `input-group` (the find field) also reads the field's class constants: keep them.
+const realInput = await import('../../../primitives/input');
+mock.module('../../../primitives/input', () => ({ ...realInput, Input: host('Input') }));
+// `Hint` reads the tooltip group through a hook, not a component.
+mock.module('../../../primitives/tooltip', () => ({
+  ...Object.fromEntries(['Tooltip', 'TooltipContent', 'TooltipTrigger', 'TooltipProvider'].map((name) => [name, host(name)])),
+  useInTooltipGroup: () => true,
+}));
+// The mock renders a translation key as itself: the find row's status labels.
+const SEARCHING = 'textc31723ab3302';
+const NO_MATCHES = 'text2df01a03ff43';
 mock.module('../../../i18n', () => ({
   useTranslations: () => Object.assign((s: string) => s, { raw: (s: string) => s }),
 }));
@@ -60,11 +69,15 @@ type SearchSheet = Pick<
   | 'maxUsedCol'
   | 'visibleRows'
   | 'visibleCols'
->;
+> &
+  Partial<Pick<XlsxSheetData, 'rowHeights' | 'colWidths' | 'defaultRowHeightPx' | 'defaultColWidthPx'>>;
 type SearchController = Pick<
   XlsxViewerController,
   'activeSheetIndex' | 'clearSelection' | 'selectCell' | 'setActiveSheetIndex' | 'getRowsBatchAsync'
-> & { sheets: SearchSheet[] };
+> &
+  Partial<Pick<XlsxViewerController, 'readOnly' | 'highlightRanges' | 'clearHighlightedRanges' | 'zoomScale'>> & {
+    sheets: SearchSheet[];
+  };
 let controller: SearchController;
 mock.module('@extend-ai/react-xlsx', () => ({
   setWasmSource() {},
@@ -81,6 +94,7 @@ mock.module('@glideapps/glide-data-grid', () => ({
   emptyGridSelection: { columns: {}, rows: {} },
   GridCellKind: { Text: 'text' },
 }));
+const glide = await import('@glideapps/glide-data-grid');
 const { CsvViewer } = await import('../csv/csv-viewer');
 const { XlsxWorkbookSurface } = await import('../xlsx/xlsx-viewer');
 let view: ReactTestRenderer;
@@ -151,10 +165,12 @@ function required<T>(value: T | undefined): T {
   return value;
 }
 async function clear() {
-  const button = required(
-    byHost('Button').find((n) => n.children.includes('text83b12c2216ef')),
-  );
+  const button = required(byHost('Button').find((n) => n.props['aria-label'] === 'text83b12c2216ef'));
   await act(() => button.props.onClick());
+}
+/** No query: the find row shows no count and no status. */
+function expectIdle() {
+  expect(text()).not.toMatch(new RegExp(`${SEARCHING}|${NO_MATCHES}|\\d+/\\d+`));
 }
 function text() {
   const walk = (n: ReactTestRendererJSON | string): string =>
@@ -168,6 +184,8 @@ type CsvSearchProps = {
   gridRef: React.RefObject<null>;
   dataIdentity: string;
   controlsDisabled: boolean;
+  /** The grid module; null until its lazy import lands. */
+  glide: typeof glide | null;
   onGridSelectionChange: (selection: GridSelection) => void;
 };
 function csvPopover(node: ReactTestInstance) {
@@ -195,6 +213,7 @@ function csvPopover(node: ReactTestInstance) {
     gridRef,
     dataIdentity,
     controlsDisabled,
+    glide,
     onGridSelectionChange,
   };
   return { props, render: (next: CsvSearchProps) => React.createElement(Component, next) };
@@ -216,7 +235,7 @@ test('CSV real scan debounces, wraps selection, clears and resets on selection c
   };
   await act(() => view.update(search.render(props)));
   await draft(' ALPHA ');
-  expect(text()).toContain('Searching');
+  expect(text()).toContain(SEARCHING);
   expect(selections.filter((s) => s.current)).toHaveLength(0);
   await tick();
   expect(required(required(selections.at(-1)).current).cell).toEqual([0, 0]);
@@ -225,7 +244,7 @@ test('CSV real scan debounces, wraps selection, clears and resets on selection c
   await enter();
   expect(required(required(selections.at(-1)).current).cell).toEqual([0, 0]);
   await draft('   ');
-  expect(text()).toContain('No search');
+  expectIdle();
   await draft('alpha');
   await tick();
   await clear();
@@ -322,7 +341,7 @@ test('XLSX scans sheets, uses latest controller without restarting debounce, rej
   await draft('bad');
   await tick();
   await act(async () => required(pending.shift()).reject(new Error('synthetic')));
-  expect(text()).toContain('No results');
+  expect(text()).toContain(NO_MATCHES);
   await draft('old');
   await tick();
   const stale = required(pending.shift());
@@ -333,13 +352,13 @@ test('XLSX scans sheets, uses latest controller without restarting debounce, rej
   await act(async () =>
     required(pending.shift()).resolve([{ index: 0, cells: [{ col: 0, value: 'old' }] }]),
   );
-  expect(text()).toContain('No results');
+  expect(text()).toContain(NO_MATCHES);
   await draft('clear race');
   await tick();
   const cleared = required(pending.shift());
   await clear();
   await act(async () => cleared.reject(new Error('stale')));
-  expect(text()).toContain('No search');
+  expectIdle();
   await draft('identity race');
   await tick();
   const changed = required(pending.shift());
@@ -373,17 +392,17 @@ test('CSV changing scan callback restarts debounce; yielded scans reject and can
   await act(() => view.update(render()));
   expect([...timers.keys()]).not.toEqual(keys);
   await tick();
-  expect(text()).toContain('Searching');
+  expect(text()).toContain(SEARCHING);
   await draft('none');
   await tick();
   await tick(0);
-  expect(text()).toContain('No results');
+  expect(text()).toContain(NO_MATCHES);
   await draft('alpha');
   await tick();
   await clear();
   await tick(0);
   expect(input().props.value).toBe('');
-  expect(text()).toContain('No search');
+  expectIdle();
   await draft('alpha');
   await tick();
   props = { ...props, dataIdentity: 'another' };
@@ -398,5 +417,133 @@ test('CSV changing scan callback restarts debounce; yielded scans reject and can
   }) as typeof window.setTimeout;
   await draft('alpha');
   await tick();
-  expect(text()).toContain('No results');
+  expect(text()).toContain(NO_MATCHES);
 });
+
+test('XLSX search scrolls the grid to a hit even when the selection re-renders the controller first', async () => {
+  environment();
+  // Frames run when the test says so; a cancelled frame never runs.
+  const frames = new Map<number, () => void>();
+  Object.assign(window, {
+    requestAnimationFrame(callback: () => void) {
+      frames.set(++id, callback);
+      return id;
+    },
+    cancelAnimationFrame(key: number) {
+      frames.delete(key);
+    },
+  });
+  const scrolls: Array<{ top: number }> = [];
+  const viewport = {
+    scrollTop: 0,
+    scrollLeft: 0,
+    clientHeight: 200,
+    clientWidth: 400,
+    scrollTo: (to: { top: number }) => scrolls.push(to),
+  };
+  const rows = Array.from({ length: 100 }, (_, i) => i);
+  controller = {
+    sheets: [
+      {
+        name: 'Sheet0',
+        workbookSheetIndex: 0,
+        minUsedRow: 0,
+        maxUsedRow: 99,
+        minUsedCol: 0,
+        maxUsedCol: 0,
+        visibleRows: rows,
+        visibleCols: [0],
+        rowHeights: rows.map(() => 20),
+        colWidths: [80],
+        defaultRowHeightPx: 20,
+        defaultColWidthPx: 80,
+      },
+    ],
+    activeSheetIndex: 0,
+    readOnly: true,
+    zoomScale: 100,
+    clearSelection() {},
+    selectCell() {},
+    setActiveSheetIndex() {},
+    getRowsBatchAsync: async () => [{ index: 80, cells: [{ col: 0, value: 'far' }] }],
+  };
+  const render = () => (
+    <XlsxWorkbookSurface
+      workbookIdentity="one"
+      isDark={false}
+      onIsDarkChange={() => {}}
+      onUploadClick={() => {}}
+      renderTableHeaderMenu={() => null}
+      showNightRenderToggle={false}
+    />
+  );
+  await act(() => {
+    view = create(render());
+  });
+  // The grid is a host stub: render its scroller once to reach the viewport ref the surface scrolls.
+  const grid = required(byHost('grid')[0]);
+  const scroller = grid.props.renderScroller({ children: null, viewportProps: {} });
+  scroller.props.viewportRef.current = viewport;
+  await draft('far');
+  await tick();
+  await act(async () => {});
+  // The selection gives the surface a new controller before the frame runs.
+  controller = { ...controller };
+  await act(() => view.update(render()));
+  for (const frame of [...frames.values()]) frame();
+  expect(scrolls).toHaveLength(1);
+  expect(required(scrolls[0]).top).toBeGreaterThan(0);
+});
+
+test('XLSX search in an editable grid lets Extend reveal the hit, and clearing removes the highlight', async () => {
+  environment();
+  const highlights: string[] = [];
+  let unhighlights = 0;
+  controller = {
+    sheets: [
+      {
+        name: 'Sheet0',
+        workbookSheetIndex: 0,
+        minUsedRow: 0,
+        maxUsedRow: 80,
+        minUsedCol: 0,
+        maxUsedCol: 0,
+        visibleRows: Array.from({ length: 81 }, (_, i) => i),
+        visibleCols: [0],
+      },
+    ],
+    activeSheetIndex: 0,
+    readOnly: false,
+    clearSelection() {},
+    selectCell() {},
+    setActiveSheetIndex() {},
+    highlightRanges(reference) {
+      highlights.push(String(reference));
+      return true;
+    },
+    clearHighlightedRanges() {
+      unhighlights++;
+    },
+    getRowsBatchAsync: async () => [{ index: 79, cells: [{ col: 0, value: 'far' }] }],
+  };
+  await act(() => {
+    view = create(
+      <XlsxWorkbookSurface
+        workbookIdentity="one"
+        editable
+        isDark={false}
+        onIsDarkChange={() => {}}
+        onUploadClick={() => {}}
+        renderTableHeaderMenu={() => null}
+        showNightRenderToggle={false}
+      />,
+    );
+  });
+  await draft('far');
+  await tick();
+  await act(async () => {});
+  expect(highlights).toEqual(['A80']);
+  await clear();
+  expect(unhighlights).toBe(1);
+});
+

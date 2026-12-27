@@ -69,12 +69,21 @@ export interface UsePortsOptions {
   projectId: string;
   sessionId: string;
   onToast?: (message: string, kind?: ToastKind) => void;
+  /**
+   * The session's computer link is live: it already puts every sandbox port
+   * on this computer's localhost (as PTXP does). A port is then listed, never
+   * auto-forwarded a second time, which would take the next number and leave
+   * two URLs for one server. A forward by hand still works.
+   */
+  linkForwards?: boolean;
   /** Test seam. Production runs the real CLI port-forward engine. */
   deps?: PortForwardDeps;
 }
 
 export interface UsePortsResult {
   rows: PortRow[];
+  /** The computer link forwards this session's ports (`UsePortsOptions.linkForwards`). */
+  linkForwards: boolean;
   /** Register ports found in new output. Auto-forwards unknown ones unless disabled. */
   notice(ports: number[], source: PortSource): void;
   /** Start or stop forwarding one port. */
@@ -88,6 +97,7 @@ export function usePorts({
   projectId,
   sessionId,
   onToast,
+  linkForwards = false,
   deps,
 }: UsePortsOptions): UsePortsResult {
   const [rows, setRows] = useState<PortsById>(EMPTY_PORTS);
@@ -148,11 +158,11 @@ export function usePorts({
       const fresh = newlyDetected(rowsRef.current, ports.filter(isForwardablePort));
       if (fresh.length === 0) return;
       setRows((current) => fresh.reduce((next, port) => withDetected(next, port, source), current));
-      if (autoForwardEnabled()) {
+      if (autoForwardEnabled() && !linkForwards) {
         for (const port of fresh) void forward(port, source);
       }
     },
-    [forward],
+    [forward, linkForwards],
   );
 
   const toggle = useCallback(
@@ -185,7 +195,7 @@ export function usePorts({
   // fire that effect every render — an infinite `setState` loop, since every
   // effect run hoists a "new" reference up.
   return useMemo(
-    () => ({ rows: list, notice, toggle, addManual }),
-    [list, notice, toggle, addManual],
+    () => ({ rows: list, linkForwards, notice, toggle, addManual }),
+    [list, linkForwards, notice, toggle, addManual],
   );
 }

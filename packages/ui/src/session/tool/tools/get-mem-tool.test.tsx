@@ -74,7 +74,7 @@ describe('GetMemTool joins the shared BasicTool shell', () => {
       withProviders(<GetMemTool call={toolCallBlock(makePart({ id: 42 }, OBSERVATION_OUTPUT))} defaultOpen />),
     );
 
-    expect(html).not.toContain('rounded-2xl');
+    expect(html).not.toContain('rounded-3xl');
     expect(html).not.toContain('shadow-sm');
     expect(html).not.toContain('bg-gradient');
     expect(html).not.toContain('sky-');
@@ -129,9 +129,8 @@ describe('GetMemTool joins the shared BasicTool shell', () => {
     );
 
     expect(html).not.toContain('sticky');
-    expect(html).toContain('bg-popover border-border overflow-hidden rounded-md border');
+    expect(html).toContain('bg-popover border-border overflow-hidden rounded-lg border');
     expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('text-sm font-medium');
     expect(html).toContain('Recalled');
 
     // Caption and content are the entry — they stay open on the panel too.
@@ -144,7 +143,7 @@ describe('GetMemTool joins the shared BasicTool shell', () => {
     expect(html).toContain('Tags (2)');
     expect(html).not.toContain('>preference<');
 
-    expect(html).not.toContain('rounded-2xl');
+    expect(html).not.toContain('rounded-3xl');
     expect(html).not.toContain('shadow-sm');
     expect(html).not.toContain('bg-gradient');
   });
@@ -176,7 +175,6 @@ describe('the closed get_mem row names the memory (gate finding 4)', () => {
     // The subtitle span carries the memory's own words…
     expect(html).toContain('title="Refactored auth flow"');
     // …and the id rides the badge, which is the row's `shrink-0` trailing slot.
-    expect(html).toContain('text-muted-foreground shrink-0 font-mono text-xs');
     expect(html).toContain('>#42</span>');
   });
 

@@ -158,9 +158,10 @@ export interface SessionControlState {
    * provider list on change instead of polling. Never a name or a value.
    */
   secrets_rev: string;
-  /** The session's model pin, its source and the fallback switch time. It
-   *  changes when a fallback takes the session over, records a newer failure,
-   *  or hands it back, so a client re-reads the session row. */
+  /** The session's model pin, its source and when a fallback or a person
+   *  last set it. It changes when a fallback takes the session over,
+   *  records a newer failure or hands it back, and when the API or the CLI sets
+   *  the model, the saved one included, so a client re-reads the session row. */
   model_rev: string;
 }
 
@@ -191,6 +192,6 @@ export async function readSessionControlState(sessionId: string): Promise<Sessio
     known: true,
     title: named(metadata.custom_name) ?? named(metadata.name),
     secrets_rev: secretsRev,
-    model_rev: `${String(metadata.model ?? '')}:${String(metadata.model_source ?? '')}:${String(metadata.model_fallback_at ?? '')}`,
+    model_rev: `${String(metadata.model ?? '')}:${String(metadata.model_source ?? '')}:${Math.max(Number(metadata.model_fallback_at ?? 0), Number(metadata.model_picked_at ?? 0)) || ''}`,
   };
 }

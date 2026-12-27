@@ -5,7 +5,7 @@ rendered with OpenTUI (`@opentui/core` + `@opentui/react`), and runs on Bun.
 It is session-first: one session on screen, every action a slash command in
 its input, the sidebar optional (§4). It covers the web's session product and
 its project surfaces: Drive, repository, artifacts, inbox, approvals, goals,
-memory, spaces, loops, audit, files, review, apps, customize, account.
+memory, spaces, triggers, audit, files, review, apps, customize, account.
 
 Status: **experimental**. Not in the release CLI bundle. Run from the repo.
 
@@ -105,7 +105,7 @@ apps/tui/
     features/
       sidebar/               account switcher, project switcher, session list (grouped by day, children indented)
       session/               transcript, turn, part renderers, composer, pickers, prompts (question/permission), error banner
-      terminal/              PTY panel over `getKortixPtyWebSocketUrl` + EmbeddedTerminal
+      terminal/              PTY panel over `getKortixPtyWebSocket` + EmbeddedTerminal
       login/                 host picker + PAT paste + validate + save
       files/                 sandbox file browser (session files)
       review/                change requests + diff viewer
@@ -291,7 +291,7 @@ Composer:
 ### 5.4 Terminal panel (`features/terminal`)
 
 - `Alt+T` toggles. Creates or reuses a PTY via the SDK PTY functions
-  (`useCreatePty`/`useRuntimePtyList`, `getPtyWebSocketUrl`).
+  (`useCreatePty`/`useRuntimePtyList`, `getPtyWebSocket`).
 - Bytes flow into `<embedded-terminal>` (OpenTUI's VT parser renderable) and
   keystrokes flow back over the WebSocket. Resize sends the PTY size.
 - Header: "Connect from your machine" hint with the exact `kortix sessions
@@ -347,11 +347,12 @@ The full list is generated: `pnpm --filter @kortix/tui keymap` (README
 | `/` | the command menu (in the input) |
 | `Ctrl+C` ×2 / `Ctrl+Q` | quit (first press shows "press again") |
 | `?` | help overlay (`/help`), not while a text input has focus |
-| `Tab` / `Shift+Tab` | cycle focus: sidebar → transcript → composer → terminal |
+| `Tab` / `Shift+Tab` | cycle focus: sidebar → transcript → composer → terminal; inside the terminal panel both go to the shell and `Alt+J` returns to the composer |
 | `Ctrl+P` | `/sessions` |
 | `Ctrl+N` | `/new` (the draft) |
 | `Alt+B` | `/sidebar` |
 | `Alt+T` | `/terminal` |
+| `Alt+K` | `/terminal full`: the session's shell on the whole terminal (the TUI suspends); `Alt+J` returns |
 | `Alt+F` `Alt+R` `Alt+A` `Alt+C` `Alt+U` | `/files` `/review` `/apps` `/customize` `/account` |
 | `Alt+H` | `/hosts` |
 | `Esc` | close the menu or picker / back / clear the input; ×3 on an empty busy input stops the turn |
@@ -368,7 +369,7 @@ The full list is generated: `pnpm --filter @kortix/tui keymap` (README
 | sessions list | `useProjectSessions` |
 | session | `useSession` |
 | models/agents | fields of `useSession`; `useSessionModelSelection`, `useProjectModels` |
-| PTY | `useRuntimePtyList`, `useCreatePty`, `getPtyWebSocketUrl` |
+| PTY | `useRuntimePtyList`, `useCreatePty`, `getPtyWebSocket` |
 | files | `kortix.session(pid,sid).files` |
 | review | `useChangeRequests` |
 | apps | `useProjectApps` |

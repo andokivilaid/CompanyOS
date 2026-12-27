@@ -5,16 +5,17 @@ import * as React from 'react';
 const SIDEBAR_COOKIE_NAME = 'sidebar_state';
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
 const SIDEBAR_WIDTH = '20rem';
-const SIDEBAR_WIDTH_MOBILE = '18rem';
+// A phone's sidebar is a full-width sheet; its header carries the close button.
+const SIDEBAR_WIDTH_MOBILE = '100%';
 const SIDEBAR_WIDTH_ICON = '1.6rem';
 const SIDEBAR_KEYBOARD_SHORTCUT = 'b';
 
 /**
  * How long the panel keeps its DOCKED geometry after the sidebar collapses.
- * Mirrors `duration-[240ms]` on the container below — the timer has to outlast
- * the transform it covers, or the flyout geometry lands while the panel is
- * still on screen and you see the pop this whole mechanism exists to remove.
- * One number, two places, asserted against each other in `sidebar.test.tsx`.
+ * It outlasts the exit slide on the container (`duration-moderate`, 200ms in
+ * tokens.css): otherwise the flyout geometry lands while the panel is still on
+ * screen and you see the pop this whole mechanism exists to remove.
+ * `sidebar.test.tsx` asserts the timer against the resolved token.
  */
 const SIDEBAR_UNDOCK_MS = 240;
 
@@ -66,6 +67,18 @@ type SidebarContextProps = {
    * final value once on pointer-up.
    */
   previewWidth: (width: number) => void;
+  /**
+   * A desktop icon rail is on screen beside the panel (`Sidebar`'s `rail`). It
+   * carries the panel toggle, so the page-level openers stand down. Optional:
+   * contexts built before the rail (tests, hosts) read as no rail.
+   */
+  rail?: boolean;
+  /** The active page can render its own list and tools in this sidebar. */
+  pagePanel?: HTMLDivElement | null;
+  setPagePanel?: (node: HTMLDivElement | null) => void;
+  pageTools?: HTMLDivElement | null;
+  setPageTools?: (node: HTMLDivElement | null) => void;
+  setRail?: (on: boolean) => void;
 };
 
 export const SidebarContext = React.createContext<SidebarContextProps | null>(null);

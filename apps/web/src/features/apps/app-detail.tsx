@@ -52,12 +52,14 @@ import {
   XIcon,
 } from '@phosphor-icons/react';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 
 import {
+  ADDRESS_PILL_CLASS,
   appCan,
   appCommand,
   appHost,
+  AppIcon,
   AppPreview,
   appStatus,
   appTabLabel,
@@ -67,9 +69,11 @@ import {
   frameKey,
   localizedAppCopy,
   reloadFrame,
+  SESSION_BAR_CLASS,
 } from '@kortix/ui/apps';
 import { AppAccessModal } from './app-access';
 import { AppConnectDialog } from './app-connect';
+import { AppDomainsModal } from './app-domains';
 import { AppMachinesPanel, AppVolumesPanel } from './app-fleet';
 import { AppOverview } from './app-overview';
 import { AppReleasesPanel } from './app-releases';
@@ -111,6 +115,7 @@ export function AppDetailModal({
   inline?: boolean;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const tDomains = useTranslations('appDomains');
   const appCopy = localizedAppCopy(tI18nComplete);
   const apps = useProjectApps(projectId);
   const triggers = useProjectTriggers(projectId);
@@ -140,7 +145,7 @@ export function AppDetailModal({
   // list owns the unfolded row itself, so a click there re-renders the list,
   // not this modal and the live App frame under it.
   const [logFocusId, setLogFocusId] = useState<string | null>(null);
-  const [overlay, setOverlay] = useState<'settings' | 'access' | 'delete' | 'connect' | null>(null);
+  const [overlay, setOverlay] = useState<'settings' | 'access' | 'delete' | 'connect' | 'domains' | null>(null);
   // Apps shown as tabs of this one (`display.parent`): a backend's dashboard.
   // An App that hides its own thumbnail opens on its first tab.
   const children = childApps(apps.data ?? [], app, canAdmin);
@@ -222,32 +227,12 @@ export function AppDetailModal({
   const appView = (
     <div className="flex h-full min-h-0 flex-col">
       {inline ? null : <div className="kx-titlebar-spacer" aria-hidden />}
-      {/* Name, and what the name needs qualifying with — nothing else.
-                This row carried five things: a dot, the name, the status word, a
-                raw pipeline-stage badge, an access-mode badge, and the hostname
-                in monospace underneath. Four of those are answers to questions
-                nobody asked while looking at their own App, and together they
-                read as a debug readout rather than a title bar.
-
-                What each one became:
-                 - the status WORD now appears only when it is not "Running" —
-                   the green dot already says the happy path, and a permanent
-                   label restating it is the noisiest kind of quiet;
-                 - the pipeline stage became one plain badge, and only while
-                   something is actually happening (`deployNotice`);
-                 - the access mode moved onto the control that changes it, where
-                   it reads as a current value instead of a floating label;
-                 - the hostname moved into the Open button's tooltip. It is a
-                   thing you act on, not a thing you read. */}
-      <header className="flex shrink-0 items-center gap-3 border-b px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', status.dot)} />
-          <h2 className="text-foreground truncate text-sm font-medium">{app.name}</h2>
-          {/* One announcement, either way. The dot is `aria-hidden`, so the
-                    running case needs a screen-reader-only label — but rendering
-                    it unconditionally alongside the visible one made every
-                    non-running state read its status out twice. */}
-          {children.length ? (
+      <AppTitleBar
+        name={app.name}
+        iconUrl={app.icon_url ?? null}
+        status={status}
+        tabs={
+          children.length ? (
             <Tabs value={view} onValueChange={setView} className="shrink-0">
               <TabsList size="xs">
                 <TabsTrigger value={app.app_id}>{app.name}</TabsTrigger>
@@ -258,106 +243,28 @@ export function AppDetailModal({
                 ))}
               </TabsList>
             </Tabs>
-          ) : null}
-          {status.live ? (
-            <span className="sr-only">{status.label}</span>
-          ) : (
-            <span className="text-muted-foreground shrink-0 text-xs">{status.label}</span>
-          )}
-          {/* A failed deploy opens its own log: the badge is the way in. */}
-          {notice && latest ? (
-            <button
-              type="button"
-              className="shrink-0"
-              onClick={() => {
-                setVersionsOpen(true);
-                setLogFocusId(latest.deployment_id);
-              }}
-            >
-              <Badge size="xs" variant={notice.tone}>
-                {notice.label}
-              </Badge>
-            </button>
-          ) : null}
-        </div>
-
-        {/* Only what you reach for while using the App: Refresh, Open,
-                  Settings, Close. Sleep, versions, access, Connect and Delete
-                  are configuration, not navigation, so they live in the
-                  settings modal instead of crowding the bar over the App. */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          <ButtonGroup>
-            {appCan(viewed, 'preview') && (viewed.active_deployment_id || viewed.external_url) ? (
-              <Hint label={tI18nComplete.raw('text5b529abadacc')} side="bottom">
-                <Button
-                  size="icon-base"
-                  variant="secondary"
-                  className="active:scale-[0.96]"
-                  disabled={refreshing}
-                  aria-label={tI18nComplete.raw('text5b529abadacc')}
-                  onClick={() => void refresh()}
-                  data-testid="app-preview-refresh"
-                >
-                  {refreshing ? (
-                    <Loading className="size-4 shrink-0" />
-                  ) : (
-                    <ArrowClockwiseIcon className="size-4 shrink-0" />
-                  )}
-                </Button>
-              </Hint>
-            ) : null}
-            {(appCan(viewed, 'preview') && viewed.active_deployment_id) || viewed.external_url ? (
-              <Hint
-                label={tI18nComplete('text06ce842278f6', { value0: appHost(viewed.url) })}
-                side="bottom"
-              >
-                <Button
-                  asChild
-                  size="icon-base"
-                  variant="secondary"
-                  className="active:scale-[0.96]"
-                >
-                  <a
-                    href={viewedUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={tI18nComplete.raw('text306ef19c8ac3')}
-                  >
-                    <ArrowSquareOutIcon className="size-4 shrink-0" />
-                  </a>
-                </Button>
-              </Hint>
-            ) : null}
-            {hasSettings ? (
-              <Hint label={tI18nComplete.raw('text74a883a037bc')} side="bottom">
-                <Button
-                  size="icon-base"
-                  variant="secondary"
-                  className="active:scale-[0.96]"
-                  aria-label={tI18nComplete.raw('text74a883a037bc')}
-                  onClick={() => setOverlay('settings')}
-                  data-testid="app-settings"
-                >
-                  <GearSixIcon className="size-4 shrink-0" />
-                </Button>
-              </Hint>
-            ) : null}
-          </ButtonGroup>
-          <ButtonGroup>
-            <Hint label={tI18nComplete.raw('text7d9eb7acb13e')} side="bottom">
-              <Button
-                size="icon-base"
-                variant="secondary"
-                className="active:scale-[0.96]"
-                aria-label={tI18nComplete.raw('text7d9eb7acb13e')}
-                onClick={() => onOpenChange(false)}
-              >
-                <XIcon className="size-4 shrink-0" />
-              </Button>
-            </Hint>
-          </ButtonGroup>
-        </div>
-      </header>
+          ) : null
+        }
+        notice={latest ? notice : null}
+        onNotice={() => {
+          if (!latest) return;
+          setVersionsOpen(true);
+          setLogFocusId(latest.deployment_id);
+        }}
+        refreshing={
+          appCan(viewed, 'preview') && (viewed.active_deployment_id || viewed.external_url)
+            ? refreshing
+            : null
+        }
+        onRefresh={() => void refresh()}
+        openUrl={
+          (appCan(viewed, 'preview') && viewed.active_deployment_id) || viewed.external_url
+            ? { href: viewedUrl, host: appHost(viewed.url) }
+            : null
+        }
+        onSettings={hasSettings ? () => setOverlay('settings') : null}
+        onClose={() => onOpenChange(false)}
+      />
 
       {/* Earlier versions take a column beside the App instead of a
                 drawer under it: the App narrows and stays live, and the list
@@ -375,6 +282,8 @@ export function AppDetailModal({
               app={viewedChild}
               url={childAccess.session.data?.url ?? null}
               accessError={viewedChild.viewer_can_access === false || childAccess.session.isError}
+              accessCause={childAccess.session.error}
+              workspaceId={projectId}
               interactive
               className="absolute inset-0 size-full"
             />
@@ -394,6 +303,8 @@ export function AppDetailModal({
               app={app}
               url={access.session.data?.url ?? null}
               accessError={!canAccess || access.session.isError}
+              accessCause={access.session.error}
+              workspaceId={projectId}
               interactive
               className="absolute inset-0 size-full"
             />
@@ -510,7 +421,6 @@ export function AppDetailModal({
                   description={status.label}
                 >
                   <Button
-                    size="sm"
                     variant="secondary"
                     disabled={busy || !status.deployed}
                     onClick={() => lifecycle(running ? 'stop' : 'start')}
@@ -567,7 +477,7 @@ export function AppDetailModal({
                   label={tI18nComplete.raw('text407951d1c2e0')}
                   description={appCopy.access[app.access_mode].label}
                 >
-                  <Button size="sm" variant="secondary" onClick={() => setOverlay('access')}>
+                  <Button variant="secondary" onClick={() => setOverlay('access')}>
                     {tI18nComplete.raw('text5a23444828db')}
                   </Button>
                 </SettingsRow>
@@ -576,7 +486,6 @@ export function AppDetailModal({
               {app.external_url || !canDeploy ? null : (
                 <SettingsRow label={tI18nComplete.raw('text401dc1a55cb9')}>
                   <Button
-                    size="sm"
                     variant="secondary"
                     onClick={() => {
                       setOverlay(null);
@@ -590,8 +499,19 @@ export function AppDetailModal({
               {/* Capability rows: only the Apps that offer them list them. */}
               {appCan(app, 'member_tokens') ? (
                 <SettingsRow label={tI18nComplete.raw('text1a2303ede074')}>
-                  <Button size="sm" variant="secondary" onClick={() => setOverlay('connect')}>
+                  <Button variant="secondary" onClick={() => setOverlay('connect')}>
                     {tI18nComplete.raw('text0df6f1cad36c')}
+                  </Button>
+                </SettingsRow>
+              ) : null}
+              {appCan(app, 'custom_domains') ? (
+                <SettingsRow
+                  label={tDomains('settingsLabel')}
+                  // Active domains only: a pending one is not served yet.
+                  description={app.custom_domains?.length ? app.custom_domains.join(', ') : undefined}
+                >
+                  <Button variant="secondary" onClick={() => setOverlay('domains')} data-testid="app-domains-open">
+                    {tDomains('settingsManage')}
                   </Button>
                 </SettingsRow>
               ) : null}
@@ -599,7 +519,7 @@ export function AppDetailModal({
             {canWrite ? (
               <SettingsRowGroup>
                 <SettingsRow label={tI18nComplete.raw('textd1b0a6e3985a')}>
-                  <Button size="sm" variant="destructive" onClick={() => setOverlay('delete')}>
+                  <Button variant="destructive" onClick={() => setOverlay('delete')}>
                     <TrashIcon className="size-3.5 shrink-0" />
                     {tI18nComplete.raw('texte2d0a54968ea')}
                   </Button>
@@ -632,6 +552,15 @@ export function AppDetailModal({
       />
       {overlay === 'connect' ? (
         <AppConnectDialog app={app} onOpenChange={(next) => setOverlay(next ? 'connect' : null)} />
+      ) : null}
+      {overlay === 'domains' ? (
+        <AppDomainsModal
+          projectId={projectId}
+          app={app}
+          canWrite={canWrite}
+          open
+          onOpenChange={(next) => setOverlay(next ? 'domains' : null)}
+        />
       ) : null}
       {overlay === 'access' ? (
         <AppAccessModal
@@ -683,5 +612,138 @@ export function AppDetailModal({
       </ModalContent>
       {overlays}
     </Modal>
+  );
+}
+
+/**
+ * The open App's title bar, built from the web viewer's chrome
+ * (`SandboxAddressBar`): the session bar, the address pill with Refresh at its
+ * edge, and the page actions in one group of `secondary` `size-7` buttons.
+ *
+ * The pill carries the name and only what the name needs qualifying with: the
+ * status word when it is not "Running" (the green dot says that), and a badge
+ * while a deploy is in flight or failed, which opens that deploy's log. The
+ * hostname lives in Open's tooltip: it is a thing you act on, not read.
+ *
+ * Only what you reach for while using the App sits here: Refresh, Open,
+ * Settings, Close. Sleep, versions, access, Connect and Delete are
+ * configuration, so they live in the settings modal.
+ */
+export function AppTitleBar({
+  name,
+  iconUrl = null,
+  status,
+  tabs,
+  notice,
+  onNotice,
+  refreshing,
+  onRefresh,
+  openUrl,
+  onSettings,
+  onClose,
+}: {
+  name: string;
+  /** The App's icon (`app.icon_url`): its glyph when null. */
+  iconUrl?: string | null;
+  status: { live: boolean; label: string; dot: string };
+  /** The child-App tabs (`display.parent`), when the App has any. */
+  tabs: ReactNode;
+  notice: ReturnType<typeof deployNotice>;
+  onNotice: () => void;
+  /** `null`: the tab on screen has no page to reload, so no Refresh. */
+  refreshing: boolean | null;
+  onRefresh: () => void;
+  /** `null`: the tab on screen has no page to open. */
+  openUrl: { href: string; host: string } | null;
+  /** `null`: nothing for this viewer to configure. */
+  onSettings: (() => void) | null;
+  onClose: () => void;
+}) {
+  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  return (
+    <header className={cn(SESSION_BAR_CLASS, 'gap-1 px-2')}>
+      <ButtonGroup className="min-w-0 flex-1">
+        <div className={ADDRESS_PILL_CLASS}>
+          <AppIcon app={{ icon_url: iconUrl }} />
+          <h2 className="text-foreground truncate font-medium">{name}</h2>
+          <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', status.dot)} />
+          {/* One announcement, either way: the dot is `aria-hidden`, so the
+              running case needs a screen-reader-only label. */}
+          {status.live ? (
+            <span className="sr-only">{status.label}</span>
+          ) : (
+            <span className="text-muted-foreground shrink-0">{status.label}</span>
+          )}
+          {notice ? (
+            <button type="button" className="shrink-0" onClick={onNotice}>
+              <Badge variant={notice.tone}>
+                {notice.label}
+              </Badge>
+            </button>
+          ) : null}
+        </div>
+        {refreshing === null ? null : (
+          <Hint label={tI18nComplete.raw('text5b529abadacc')} side="bottom">
+            <Button
+              variant="secondary"
+              size="icon"
+              className="active:scale-[0.96]"
+              disabled={refreshing}
+              aria-label={tI18nComplete.raw('text5b529abadacc')}
+              onClick={onRefresh}
+              data-testid="app-preview-refresh"
+            >
+              {refreshing ? (
+                <Loading className="size-4 shrink-0" />
+              ) : (
+                <ArrowClockwiseIcon className="size-4 shrink-0" />
+              )}
+            </Button>
+          </Hint>
+        )}
+      </ButtonGroup>
+      {tabs}
+      <ButtonGroup className="shrink-0">
+        {openUrl ? (
+          <Hint label={tI18nComplete('text06ce842278f6', { value0: openUrl.host })} side="bottom">
+            <Button asChild variant="secondary" size="icon" className="active:scale-[0.96]">
+              <a
+                href={openUrl.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={tI18nComplete.raw('text306ef19c8ac3')}
+              >
+                <ArrowSquareOutIcon className="size-3.5 shrink-0" />
+              </a>
+            </Button>
+          </Hint>
+        ) : null}
+        {onSettings ? (
+          <Hint label={tI18nComplete.raw('text74a883a037bc')} side="bottom">
+            <Button
+              variant="secondary"
+              size="icon"
+              className="active:scale-[0.96]"
+              aria-label={tI18nComplete.raw('text74a883a037bc')}
+              onClick={onSettings}
+              data-testid="app-settings"
+            >
+              <GearSixIcon className="size-4 shrink-0" />
+            </Button>
+          </Hint>
+        ) : null}
+        <Hint label={tI18nComplete.raw('text7d9eb7acb13e')} side="bottom">
+          <Button
+            variant="secondary"
+            size="icon"
+            className="active:scale-[0.96]"
+            aria-label={tI18nComplete.raw('text7d9eb7acb13e')}
+            onClick={onClose}
+          >
+            <XIcon className="size-3.5 shrink-0" />
+          </Button>
+        </Hint>
+      </ButtonGroup>
+    </header>
   );
 }

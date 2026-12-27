@@ -32,7 +32,8 @@ import { splitHelp } from '../command-argv.ts';
 import { emitJson, resolveProjectContext, surfaceApiError, takeFlagBool, takeFlagValue } from '../command-helpers.ts';
 import KORTIX_TOOL_SOURCES from '../kortix-tools.generated.json' with { type: 'json' };
 import { resolveLocalManifestImports } from '../manifest-imports.ts';
-import { setYamlMapEntry } from '../manifest-edit.ts';
+import { insideFolder } from '../inside-folder.ts';
+import { oneFileLayout, setYamlMapEntry, writeOwnEntryFile } from '../manifest-edit.ts';
 import { resolveLocalManifest } from '../manifest.ts';
 import { C, help, pad, status } from '../style.ts';
 
@@ -259,12 +260,16 @@ function toolsEject(name: string | undefined, force: boolean): number {
     return 1;
   }
 
+  // Never through a `tools/` folder that is a link out of the checkout.
+  insideFolder(root, resolve(root, target));
   mkdirSync(resolve(root, 'tools'), { recursive: true });
   writeFileSync(resolve(root, target), (KORTIX_TOOL_SOURCES as Record<string, string>)[name]!, 'utf8');
 
-  // The file that declares the entry gets the edit; a new entry goes to the root manifest.
-  const declaring = manifest.origins[name] ? resolve(root, manifest.origins[name]!) : manifest.file;
+  // The file that declares the entry gets the edit; a new entry goes to the root manifest, or in the one-file layout
+  // (AD91) to its own file `tools/<name>.yaml`, imported from the root.
   const comment = `ejected from kortix:${name}`;
+  let declaring = manifest.origins[name] ? insideFolder(root, resolve(root, manifest.origins[name]!)) : manifest.file;
+  if (!manifest.origins[name] && oneFileLayout(manifest.file)) declaring = resolve(root, writeOwnEntryFile(manifest.file, 'tools', name, target));
   setYamlMapEntry(declaring, 'tools', name, target, comment);
 
   const edited = relative(root, declaring);

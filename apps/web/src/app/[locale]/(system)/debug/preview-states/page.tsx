@@ -61,7 +61,7 @@ function DesktopIcon() {
 /** The inline `show` card chrome, as `ShowTool` draws it. */
 function Card({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
-    <div className="bg-secondary flex w-full flex-col overflow-hidden rounded-lg border-[0.5px]">
+    <div className="bg-secondary flex w-full flex-col overflow-hidden rounded-xl border-[0.5px]">
       <div className="flex items-center gap-2 px-2 py-1.5">
         <div className="text-foreground flex min-w-0 items-center gap-2 px-1 text-xs [&>svg]:size-4">
           {icon}
@@ -224,7 +224,7 @@ export default function DebugPreviewStatesPage() {
         <h2 className="text-foreground text-sm font-medium">Port tabs</h2>
         <div className="space-y-2">
           <p className="text-muted-foreground text-xs">Building: every port tab shows its glyph.</p>
-          <div className="bg-secondary flex items-center rounded-lg border-[0.5px] px-2 py-1.5">
+          <div className="bg-secondary flex items-center rounded-xl border-[0.5px] px-2 py-1.5">
             <ShowCarouselTabs
               items={PORT_TABS}
               activeIndex={0}
@@ -237,7 +237,7 @@ export default function DebugPreviewStatesPage() {
           <p className="text-muted-foreground text-xs">
             Ready, unreachable or unavailable: desktop icons.
           </p>
-          <div className="bg-secondary flex items-center rounded-lg border-[0.5px] px-2 py-1.5">
+          <div className="bg-secondary flex items-center rounded-xl border-[0.5px] px-2 py-1.5">
             <ShowCarouselTabs items={PORT_TABS} activeIndex={0} onSelect={() => {}} />
           </div>
         </div>

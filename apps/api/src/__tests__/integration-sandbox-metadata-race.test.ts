@@ -131,6 +131,83 @@ describe('session_sandboxes.metadata writers merge atomically (real PostgreSQL)'
       await pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7');
       await pinSandboxEgressIp(SANDBOX_ID, '198.51.100.9');
       expect((await readMetadata()).egress_ip).toBe('203.0.113.7');
+      expect((await readMetadata()).egress_ips).toEqual(['203.0.113.7']);
+    });
+
+    test('a dual-stack sandbox pins one address per family, and both match', async () => {
+      const { pinSandboxEgressIp, verifySandboxEgressIp } = await import('../platform/services/sandbox-egress-pin');
+      await pinSandboxEgressIp(SANDBOX_ID, '2001:db8::7');
+      await pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7');
+      await pinSandboxEgressIp(SANDBOX_ID, '2001:db8::9');
+      const metadata = await readMetadata();
+      expect(metadata.egress_ip).toBe('2001:db8::7');
+      expect(metadata.egress_ips).toEqual(['2001:db8::7', '203.0.113.7']);
+      expect(typeof metadata.egress_pinned_at).toBe('string');
+      const sessionId = SANDBOX_ID;
+      expect((await verifySandboxEgressIp(sessionId, '203.0.113.7')).ok).toBe(true);
+      expect((await verifySandboxEgressIp(sessionId, '2001:db8::7')).ok).toBe(true);
+      expect(await verifySandboxEgressIp(sessionId, '198.51.100.9')).toMatchObject({ ok: false, reason: 'mismatch' });
+    });
+
+    test('concurrent boot pins of both families both land', async () => {
+      // The daemon fires the v4 pin, the v6 pin and the boot relay together.
+      const { pinSandboxEgressIp } = await import('../platform/services/sandbox-egress-pin');
+      await Promise.all([
+        pinSandboxEgressIp(SANDBOX_ID, '2001:db8::7'),
+        pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7'),
+        pinSandboxEgressIp(SANDBOX_ID, '2001:db8::7'),
+      ]);
+      expect([...((await readMetadata()).egress_ips as string[])].sort()).toEqual(['2001:db8::7', '203.0.113.7']);
+    });
+
+    test('a v4 pin blocked behind a committing v6 pin still lands', async () => {
+      const { pinSandboxEgressIp } = await import('../platform/services/sandbox-egress-pin');
+      await interleave(
+        (tx) =>
+          tx.query(
+            `UPDATE kortix.session_sandboxes
+             SET metadata = metadata || jsonb_build_object('egress_ip', '2001:db8::7', 'egress_ips', jsonb_build_array('2001:db8::7'), 'egress_pinned_at', now()::text)
+             WHERE sandbox_id = $1`,
+            [SANDBOX_ID],
+          ),
+        () => pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7'),
+        'session_sandboxes',
+      );
+      expect((await readMetadata()).egress_ips).toEqual(['2001:db8::7', '203.0.113.7']);
+    });
+
+    test('the other family is refused after the boot window', async () => {
+      await seed({ egress_ip: '2001:db8::7', egress_ips: ['2001:db8::7'], egress_pinned_at: '2026-01-01T00:00:00Z' });
+      const { pinSandboxEgressIp } = await import('../platform/services/sandbox-egress-pin');
+      await pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7');
+      expect((await readMetadata()).egress_ips).toEqual(['2001:db8::7']);
+    });
+
+    test('a row pinned before per-family pins keeps its one address outside a boot window', async () => {
+      await seed({ egress_ip: '2001:db8::7', initSucceededAt: '2026-01-01T00:00:00.000Z' });
+      const { pinSandboxEgressIp } = await import('../platform/services/sandbox-egress-pin');
+      await pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7');
+      const metadata = await readMetadata();
+      expect(metadata.egress_ip).toBe('2001:db8::7');
+      expect(metadata.egress_ips).toBeUndefined();
+    });
+
+    test('a resumed box adds its missing family, and never replaces a pinned one', async () => {
+      await seed({ egress_ip: '2001:db8::7', providerRunningConfirmedAt: new Date().toISOString() });
+      const { pinSandboxEgressIp } = await import('../platform/services/sandbox-egress-pin');
+      await pinSandboxEgressIp(SANDBOX_ID, '2001:db8::9');
+      await pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7');
+      const metadata = await readMetadata();
+      expect(metadata.egress_ip).toBe('2001:db8::7');
+      expect(metadata.egress_ips).toEqual(['2001:db8::7', '203.0.113.7']);
+    });
+
+    test('an owner-scoped pin writes only a provisioning or active row of that account', async () => {
+      const { pinSandboxEgressIp } = await import('../platform/services/sandbox-egress-pin');
+      await pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7', { accountId: '00000000-0000-4000-a000-0000000000ff' });
+      expect((await readMetadata()).egress_ip).toBeUndefined();
+      await pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7', { accountId: ACCOUNT_ID });
+      expect((await readMetadata()).egress_ip).toBe('203.0.113.7');
     });
 
     test('an empty-string pin counts as unpinned and is replaced', async () => {
@@ -147,7 +224,7 @@ describe('session_sandboxes.metadata writers merge atomically (real PostgreSQL)'
       );
       const { pinSandboxEgressIp } = await import('../platform/services/sandbox-egress-pin');
       await pinSandboxEgressIp(SANDBOX_ID, '203.0.113.7');
-      expect(await readMetadata()).toEqual({ egress_ip: '203.0.113.7' });
+      expect(await readMetadata()).toMatchObject({ egress_ip: '203.0.113.7', egress_ips: ['203.0.113.7'] });
     });
   });
 

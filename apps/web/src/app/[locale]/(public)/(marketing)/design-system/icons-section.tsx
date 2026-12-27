@@ -12,7 +12,6 @@ import {
   MagnifyingGlassIcon,
   PaperPlaneTiltIcon,
   PlusIcon,
-  RobotIcon,
   TrashIcon,
   UsersIcon,
   WarningIcon,
@@ -23,6 +22,7 @@ import { useTranslations } from '@/i18n/use-translations';
 import { useState } from 'react';
 
 import { DEFAULT_ICON_WEIGHT, SHIPPED_ICON_WEIGHTS, cn } from '@kortix/ui';
+import { AgentIcon } from '@kortix/ui/icons';
 
 const SAMPLE_ICONS: Icon[] = [
   PlusIcon,
@@ -37,7 +37,7 @@ const SAMPLE_ICONS: Icon[] = [
   ChatCircleIcon,
   FolderIcon,
   UsersIcon,
-  RobotIcon,
+  AgentIcon,
   LightningIcon,
   PaperPlaneTiltIcon,
 ];
@@ -57,7 +57,7 @@ export function IconsSection() {
         {tI18nComplete.raw('text76bb44782d37')}
       </p>
       <div className="space-y-4">
-        <div className="flex w-fit items-center gap-0.5 rounded-md border p-1">
+        <div className="flex w-fit items-center gap-0.5 rounded-lg border p-1">
           {/* Only the weights the bundle carries (see SHIPPED_ICON_WEIGHTS). */}
           {SHIPPED_ICON_WEIGHTS.map((w) => (
             <button
@@ -66,7 +66,7 @@ export function IconsSection() {
               aria-pressed={w === weight}
               onClick={() => setWeight(w)}
               className={cn(
-                'rounded-sm px-2 py-1 text-xs font-medium capitalize transition-colors',
+                'rounded-md px-2 py-1 text-xs font-medium capitalize transition-colors',
                 w === weight
                   ? 'bg-foreground text-background'
                   : 'text-muted-foreground hover:text-foreground',
@@ -76,7 +76,7 @@ export function IconsSection() {
             </button>
           ))}
         </div>
-        <div className="grid grid-cols-8 gap-3 rounded-md border p-4">
+        <div className="grid grid-cols-8 gap-3 rounded-lg border p-4">
           {SAMPLE_ICONS.map((SampleIcon) => (
             // Phosphor sets a unique displayName on every icon component.
             <div key={SampleIcon.displayName} className="flex items-center justify-center py-2">

@@ -1,4 +1,7 @@
 /** The connector lists: the gateway catalog a principal can use (listCatalog) and the admin dashboard list (listConnectors). */
+import { kortixAgentServiceForUrl, shownConnectorName } from './kortix-agent/host';
+import { KORTIX_CONNECTOR_SLUG } from '../iam/kortix-rules';
+import { ensurePlatformConnectors, lacksKortixConnector } from './kortix-agent/ensure';
 import { unannotatedActionRisk } from './action-risk';
 import { likelyToolRisk } from './policy-templates';
 import type { Risk } from './types';
@@ -23,7 +26,7 @@ import {
 import { config } from '../config';
 import { db } from '../shared/db';
 import { hideSupersededSlack } from './channel-rules';
-import { resolveFallbackIcons } from './connector-icon';
+import { connectorIconsFor } from './connector-icons-live';
 import { connectorCatalogIcons } from './connector-catalog';
 import { buildAdminConnectorViews, signedInComposioSlugs } from './connector-list';
 import {
@@ -52,6 +55,7 @@ import {
   loadDefaultModeFor,
   loadProjectPoliciesFor,
 } from './db-deps-rows';
+import { isRetiredProvider } from './retired-provider';
 
 /** A session's connection visibility, defaulting to `private` (also the no-session default). */
 async function sessionVisibility(
@@ -96,6 +100,11 @@ async function catalogAccountsFor(
   }));
 }
 
+/** A Kortix agent-identity connector (kortix-agent/host.ts): Kortix mints each account's credential. */
+function isKortixAgentConnector(row: { providerType: string; config: unknown }): boolean {
+  return row.providerType === 'mcp' && kortixAgentServiceForUrl(String((row.config as { url?: unknown } | null)?.url ?? '')) !== null;
+}
+
 /** The catalog a principal can actually use (agent grant + credential present + not blocked). */
 export async function listCatalog(
   p: ConnectorPrincipal,
@@ -104,10 +113,12 @@ export async function listCatalog(
   const wantedSlug = options.slug ? canonicalConnectorAlias(options.slug) : null;
   if (!wantedSlug || wantedSlug === COMPUTER_SLUG) await ensureProjectComputer(p.projectId, p.userId);
   const allConns = hideSupersededSlack(
-    await db
-      .select()
-      .from(connectors)
-      .where(and(eq(connectors.projectId, p.projectId), eq(connectors.enabled, true))),
+    (
+      await db
+        .select()
+        .from(connectors)
+        .where(and(eq(connectors.projectId, p.projectId), eq(connectors.enabled, true)))
+    ).filter((row) => !isRetiredProvider(row.providerType)),
   );
   const conns = wantedSlug
     ? allConns.filter((row) => canonicalConnectorAlias(row.slug) === wantedSlug)
@@ -209,7 +220,6 @@ export async function listCatalog(
         path: a.path,
         description: a.description,
         risk: a.risk as Risk,
-        bindingKind: (a.binding as { kind?: string } | null)?.kind ?? null,
       }),
     }));
     // The same set layer the gateway applies: the catalog never advertises a
@@ -219,7 +229,7 @@ export async function listCatalog(
     const setMissing = setName !== null && !setPolicies;
     return {
       slug: row.slug,
-      name: row.name,
+      name: shownConnectorName(row),
       provider: row.providerType,
       platform: channelPlatform(row.config),
       status: row.status,
@@ -308,11 +318,17 @@ export async function listConnectors(
   actingUserId?: string | null,
   options: { includeSchemas?: boolean } = {},
 ): Promise<AdminConnectorView[]> {
-  await ensureProjectComputer(projectId, actingUserId ?? null);
+  const readRows = async () => db.select().from(connectors).where(eq(connectors.projectId, projectId));
+  const [computerWritten, readNow] = await Promise.all([ensureProjectComputer(projectId, actingUserId ?? null), readRows()]);
+  let rows = computerWritten ? await readRows() : readNow;
+  // `kortix` is in every project: one with no row yet gets it here
+  // (`kortix-agent/ensure.ts`); the connector sweep never makes it.
+  if (lacksKortixConnector(rows)) {
+    await ensurePlatformConnectors(projectId, [KORTIX_CONNECTOR_SLUG]);
+    rows = await readRows();
+  }
   const conns = await hideMachinelessComputers(
-    hideSupersededSlack(
-      await db.select().from(connectors).where(eq(connectors.projectId, projectId)),
-    ),
+    hideSupersededSlack(rows.filter((row) => !isRetiredProvider(row.providerType))),
   );
   if (conns.length === 0) return [];
 
@@ -349,6 +365,8 @@ export async function listConnectors(
     connectedChannelSlugs,
     entitledByConnector,
     validBoundSecrets,
+    ownershipRows,
+    fallbackIcons,
   ] =
     await Promise.all([
       db
@@ -429,6 +447,24 @@ export async function listConnectors(
                 eq(projectSecrets.consumer, 'connector'),
               ),
             ),
+      db
+        .select({
+          connectorId: connectorConnections.connectorId,
+          ownerType: connectorConnections.ownerType,
+        })
+        .from(connectorConnections)
+        .where(
+          and(
+            inArray(
+              connectorConnections.connectorId,
+              conns.map((row) => row.connectorId),
+            ),
+            eq(connectorConnections.status, 'active'),
+          ),
+        ),
+      connectorIconsFor(
+        conns.map((row) => ({ slug: row.slug, name: row.name, provider: row.providerType, config: row.config })),
+      ),
     ]);
   // A catalog fetched with one member's personal account
   // (`config.catalog_source: 'member'`) is listed only to a caller with a
@@ -463,24 +499,6 @@ export async function listConnectors(
   // inert no-op, but the field stays on the wire so an older client keeps
   // parsing the response. It answers one question: does this connector's live
   // set of accounts look private-only?
-  const ownershipRows =
-    conns.length === 0
-      ? []
-      : await db
-          .select({
-            connectorId: connectorConnections.connectorId,
-            ownerType: connectorConnections.ownerType,
-          })
-          .from(connectorConnections)
-          .where(
-            and(
-              inArray(
-                connectorConnections.connectorId,
-                conns.map((row) => row.connectorId),
-              ),
-              eq(connectorConnections.status, 'active'),
-            ),
-          );
   const memberOwned = new Set<string>();
   const projectOwned = new Set<string>();
   for (const row of ownershipRows) {
@@ -516,19 +534,6 @@ export async function listConnectors(
     }
   }
   for (const slug of authorizedComposioSlugs) connectedSlugs.add(slug);
-  const fallbackIcons = await resolveFallbackIcons(
-    conns.map((row) => ({
-      slug: row.slug,
-      name: row.name,
-      provider: row.providerType,
-      config: row.config,
-    })),
-    {
-      composioLogo: async (app) =>
-        config.COMPOSIO_API_KEY ? (await import('./composio')).composioToolkitLogo(app) : null,
-      catalogIcons: connectorCatalogIcons,
-    },
-  );
   const candidates = conns.map((row) => {
     const { auth, hasAuth } = authOf(row);
     const config = row.config as {
@@ -538,13 +543,11 @@ export async function listConnectors(
     } | null;
     return {
       slug: row.slug,
-      name: row.name,
+      name: shownConnectorName(row),
       provider: row.providerType,
       platform: channelPlatform(row.config),
-      iconUrl:
-        typeof config?.icon_url === 'string' && config.icon_url
-          ? config.icon_url
-          : (fallbackIcons.get(row.slug) ?? null),
+      app: row.providerType === 'app' ? String((row.config as { app?: unknown } | null)?.app ?? '') || null : null,
+      iconUrl: fallbackIcons.get(row.slug) ?? null,
       // A composio connector whose authorization never completed reports
       // `needs_auth` rather than the stored `active`. The gateway already
       // refuses every call on such a connector, so reporting `active` made the
@@ -598,7 +601,7 @@ export async function listConnectors(
       secretIdentifier: row.authSecret,
       credentialSource: !hasAuth
         ? ('none' as const)
-        : row.providerType === 'channel'
+        : row.providerType === 'channel' || isKortixAgentConnector(row)
           ? ('platform' as const)
           : storedCredentialSlugs.has(row.slug)
             ? ('stored' as const)

@@ -28,9 +28,9 @@
  * race cannot both miss each other's row.
  */
 import { sessionLifecycleCommands } from '@kortix/db';
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, like, or, sql, type SQL } from 'drizzle-orm';
 import { logger } from '../lib/logger';
-import { db } from '../shared/db';
+import { db, withDbTransaction } from '../shared/db';
 import { buildContinueSessionCommandValues, drainSessionLifecycleQueue } from './session-lifecycle';
 import type { SessionInvocationSource } from './session-lifecycle/types';
 import { mintWireMessageId } from './wire-message-id';
@@ -58,6 +58,12 @@ export interface SessionNotice {
   text: string;
   /** Dedupe key: a second notice with the same key inserts nothing. */
   key: string;
+  /**
+   * A LIKE pattern on command keys: a command of this session whose key
+   * matches already carries the notice, so it inserts nothing
+   * (`enqueueUnlessNoticed` is the other side).
+   */
+  carriedBy?: string;
   /** The session the notice is about, for the transcript's author. */
   authorSessionId?: string | null;
 }
@@ -75,21 +81,30 @@ type NoticePayload = {
   parts?: { type: string; text: string; synthetic?: boolean }[];
   noticeBatch?: boolean;
   noticeKeys?: string[];
+  /** Every session whose notice the batch carries: `authorSessionId` names only the first notice's. */
+  noticeAuthorSessionIds?: string[];
 };
+
+/** The batch's author sessions with `author` added, each once. */
+function noticeAuthors(seen: string[] | undefined, author: string | null | undefined): string[] {
+  const out = [...(seen ?? [])];
+  if (author && !out.includes(author)) out.push(author);
+  return out;
+}
 
 /** Enqueue one notice, appended to the session's waiting notice row when one exists. */
 export async function enqueueSessionNotice(notice: SessionNotice): Promise<EnqueuedNotice> {
   const result = await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`notice-batch:${notice.sessionId}`}))`);
+    await lockSessionNotices(tx, notice.sessionId);
     const [seen] = await tx
       .select({ commandId: sessionLifecycleCommands.commandId })
       .from(sessionLifecycleCommands)
       .where(or(
         eq(sessionLifecycleCommands.idempotencyKey, notice.key),
-        and(
-          eq(sessionLifecycleCommands.sessionId, notice.sessionId),
-          sql`${sessionLifecycleCommands.payload}->'noticeKeys' @> ${JSON.stringify([notice.key])}::jsonb`,
-        ),
+        noticeIn(notice.sessionId, notice.key),
+        notice.carriedBy
+          ? and(eq(sessionLifecycleCommands.sessionId, notice.sessionId), like(sessionLifecycleCommands.idempotencyKey, notice.carriedBy))
+          : undefined,
       ))
       .limit(1);
     if (seen) return { rowKey: notice.key, deduped: true, coalesced: false };
@@ -120,6 +135,8 @@ export async function enqueueSessionNotice(notice: SessionNotice): Promise<Enque
         text,
         parts: [{ type: 'text', text, synthetic: true }],
         noticeKeys: [...(payload.noticeKeys ?? []), notice.key],
+        // Every session whose text the batch carries decides the turn's reach mark (`deliveryAuthorSessions`).
+        noticeAuthorSessionIds: noticeAuthors(payload.noticeAuthorSessionIds, notice.authorSessionId),
       };
       await tx.update(sessionLifecycleCommands)
         .set({ payload: next as Record<string, unknown>, updatedAt: new Date() })
@@ -146,12 +163,47 @@ export async function enqueueSessionNotice(notice: SessionNotice): Promise<Enque
       availableAt: new Date(Date.now() + holdMs),
     });
     await tx.insert(sessionLifecycleCommands)
-      .values({ ...values, payload: { ...values.payload, noticeBatch: true, noticeKeys: [notice.key] } })
+      .values({ ...values, payload: { ...values.payload, noticeBatch: true, noticeKeys: [notice.key], noticeAuthorSessionIds: noticeAuthors([], notice.authorSessionId) } })
       .onConflictDoNothing({ target: sessionLifecycleCommands.idempotencyKey });
     return { rowKey: notice.key, deduped: false, coalesced: false };
   });
   if (!result.deduped && !result.coalesced) scheduleKick(result.rowKey);
   return result;
+}
+
+/**
+ * Run `enqueue`, a prompt that carries the notice `key` into `sessionId`,
+ * unless that notice already reached the session. It checks and enqueues in
+ * one transaction under the session's notice lock (`db` is that transaction
+ * inside `enqueue` too: one connection), so the notice (with `carriedBy`
+ * matching the prompt's key) and the prompt never both land.
+ */
+export async function enqueueUnlessNoticed<T>(sessionId: string, key: string, enqueue: () => Promise<T>): Promise<T | 'noticed'> {
+  return withDbTransaction(async () => {
+    await lockSessionNotices(db, sessionId);
+    const [seen] = await db
+      .select({ commandId: sessionLifecycleCommands.commandId })
+      .from(sessionLifecycleCommands)
+      .where(noticeIn(sessionId, key))
+      .limit(1);
+    return seen ? 'noticed' : enqueue();
+  });
+}
+
+/** One advisory lock per session serializes everything that reads and writes its notices. */
+async function lockSessionNotices(tx: Pick<typeof db, 'execute'>, sessionId: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`notice-batch:${sessionId}`}))`);
+}
+
+/** The notice `key` reached `sessionId`: a row of its own or riding in another notice's row. */
+function noticeIn(sessionId: string, key: string): SQL | undefined {
+  return and(
+    eq(sessionLifecycleCommands.sessionId, sessionId),
+    or(
+      eq(sessionLifecycleCommands.idempotencyKey, key),
+      sql`${sessionLifecycleCommands.payload}->'noticeKeys' @> ${JSON.stringify([key])}::jsonb`,
+    ),
+  );
 }
 
 /**

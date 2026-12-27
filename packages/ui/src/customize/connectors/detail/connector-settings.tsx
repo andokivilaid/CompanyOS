@@ -43,7 +43,7 @@ interface ConnectorSettingsProps {
  * `ConnectionsList` for a direct provider, same as a managed one, so this is
  * the only mount left — showing it on both tabs would print the same form
  * twice. A managed
- * (Composio/Pipedream), channel, or computer connector has no transport
+ * (Composio), channel, or computer connector has no transport
  * config to edit, so it is skipped here.
  *
  * The "Connects as" row is gone. `connectors.authorization_strategy` was a
@@ -98,7 +98,7 @@ export function ConnectorSettings({
 
   return (
     <div className="space-y-8">
-      <div className="bg-popover divide-y rounded-md border">
+      <div className="bg-popover divide-y rounded-lg border">
         <div className="flex items-center justify-between gap-4 px-4 py-3">
           <div className="min-w-0">
             <Label htmlFor={nameId} className="text-sm font-medium">
@@ -124,7 +124,6 @@ export function ConnectorSettings({
             />
             <Button
               type="submit"
-              size="sm"
               variant="secondary"
               className="shrink-0 gap-1.5"
               disabled={!nameChanged || rename.isPending}
@@ -162,9 +161,9 @@ export function ConnectorSettings({
 
       {/* The only path to a second profile of this app. Most people want
           another account (Accounts) or different rules per agent (a rule set
-          on Tools & rules), so the row says that first. */}
+          on Rules), so the row says that first. */}
       {!isChannel && !isComputer ? (
-        <div className="bg-popover rounded-md border px-4 py-3">
+        <div className="bg-popover rounded-lg border px-4 py-3">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <p className="text-foreground text-sm font-medium">{t('anotherProfileTitle')}</p>
@@ -172,7 +171,7 @@ export function ConnectorSettings({
                 {t('anotherProfileHelp', { name: displayName })}
               </p>
             </div>
-            <Button asChild size="sm" variant="outline" className="shrink-0 gap-1.5">
+            <Button asChild variant="outline" className="shrink-0 gap-1.5">
               <Link
                 href={
                   app
@@ -193,7 +192,7 @@ export function ConnectorSettings({
           The row stays neutral — `variant="destructive"` belongs on the confirm
           button inside `ConfirmDialog`, not on the panel. */}
       {!isChannel && !isComputer ? (
-        <div className="bg-popover rounded-md border px-4 py-3">
+        <div className="bg-popover rounded-lg border px-4 py-3">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <p className="text-foreground text-sm font-medium">
@@ -202,7 +201,6 @@ export function ConnectorSettings({
               <p className="text-muted-foreground mt-0.5 text-xs text-pretty">{t('removeHelp')}</p>
             </div>
             <Button
-              size="sm"
               variant="outline"
               className="shrink-0 gap-1.5 active:scale-[0.96]"
               onClick={() => setConfirmDelete(true)}

@@ -8,6 +8,7 @@ import { act, create } from 'react-test-renderer';
 
 import { IntlTestProvider } from '../../test-utils/intl';
 import { PeerMessageRow } from './peer-message-row';
+import { WorkFoldContext } from './turn-work-accordion';
 import { UserMessage } from './user-message';
 import { parsePeerMessagePrompt } from '@kortix/shared';
 
@@ -65,6 +66,19 @@ describe('a cross-session message in the thread', () => {
     expect(html).toContain('aria-expanded="true"');
   });
 
+  test('under a "Worked for" row a message is one closed line: the answer above it says what it means', () => {
+    const info = parsePeerMessagePrompt(prompt('message', 'Section 2 is written.\nIt leads with trust.', 'Section 2 done: positioning'))!;
+    const html = render(
+      <WorkFoldContext.Provider value>
+        <PeerMessageRow info={info} />
+      </WorkFoldContext.Provider>,
+    );
+    const text = textOf(html);
+    expect(text).toContain('Section 2 done: positioning');
+    expect(html).toContain('aria-expanded="false"');
+    expect(text).not.toContain('It leads with trust.');
+  });
+
   test('each kind has its own word on the right', () => {
     const cases: Array<[PeerMessageKind, string]> = [
       ['message', '>Message</span>'],
@@ -115,7 +129,7 @@ describe('the message row', () => {
   test('a message and an idle notice are both one agent row with the sender face; only the idle notice carries a done state', () => {
     const message = render(<PeerMessageRow info={parsePeerMessagePrompt(prompt('message', 'Line one.\nLine two.', 'Heads up'))!} />);
     expect(message).toContain('data-tone="agent"');
-    expect(message).not.toContain('rounded-lg border');
+    expect(message).not.toContain('rounded-xl border');
     expect(textOf(message)).toContain('Heads up');
     expect(message).not.toContain('data-agent-status');
     const idle = render(<PeerMessageRow info={parsePeerMessagePrompt(prompt('idle_notice', 'reviewer finished its turn and is idle.'))!} />);

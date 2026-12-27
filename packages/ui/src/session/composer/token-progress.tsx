@@ -13,7 +13,7 @@ import { cn } from '../../lib/utils';
 import type { SessionLogMessage } from '@kortix/sdk';
 import type { FlatModel } from '@kortix/sdk/react';
 import { ContextRing } from './context-ring';
-import { formatContextCount, getContextUsage } from './context-usage';
+import { formatContextCount, getContextUsage, type ContextUsage } from './context-usage';
 import type { ContextBreakdown } from './context-usage';
 
 export {
@@ -23,10 +23,14 @@ export {
 export type { ContextBreakdown } from './context-usage';
 
 interface TokenProgressProps {
-  messages: SessionLogMessage[] | undefined;
+  messages?: SessionLogMessage[] | undefined;
+  /** Precomputed context usage — lets hosts avoid passing raw streaming `messages`. */
+  contextUsage?: ContextUsage;
   models?: FlatModel[];
   selectedModel?: { providerID: string; modelID: string } | null;
   onContextClick?: () => void;
+  /** the card in plain words, without token counts. */
+  plain?: boolean;
 }
 
 type UsageHeadlineKind = 'healthy' | 'warning' | 'danger';
@@ -54,6 +58,14 @@ const HEADLINE_TITLE_KEY = {
   warning: 'titleWarning',
   danger: 'titleDanger',
 } as const;
+
+/** The card's headline and the ring's name: a healthy plain reading is "Context window". */
+function useUsageTitle(tone: StatusTone, plain: boolean): string {
+  const t = useTranslations('hardcodedUi.featuresSessionComposerTokenProgress');
+  const tPlain = useTranslations('sessionSimple');
+  const headline = contextUsageHeadlineKind(tone);
+  return plain && headline === 'healthy' ? tPlain('memoryTitle') : t(HEADLINE_TITLE_KEY[headline]);
+}
 
 const HEADLINE_TIP_KEY = {
   healthy: null,
@@ -89,6 +101,7 @@ export function ContextUsageCard({
   modelName,
   interactive,
   onViewDetails,
+  plain = false,
 }: {
   breakdown: ContextBreakdown;
   limit: number | null;
@@ -97,11 +110,14 @@ export function ContextUsageCard({
   modelName: string | null;
   interactive: boolean;
   onViewDetails?: () => void;
+  /** a plain title and one line instead of token counts, breakdown and window. */
+  plain?: boolean;
 }) {
   const t = useTranslations('hardcodedUi.featuresSessionComposerTokenProgress');
+  const tPlain = useTranslations('sessionSimple');
   const percent = Math.round(ratio * 100);
   const headline = contextUsageHeadlineKind(tone);
-  const title = t(HEADLINE_TITLE_KEY[headline]);
+  const title = useUsageTitle(tone, plain);
   const tipKey = HEADLINE_TIP_KEY[headline];
   const tip = tipKey ? t(tipKey) : null;
   const remaining = limit === null ? null : Math.max(limit - breakdown.total, 0);
@@ -149,20 +165,24 @@ export function ContextUsageCard({
           indicatorClassName={cn(STATUS_DOT[tone], 'motion-reduce:transition-none')}
         />
 
-        <div className="flex items-baseline justify-between gap-3 text-xs">
-          <span className="text-muted-foreground tabular-nums">
-            {t('usedCount', { used: formatContextCount(breakdown.total) })}
-          </span>
-          {remaining !== null ? (
-            <span className="text-foreground font-medium tabular-nums">
-              {t('remainingCount', { remaining: formatContextCount(remaining) })}
+        {plain ? (
+          <p className="text-muted-foreground text-xs text-pretty">{tPlain('memoryDescription')}</p>
+        ) : (
+          <div className="flex items-baseline justify-between gap-3 text-xs">
+            <span className="text-muted-foreground tabular-nums">
+              {t('usedCount', { used: formatContextCount(breakdown.total) })}
             </span>
-          ) : null}
-        </div>
+            {remaining !== null ? (
+              <span className="text-foreground font-medium tabular-nums">
+                {t('remainingCount', { remaining: formatContextCount(remaining) })}
+              </span>
+            ) : null}
+          </div>
+        )}
       </div>
 
       {/* Tier 3 — composition. Only kinds the model actually reported. */}
-      {rows.length > 0 ? (
+      {!plain && rows.length > 0 ? (
         <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 border-t pt-3 text-xs">
           {rows.map((row) => (
             <Fragment key={row.key}>
@@ -175,14 +195,16 @@ export function ContextUsageCard({
         </dl>
       ) : null}
 
-      <p className="text-muted-foreground flex items-baseline justify-between gap-3 border-t pt-3 text-xs">
-        <span className="truncate">{modelName ?? t('modelUnknown')}</span>
-        {limit !== null ? (
-          <span className="shrink-0 tabular-nums">
-            {t('windowMeta', { limit: formatContextCount(limit) })}
-          </span>
-        ) : null}
-      </p>
+      {plain ? null : (
+        <p className="text-muted-foreground flex items-baseline justify-between gap-3 border-t pt-3 text-xs">
+          <span className="truncate">{modelName ?? t('modelUnknown')}</span>
+          {limit !== null ? (
+            <span className="shrink-0 tabular-nums">
+              {t('windowMeta', { limit: formatContextCount(limit) })}
+            </span>
+          ) : null}
+        </p>
+      )}
 
       {tip ? (
         <p className="text-muted-foreground flex gap-1.5 text-xs text-pretty">
@@ -197,13 +219,12 @@ export function ContextUsageCard({
       {interactive && onViewDetails ? (
         <Button
           type="button"
-          variant="accent"
-          size="sm"
+          variant="secondary"
           onClick={(e) => {
             e.stopPropagation();
             onViewDetails();
           }}
-          className="w-full justify-between rounded-sm px-2.5 text-xs active:scale-[0.97]"
+          className="w-full justify-between rounded-md px-2.5 text-xs active:scale-[0.97]"
         >
           {t('viewDetails')}
           <CaretRightIcon className="text-muted-foreground size-3.5" />
@@ -215,27 +236,30 @@ export function ContextUsageCard({
 
 export function TokenProgress({
   messages,
+  contextUsage: contextUsageProp,
   models,
   selectedModel,
   onContextClick,
+  plain = false,
 }: TokenProgressProps) {
   const t = useTranslations('hardcodedUi.featuresSessionComposerTokenProgress');
   const { breakdown, limit: contextLimit, ratio, tone, percent, modelName } = useMemo(
-    () => getContextUsage(messages, models, selectedModel),
-    [messages, models, selectedModel],
+    () => contextUsageProp ?? getContextUsage(messages, models, selectedModel),
+    [contextUsageProp, messages, models, selectedModel],
   );
+  const title = useUsageTitle(tone, plain);
   if (breakdown.total === 0 && !onContextClick) return null;
 
   // Screen readers get the reading, not just the band — "Getting full" alone
   // omits the one number a sighted user gets from the arc.
-  const ariaLabel = `${t(HEADLINE_TITLE_KEY[contextUsageHeadlineKind(tone)])} — ${t('percentFull', { percent })}`;
+  const ariaLabel = `${title} — ${t('percentFull', { percent })}`;
 
   return (
-    <HoverCard openDelay={200} closeDelay={100}>
+    <HoverCard>
       <HoverCardTrigger asChild>
         <span data-slot="token-progress" className="relative inline-flex shrink-0">
           <Button
-            variant="transparent"
+            variant="ghost"
             size="icon"
             type="button"
             // `hit-area-1`: the ring is a 28px control and, on a phone, the
@@ -259,7 +283,7 @@ export function TokenProgress({
           </Button>
         </span>
       </HoverCardTrigger>
-      <HoverCardContent side="top" align="center" sideOffset={8} className="w-72 p-3.5 shadow-md">
+      <HoverCardContent side="top" align="center" sideOffset={8} className="w-72 p-3.5">
         <ContextUsageCard
           breakdown={breakdown}
           limit={contextLimit}
@@ -268,6 +292,7 @@ export function TokenProgress({
           modelName={modelName}
           interactive={Boolean(onContextClick)}
           onViewDetails={onContextClick}
+          plain={plain}
         />
       </HoverCardContent>
     </HoverCard>

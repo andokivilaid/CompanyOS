@@ -14,7 +14,8 @@ import { errorToast, successToast } from '../../primitives/toast';
 import { UiLink } from '../../providers/ui-provider';
 import { SessionPeek } from '../../session/agents/session-peek';
 import { useSteerSession } from '../../session/agents/steer-session';
-import { boardAgentLabel, boardStateOf } from './board-grouping';
+import { AgentInlineMark } from '../../internal/components/agent-mark';
+import { boardAgentLabel, boardAgentOf, boardStateOf } from './board-grouping';
 import { BoardStateMark } from './board-state-mark';
 
 /**
@@ -65,6 +66,7 @@ export function BoardPeek({
   };
 
   const state = session ? boardStateOf(session, needsYouCount) : null;
+  const agentSlug = session ? boardAgentOf(session) : null;
   const agent = session ? boardAgentLabel(session) : null;
 
   return (
@@ -84,16 +86,17 @@ export function BoardPeek({
                 <SheetDescription asChild>
                   <div className="text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs">
                     <BoardStateMark state={state} />
-                    {agent ? (
+                    {agentSlug && agent ? (
                       <>
                         <span aria-hidden>·</span>
+                        <AgentInlineMark slug={agentSlug} size={14} known />
                         <span className="truncate">{agent}</span>
                       </>
                     ) : null}
                   </div>
                 </SheetDescription>
               </div>
-              <Button asChild variant="outline" size="sm" className="shrink-0 gap-1.5">
+              <Button asChild variant="outline" className="shrink-0 gap-1.5">
                 <UiLink href={uiRoutes().session(projectId, session.session_id)}>
                   <ArrowSquareOutIcon className="size-3.5 shrink-0" />
                   {t('openSession')}
@@ -126,7 +129,7 @@ export function BoardPeek({
                 disabled={send.isPending}
                 className="min-w-0 flex-1"
               />
-              <Button type="submit" size="sm" className="shrink-0 gap-1.5" disabled={!reply.trim() || send.isPending}>
+              <Button type="submit" className="shrink-0 gap-1.5" disabled={!reply.trim() || send.isPending}>
                 {send.isPending ? (
                   <Loading className="size-3.5 shrink-0" />
                 ) : (

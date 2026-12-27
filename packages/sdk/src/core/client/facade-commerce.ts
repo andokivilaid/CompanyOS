@@ -74,6 +74,6 @@ export function bindCommerce() {
     revoke: P.revokeSandboxShare,
   };
 
-  /** Deployment-wide flag: is the easy-connect (Pipedream) provider configured? Not project-scoped. */
+  /** Deployment-wide flag: is a hosted sign-in (easy-connect) provider configured? Not project-scoped. */
   return { billing, sandboxShares };
 }

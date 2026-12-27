@@ -48,7 +48,7 @@ export function Prompt({
           {author}
         </span>
       ) : null}
-      <p className="bg-secondary text-foreground max-w-[85%] rounded-lg px-3.5 py-2.5 text-sm text-pretty">
+      <p className="bg-secondary text-foreground max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm text-pretty">
         {children}
       </p>
     </div>
@@ -121,7 +121,7 @@ export function ApprovalCard({
   const tMarketing = useTranslations('hardcodedUi.i18nComplete');
 
   return (
-    <div className={cn('bg-popover overflow-hidden rounded-lg border', className)}>
+    <div className={cn('bg-popover overflow-hidden rounded-xl border', className)}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2">
         {approved ? (
           <ShieldCheckIcon className="text-kortix-green size-4 shrink-0" aria-hidden />
@@ -142,10 +142,10 @@ export function ApprovalCard({
         </span>
         {approved ? null : (
           <span className="flex items-center gap-1.5">
-            <span className="text-foreground rounded-md border px-2.5 py-1 text-xs font-medium">
+            <span className="text-foreground rounded-lg border px-2.5 py-1 text-xs font-medium">
               {tMarketing('text05a2d7332eb9')}
             </span>
-            <span className="bg-foreground text-background rounded-md px-2.5 py-1 text-xs font-medium">
+            <span className="bg-foreground text-background rounded-lg px-2.5 py-1 text-xs font-medium">
               {tMarketing('text6007acbe30b2')}
             </span>
           </span>
@@ -167,7 +167,7 @@ export function Verdict({ kind, label }: { kind: keyof typeof VERDICT; label: st
   return (
     <span
       className={cn(
-        'text-foreground inline-flex shrink-0 items-center gap-1.5 rounded-sm px-2 py-0.5 text-sm font-medium',
+        'text-foreground inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-sm font-medium',
         tone.tint,
       )}
     >

@@ -13,7 +13,7 @@ import { parseAccountSection } from './sections';
  * The account hub is a router now (Workspaces ux.md section 4): every place in
  * it — `?accountId=<a>&accountTab=<t>` on an old link, or a `hubTarget()` a
  * pane still opens — is a section of the workspace's settings,
- * `/workspaces/<id>/admin/<section>`.
+ * `/workspaces/<id>/settings/<section>`.
  */
 
 /** The workspace page a hub place opens, for the workspace `projectId`. */

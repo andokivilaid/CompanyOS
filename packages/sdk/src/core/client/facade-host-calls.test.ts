@@ -26,6 +26,67 @@ test('project(id).changeRequests.update edits the title', async () => {
   expect(calls[0]).toEqual({ method: 'PATCH', url: 'http://test.local/workspaces/P1/change-requests/cr-1', body: { title: 'T' } });
 });
 
+test('project(id).changeRequests.revert POSTs the revert route', async () => {
+  await kortix.project('P1').changeRequests.revert('cr-1');
+  expect(calls[0]).toEqual({ method: 'POST', url: 'http://test.local/workspaces/P1/change-requests/cr-1/revert', body: {} });
+});
+
+// Drive-style Access Plan A6.1: the suggestions (held config changes) on the workspace handle.
+test('workspace(id).changeRequests.suggestions lists the held config changes among the open change requests', async () => {
+  const page = await kortix.workspace('W1').changeRequests.suggestions({ limit: 20, cursor: 'c9' });
+  expect(calls[0]).toEqual({ method: 'GET', url: 'http://test.local/workspaces/W1/change-requests?status=open&held=any&limit=20&cursor=c9', body: undefined });
+  // The stub answers no change requests: nothing held, the last page.
+  expect(page).toEqual({ suggestions: [], next_cursor: null });
+});
+
+// Config Volume P4.6: the config version routes on the workspace handle.
+test('workspace(id).config saves, lists, reads, restores and reverts versions', async () => {
+  const config = kortix.workspace('W1').config;
+  await config.save({ files: [{ path: 'kortix.yaml', content: 'x' }], removes: [], base: 'vc_1', message: 'm' });
+  await config.versions({ limit: 10, cursor: 'c1' });
+  await config.version('vc_2');
+  await config.restore({ version: 'vc_1', paths: ['kortix.yaml'] });
+  await config.revert('vc_2', { message: 'undo' });
+  expect(calls).toEqual([
+    {
+      method: 'POST',
+      url: 'http://test.local/workspaces/W1/config/changes',
+      body: { files: [{ path: 'kortix.yaml', content: 'x' }], removes: [], base: 'vc_1', message: 'm' },
+    },
+    { method: 'GET', url: 'http://test.local/workspaces/W1/config/versions?limit=10&cursor=c1', body: undefined },
+    { method: 'GET', url: 'http://test.local/workspaces/W1/config/versions/vc_2', body: undefined },
+    { method: 'POST', url: 'http://test.local/workspaces/W1/config/restore', body: { version: 'vc_1', paths: ['kortix.yaml'] } },
+    { method: 'POST', url: 'http://test.local/workspaces/W1/config/versions/vc_2/revert', body: { message: 'undo' } },
+  ]);
+});
+
+// Config Volume P7.2: the git export of the config on the workspace handle.
+test('workspace(id).config reads the git export, exports now, and pauses it', async () => {
+  const config = kortix.workspace('W1').config;
+  await config.export();
+  await config.exportNow();
+  await config.setExportPaused(true);
+  expect(calls).toEqual([
+    { method: 'GET', url: 'http://test.local/workspaces/W1/config/export', body: undefined },
+    { method: 'POST', url: 'http://test.local/workspaces/W1/config/export/run', body: undefined },
+    { method: 'PUT', url: 'http://test.local/workspaces/W1/config/export', body: { paused: true } },
+  ]);
+});
+
+test('workspace(id).gitSync reads the GitHub sync, turns it on, runs it and confirms a delete', async () => {
+  const gitSync = kortix.workspace('W1').gitSync;
+  await gitSync.get();
+  await gitSync.setEnabled(true);
+  await gitSync.run();
+  await gitSync.confirmDeletes('d1');
+  expect(calls).toEqual([
+    { method: 'GET', url: 'http://test.local/workspaces/W1/git/sync', body: undefined },
+    { method: 'PUT', url: 'http://test.local/workspaces/W1/git/sync', body: { enabled: true } },
+    { method: 'POST', url: 'http://test.local/workspaces/W1/git/sync/run', body: undefined },
+    { method: 'POST', url: 'http://test.local/workspaces/W1/git/sync/deletes/confirm', body: { digest: 'd1' } },
+  ]);
+});
+
 test('project(id).files.archiveRequest names the archive download', async () => {
   const request = await kortix.project('P1').files.archiveRequest('main');
   expect(request.url).toBe('http://test.local/workspaces/P1/files/archive?ref=main');
@@ -91,9 +152,21 @@ test('session(pid, sid).setPinned and setArchived write the caller`s own list st
   ]);
 });
 
+test('session(pid, sid).switchAgent switches the session agent in place', async () => {
+  await kortix.session('P1', 'S1').switchAgent('reviewer');
+  expect(calls).toEqual([
+    { method: 'PUT', url: 'http://test.local/workspaces/P1/sessions/S1/agent', body: { agent_name: 'reviewer' } },
+  ]);
+});
+
 test('session(pid, sid).recover continues a lost session on a new computer', async () => {
   await kortix.session('P1', 'S1').recover();
   expect(calls).toEqual([{ method: 'POST', url: 'http://test.local/workspaces/P1/sessions/S1/recover', body: {} }]);
+});
+
+test('session(pid, sid).resize gives the session computer another size', async () => {
+  await kortix.session('P1', 'S1').resize({ cpu: 8, memory: 16 });
+  expect(calls).toEqual([{ method: 'POST', url: 'http://test.local/workspaces/P1/sessions/S1/resize', body: { cpu: 8, memory: 16 } }]);
 });
 
 test('the root builds a sandbox proxy URL from an external id (mobile: no SandboxInfo in hand)', async () => {
@@ -232,4 +305,23 @@ test('project(id).spaces reaches a channel’s apps and links', async () => {
     'DELETE http://test.local/workspaces/P1/spaces/S1/links/L1',
   ]);
   expect(calls[2]!.body).toEqual({ url: 'https://example.test' });
+});
+
+test('session(pid, sid).react and .unreact add and remove a reaction on one of its messages', async () => {
+  await kortix.session('P1', 'S1').react('question:q1', '✅');
+  expect(calls[0]).toEqual({ method: 'PUT', url: 'http://test.local/workspaces/P1/sessions/S1/reactions', body: { message_key: 'question:q1', emoji: '✅' } });
+  await kortix.session('P1', 'S1').unreact('root', '👍');
+  const url = new URL(calls[1]!.url);
+  expect(calls[1]!.method).toBe('DELETE');
+  expect(url.pathname).toBe('/workspaces/P1/sessions/S1/reactions');
+  expect(url.searchParams.get('emoji')).toBe('👍');
+});
+
+test('accounts.dataBoundary reads and changes the EU data boundary', async () => {
+  await kortix.accounts.dataBoundary.get('A1');
+  await kortix.accounts.dataBoundary.set('A1', 'eu');
+  expect(calls).toEqual([
+    { method: 'GET', url: 'http://test.local/accounts/A1/data-boundary', body: undefined },
+    { method: 'PATCH', url: 'http://test.local/accounts/A1/data-boundary', body: { boundary: 'eu' } },
+  ]);
 });

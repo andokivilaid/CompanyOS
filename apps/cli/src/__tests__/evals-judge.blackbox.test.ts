@@ -1,13 +1,12 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { cliCommand } from './support/cli-command.ts';
 
 // `kortix evals judge` asks the LLM gateway (/v1/llm/v1/*) to score the
 // criteria and writes reward.json. The real CLI runs against a fake API that
 // records each gateway request. KORTIX_FEATURE_FLAGS is what a session box sets.
-
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 
 interface Seen { method: string; path: string; auth: string | null; body: Record<string, unknown> | null }
 let server: ReturnType<typeof Bun.serve>;
@@ -41,7 +40,7 @@ test('judge lists the first gateway model, scores through chat completions and w
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith('KORTIX_')) env[key] = value;
   Object.assign(env, { HOME: dir, XDG_CONFIG_HOME: dir, KORTIX_NO_UPDATE_CHECK: '1', NO_COLOR: '1', KORTIX_FEATURE_FLAGS: 'evals', KORTIX_TOKEN: 'kortix_sb_test0000', KORTIX_API_URL: `http://127.0.0.1:${server.port}/v1` });
-  const proc = Bun.spawn(['bun', CLI_ENTRY, 'evals', 'judge', '--criterion', 'report=The report is complete.', '--input', input, '--out', out, '--json'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn([...cliCommand, 'evals', 'judge', '--criterion', 'report=The report is complete.', '--input', input, '--out', out, '--json'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 
   expect({ code, stderr }).toEqual({ code: 0, stderr: '' });

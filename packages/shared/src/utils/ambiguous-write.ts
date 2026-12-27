@@ -25,6 +25,12 @@ export function errorCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+/** The HTTP `status` an SDK `ApiError` (or any error-like value) carries; none when no answer arrived. */
+export function errorStatus(error: unknown): number | undefined {
+  const status = isRecord(error) ? error.status : undefined;
+  return typeof status === "number" ? status : undefined;
+}
+
 export const COMMIT_CONFIRM_ATTEMPTS = 5;
 export const COMMIT_CONFIRM_DELAY_MS = 2_000;
 

@@ -23,10 +23,14 @@
 
 import { getRequestContext } from './request-context';
 
-export type TimingStage = 'auth' | 'gotrue' | 'iam' | 'db' | 'git' | 'http';
+// Tree jobs: admitted-to-start queue wall, then start-to-settlement wall
+// (including downloads, unlike the job's execution timeout budget).
+export type TimingStage = 'auth' | 'token_lookup' | 'journal_commit' | 'gotrue' | 'iam' | 'db' | 'git' | 'git_wait' | 'git_refresh' | 'git_objects' | 'git_diff' | 'http' | 'tree_queue' | 'tree_work' | 'artifact_load' | 'artifact_detail' | 'artifact_participants';
 
 /** Header emission order. Stages with zero operations are omitted. */
-export const TIMING_STAGES: readonly TimingStage[] = ['auth', 'gotrue', 'iam', 'db', 'git', 'http'];
+// Git sub-stages overlap `git` and each other; they are attribution, not an additive split.
+// Fixed labels only: never put a ref, object id, path or upstream URL in a timing entry.
+export const TIMING_STAGES: readonly TimingStage[] = ['auth', 'token_lookup', 'journal_commit', 'gotrue', 'iam', 'db', 'git', 'git_wait', 'git_refresh', 'git_objects', 'git_diff', 'http', 'tree_queue', 'tree_work', 'artifact_load', 'artifact_detail', 'artifact_participants'];
 
 interface StageStat {
   count: number;
@@ -166,6 +170,47 @@ export function formatTurnStageEntries(): string[] {
   const ctx = getRequestContext() as TurnMarksStore | undefined;
   const marks = ctx?.[TURN_MARKS_KEY] ?? [];
   return marks.map((m) => `${TURN_STAGE_PREFIX}${m.label};dur=${Math.round(m.deltaMs)}`);
+}
+
+// ─── Request marks: where in the request the time went ──────────────────────
+//
+// The stages above say how long each layer took, not WHEN: a request whose
+// `api` exceeds its stages by 100-200 ms (the connector call route on dev,
+// 2026-12-07) leaves that remainder unplaced. A mark records the time since the
+// request started at a named point, so the header reads as a timeline
+// (`m-route;dur=62, m-tool;dur=180, m-tool-end;dur=371, …`) and the untimed
+// remainder falls between two marks. Same scope rules as the stages: a no-op
+// outside a request, at most MAX_MARKS per request, the first of a label wins.
+
+const MARKS_KEY = Symbol.for('kortix.server-timing-marks');
+const CLOCK_KEY = Symbol.for('kortix.server-timing-clock');
+const MAX_MARKS = 24;
+
+interface MarksStore {
+  [MARKS_KEY]?: TurnStageMark[];
+  [CLOCK_KEY]?: number;
+}
+
+/** The request's own start, from the Server-Timing middleware: marks count from it. */
+export function startTimingClock(at = performance.now()): void {
+  const ctx = getRequestContext() as MarksStore | undefined;
+  if (ctx && ctx[CLOCK_KEY] === undefined) ctx[CLOCK_KEY] = at;
+}
+
+/** Mark that this request reached `label` now (ms since it started). */
+export function markTiming(label: string): void {
+  const ctx = getRequestContext() as MarksStore | undefined;
+  const start = ctx?.[CLOCK_KEY];
+  if (!ctx || start === undefined) return;
+  const marks = (ctx[MARKS_KEY] ??= []);
+  if (marks.length >= MAX_MARKS || marks.some((m) => m.label === label)) return;
+  marks.push({ label, deltaMs: performance.now() - start });
+}
+
+/** This request's marks as `Server-Timing` entries, in the order they were reached. */
+export function formatMarkEntries(): string[] {
+  const ctx = getRequestContext() as MarksStore | undefined;
+  return (ctx?.[MARKS_KEY] ?? []).map((m) => `m-${m.label};dur=${Math.round(m.deltaMs)}`);
 }
 
 // ─── Outbound HTTP ──────────────────────────────────────────────────────────

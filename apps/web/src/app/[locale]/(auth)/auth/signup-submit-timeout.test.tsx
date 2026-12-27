@@ -7,6 +7,7 @@ import { afterEach, expect, mock, test } from 'bun:test';
 import { act, create } from 'react-test-renderer';
 import { NextIntlClientProvider } from '@/i18n/use-translations';
 import messages from '../../../../../translations/en.json';
+import { inputOtpMock } from '@/test-utils/input-otp-mock';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 Object.defineProperty(globalThis, 'window', {
@@ -34,6 +35,7 @@ mock.module('@/lib/env-config', () => ({
 }));
 const uiToastMock = () => ({ errorToast: () => {} });
 mock.module('@kortix/ui/toast', uiToastMock);
+mock.module('@kortix/ui/input-otp', inputOtpMock);
 
 type Outcome = { ok: true; result: Record<string, unknown> } | { ok: false; message: string };
 const submits: { path: string; body: FormData }[] = [];

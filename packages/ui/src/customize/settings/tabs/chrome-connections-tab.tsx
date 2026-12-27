@@ -5,6 +5,7 @@ import { useChromeConnections, useDeleteChromeConnection, useUpdateChromeConnect
 import { PencilSimpleIcon } from '@phosphor-icons/react';
 import { useState } from 'react';
 
+import { Alert, AlertDescription } from '../../../primitives/alert';
 import { Button } from '../../../primitives/button';
 import { ConfirmDialog } from '../../../primitives/confirm-dialog';
 import { InlineMeta } from '../../../primitives/inline-meta';
@@ -18,7 +19,8 @@ import {
 } from '../../../primitives/select';
 import { SettingsRow, SettingsRowGroup } from '../../../primitives/settings-row';
 import { SettingsSubsectionHeader } from '../../../primitives/settings-subsection-header';
-import { Skeleton } from '../../../primitives/skeleton';
+import { SkeletonText } from '../../../primitives/skeleton';
+import { SettingsRowsSkeleton } from '../../shared/capability-skeleton';
 import { errorToast, successToast } from '../../../primitives/toast';
 import { ErrorState } from '../../../primitives/error-state';
 import { SettingsTabHeader } from '../settings-tab-header';
@@ -27,10 +29,8 @@ import { relativeTime } from '../../../internal/lib/relative-time';
 import {
   ChromeButtonMark,
   ChromeConnectModal,
-  ChromeConnectSteps,
-  ChromeCopyLink,
-  ChromeInstallActions,
   ChromeOnlineDot,
+  ChromeNextStep,
   useChromeConnect,
 } from '../../../internal/chrome/chrome-connect';
 import { BrowserLogoTile } from '../../../internal/chrome/browser-icon';
@@ -46,8 +46,8 @@ const LAST_SEEN_AFTER_MS = 10 * 60_000;
 
 /**
  * Settings → Kortix in Chrome: the browsers this person connected with the
- * Kortix extension. With none, the three connect steps stand inline and the
- * connect action sits in the page header.
+ * Kortix extension. With none, a short scene of it at work and the
+ * next step to connect one.
  */
 export function ChromeConnectionsTab() {
   const t = useTranslations('chrome');
@@ -63,10 +63,11 @@ export function ChromeConnectionsTab() {
     <div className="mx-auto w-full max-w-2xl space-y-5">
       <SettingsTabHeader
         tab="chrome"
+        hideDescription
+        actionInTabs
         action={
           list.length > 0 ? (
             <Button
-              size="sm"
               variant="secondary"
               className="gap-1.5"
               onClick={() => setConnectOpen(true)}
@@ -79,39 +80,31 @@ export function ChromeConnectionsTab() {
       />
 
       {connections.isPending ? (
-        <div className="space-y-2">
-          <Skeleton className="h-24 rounded-md" />
-        </div>
+        // The list's frame: its heading, then one browser's keyline card
+        // (the browser, Access, Tabs).
+        <section className="space-y-3" aria-hidden>
+          <SkeletonText className="text-sm" barClassName="w-36" />
+          <SettingsRowsSkeleton rows={3} />
+        </section>
       ) : connections.isError ? (
         <ErrorState
           size="sm"
           title={t('loadFailed')}
           action={
-            <Button variant="outline" size="sm" onClick={() => connections.refetch()}>
+            <Button variant="outline" onClick={() => connections.refetch()}>
               {t('retry')}
             </Button>
           }
         />
       ) : (
-        <>
-          <section className="space-y-3">
-            <SettingsSubsectionHeader title={t('listTitle')} />
-            <ul className="space-y-3">
-              {list.map((chrome) => (
-                <ChromeRow key={chrome.id} chrome={chrome} displayName={names.get(chrome.id) ?? chrome.name} />
-              ))}
-            </ul>
-          </section>
-
-          <section className="space-y-2">
-            <SettingsSubsectionHeader title={t('how.title')} />
-            <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm text-pretty">
-              <li>{t('how.group')}</li>
-              <li>{t('how.control')}</li>
-              <li>{t('how.own')}</li>
-            </ul>
-          </section>
-        </>
+        <section className="space-y-3">
+          <SettingsSubsectionHeader title={t('listTitle')} />
+          <ul className="space-y-3">
+            {list.map((chrome) => (
+              <ChromeRow key={chrome.id} chrome={chrome} displayName={names.get(chrome.id) ?? chrome.name} />
+            ))}
+          </ul>
+        </section>
       )}
 
       <ChromeConnectModal open={connectOpen} onOpenChange={setConnectOpen} fresh />
@@ -119,27 +112,14 @@ export function ChromeConnectionsTab() {
   );
 }
 
-/** No browser yet: the steps stand inline, the one action is in the header. */
+/** No browser yet: what it does, then the step that is next. */
 function ChromeEmptyTab() {
   const state = useChromeConnect();
   return (
     <div className="mx-auto w-full max-w-2xl space-y-5">
-      <SettingsTabHeader
-        tab="chrome"
-        action={
-          state.environment === 'unsupported' ? (
-            <ChromeCopyLink />
-          ) : (
-            <ChromeInstallActions state={state} />
-          )
-        }
-      />
-      <div className="space-y-4">
-        <ChromeMock className="mx-auto max-w-md" />
-        <div className="bg-popover flex flex-col gap-5 rounded-md border px-4 py-5">
-          <ChromeConnectSteps state={state} showActions={false} />
-        </div>
-      </div>
+      <SettingsTabHeader tab="chrome" hideDescription actionInTabs />
+      <ChromeMock />
+      <ChromeNextStep state={state} />
     </div>
   );
 }
@@ -200,7 +180,7 @@ function ChromeRow({ chrome, displayName }: { chrome: ChromeConnection; displayN
                   type="button"
                   aria-label={t('rename', { name: displayName })}
                   title={displayName}
-                  className="focus-visible:ring-ring/50 -mx-1 flex min-w-0 items-center gap-1.5 rounded-sm px-1 text-left outline-none focus-visible:ring-3"
+                  className="focus-visible:ring-ring/50 -mx-1 flex min-w-0 items-center gap-1.5 rounded-md px-1 text-left outline-none focus-visible:ring-3"
                   onClick={() => setDraft(chrome.name)}
                 >
                   <span className="truncate text-sm font-medium">{displayName}</span>
@@ -231,10 +211,17 @@ function ChromeRow({ chrome, displayName }: { chrome: ChromeConnection; displayN
               {sessions > 0 ? t('usedBy', { count: sessions }) : ''}
             </InlineMeta>
           </div>
-          <Button variant="ghost" size="sm" onClick={() => setConfirmOpen(true)}>
+          <Button variant="ghost" onClick={() => setConfirmOpen(true)}>
             {t('disconnect')}
           </Button>
         </div>
+        {chrome.updateRequired ? (
+          <div className="px-4 pb-3">
+            <Alert variant="warning">
+              <AlertDescription>{t('updateRequired')}</AlertDescription>
+            </Alert>
+          </div>
+        ) : null}
 
         <SettingsRow label={t('access.label')} description={t('access.description')}>
           <Select
@@ -242,7 +229,7 @@ function ChromeRow({ chrome, displayName }: { chrome: ChromeConnection; displayN
             disabled={update.isPending}
             onValueChange={(value) => save({ accessMode: value as ChromeAccessMode })}
           >
-            <SelectTrigger size="sm" className="w-44" aria-label={t('access.label')}>
+            <SelectTrigger className="w-44" aria-label={t('access.label')}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -260,7 +247,7 @@ function ChromeRow({ chrome, displayName }: { chrome: ChromeConnection; displayN
             disabled={update.isPending}
             onValueChange={(value) => save({ tabScope: value as ChromeTabScope })}
           >
-            <SelectTrigger size="sm" className="w-44" aria-label={t('scope.label')}>
+            <SelectTrigger className="w-44" aria-label={t('scope.label')}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

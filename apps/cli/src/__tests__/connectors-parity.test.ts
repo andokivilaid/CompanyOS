@@ -1,10 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const ORIGINAL_ENV = { ...process.env };
 const PROJECT = 'proj_connectors';
 
@@ -60,14 +59,14 @@ function startServer(): string {
       calls.push({ method: req.method, path: url.pathname + url.search, body });
       const ex = `/v1/connectors/workspaces/${PROJECT}`;
 
-      // ── Pipedream → Kortix moves ──────────────────────────────────────────
+      // ── Composio → Kortix moves ───────────────────────────────────────────
       if (url.pathname === `/v1/workspaces/${PROJECT}/connector-moves` && req.method === 'GET') {
         return Response.json({
           moves: [
-            { slug: 'crm', name: 'CRM', provider: 'pipedream', app: 'hubspot', to: null, connection_id: null, signed_in: false, accounts: 1 },
-            { slug: 'linear', name: 'Linear', provider: 'pipedream', app: 'linear_app', to: { slug: 'linear', name: 'Linear', icon: null }, connection_id: null, signed_in: false, accounts: 2 },
+            { slug: 'crm', name: 'CRM', provider: 'composio', app: 'hubspot', to: null, connection_id: null, signed_in: false, accounts: 1 },
+            { slug: 'linear', name: 'Linear', provider: 'composio', app: 'linear', to: { slug: 'linear', name: 'Linear', icon: null }, connection_id: null, signed_in: false, accounts: 2 },
             { slug: 'mail', name: 'Mail', provider: 'composio', app: 'gmail', to: { slug: 'gmail', name: 'Gmail', icon: null }, connection_id: null, signed_in: false, accounts: 1 },
-            { slug: 'notes', name: 'Notes', provider: 'pipedream', app: 'notion', to: { slug: 'notion', name: 'Notion', icon: null }, connection_id: 'conn_move', signed_in: false, accounts: 1 },
+            { slug: 'notes', name: 'Notes', provider: 'composio', app: 'notion', to: { slug: 'notion', name: 'Notion', icon: null }, connection_id: 'conn_move', signed_in: false, accounts: 1 },
           ].filter((move) => !switched.has(move.slug)),
         });
       }
@@ -100,6 +99,9 @@ function startServer(): string {
         return Response.json({ status: 'active', scopes: [] });
       }
 
+      if (req.method === 'PUT' && (url.pathname === `${ex}/connectors/gmail/credential` || url.pathname === `/v1/workspaces/${PROJECT}/connections/conn_1/credential`)) {
+        return Response.json({ ok: true });
+      }
       if (url.pathname === `${ex}/policies` && req.method === 'GET') {
         return Response.json({ policies: projectPolicies, defaultMode });
       }
@@ -110,6 +112,9 @@ function startServer(): string {
       }
       if (url.pathname === `${ex}/connectors/gmail/sensitive` && req.method === 'PUT') {
         return Response.json({ ok: true });
+      }
+      if (url.pathname === `${ex}/connectors/acme-mcp/connect` && req.method === 'POST') {
+        return Response.json({ provider: 'mcp', app: 'acme-mcp', connected: false, needsCredential: true, authType: 'api_key' });
       }
       if (url.pathname === `${ex}/connectors/gmail/connect` && req.method === 'POST') {
         return Response.json({
@@ -190,7 +195,7 @@ function startServer(): string {
         });
       }
       if (url.pathname === `${ex}/connectors/gmail/config` && req.method === 'GET') {
-        return Response.json({ slug: 'gmail', name: 'Gmail', provider: 'pipedream', auth: { type: 'none' } });
+        return Response.json({ slug: 'gmail', name: 'Gmail', provider: 'composio', auth: { type: 'none' } });
       }
       if (url.pathname === `${ex}/connectors` && req.method === 'GET') {
         return Response.json({
@@ -259,16 +264,13 @@ function startServer(): string {
           totalPages: 1,
         });
       }
-      if (url.pathname === `${ex}/pipedream/apps` && req.method === 'GET') {
-        return Response.json({ apps: [{ slug: 'slack', name: 'Slack', description: 'Chat', categories: ['comms'] }], hasMore: false });
-      }
       return Response.json({ error: 'not found' }, { status: 404 });
     },
   });
   return `http://127.0.0.1:${server.port}`;
 }
 
-async function runCli(args: string[], configFile?: string) {
+async function runCli(args: string[], configFile?: string, stdin = '') {
   const env: Record<string, string | undefined> = {
     ...process.env,
     KORTIX_NO_UPDATE_CHECK: '1',
@@ -281,9 +283,10 @@ async function runCli(args: string[], configFile?: string) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
+    stdin: new Blob([stdin]),
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -449,6 +452,28 @@ describe('kortix connectors — capability-page parity', () => {
     });
   });
 
+  // A connector declared `auth: api_key` minted an OAuth authorize URL its server refused (2026-11-25).
+  test('connect on a key-based connector names the secret link and the binding, in both faces', async () => {
+    const config = writeConfig(startServer());
+    const json = await runCli(['connectors', 'connect', 'acme-mcp', '--project', PROJECT, '--json'], config);
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.stdout)).toEqual({
+      provider: 'mcp',
+      slug: 'acme-mcp',
+      app: 'acme-mcp',
+      url: null,
+      connected: false,
+      needs_credential: true,
+      auth_type: 'api_key',
+      next: ['kortix secrets request ACME_MCP_API_KEY --scope connector', 'kortix connectors secret acme-mcp ACME_MCP_API_KEY'],
+    });
+    const human = await runCli(['connectors', 'connect', 'acme-mcp', '--project', PROJECT], config);
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain('acme-mcp takes a key, not a sign-in');
+    expect(human.stdout).toContain('kortix secrets request ACME_MCP_API_KEY --scope connector');
+    expect(human.stdout).not.toContain('https://');
+  });
+
   test('connect --owner project asks for a shared account', async () => {
     const config = writeConfig(startServer());
     const r = await runCli(
@@ -495,6 +520,7 @@ describe('kortix connectors — capability-page parity', () => {
     const config = writeConfig(startServer());
     const r = await runCli(['connectors', 'accounts', 'gmail', '--project', PROJECT], config);
     expect(r.code).toBe(0);
+    expect(calls).toHaveLength(1);
     expect(calls.at(-1)).toEqual({
       method: 'GET',
       path: `/v1/connectors/workspaces/${PROJECT}/connectors/gmail/accounts`,
@@ -555,6 +581,7 @@ describe('kortix connectors — capability-page parity', () => {
       config,
     );
     expect(r.code).toBe(0);
+    expect(calls.map((c) => c.method)).toEqual(['GET', 'PUT']);
     expect(r.stdout).toContain('Pinned');
     expect(r.stdout).toContain('user@example.test');
     expect(calls.at(-1)).toEqual({
@@ -574,7 +601,7 @@ describe('kortix connectors — capability-page parity', () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toContain('No account "nope@example.test"');
     // Only the accounts GET happened — no PUT default was attempted.
-    expect(calls.slice(before).every((c) => c.method === 'GET')).toBe(true);
+    expect(calls.slice(before).map((c) => c.method)).toEqual(['GET']);
   });
 
   test('accounts --json emits the payload agents parse', async () => {
@@ -606,7 +633,8 @@ describe('kortix connectors — capability-page parity', () => {
     const config = writeConfig(startServer());
     const human = await runCli(['connectors', 'accounts', 'gmail', '--project', PROJECT], config);
     expect(human.code).toBe(0);
-    expect(human.stdout).toContain('No connected accounts.');
+    expect(human.stdout).toContain('No account you can use here.');
+    expect(human.stdout).toContain('it is not shared with this session');
     expect(human.stdout).toContain('kortix connectors connect gmail --owner me');
     expect(human.stdout).toContain('kortix connectors connect gmail --owner workspace');
 
@@ -615,7 +643,7 @@ describe('kortix connectors — capability-page parity', () => {
     expect(JSON.parse(json.stdout)).toEqual({
       connector: 'gmail',
       accounts: [],
-      note: `Nothing is connected to "gmail" yet. Run 'kortix connectors connect gmail --owner me'.`,
+      note: `No account on "gmail" that you can use here. If 'kortix connectors ls' lists one, it is not shared with this session: ask its owner to share it. Otherwise run 'kortix connectors connect gmail --owner me'.`,
     });
   });
 
@@ -627,7 +655,7 @@ describe('kortix connectors — capability-page parity', () => {
     const human = await runCli(['connectors', 'accounts', 'computer', '--project', PROJECT], config);
     expect(human.code).toBe(0);
     expect(human.stdout).toContain('No computer is connected.');
-    expect(human.stdout).toContain('npx @kortix/agent-tunnel connect');
+    expect(human.stdout).toContain('kortix computer connect');
     expect(human.stdout).not.toContain('connectors connect computer');
 
     const json = await runCli(['connectors', 'accounts', 'computer', '--project', PROJECT, '--json'], config);
@@ -635,7 +663,7 @@ describe('kortix connectors — capability-page parity', () => {
     expect(JSON.parse(json.stdout)).toEqual({
       connector: 'computer',
       accounts: [],
-      note: 'No computer is connected. Connect one from the Kortix desktop app, or run `npx @kortix/agent-tunnel connect` on the computer.',
+      note: 'No computer is connected. Connect one from the Kortix desktop app, or run `kortix computer connect` on the computer.',
     });
   });
 
@@ -791,6 +819,45 @@ describe('kortix connectors — capability-page parity', () => {
     });
   }
 
+  for (const command of [['credential', 'gmail'], ['connections', 'credential', 'conn_1']]) {
+    for (const input of [{ value: '  synthetic argv  ', stdin: false }, { value: '  synthetic stdin\n\n', stdin: true }]) {
+      test(`${command.join(' ')} preserves credential bytes from ${input.stdin ? 'stdin' : 'argv'}`, async () => {
+        const config = writeConfig(startServer());
+        const r = await runCli(['connectors', ...command, input.stdin ? '-' : input.value, '--project', PROJECT], config, input.stdin ? input.value : '');
+        expect(r.code).toBe(0);
+        expect(r.stderr).not.toContain('synthetic');
+        expect(r.stdout).not.toContain('synthetic');
+        expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ value: input.stdin ? input.value.slice(0, -1) : input.value }]);
+      });
+    }
+    test(`${command.join(' ')} empty stdin preserves exit 2`, async () => {
+      const config = writeConfig(startServer());
+      const r = await runCli(['connectors', ...command, '-', '--project', PROJECT], config, '\n');
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain('No value provided.');
+      expect(r.stdout).toBe('');
+      expect(calls.filter((c) => c.method !== 'GET')).toEqual([]);
+    });
+  }
+
+  test('workspace replacement removes every duplicate, keeps unrelated conditions and omits empty conditions', async () => {
+    const config = writeConfig(startServer());
+    const retained = { match: 'read_*', action: 'always_run', conditions: [{ arg: 'scope', match: 'synthetic' }] };
+    projectPolicies = [{ match: 'send_*', action: 'block' }, retained, { match: 'send_*', action: 'always_run' }];
+    const r = await runCli(['connectors', 'policy', 'add', 'send_*', 'ask', '--project', PROJECT], config);
+    expect(r.code).toBe(0);
+    expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ policies: [retained, { match: 'send_*', action: 'require_approval' }], defaultMode: 'risk' });
+  });
+
+  test('ambiguous account selector reads once and never pins', async () => {
+    const config = writeConfig(startServer());
+    connectorAccounts = [{ connection_id: 'one', label: 'Synthetic' }, { connection_id: 'two', label: 'synthetic' }];
+    const r = await runCli(['connectors', 'accounts', 'gmail', '--default', ' SYNTHETIC ', '--project', PROJECT], config);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('matches more than one account');
+    expect(calls.map((c) => c.method)).toEqual(['GET']);
+  });
+
   test('policy show prints the default mode and every rule with its conditions', async () => {
     const config = writeConfig(startServer());
     projectPolicies = [{ match: 'send_*', action: 'block', conditions: [{ arg: 'to', match: '*@corp.com', negate: true }] }];
@@ -897,21 +964,13 @@ describe('kortix connectors — capability-page parity', () => {
     expect(r.stderr).toContain('--default risk|allow_all');
   });
 
-  // `apps` searches Composio by default — those are the slugs `add --provider
-  // composio --app` accepts. The Pipedream catalogue is legacy rollback-only.
+  // `apps` searches Composio: those are the slugs `add --provider composio
+  // --app` accepts.
   test('apps forwards --category to the Composio toolkit catalogue', async () => {
     const config = writeConfig(startServer());
     const r = await runCli(['connectors', 'apps', 'sl', '--category', 'comms', '--project', PROJECT], config);
     expect(r.code).toBe(0);
     expect(calls.at(-1)!.path).toBe(`/v1/connectors/workspaces/${PROJECT}/connect/toolkits?q=sl&category=comms`);
-    expect(r.stdout).toContain('slack');
-  });
-
-  test('apps --pipedream forwards --category to the legacy catalogue', async () => {
-    const config = writeConfig(startServer());
-    const r = await runCli(['connectors', 'apps', 'sl', '--category', 'comms', '--pipedream', '--project', PROJECT], config);
-    expect(r.code).toBe(0);
-    expect(calls.at(-1)!.path).toBe(`/v1/connectors/workspaces/${PROJECT}/pipedream/apps?q=sl&category=comms`);
     expect(r.stdout).toContain('slack');
   });
 
@@ -942,17 +1001,17 @@ describe('kortix connectors — capability-page parity', () => {
     expect(calls.some((c) => c.path.endsWith('/device/sess_dev'))).toBe(false);
   });
 
-  test('moves tables each Pipedream and Composio connector, its Kortix app and the move state', async () => {
+  test('moves tables each Composio connector, its Kortix app and the move state', async () => {
     const config = writeConfig(startServer());
     const r = await runCli(['connectors', 'moves', '--project', PROJECT], config);
     expect(r.code).toBe(0);
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET /v1/workspaces/${PROJECT}/connector-moves`]);
     const lines = r.stdout.split('\n').map((line) => line.trim());
-    expect(lines).toContain('SLUG     PROVIDER    APP          MOVES TO   STATE               ACCOUNTS');
-    expect(lines).toContain('crm      pipedream   hubspot      —          no Kortix app yet   1');
-    expect(lines).toContain('linear   pipedream   linear_app   Linear     ready               2');
-    expect(lines).toContain('mail     composio    gmail        Gmail      ready               1');
-    expect(lines).toContain('notes    pipedream   notion       Notion     signing in          1');
+    expect(lines).toContain('SLUG     PROVIDER   APP       MOVES TO   STATE               ACCOUNTS');
+    expect(lines).toContain('crm      composio   hubspot   —          no Kortix app yet   1');
+    expect(lines).toContain('linear   composio   linear    Linear     ready               2');
+    expect(lines).toContain('mail     composio   gmail     Gmail      ready               1');
+    expect(lines).toContain('notes    composio   notion    Notion     signing in          1');
     expect(r.stdout).toContain('Move one: kortix connectors move <slug>');
   });
 
@@ -1002,10 +1061,10 @@ describe('kortix connectors — capability-page parity', () => {
 
   test('move prints the API refusal and exits non-zero', async () => {
     const config = writeConfig(startServer());
-    moveAnswers = [{ status: 409, body: { error: 'Only a Pipedream connector moves. gmail uses composio.' } }];
+    moveAnswers = [{ status: 409, body: { error: 'Only a Composio connector moves. gmail uses mcp.' } }];
     const r = await runCli(['connectors', 'move', 'gmail', '--project', PROJECT], config);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain('Only a Pipedream connector moves. gmail uses composio.');
+    expect(r.stderr).toContain('Only a Composio connector moves. gmail uses mcp.');
     expect(calls).toHaveLength(1);
   });
 

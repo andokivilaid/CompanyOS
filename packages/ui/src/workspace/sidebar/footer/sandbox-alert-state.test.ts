@@ -37,7 +37,7 @@ function status(overrides: Partial<SandboxRuntimeStatus>): SandboxRuntimeStatus 
     current_failure: null,
     stale_failure: null,
     stale_reason: null,
-    ready_providers: ['daytona', 'platinum'],
+    ready_providers: ['platinum'],
     building_providers: [],
     failed_providers: [],
     fix_with_agent_available: false,
@@ -198,15 +198,15 @@ describe('describeFailedBuild', () => {
 });
 
 describe('formatSandboxProviders', () => {
-  test('reads as prose, Platinum first and the legacy provider last', () => {
+  test('reads as prose, Platinum first (a history row can still name Daytona)', () => {
     expect(formatSandboxProviders([])).toBe('');
     expect(formatSandboxProviders(['daytona'])).toBe('Daytona');
     expect(formatSandboxProviders(['daytona', 'platinum'])).toBe('Platinum and Daytona');
   });
 
-  test('labels E2B and sorts Platinum, then E2B, then the legacy Daytona last', () => {
+  test('labels E2B and sorts Platinum first', () => {
     expect(formatSandboxProviders(['daytona', 'e2b', 'platinum'])).toBe(
-      'Platinum, E2B and Daytona',
+      'Platinum, Daytona and E2B',
     );
   });
 });

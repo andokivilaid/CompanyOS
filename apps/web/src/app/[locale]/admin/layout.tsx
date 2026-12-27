@@ -1,3 +1,4 @@
+import { InteractionProvider } from '@kortix/ui/interaction-provider';
 import { cookies } from 'next/headers';
 
 import { AdminShell } from './_components/admin-shell';
@@ -12,5 +13,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const raw = cookieStore.get('admin_sidebar_state')?.value;
   const initialOpen = raw === 'false' ? false : true;
 
-  return <AdminShell initialOpen={initialOpen}>{children}</AdminShell>;
+  return (
+    <InteractionProvider>
+      <AdminShell initialOpen={initialOpen}>{children}</AdminShell>
+    </InteractionProvider>
+  );
 }

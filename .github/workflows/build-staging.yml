@@ -35,10 +35,16 @@ name: Build Staging Artifacts
 #   @img+sharp-libvips-linux-x64@1.3.0 / @img+sharp-linux-x64@0.35.3 (no arm64)
 # Each arch now runs its own install+build, so the arm64 image gets arm64 sharp.
 #
-# BuildKit layer cache lives in the registry (`cache-from`/`cache-to`
-# `type=registry`, one `staging-buildcache-<arch>` ref per image), so an
+# BuildKit layer cache lives in a registry (`cache-from`/`cache-to`
+# `type=registry`, one `staging-<arch>` tag per image), so an
 # unchanged-dependency build reuses layers instead of rebuilding from scratch —
-# before 2026-08-19 `CACHED` was 0 of 222 buildx nodes.
+# before 2026-08-19 `CACHED` was 0 of 222 buildx nodes. Since 2026-12-13 that
+# registry is our ECR (`kortix-buildcache/<image>`,
+# infra/terraform/security-baseline/ecr-build-cache.tf), not Docker Hub: a
+# mode=max export sends one request per layer, and the shared CI account ran
+# into 429s. BUILD_CACHE comes from the docker-hub-cache step and is empty
+# without an ECR login: the build then runs without a cache. ignore-error: a
+# refused cache export costs the next build its cache, never this build.
 
 on:
   push:
@@ -124,9 +130,6 @@ jobs:
           ref: ${{ needs.version.outputs.sha }}
           submodules: false
       - run: git submodule sync --recursive && git submodule update --init --recursive --remote
-      - name: Set up Docker Buildx
-        # Layers come from the registry cache-from/cache-to on the build step.
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Check out the aws-env action
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,6 +143,19 @@ jobs:
           keys: |
             DOCKERHUB_USERNAME
             DOCKERHUB_TOKEN
+      - name: Pull base images through the Docker Hub cache
+        # Sets DOCKER_HUB, the registry of every base image and of BuildKit:
+        # the ECR pull-through cache of Docker Hub, or docker.io with a
+        # warning when AWS refuses. Docker Hub's pull limit failed ~12 of 40
+        # dev deploys on 2026-12-10/11 (.github/actions/docker-hub-cache).
+        # Also sets BUILD_CACHE, the ECR home of the layer cache: empty when
+        # AWS refuses.
+        uses: ./.aws-env/.github/actions/docker-hub-cache
+      - name: Set up Docker Buildx
+        # Layers come from the ECR layer cache (BUILD_CACHE) on the build step.
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.DOCKER_HUB }}/moby/buildkit:buildx-stable-1
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ env.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
@@ -152,11 +168,12 @@ jobs:
           file: apps/api/Dockerfile
           platforms: ${{ matrix.platform }}
           build-args: |
+            DOCKER_HUB=${{ env.DOCKER_HUB }}
             SERVICE=apps/api
             KORTIX_VERSION=${{ needs.version.outputs.version }}
             KORTIX_COMMIT=${{ needs.version.outputs.sha }}
-          cache-from: type=registry,ref=kortix/kortix-api:staging-buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=kortix/kortix-api:staging-buildcache-${{ matrix.arch }},mode=max
+          cache-from: ${{ env.BUILD_CACHE && format('type=registry,ref={0}/api:staging-{1}', env.BUILD_CACHE, matrix.arch) || '' }}
+          cache-to: ${{ env.BUILD_CACHE && format('type=registry,ref={0}/api:staging-{1},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', env.BUILD_CACHE, matrix.arch) || '' }}
           outputs: type=image,name=kortix/kortix-api,push-by-digest=true,name-canonical=true,push=true
       - name: Export digest
         env:
@@ -242,9 +259,6 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.sha }}
           submodules: false
-      - name: Set up Docker Buildx
-        # Layers come from the registry cache-from/cache-to on the build step.
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Check out the aws-env action
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -258,6 +272,19 @@ jobs:
           keys: |
             DOCKERHUB_USERNAME
             DOCKERHUB_TOKEN
+      - name: Pull base images through the Docker Hub cache
+        # Sets DOCKER_HUB, the registry of every base image and of BuildKit:
+        # the ECR pull-through cache of Docker Hub, or docker.io with a
+        # warning when AWS refuses. Docker Hub's pull limit failed ~12 of 40
+        # dev deploys on 2026-12-10/11 (.github/actions/docker-hub-cache).
+        # Also sets BUILD_CACHE, the ECR home of the layer cache: empty when
+        # AWS refuses.
+        uses: ./.aws-env/.github/actions/docker-hub-cache
+      - name: Set up Docker Buildx
+        # Layers come from the ECR layer cache (BUILD_CACHE) on the build step.
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.DOCKER_HUB }}/moby/buildkit:buildx-stable-1
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ env.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
@@ -270,10 +297,11 @@ jobs:
           file: apps/llm-gateway/Dockerfile
           platforms: ${{ matrix.platform }}
           build-args: |
+            DOCKER_HUB=${{ env.DOCKER_HUB }}
             KORTIX_VERSION=${{ needs.version.outputs.version }}
             KORTIX_COMMIT=${{ needs.version.outputs.sha }}
-          cache-from: type=registry,ref=kortix/kortix-gateway:staging-buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=kortix/kortix-gateway:staging-buildcache-${{ matrix.arch }},mode=max
+          cache-from: ${{ env.BUILD_CACHE && format('type=registry,ref={0}/gateway:staging-{1}', env.BUILD_CACHE, matrix.arch) || '' }}
+          cache-to: ${{ env.BUILD_CACHE && format('type=registry,ref={0}/gateway:staging-{1},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', env.BUILD_CACHE, matrix.arch) || '' }}
           outputs: type=image,name=kortix/kortix-gateway,push-by-digest=true,name-canonical=true,push=true
       - name: Export digest
         env:
@@ -351,9 +379,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # 32 GB: the kernel killed this build on the 16 GB tier (2026-12-19).
           - arch: amd64
             platform: linux/amd64
-            runner: ${{ vars.CI_RUNNER_L || 'ubuntu-24.04' }}
+            runner: ${{ vars.CI_RUNNER_XL || 'ubuntu-24.04' }}
           - arch: arm64
             platform: linux/arm64
             runner: ${{ vars.CI_RUNNER_L_ARM || 'ubuntu-24.04-arm' }}
@@ -373,6 +402,9 @@ jobs:
         run: pnpm --filter ./apps/web build
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+          # Next.js starts CIRCLE_NODE_TOTAL - 1 static-page workers (else one per
+          # CPU - 1: 7 on the XL runner). 3 workers keep ~8 GB per process.
+          CIRCLE_NODE_TOTAL: "4"
           NEXT_PUBLIC_BACKEND_URL: http://localhost:8008/v1
           NEXT_PUBLIC_APP_URL: http://localhost:3000
           NEXT_PUBLIC_URL: http://localhost:3000
@@ -382,9 +414,6 @@ jobs:
           NEXT_PUBLIC_KORTIX_VERSION: ${{ needs.version.outputs.version }}
           NEXT_PUBLIC_KORTIX_COMMIT: ${{ needs.version.outputs.sha }}
           NEXT_OUTPUT: standalone
-      - name: Set up Docker Buildx
-        # Layers come from the registry cache-from/cache-to on the build step.
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Check out the aws-env action
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -398,6 +427,19 @@ jobs:
           keys: |
             DOCKERHUB_USERNAME
             DOCKERHUB_TOKEN
+      - name: Pull base images through the Docker Hub cache
+        # Sets DOCKER_HUB, the registry of every base image and of BuildKit:
+        # the ECR pull-through cache of Docker Hub, or docker.io with a
+        # warning when AWS refuses. Docker Hub's pull limit failed ~12 of 40
+        # dev deploys on 2026-12-10/11 (.github/actions/docker-hub-cache).
+        # Also sets BUILD_CACHE, the ECR home of the layer cache: empty when
+        # AWS refuses.
+        uses: ./.aws-env/.github/actions/docker-hub-cache
+      - name: Set up Docker Buildx
+        # Layers come from the ECR layer cache (BUILD_CACHE) on the build step.
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.DOCKER_HUB }}/moby/buildkit:buildx-stable-1
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ env.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
@@ -409,8 +451,10 @@ jobs:
           context: .
           file: apps/web/Dockerfile
           platforms: ${{ matrix.platform }}
-          cache-from: type=registry,ref=kortix/kortix-frontend:staging-buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=kortix/kortix-frontend:staging-buildcache-${{ matrix.arch }},mode=max
+          build-args: |
+            DOCKER_HUB=${{ env.DOCKER_HUB }}
+          cache-from: ${{ env.BUILD_CACHE && format('type=registry,ref={0}/frontend:staging-{1}', env.BUILD_CACHE, matrix.arch) || '' }}
+          cache-to: ${{ env.BUILD_CACHE && format('type=registry,ref={0}/frontend:staging-{1},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', env.BUILD_CACHE, matrix.arch) || '' }}
           outputs: type=image,name=kortix/kortix-frontend,push-by-digest=true,name-canonical=true,push=true
       - name: Export digest
         env:

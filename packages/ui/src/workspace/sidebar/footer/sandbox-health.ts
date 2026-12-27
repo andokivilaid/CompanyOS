@@ -6,11 +6,10 @@ import { useTranslations } from '../../../i18n';
 import type { SandboxRuntimeStatus } from '@kortix/sdk';
 import {
   fixSandboxWithAgent,
-  getProjectSandboxHealth,
   rebuildProjectSnapshot,
   type ProjectSandboxHealth,
 } from '@kortix/sdk';
-import { qk } from '@kortix/sdk/react';
+import { qk, sandboxHealthQueryOptions } from '@kortix/sdk/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUiRouter } from '../../../providers/ui-provider';
 import { useCallback } from 'react';
@@ -20,12 +19,10 @@ import {
   type SandboxAlertSeverity,
 } from './sandbox-alert-state';
 import type { SidebarAlertTone } from './sidebar-alert';
-export const SANDBOX_HEALTH_QUERY_KEY = (projectId: string) => ['sandbox-health', projectId];
+export const SANDBOX_HEALTH_QUERY_KEY = (projectId: string) => sandboxHealthQueryOptions(projectId).queryKey;
 export function useSandboxHealth(projectId: string) {
   return useQuery<ProjectSandboxHealth>({
-    queryKey: SANDBOX_HEALTH_QUERY_KEY(projectId),
-    queryFn: () => getProjectSandboxHealth(projectId),
-    staleTime: 30_000,
+    ...sandboxHealthQueryOptions(projectId),
     refetchInterval: (query) => sandboxHealthRefetchInterval(query.state.data),
     refetchOnWindowFocus: true,
   });
@@ -70,7 +67,7 @@ export const SEVERITY_TONE: Record<SandboxAlertSeverity, SidebarAlertTone> = {
 };
 
 export const SEVERITY_LABEL: Record<SandboxAlertSeverity, string> = {
-  critical: 'Sandbox build failing',
+  critical: 'Sandbox build failed',
   warning: 'Sandbox partly unavailable',
   building: 'Sandbox build running…',
 };
@@ -101,11 +98,6 @@ export const CATEGORY_LABEL: Record<string, string> = {
   unknown: 'Build failed',
 };
 
-export const CATEGORY_TEXT: Record<'critical' | 'warning', string> = {
-  critical: 'text-destructive',
-  warning: 'text-kortix-orange',
-};
-
 export const CATEGORY_CAUSE: Record<string, string> = {
   quota: 'Kortix’s image storage was full. Kortix frees space on its own. Retry in a few minutes.',
   dockerfile: 'A step in the project’s Dockerfile did not finish.',
@@ -115,6 +107,12 @@ export const CATEGORY_CAUSE: Record<string, string> = {
   timeout: 'The build ran past its time limit and was stopped.',
   runtime: 'The build finished, but without the agent it needs to run.',
   unknown: 'The build stopped before it finished.',
+};
+
+/** What to change before a retry, for the causes a retry alone does not clear. */
+export const CATEGORY_NEXT: Record<string, string> = {
+  git: 'Reconnect the repository in Settings, then retry.',
+  timeout: 'If it times out again, make the Dockerfile do less.',
 };
 
 export const CATEGORY_CAUSE_FALLBACK = CATEGORY_CAUSE.unknown;

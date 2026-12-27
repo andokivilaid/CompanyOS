@@ -133,8 +133,11 @@ function startServer(): string {
           { status: 201 },
         );
       }
+      if (url.pathname.startsWith(`${base}/artifacts/art_`) && req.method === 'GET') {
+        return Response.json({ artifact_id: url.pathname.split('/').pop(), updated_at: '2026-12-01T00:00:00.000Z', entry_version: 'v7' });
+      }
       if (url.pathname === `${base}/review/items/rv_1` && req.method === 'GET') {
-        return Response.json({ review_item: item() });
+        return Response.json({ review_item: item({ metadata: { work: { revision: 2, next: "Publish it", files: [], reviewer_id: "user_1", events: [] } } }) });
       }
       if (adaptedById && url.pathname === `${base}/review/items/cr%3Acr_9` && req.method === 'GET') {
         return Response.json({
@@ -505,5 +508,73 @@ describe('kortix review', () => {
     const r = await runCli(['nope']);
     expect(r.code).toBe(2);
     expect(r.stderr).toContain('unknown subcommand "nope"');
+  });
+
+  test('submit --artifact sends the artifacts with a key that a rerun repeats', async () => {
+    const config = writeConfig(startServer());
+    const args = ['submit', '--title', 'New landing page', '--artifact', 'art_1', '--artifact', 'art_2@v3', '--next', 'Publish it', '--session', 'sess_1', '--project', PROJECT];
+    expect((await runCli(args, config)).code).toBe(0);
+    expect((await runCli(args, config)).code).toBe(0);
+    const bodies = calls.filter((c) => c.method === 'POST').map((c) => c.body as any);
+    expect(bodies[0]).toMatchObject({
+      kind: 'output',
+      work: { next: 'Publish it', files: [{ artifact_id: 'art_1' }, { artifact_id: 'art_2', version: 'v3' }] },
+    });
+    expect(bodies[0].work.key).toMatch(/^submit-[0-9a-f]{32}$/);
+    expect(bodies[1].work.key).toBe(bodies[0].work.key);
+  });
+
+  test('submit --reviewer-agent names the agent that checks first; without a submission it is refused', async () => {
+    const config = writeConfig(startServer());
+    const r = await runCli(['submit', '--title', 'Page', '--artifact', 'art_1', '--next', 'Publish it', '--reviewer-agent', 'editor', '--session', 'sess_1', '--project', PROJECT], config);
+    expect(r.code).toBe(0);
+    const body = calls.find((c) => c.method === 'POST')!.body as any;
+    expect(body.work.reviewer_agent).toBe('editor');
+    expect(body.work.reviewer_id).toBeUndefined();
+    expect((await runCli(['ls', '--reviewer-agent', 'editor', '--project', PROJECT], config)).code).toBe(2);
+  });
+
+  test('submit --replaces reads the version it replaces, so an agent never counts', async () => {
+    const config = writeConfig(startServer());
+    const r = await runCli(['submit', '--title', 'New landing page', '--artifact', 'art_1', '--next', 'Publish it', '--replaces', 'rv_1', '--session', 'sess_1', '--project', PROJECT], config);
+    expect(r.code).toBe(0);
+    const body = calls.find((c) => c.method === 'POST')!.body as any;
+    expect(body.work).toMatchObject({ review_item_id: 'rv_1', expected_revision: 2 });
+  });
+
+  test('submit --artifact names what is missing before any request', async () => {
+    const config = writeConfig(startServer());
+    const r = await runCli(['submit', '--title', 'Page', '--artifact', 'art_1', '--session', 'sess_1', '--project', PROJECT], config);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('--next');
+    expect(calls).toEqual([]);
+  });
+
+  test('submit a revised output, then pin feedback to the submitted version', async () => {
+    const config = writeConfig(startServer());
+    const work = {
+      key: 'cut-v2', next: 'Save the approved cut', files: [{ path: 'cut.mp4', ref: 'a'.repeat(40) }],
+      review_item_id: 'rv_1', expected_revision: 1,
+    };
+    const submitted = await runCli(['submit', '--kind', 'output', '--title', 'New cut', '--work', JSON.stringify(work), '--session', 'sess_1', '--project', PROJECT], config);
+    expect(submitted.code).toBe(0);
+    expect(calls[0]?.body).toEqual({ kind: 'output', title: 'New cut', session_id: 'sess_1', work });
+    const anchor = { path: 'cut.mp4', ms: 8000 };
+    const result = await runCli(['act', 'rv_1', 'ask', '--revision', '2', '--key', 'cut-note', '--anchor', JSON.stringify(anchor), '--message', 'How long is this shot?', '--project', PROJECT], config);
+    expect(result.code).toBe(0);
+    expect(calls[1]?.body).toEqual({ verdict: 'ask', revision: 2, key: 'cut-note', anchor, feedback: 'How long is this shot?' });
+  });
+
+  test('work-only flags cannot approve a connector or leave a comment on an unknown version', async () => {
+    const config = writeConfig(startServer());
+    for (const args of [
+      ['act', 'call:ex_7', 'approve', '--key', 'one'],
+      ['act', 'rv_1', 'comment', '--message', 'Missing timestamp'],
+      ['act', 'rv_1', 'approve', '--key', 'two', '--revision', '1.5'],
+      ['submit', '--kind', 'decision', '--title', 'Choose', '--work', '{}'],
+    ]) {
+      expect((await runCli([...args, '--project', PROJECT], config)).code).toBe(2);
+    }
+    expect(calls).toEqual([]);
   });
 });

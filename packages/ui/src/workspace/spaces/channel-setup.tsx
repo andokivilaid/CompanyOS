@@ -123,11 +123,11 @@ export function ChannelSetup({
     <>
       {hidden ? null : (
         <section aria-label={t('label', { name: place })} className="shrink-0 px-5 pt-4">
-          <div className="bg-popover max-w-xl rounded-md border">
+          <div className="bg-popover max-w-xl rounded-lg border">
             <div className="flex items-center justify-between gap-2 py-1.5 pr-1.5 pl-4">
               <h2 className="truncate text-sm font-medium">{t('label', { name: place })}</h2>
               <Hint label={tStart('dismiss')} side="bottom">
-                <Button variant="ghost" size="icon-sm" aria-label={tStart('dismiss')} className="text-muted-foreground" onClick={dismiss}>
+                <Button variant="ghost" size="icon" aria-label={tStart('dismiss')} className="text-muted-foreground" onClick={dismiss}>
                   <Close className="size-4" />
                 </Button>
               </Hint>
@@ -156,7 +156,7 @@ function StepButton({ step, doneLabel }: { step: Step; doneLabel: string }) {
       type="button"
       onClick={step.onClick}
       className={cn(
-        'hover:bg-hover focus-visible:ring-ring flex h-8 w-full items-center gap-2.5 rounded-sm px-2.5 text-left text-sm transition-colors duration-(--duration-fast) outline-none focus-visible:ring-2',
+        'hover:bg-hover focus-visible:ring-ring flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm transition-colors duration-(--duration-fast) outline-none focus-visible:ring-2',
         step.done ? 'text-muted-foreground' : 'text-foreground',
       )}
     >

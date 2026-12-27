@@ -4,8 +4,8 @@ import type { PlatinumClient } from './providers/platinum-templates';
 
 // 2026-11-19: the prod Platinum org held 500/500 templates and every build in
 // it failed with `org_template_quota_exceeded`, because the quota GC ran for
-// Daytona only. These cases drive one Platinum pass through a fake control
-// plane shaped like that org.
+// Daytona (since removed) only. These cases drive one Platinum pass through a
+// fake control plane shaped like that org.
 
 const NOW = Date.parse('2026-11-19T00:00:00Z');
 const DAY = 86_400_000;

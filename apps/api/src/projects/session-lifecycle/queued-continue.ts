@@ -21,10 +21,14 @@ import {
   remintWireMessageId,
 } from './inbox-placement';
 import { deliverQueuedContinue, deliverSteer } from './queued-continue-delivery';
+import { pinnedSenderOverrides } from './delivery-agent-grant';
 import { PromptDeliveryRefused } from './prompt-delivery-refusal';
 import { drainSessionLifecycleQueue } from './drain';
+import { botSenderPrefix, stampBotPrompt } from '../lib/bots/sender';
+import { sessionIsSwitchingAgent } from '../lib/session-agent-lock';
 
 const ANSWER_CHECK_RETRY_BASE_MS = 5_000;
+const AGENT_SWITCH_BACKOFF_MS = 1_000;
 const MAX_ANSWER_CHECK_FAILURES = 3;
 
 async function admitQueuedContinue(row: SessionLifecycleCommandRow, tl: ProvisionTimeline): Promise<'admitted' | 'queued' | 'failed' | { steerInto: string }> {
@@ -68,10 +72,57 @@ async function wakeAfterAdmission(row: SessionLifecycleCommandRow): Promise<void
   }
 }
 
+/**
+ * The prompt with its Bot chat sender line (`lib/bots/sender.ts`). Only a
+ * person's own prompt is stamped: a `noReply` notice or an agent session's
+ * message has no person. A `/` command is never stamped (`stampBotPrompt`).
+ * A stamped prompt is delivered without `author`. A failed read sends the
+ * prompt unstamped, with `author` as before.
+ */
+async function stampBotChatSender(row: SessionLifecycleCommandRow, payload: QueuedContinueSessionPayload,
+  text: string): Promise<{ payload: QueuedContinueSessionPayload; text: string }> {
+  const person = payload.noReply === true || payload.authorSessionId ? null : row.actorUserId;
+  if (!person) return { payload, text };
+  try {
+    const sender = await botSenderPrefix(row.sessionId!, person);
+    if (!sender) return { payload, text };
+    const stamped = stampBotPrompt(text, payload.parts, sender);
+    if (!stamped) return { payload, text };
+    return {
+      payload: { ...payload, text: stamped.text, ...(stamped.parts ? { parts: stamped.parts } : {}), senderStamped: true },
+      text: stamped.text,
+    };
+  } catch (error) {
+    logger.warn('[session-lifecycle] bot sender read failed; sending unstamped', {
+      sessionId: row.sessionId, commandId: row.commandId, error,
+    });
+    return { payload, text };
+  }
+}
+
+/**
+ * `pinnedSenderOverrides` for a claimed row: the payload to deliver, with the
+ * approved agent pinned. A refusal fails the row for good, a failed read retries it.
+ */
+async function senderAgentGrant(row: SessionLifecycleCommandRow,
+  payload: QueuedContinueSessionPayload): Promise<QueuedContinueSessionPayload | 'queued' | 'failed'> {
+  try {
+    const own = payload.overrides ?? undefined;
+    const overrides = await pinnedSenderOverrides(row, own);
+    return overrides === own ? payload : { ...payload, ...(overrides ? { overrides } : {}) };
+  } catch (error) {
+    const refused = error instanceof PromptDeliveryRefused;
+    await markCommandFailed(row, error instanceof Error ? error.message : String(error), {
+      retryable: !refused, attempts: row.attempts, sessionId: row.sessionId,
+    });
+    return refused ? 'failed' : 'queued';
+  }
+}
+
 export async function executeQueuedContinue(
   row: SessionLifecycleCommandRow,
 ): Promise<'succeeded' | 'queued' | 'failed'> {
-  const payload = row.payload as unknown as QueuedContinueSessionPayload;
+  let payload = row.payload as unknown as QueuedContinueSessionPayload;
   let text = typeof payload.text === 'string' ? payload.text : '';
   const hasBody = !!text || (payload.parts?.length ?? 0) > 0;
   if (!row.sessionId || !hasBody) {
@@ -81,6 +132,20 @@ export async function executeQueuedContinue(
     });
     return 'failed';
   }
+  // A running switch may still take its agent back: wait for the one it settles on.
+  if (await sessionIsSwitchingAgent(row.sessionId)) {
+    await requeueForAdmission(row, 'turn_active', new Date(Date.now() + AGENT_SWITCH_BACKOFF_MS));
+    return 'queued';
+  }
+  // A person's prompt runs only while its sender may still run the agent the
+  // delivery will run: checked here, before admission, placement or the open
+  // can wake a box (`delivery-agent-grant.ts`).
+  const grant = await senderAgentGrant(row, payload);
+  if (typeof grant === 'string') return grant;
+  payload = grant;
+  // A Bot chat is shared by its members (D6): each person's prompt names its
+  // sender, and the stamped body is what both deliveries post and the log keeps.
+  ({ payload, text } = await stampBotChatSender(row, payload, text));
   const tl = new ProvisionTimeline(row.commandId, 'deliver');
   const admitted = await admitQueuedContinue(row, tl);
   if (typeof admitted === 'object') return deliverSteer(row, payload, text, admitted.steerInto, tl);

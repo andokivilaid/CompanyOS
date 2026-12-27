@@ -46,6 +46,15 @@ describe('reviewVerbToVerdict', () => {
 });
 
 describe('buildReviewCardBlocks', () => {
+  test('an output links to Review and carries no verdict button or note field', () => {
+    const blocks = buildReviewCardBlocks({ ...item, review_path: '/workspaces/p/review?id=rv-1' }, { webUrl: 'https://example.test/workspaces/p/review?id=rv-1' });
+    const actions = blocks.filter((b) => b.type === 'actions') as Array<{ elements: Array<{ action_id: string; url?: string }> }>;
+    expect(actions.flatMap((a) => a.elements).map((e) => [parseReviewActionId(e.action_id)?.verb, e.url])).toEqual([
+      ['view', 'https://example.test/workspaces/p/review?id=rv-1'],
+    ]);
+    expect(blocks.some((b) => b.type === 'input')).toBe(false);
+  });
+
   test('renders a title/summary section + Approve/Deny/Ask-for-changes actions', () => {
     const blocks = buildReviewCardBlocks(item);
     const section = blocks.find((b) => b.type === 'section') as { text: { text: string } };
@@ -62,12 +71,12 @@ describe('buildReviewCardBlocks', () => {
     expect(actions.elements[0].text.text).toBe('Approve');
   });
 
-  test('a change uses "Ship it"/"Reject"; a high-risk item adds a warning note', () => {
+  test('a change uses "Merge"/"Reject"; a high-risk item adds a warning note', () => {
     const blocks = buildReviewCardBlocks({ ...item, kind: 'change', risk: 'high' });
     const actions = blocks.find((b) => b.type === 'actions') as {
       elements: Array<{ text: { text: string } }>;
     };
-    expect(actions.elements[0].text.text).toBe('Ship it');
+    expect(actions.elements[0].text.text).toBe('Merge');
     expect(actions.elements[1].text.text).toBe('Reject');
     const ctx = blocks.filter((b) => b.type === 'context') as Array<{
       elements: Array<{ text: string }>;

@@ -10,6 +10,7 @@
 // The /admin route imports it directly from '@kortix/ui/workspace/admin/project-admin-dashboard'.
 export { PROJECT_PAGE_HEADER_CLASS, ProjectPageHeader } from '../internal/layout/project-page-header';
 export { useCapabilityAccess, useProjectNavRows } from '../internal/layout/project-settings-nav';
+export { AgentFacesProvider } from '../internal/components/agent-faces-provider';
 export { SidebarToggle } from '../internal/layout/sidebar-toggle';
 export {
   activeCapabilityTab,
@@ -55,13 +56,16 @@ export {
 } from './session-workspace';
 export { ProjectSessionsView } from './sessions/project-sessions-view';
 export { SpaceView, type SpaceFile, type SpaceFolder, type SpaceTarget, type SpaceViewProps } from './spaces/space-view';
+export { AgentChatView } from './spaces/agent-chat-view';
 export { isHtmlPath } from './spaces/space-tab-list';
 export { ChannelGlyph } from './spaces/channel-glyph';
 export { agentLabel } from './spaces/space-timeline';
 export { MemoryView, type MemoryViewProps } from './memory/memory-view';
-export { type MemoryLayerRef, useMemoryPageHref } from '../internal/lib/memory-href';
-export { CompanyMemoryPage } from './memory/company-memory-page';
+export { type MemoryLayerRef, useMemoryPageHref } from './memory/memory-href';
+export { CompanyMemoryPage } from './memory/company-memory-link';
+export { useWorkspaceMemory } from '../internal/lib/workspace-memory';
 export { ProjectSessionList } from './sidebar/project-session-list';
+export { WorkspaceChangeRequest } from './workspace-change-request';
 export { ProjectSidebar } from './sidebar/project-sidebar';
 export { ShareSessionModal } from './sidebar/modal/share-session-modal';
 export {

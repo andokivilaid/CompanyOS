@@ -152,7 +152,7 @@ export function AgentRow({ tool, model, width }: AgentRowProps) {
   return (
     <box flexDirection="column" onMouseDown={open}>
       <box flexDirection="row" height={1}>
-        {spinning ? <Spinner /> : <text fg={failed ? theme.danger : theme.dim}>{failed ? '✗' : done ? '✓' : '·'}</text>}
+        {spinning ? <Spinner /> : <text fg={theme.faint}>{failed ? '✗' : done ? '✓' : '·'}</text>}
         <text wrapMode="none" flexGrow={1}>
           <span fg={theme.fg}>{` ${label}`}</span>
           <span fg={theme.dim}>{` · ${clip(printable(model.description), Math.max(inner - label.length - tags.length - 8, 8))}`}</span>
@@ -164,7 +164,7 @@ export function AgentRow({ tool, model, width }: AgentRowProps) {
         ) : null}
       </box>
       {detail ? (
-        <text fg={failed ? theme.danger : theme.faint} wrapMode="none">
+        <text fg={theme.faint} wrapMode="none">
           {`  ⎿ ${clip(plainLine(detail), inner - 4)}`}
         </text>
       ) : null}

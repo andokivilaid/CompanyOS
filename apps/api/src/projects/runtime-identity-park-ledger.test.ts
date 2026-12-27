@@ -25,6 +25,7 @@ let inTransaction = false;
 let liveSession = true;
 let liveSandbox = true;
 let providerStops = 0;
+let stopOpts: Array<Record<string, unknown> | undefined> = [];
 /** Whether a transaction was open when the provider stop ran. */
 let stopsInTransaction = 0;
 let computeEnds = 0;
@@ -114,7 +115,8 @@ mock.module('../lib/sentry', () => ({
 mock.module('../platform/providers', () => ({
   ...realProviders,
   getProvider: () => ({
-    stop: async () => {
+    stop: async (_externalId: string, opts?: Record<string, unknown>) => {
+      stopOpts.push(opts);
       providerStops += 1;
       if (inTransaction) stopsInTransaction += 1;
     },
@@ -132,7 +134,7 @@ const ROW = {
       'open-token': { token: 'open-token', state: 'active', runtimeSessionId: 'ses_root' },
     },
   },
-  provider: 'daytona',
+  provider: 'platinum',
   updatedAt: new Date('2026-08-23T00:00:00.000Z'),
 };
 
@@ -305,5 +307,24 @@ describe('a Kortix-initiated removal is not a lost runtime', () => {
   test('the same webhook for a live session is still reported', async () => {
     await removal({ status: 'active', metadata: {} });
     expect(lostReports).toBe(1);
+  });
+});
+
+// A park for a runtime that would not boot or answer keeps only the disk: a
+// memory image resumes the same dead runtime on every start (prod 2026-11-28:
+// three starts of one box resumed 40 runaway processes). Any other park keeps
+// memory.
+describe('a park for a runtime that does not work stops without memory', () => {
+  for (const reason of ['runtime_boot_failed', 'runtime_wake_failed', 'restart_failed'] as const) {
+    test(`${reason}: the provider is asked to drop memory`, async () => {
+      stopOpts = [];
+      await parkEstablishedRuntime(ROW as Parameters<typeof parkEstablishedRuntime>[0], 'test', reason);
+      expect(stopOpts.at(-1)).toEqual({ discardMemory: true });
+    });
+  }
+  test('provider_removed: the park keeps memory', async () => {
+    stopOpts = [];
+    await parkEstablishedRuntime(ROW as Parameters<typeof parkEstablishedRuntime>[0], 'test', 'provider_removed');
+    expect(stopOpts.at(-1)?.discardMemory).not.toBe(true);
   });
 });

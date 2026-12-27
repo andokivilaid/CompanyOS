@@ -6,10 +6,14 @@
  * calls `DELETE /projects/:id`, which loads the project for write and then
  * asserts `project.delete` (not implied by `project.write`). One `useCans`
  * probe answers; the row stays hidden until it does.
- * Archive is destructive, so it confirms in an AlertDialog. The
- * dialog opens after the sheet has finished closing, so two overlays never
- * stack. It stays open while the archive request runs and shows a failure in
- * place, the same pattern as Sign out.
+ * Archive is destructive, so it confirms (`PendingConfirmDialog`: the native
+ * alert on iOS, an AlertDialog on Android): "Archive “Name”?" · Cancel ·
+ * Archive. The confirm opens after the sheet has finished closing, so two
+ * overlays never stack. A failure shows in place of the question.
+ *
+ * One archive at a time: while one runs (the iOS alert has closed, so the
+ * list is usable again), Archive on another row does nothing, and a result
+ * only touches the confirm of the workspace it was for.
  */
 
 import * as React from 'react';
@@ -54,6 +58,10 @@ export function ProjectActions({
   const { deferAfterClose, takeAfterClose } = useCloseThen<boolean>();
   const [confirmProject, setConfirmProject] = React.useState<KortixProject | null>(null);
   const [archiveFailed, setArchiveFailed] = React.useState(false);
+  // The workspace whose archive request runs; null when none does.
+  const archivingRef = React.useRef<string | null>(null);
+  const confirmIdRef = React.useRef<string | null>(null);
+  confirmIdRef.current = confirmProject?.project_id ?? null;
 
   React.useEffect(() => {
     if (project) sheetRef.current?.open();
@@ -63,7 +71,7 @@ export function ProjectActions({
     const current = project;
     const archiveNext = takeAfterClose();
     onClose();
-    if (current && archiveNext) {
+    if (current && archiveNext && !archivingRef.current) {
       setArchiveFailed(false);
       setConfirmProject(current);
     }
@@ -78,23 +86,28 @@ export function ProjectActions({
   }, [onOpenProject, project]);
 
   const handleArchive = React.useCallback(() => {
+    if (archivingRef.current) return;
     haptics.warning();
     deferAfterClose(true);
     sheetRef.current?.close();
   }, []);
 
   const confirmArchive = React.useCallback(async () => {
-    if (!confirmProject) return;
+    const target = confirmProject?.project_id;
+    if (!target || archivingRef.current) return;
+    archivingRef.current = target;
     haptics.medium();
     setArchiveFailed(false);
     try {
-      await archive.mutateAsync(confirmProject.project_id);
+      await archive.mutateAsync(target);
       haptics.success();
       toast.success(t('workspace.archived', 'Workspace archived'));
-      setConfirmProject(null);
+      setConfirmProject((current) => (current?.project_id === target ? null : current));
     } catch {
       haptics.warning();
-      setArchiveFailed(true);
+      if (confirmIdRef.current === target) setArchiveFailed(true);
+    } finally {
+      archivingRef.current = null;
     }
   }, [archive, confirmProject, toast, t]);
 
@@ -123,6 +136,7 @@ export function ProjectActions({
                   label={t('workspace.archive', 'Archive workspace')}
                   destructive
                   right={null}
+                  disabled={archive.isPending}
                   onPress={handleArchive}
                 />
               ) : null}
@@ -137,14 +151,10 @@ export function ProjectActions({
           if (!open) setConfirmProject(null);
         }}
         pending={archive.isPending}
-        title={t('workspace.archive', 'Archive workspace')}
-        description={
-          archiveFailed
-            ? t('workspace.archiveFailed', 'Unable to archive. Check your connection and try again.')
-            : t('workspace.archiveConfirm', { defaultValue: 'Archive “{{workspace}}”?', workspace: confirmProject?.name ?? '' })
-        }
+        title={t('workspace.archiveConfirm', { defaultValue: 'Archive “{{workspace}}”?', workspace: confirmProject?.name ?? '' })}
+        description={archiveFailed ? t('workspace.archiveFailed', 'Unable to archive. Check your connection and try again.') : undefined}
         descriptionError={archiveFailed}
-        confirmLabel={archive.isPending ? t('workspace.archiving', 'Archiving…') : t('workspace.archive', 'Archive workspace')}
+        confirmLabel={archive.isPending ? t('workspace.archiving', 'Archiving…') : t('workspace.archiveAction', 'Archive')}
         confirmVariant="destructive"
         onConfirm={confirmArchive}
       />

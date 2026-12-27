@@ -10,8 +10,9 @@ import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 
-import { TILE_SURFACE } from './attachment-tile';
+import { TILE_INTERACTIVE, TILE_SURFACE } from './attachment-tile';
 import { AttachmentTiles, attachmentTileCopy, subscribeWhenDue } from './attachment-tiles';
+import { textBlocks } from './pasted-text';
 import type { AttachedFile } from './types';
 
 /**
@@ -82,7 +83,7 @@ function trayAt(
 
 /** One composer tile unit: from its box `<div>` up to the closing `</li>`. */
 function tileUnit(markup: string): string {
-  const start = markup.indexOf('<div');
+  const start = markup.indexOf('<div', markup.indexOf('<li '));
   return markup.slice(start, markup.indexOf('</li>', start));
 }
 
@@ -196,7 +197,7 @@ describe('AttachmentTiles', () => {
       trayAt(400, [uploadingImage], [uploadOf(status)]),
     );
     const outer = states.map((markup) => classAttrs(tileUnit(markup)).slice(0, 2));
-    for (const classes of outer) expect(classes).toEqual(['group relative', TILE_SURFACE]);
+    for (const classes of outer) expect(classes).toEqual(['group relative', `${TILE_SURFACE} ${TILE_INTERACTIVE}`]);
     for (const markup of states) {
       // The tile, its remove control, and an empty live region. Nothing else.
       expect(tileUnit(markup)).toMatch(
@@ -225,7 +226,7 @@ describe('AttachmentTiles', () => {
     expect(markup).toContain('bg-background/70');
     expect(markup.match(/aria-label="Retry upload of a\.png"/g)).toHaveLength(1);
     const retry = markup.match(/<button[^>]*aria-label="Retry upload of a\.png"[^>]*>/)?.[0] ?? '';
-    expect(retry).toContain('size-7');
+    expect(retry).toContain('size-8');
     expect(retry).not.toMatch(/h-auto|px-1\.5|py-0\.5|text-xs/);
     expect(markup).toContain('aria-label="Remove a.png"');
     expect(markup).toContain(
@@ -281,6 +282,12 @@ describe('AttachmentTiles', () => {
     expect(held).toContain('src="blob:held"');
     expect(held).not.toContain('aria-label="Remove held.png"');
     controller.dispose();
+  });
+
+  test('KRTX-5754: a handed-off upload the composer keeps listed draws its progress, and still no remove', () => {
+    const markup = trayAt(400, [uploadingImage], [uploadOf('uploading', { submitted: true })]);
+    expect(markup).toContain('role="progressbar"');
+    expect(markup).not.toContain('aria-label="Remove a.png"');
   });
 
   test('a failed connection upload keeps Retry; no native title sits under the scrim', () => {
@@ -411,21 +418,14 @@ describe('AttachmentTiles', () => {
     expect(markup).toContain('aria-label="Remove c.pdf"');
   });
 
-  test('the tile has no cursor-pointer / press-scale affordance (nothing to click)', () => {
-    // TILE_INTERACTIVE ships `cursor-pointer` + `active:scale-[0.96]` — a
-    // click promise. The composer tile has no click handler, so applying it
-    // unconditionally (as an earlier version of this component did) would be
-    // a broken promise, unlike the sent message's `canOpen && TILE_INTERACTIVE`
-    // (`user-message.tsx`), which only offers it when there is something to
-    // open.
-    const markup = renderToStaticMarkup(
-      <AttachmentTiles
-        files={[localDoc('notes.txt'), localImage('photo.png')]}
-        onRemove={() => {}}
-      />,
-    );
-    expect(markup).not.toContain('cursor-pointer');
-    expect(markup).not.toContain('active:scale-[0.96]');
+  test('a file the app can show opens on a press; any other makes no click promise', () => {
+    const tile = (name: string) => {
+      const file: AttachedFile = { kind: 'local', file: new File(['x'], name), localUrl: `blob:${name}`, isImage: false };
+      return renderToStaticMarkup(<AttachmentTiles files={[file]} onRemove={() => {}} />);
+    };
+    for (const name of ['notes.txt', 'report.pdf', 'tour.mov'])
+      expect(tile(name)).toContain(`<button type="button" title="${name}"`);
+    expect(tile('backup.zip')).not.toContain('cursor-pointer');
   });
 
   test('no element is both `contents` and `relative` — that combination is inert', () => {
@@ -470,12 +470,12 @@ describe('AttachmentTiles', () => {
 describe('pasted-text tiles in the tray', () => {
   const paste = { id: 'a1b2c3d4', text: 'first line\nsecond line' };
 
-  test('a paste alone draws the tray: its preview, the pasted badge, and a remove control', () => {
+  test('a paste alone draws the tray: its name, its size, and a remove control', () => {
     const markup = renderToStaticMarkup(
       <AttachmentTiles files={[]} onRemove={() => {}} pastes={[paste]} onRemovePaste={() => {}} />,
     );
-    expect(markup).toContain('first line\nsecond line');
-    expect(markup).toMatch(/uppercase[^>]*>pasted<\/span>/);
+    expect(markup).toContain('>pasted-a1b2c3d4.txt<');
+    expect(markup).toContain('22 B');
     expect(markup).toContain('aria-label="Remove pasted text"');
   });
 
@@ -488,7 +488,7 @@ describe('pasted-text tiles in the tray', () => {
         onRemovePaste={() => {}}
       />,
     );
-    expect(markup.indexOf('first line')).toBeLessThan(markup.indexOf('report.pdf'));
+    expect(markup.indexOf('pasted-a1b2c3d4.txt')).toBeLessThan(markup.indexOf('report.pdf'));
   });
 
   test('without onOpenPaste (project home) the tile is still a button: it opens PastedTextModal', () => {
@@ -500,7 +500,7 @@ describe('pasted-text tiles in the tray', () => {
     expect(markup).not.toContain('role="dialog"');
   });
 
-  test('with onOpenPaste the tile is a button named "Pasted text", not its preview', () => {
+  test('with onOpenPaste the tile is a button named "Pasted text"', () => {
     const markup = renderToStaticMarkup(
       <AttachmentTiles files={[]} onRemove={() => {}} pastes={[paste]} onOpenPaste={() => {}} />,
     );
@@ -515,5 +515,22 @@ describe('pasted-text tiles in the tray', () => {
     for (const cls of ['overflow-x-auto', 'scrollbar-hide', 'pt-1.5'])
       expect(ul.split(' ')).toContain(cls);
     expect(ul).not.toContain('flex-wrap');
+  });
+});
+
+describe('a paste too large to send inline', () => {
+  const fileTile = (name: string) => renderToStaticMarkup(<AttachmentTiles files={[{ ...localDoc(name) }]} onRemove={() => {}} />);
+  test('its card opens as every pasted text does; a picked file stays inert', () => {
+    expect(fileTile('pasted-text-1.txt')).toContain('<button type="button" title="pasted-text-1.txt"');
+    expect(fileTile('notes.txt')).not.toContain('<button type="button" title="notes.txt"');
+  });
+
+  test('its text is cut in blocks at line breaks, and nothing is lost', () => {
+    const text = Array.from({ length: 5_000 }, (_, index) => `line ${index}`).join('\n');
+    const blocks = textBlocks(text);
+    expect(blocks.length).toBeGreaterThan(3);
+    expect(blocks.join('\n')).toBe(text);
+    expect(textBlocks('short\n')).toEqual(['short\n']);
+    expect(textBlocks('x'.repeat(50_000))).toHaveLength(1);
   });
 });

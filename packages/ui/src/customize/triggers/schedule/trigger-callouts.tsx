@@ -38,6 +38,7 @@ export function TriggerCallouts({
 }) {
   const t = useTranslations('hardcodedUi.i18nComplete');
   const tTriggers = useTranslations('triggers');
+  const tComposer = useTranslations('triggerComposer');
   const { connect, connecting, canConnect } = useEventAppConnect(projectId);
   const event = trigger.type === 'event' ? trigger.event : null;
   const app = event ? eventAppName(event, apps) : '';
@@ -58,10 +59,10 @@ export function TriggerCallouts({
       {event && status && trigger.enabled && !eventsEnabled && event.status === 'error' ? (
         // A designed refusal, not a failure: a person can turn the feature on.
         <Alert variant="warning">
-          <AlertTitle>{t.raw('text27ca9df9dbaa')}</AlertTitle>
+          <AlertTitle>{tComposer('composioOffTitle')}</AlertTitle>
           <AlertDescription>{status.detail}</AlertDescription>
           <AlertActions>
-            <Button asChild size="sm" variant="outline">
+            <Button asChild variant="outline">
               <Link href={projectSettingsSectionHref(projectId, 'feature-flags')}>
                 {t.raw('text20a2e59ba129')}
               </Link>
@@ -80,7 +81,6 @@ export function TriggerCallouts({
           {canConnect ? (
             <AlertActions>
               <Button
-                size="sm"
                 variant="outline"
                 className="gap-1.5"
                 disabled={Boolean(connecting)}
@@ -110,7 +110,7 @@ export function TriggerCallouts({
           <AlertDescription className="wrap-anywhere">{status.detail}</AlertDescription>
           {canEditEvent ? (
             <AlertActions>
-              <Button size="sm" variant="outline" className="gap-1.5" onClick={onEditEvent}>
+              <Button variant="outline" className="gap-1.5" onClick={onEditEvent}>
                 <PencilSimpleIcon className="size-3.5 shrink-0" />
                 {t.raw('text84e071180ac2')}
               </Button>

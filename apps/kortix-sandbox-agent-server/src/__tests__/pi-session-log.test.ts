@@ -221,6 +221,19 @@ describe('pi session-log export', () => {
     expect(m).toMatchObject({ role: 'user', created_at: note.timestamp, completed_at: note.timestamp })
   })
 
+  test('an extension\'s hidden note is synthetic, so no client draws it as the person\'s message', () => {
+    const s = fixture()
+    const hidden = entry({ type: 'custom_message', customType: 'kortix-note', content: 'A note the model reads', display: false })
+    const shown = entry({ type: 'custom_message', customType: 'voice', content: 'Shown to the person.', display: true })
+    s.entries = [...s.entries, hidden, shown] as never
+    s.leafId = shown.id
+    const notes = root(s).filter((x) => x.origin === 'automation')
+    expect(notes.map((m) => m.blocks[0])).toEqual([
+      expect.objectContaining({ text: 'A note the model reads', synthetic: true }),
+      expect.not.objectContaining({ synthetic: true }),
+    ])
+  })
+
   test('a compaction keeps pi shape: summary, first kept message, trigger', () => {
     const c = byId(root(fixture()), 'msg_i')
     expect(c).toMatchObject({ role: 'user', kind: 'compaction', in_context: true })
@@ -267,6 +280,21 @@ describe('pi session-log export', () => {
     // The 7-entry window holds the failed attempt and the edit that hides it.
     const four = piSessionLog(fixture(), { hashes: false, tail: 7 }).log.threads[0]!.messages
     expect(four.find((m) => m.message_id === 'msg_h')).toMatchObject({ in_context: false, hidden_reason: 'failed_attempt' })
+  })
+
+  test('a scoped read keeps every thread header and derives only the selected child', () => {
+    const snapshot = fixture()
+    const whole = piSessionLog(snapshot, { hashes: false }).log
+    for (const threadId of [ROOT, CHILD, 'ses_unknown']) {
+      const scoped = piSessionLog(snapshot, { hashes: false, threadId }).log
+      expect(scoped.threads.map(({ messages: _messages, ...head }) => head)).toEqual(whole.threads.map(({ messages: _messages, ...head }) => head))
+      expect(scoped.threads[0]!.messages).toEqual(whole.threads[0]!.messages)
+      expect(scoped.threads[1]!.messages).toEqual(threadId === CHILD ? whole.threads[1]!.messages : [])
+    }
+    // Unrequested child content must not even be traversed during conversion.
+    Object.defineProperty(snapshot.children[0]!, 'agentMessages', { get() { throw new Error('unselected child messages read') } })
+    Object.defineProperty(snapshot.children[0]!, 'transcript', { get() { throw new Error('unselected child transcript read') } })
+    expect(piSessionLog(snapshot, { hashes: false, threadId: ROOT }).log.threads[1]!.messages).toEqual([])
   })
 
   test('a sub-agent child is a thread spawned by the task call', () => {

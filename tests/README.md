@@ -2,12 +2,14 @@
 
 `pnpm test` is the only repository-level test command.
 
-The API package's direct `scripts/test.sh` command selects one to four Bun
-workers from available memory. It reserves 2 GiB for the agent and OS and
-budgets 4 GiB per worker. It restarts workers every 80 test files because a
-single long-lived Bun worker retained 8.9 GiB during a full suite. A batch
-ends when its slowest file ends, so the files in `apps/api/scripts/slow-tests.txt`
-(1 s or more) run first. Add a file there when it passes 1 s. Set
+The API package's direct `scripts/test.sh` command selects up to eight Bun
+workers from available memory and CPU cores. It reserves 2 GiB for the agent
+and OS, budgets 1280 MiB per worker and never starts more workers than cores.
+It restarts workers every 40 files per worker (`workers * 40` files per batch)
+because a single long-lived Bun worker retained 8.9 GiB during a full suite.
+Batches deal the ordered file list (the files in `apps/api/scripts/slow-tests.txt`,
+1 s or more, slowest first, then the rest in name order) round-robin, so slow
+files start without piling into one batch. Add a file there when it passes 1 s. Set
 `KORTIX_API_TEST_WORKERS` only on a dedicated
 runner with measured headroom. A detached suite continues after an agent turn
 ends; check and stop that process before retrying a memory-guarded turn.
@@ -124,14 +126,13 @@ dispatch only; the `preview` label deploys without it) and `tests-release.yml` (
 staging, whose `full suite + quality gates` job is the only required check in
 the repository).
 
-The run is seven lanes in parallel, each natively on one runner
-(`CI_RUNNER_L`, fallback `ubuntu-24.04`, 4 vCPU / 16 GB). Two core lanes
-split the default run without package quality: `core-flows` runs
-`pnpm test -- --core-group=flows` (the REST and CLI flows) and `core-db` runs
-`pnpm test -- --core-group=db` (the DB suites, runner unit tests, route
-coverage, worktree tests, then the SDK). On one runner the flows and the DB
-suites shared 4 vCPU and the lane took 11-12 min. Five package lanes run one slice of package
-quality each: `pnpm test -- --packages-only --package-group=api` (`cli`,
+The contract lanes run in parallel on separate runners (`CI_RUNNER_L`, fallback
+`ubuntu-24.04`, 4 vCPU / 16 GB). `core-flows` runs `pnpm test -- --core-group=flows`.
+`core-db` runs `pnpm test -- --core-group=db` with the first DB shard, the runner
+unit tests, route coverage, worktree tests, and then the SDK. `core-db-2` through
+`core-db-12` run the other DB shards via `pnpm test -- --db-only`. The suite
+runner partitions the complete sorted file list and runs two DB workers per
+shard. Five package lanes run one slice of package quality each: `pnpm test -- --packages-only --package-group=api` (`cli`,
 `kortixd`, `publish`, `rest`). `publish` runs the typecheck, lint, build, pack
 and install smokes of the npm packages (`@kortix/sdk`, `@kortix/ui`,
 `@kortix/llm-catalog`, `@kortix/agent-tunnel`); `rest` holds the repo-wide
@@ -296,6 +297,7 @@ failed `deployed` flow fails the gate.
 | Web push keys | NOTIF-4 |
 | Internal cron key | BILL-13 |
 | Database writes over the deployed pool | ACCT-2, PROJ-1 |
+| Supabase Data API stays off | SEC-K |
 
 44 flows, picked for stability: in the 8 release-gate runs from 2026-10-13 to
 2026-10-15, 43 passed every run and
@@ -306,7 +308,9 @@ a todo `deployed` flow. To add a seam, tag its flow
 (`tags: ['deployed']`, or add `deployed` to the existing tags) and add the row
 here and in that test. A `harnessFlow` tag covers both harness variants.
 
-The gate is three parallel jobs and an aggregator:
+The staging-credential jobs below run only on the trusted `workflow_dispatch`
+path; a pull request into `prod` runs only the secret-free jobs. On the
+dispatched path the gate is three parallel jobs and an aggregator:
 
 - `deployed api smoke`: one job, `--target-api-full`, 4 API and 5 sandbox
   workers. About 1 min of runner setup, then ~3 min of flows. The 30-minute
@@ -401,10 +405,10 @@ infrastructure does not change test logic.
 
 The capture retries Supabase startup for up to 40 minutes. This absorbs bounded
 registry rate limits while preserving the 45-minute cold preparation budget.
-The capture and fresh local stack use Supabase's `--ignore-health-check` only
-before migrations. This prevents PostgREST from rejecting a new database before
-the `kortix` schema exists. The runner still requires migrations and service
-readiness before it starts flows.
+The capture and fresh local stack start Supabase with `--ignore-health-check`.
+Local Supabase starts without PostgREST (`-x postgrest`; see
+`supabase/config.toml`; flow SEC-K checks that the Data API stays off). The
+runner still requires migrations and service readiness before it starts flows.
 
 The worker logs whether Platinum used `via=restore` or `via=cold-boot`. It waits
 for the warm marker before it runs tests. It fetches the requested public Git
@@ -453,7 +457,7 @@ Drive these flows through `src/fixtures/session-run.ts`, which speaks only the
 Kortix session routes: `bootSession` (boot, prove the harness from
 `/kortix/health`, wait for the boot prompt's turn to end), `sendPrompt`
 (`POST /prompts`), `waitForTurn` (`GET /turn`), `readTranscript` and
-`waitForAssistantText` (`GET /transcript`), and `watchSessionEvents`
+`waitForAssistantText` (the stored session log, `GET /log`), and `watchSessionEvents`
 (`GET /events`). Never call a harness's own REST API from a flow. The one
 exception is `abortTurn`, the Stop the web sends, until a Kortix abort route
 exists.
@@ -751,6 +755,13 @@ as a DB suite, so a new suite cannot sit skipped inside a unit lane.
 The lane also supplies local Supabase Storage's S3 endpoint to the one suite
 whose subject is an S3 round trip (`PROJECT_SNAPSHOT_SUITE` in
 `src/core/db-suites.ts`). No other suite gets the S3 variables.
+
+Authorization suites named `integration-authorization-http-matrix-browser-*.test.ts`
+receive the loopback GoTrue URL and local keys. With `{ browserAuth: true }`,
+the matrix helper issues a genuine, disposable app sign-in for each person
+cell, copies its user and sign-in IDs into that file's isolated database,
+and deletes the GoTrue user at teardown. The other caller credentials are
+unchanged.
 
 A test that needs a live cloud sandbox, a model, or another external service is
 not a DB suite. Name it `*.live.test.ts`; no lane runs it.

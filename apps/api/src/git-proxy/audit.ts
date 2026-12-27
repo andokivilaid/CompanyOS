@@ -113,7 +113,7 @@ async function resolveGitPrincipalAttribution(
       ])
     : [null, null];
   const agentPrincipal = binding?.serviceAccountId
-    ? await agentPrincipalModeFor(projectId, binding.agentGrant).catch(() => false)
+    ? await agentPrincipalModeFor(projectId, binding.agentGrant, { serviceAccountId: binding.serviceAccountId, userId: principal.userId, sessionId: principal.sessionId }).catch(() => false)
     : false;
   return resolveAgentAuditAttribution({
     sessionId: principal.sessionId,

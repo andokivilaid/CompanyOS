@@ -30,7 +30,7 @@ for (const key of [
   globals[key] = Reflect.get(win, key);
 }
 
-mock.module('../../i18n', () => ({ useTranslations: () => (key: string) => key }));
+mock.module('../../i18n', () => ({ useLocale: () => 'de', useTranslations: () => (key: string) => key }));
 mock.module('../../internal/components/hover-prefetch-link', () => ({
   HoverPrefetchLink: ({ children, ...props }: React.ComponentProps<'a'>) => (
     <a {...props}>{children}</a>
@@ -39,9 +39,10 @@ mock.module('../../internal/components/hover-prefetch-link', () => ({
 mock.module('../../primitives/faded-scroll-area', () => ({
   FadedScrollArea: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
+const { shortRelative } = await import('../actions/project-session-list-helpers');
 mock.module('../actions/project-session-list-helpers', () => ({
   getSessionDisplayTitle: (session: { name: string }) => session.name,
-  shortRelative: (value: string) => value,
+  shortRelative,
 }));
 mock.module('../agents/agent-model', () => ({ subagentTitle: (value: string) => value }));
 Object.assign(win, {
@@ -56,7 +57,7 @@ afterEach(() => {
   jest.useRealTimers();
   win.document.body.innerHTML = '';
 });
-async function mount() {
+async function mount(updatedAt: number | null = null) {
   jest.useFakeTimers();
   const host = win.document.createElement('div');
   win.document.body.appendChild(host);
@@ -67,7 +68,7 @@ async function mount() {
         <SubagentHoverCard
           projectId="project"
           projectSessionId="parent"
-          subsessions={[{ id: 'child', title: 'Child', parent_id: 'root', project_id: 'project', created_at: null, updated_at: null, archived_at: null }]}
+          subsessions={[{ id: 'child', title: 'Child', parent_id: 'root', project_id: 'project', created_at: null, updated_at: updatedAt, archived_at: null }]}
         >
           <button>Parent</button>
         </SubagentHoverCard>
@@ -80,7 +81,7 @@ async function mount() {
     title.focus();
     title.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
   });
-  expect(win.document.activeElement?.textContent).toBe('Child');
+  expect(win.document.activeElement?.textContent).toStartWith('Child');
   return title;
 }
 async function advance(ms: number) {
@@ -120,4 +121,9 @@ test('clicking the composer preserves its focus after dismissing the keyboard li
   expect(win.document.activeElement === composer).toBe(true);
   expect(!!win.document.querySelector('[data-slot="popover-content"]')).toBe(false);
   expect(!!win.document.querySelector('[data-slot="hover-card-content"]')).toBe(false);
+});
+
+test('a sub-agent row shows its age in the reader language', async () => {
+  await mount(Date.now() - 2 * 60 * 60_000);
+  expect(win.document.querySelector('time')?.textContent).toBe('2 Std.');
 });

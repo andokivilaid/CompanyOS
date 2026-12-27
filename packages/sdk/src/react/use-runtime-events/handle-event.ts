@@ -12,7 +12,7 @@ import { type Session, runtimeKeys } from '../use-runtime-sessions';
 import { handleInteractionEvent } from './handle-interaction-event';
 import { handleMessageEvent } from './handle-message-event';
 import { handleSessionEvent } from './handle-session-event';
-import { handleWorkspaceEvent } from './handle-workspace-event';
+import { cancelPendingFileEdits, handleWorkspaceEvent } from './handle-workspace-event';
 import { pendingEventsOfLogState, sessionStatusOfLogFrame } from './log-control';
 import type { HandlerContext } from './handler-context';
 import { cachedSessionName } from './helpers';
@@ -66,6 +66,7 @@ export function createEventHandler(deps: {
       );
     },
     invalidateWorkspaceFilesAfterTurn() {
+      cancelPendingFileEdits(queryClient);
       for (const queryKey of [
         gitStatusKeys.all,
         runtimeKeys.vcsDiffAll(),
@@ -73,7 +74,7 @@ export function createEventHandler(deps: {
         fileContentKeys.all,
         binaryBlobKeys.all,
       ])
-        queryClient.invalidateQueries({ queryKey });
+        queryClient.invalidateQueries({ queryKey, refetchType: 'active' });
     },
   };
   return (event: RuntimeEvent) => {

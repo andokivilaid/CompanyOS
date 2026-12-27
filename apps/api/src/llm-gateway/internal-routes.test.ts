@@ -92,6 +92,13 @@ mock.module('./credentials/opencode-console', () => ({
   refreshRefusedOpencodeLogin: async () => opencodeResult,
 }));
 
+let googlePlanResult: { access: string } | null = null;
+const actualGooglePlan = await import('./credentials/google-plan');
+mock.module('./credentials/google-plan', () => ({
+  ...actualGooglePlan,
+  refreshRefusedGooglePlanLogin: async () => googlePlanResult,
+}));
+
 const cooledDown: Array<[string, string, number]> = [];
 const realAccountResource = await import('../secrets/account-resource');
 mock.module('../secrets/account-resource', () => ({
@@ -410,6 +417,15 @@ describe('POST /refresh-credential', () => {
     const res = await post(body);
     opencodeResult = null;
     expect(await res.json()).toEqual({ descriptor: { apiKey: 'fresh-console-token' } });
+    expect(refreshCalls).toEqual([]);
+  });
+
+  test('a Google AI Ultra login returns only its new token', async () => {
+    refreshCalls.length = 0;
+    googlePlanResult = { access: 'ya29.fresh-plan-token' };
+    const res = await post(body);
+    googlePlanResult = null;
+    expect(await res.json()).toEqual({ descriptor: { apiKey: 'ya29.fresh-plan-token' } });
     expect(refreshCalls).toEqual([]);
   });
 

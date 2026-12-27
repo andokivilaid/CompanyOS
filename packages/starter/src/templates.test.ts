@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { parseManifestText } from '@kortix/manifest-schema';
+import { IMPORTABLE_LIST_KEYS, IMPORTABLE_MAP_KEYS, parseManifestText } from '@kortix/manifest-schema';
 import { getTemplate, getTemplateFiles, listTemplates, TEMPLATE_IDS } from './templates';
 import embedded from './embedded.generated.json' with { type: 'json' };
 
 // Every hand-approved template is complete: metadata, one importable file
 // that holds only collections, files in the root layout (`agents/`, `skills/`)
 // that no other template writes, and no placeholder left after rendering.
-const IMPORTABLE = new Set(['agents', 'apps', 'tools', 'skills', 'commands', 'extensions', 'triggers', 'connectors', 'imports']);
+const IMPORTABLE = new Set<string>([...IMPORTABLE_LIST_KEYS, ...IMPORTABLE_MAP_KEYS, 'imports']);
 
 describe('templates', () => {
   test('every id has its metadata and the compiled snapshot carries its files', () => {

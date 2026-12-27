@@ -22,7 +22,7 @@ function statusOf(error: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
-export function previewFailure(error: unknown, hasSandbox: boolean): PreviewFailure {
+export function previewFailure(error: unknown, hasSandbox: boolean, persistent = false): PreviewFailure {
   if (!hasSandbox) {
     return {
       kind: 'unreachable',
@@ -37,7 +37,7 @@ export function previewFailure(error: unknown, hasSandbox: boolean): PreviewFail
     return {
       kind: 'missing',
       status,
-      message: 'This file is no longer in the sandbox. It was moved or deleted.',
+      message: persistent ? 'This file was moved or deleted.' : 'This file is no longer in the sandbox. It was moved or deleted.',
       canRetry: false,
     };
   }
@@ -52,7 +52,7 @@ export function previewFailure(error: unknown, hasSandbox: boolean): PreviewFail
   return {
     kind: 'unreachable',
     status,
-    message: 'The sandbox did not answer. It may be asleep or starting up.',
+    message: persistent ? 'File storage did not answer. Try again.' : 'The sandbox did not answer. It may be asleep or starting up.',
     canRetry: true,
   };
 }

@@ -88,7 +88,7 @@ type MapProps = {
 const MAPLIBRE_OVERRIDES = cn(
   '[&_.maplibregl-popup-content]:rounded-none! [&_.maplibregl-popup-content]:bg-transparent! [&_.maplibregl-popup-content]:p-0! [&_.maplibregl-popup-content]:shadow-none!',
   '[&_.maplibregl-popup-tip]:hidden!',
-  '[&_.maplibregl-ctrl-attrib]:bg-background! [&_.maplibregl-ctrl-attrib]:text-muted-foreground! [&_.maplibregl-ctrl-attrib]:border-border! [&_.maplibregl-ctrl-attrib]:rounded-md! [&_.maplibregl-ctrl-attrib]:border!',
+  '[&_.maplibregl-ctrl-attrib]:bg-background! [&_.maplibregl-ctrl-attrib]:text-muted-foreground! [&_.maplibregl-ctrl-attrib]:border-border! [&_.maplibregl-ctrl-attrib]:rounded-lg! [&_.maplibregl-ctrl-attrib]:border!',
   '[&_.maplibregl-ctrl-attrib_a]:text-muted-foreground! [&_.maplibregl-ctrl-attrib_a:hover]:text-foreground!',
 );
 
@@ -299,7 +299,7 @@ function MarkerPopup({ children, className, ...popupOptions }: MarkerPopupProps)
 
   // A popup opens on a click, a few times per answer: it appears at once, like the app's menus.
   return createPortal(
-    <div className={cn('bg-popover text-popover-foreground relative max-w-62 rounded-md border p-3 shadow-md', className)}>{children}</div>,
+    <div className={cn('bg-popover text-popover-foreground relative max-w-62 rounded-lg border p-3 shadow-md', className)}>{children}</div>,
     container,
   );
 }
@@ -337,7 +337,7 @@ function MapControls({ labels, className }: MapControlsProps) {
 
   return (
     <div className={cn('absolute right-2 bottom-10 z-10', className)}>
-      <div className="border-border bg-background divide-border flex flex-col divide-y overflow-hidden rounded-md border shadow-sm">
+      <div className="border-border bg-background divide-border flex flex-col divide-y overflow-hidden rounded-lg border shadow-sm">
         <ControlButton onClick={zoomIn} label={labels.zoomIn}>
           <PlusIcon className="size-4" />
         </ControlButton>

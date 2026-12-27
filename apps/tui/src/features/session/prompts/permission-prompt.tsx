@@ -13,6 +13,9 @@
  *   y  allow once      → answerPermission(id, 'once')
  *   a  allow always    → answerPermission(id, 'always')
  *   n  deny            → answerPermission(id, 'reject')
+ *   e  deny with a note → a one-line input; Enter sends answerPermission(id,
+ *      'reject', note): the agent reads why and what to do instead
+ *      (OpenCode's "reject with message"). Esc leaves the note.
  *
  * `Esc` is deliberately inert: the safe default here is "no answer yet", and a
  * key people press to dismiss things must not double as a decision.
@@ -20,6 +23,7 @@
 
 import type { PermissionRequest } from '@kortix/sdk';
 import { useKeyboard } from '@opentui/react';
+import { useState } from 'react';
 
 import { type GatedToolCall, clip, formatArguments } from '../../../lib/turn-layout.ts';
 import { theme } from '../../../theme.ts';
@@ -28,8 +32,8 @@ export type PermissionReply = 'once' | 'always' | 'reject';
 
 export interface PermissionPromptProps {
   permission: PermissionRequest;
-  /** `session.answerPermission`. */
-  onReply: (requestId: string, reply: PermissionReply) => void;
+  /** `session.answerPermission`. A `message` goes with a deny: the agent reads it. */
+  onReply: (requestId: string, reply: PermissionReply, message?: string) => void;
   focused: boolean;
   width: number;
   /** The call this request gates, resolved from the transcript. */
@@ -43,9 +47,27 @@ export function PermissionPrompt({
   width,
   toolCall = null,
 }: PermissionPromptProps) {
+  const [note, setNote] = useState<string | null>(null);
   useKeyboard((key) => {
     if (!focused) return;
+    if (note !== null) {
+      // The note's input owns the keys: Enter sends, Esc leaves the note.
+      if (key.name === 'escape') {
+        key.preventDefault();
+        setNote(null);
+      } else if (key.name === 'return') {
+        key.preventDefault();
+        const text = note.trim();
+        onReply(permission.id, 'reject', text || undefined);
+        setNote(null);
+      }
+      return;
+    }
     if (key.ctrl || key.option) return;
+    if (key.name === 'e') {
+      key.preventDefault();
+      return setNote('');
+    }
     if (key.name === 'y') return onReply(permission.id, 'once');
     if (key.name === 'a') return onReply(permission.id, 'always');
     if (key.name === 'n') return onReply(permission.id, 'reject');
@@ -82,7 +104,26 @@ export function PermissionPrompt({
           {line}
         </text>
       ))}
-      <text fg={theme.faint}>{clip('y allow once · a allow always · n deny', body)}</text>
+      {note !== null ? (
+        <box flexDirection="row" width={body}>
+          <text fg={theme.danger}>deny: </text>
+          <input
+            focused={focused}
+            flexGrow={1}
+            value={note}
+            placeholder="tell the agent what to do instead"
+            onInput={(value: string) => setNote(value)}
+          />
+        </box>
+      ) : null}
+      <text fg={theme.faint}>
+        {clip(
+          note !== null
+            ? 'Enter deny with this note · Esc back'
+            : 'y allow once · a allow always · n deny · e deny with a note',
+          body,
+        )}
+      </text>
     </box>
   );
 }

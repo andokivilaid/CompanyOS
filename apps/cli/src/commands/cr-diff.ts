@@ -1,4 +1,4 @@
-import { changeRequestReviewPath } from '@kortix/shared/change-request-links';
+import { changeRequestReviewPath, changeRequestSessionPath } from '@kortix/shared/change-request-links';
 import { listHosts } from '../api/config.ts';
 import { sameApiBase } from '../api/auth.ts';
 import type { ApiClient } from '../api/client.ts';
@@ -23,7 +23,9 @@ import {
 } from '../command-helpers.ts';
 import { UUID_RE } from '../iam.ts';
 import { C, pad, status } from '../style.ts';
+import { terminalName, terminalText } from '../terminal-text.ts';
 import { webDashboardUrl } from '../web-url.ts';
+import { printSuggestionRevision, printUnshownRevision, suggestionRevision } from './cr-suggestions.ts';
 
 // `kortix cr` — the diff surfaces, plus the plumbing every CR verb shares.
 //
@@ -63,14 +65,15 @@ export function printMergeVerdict(preview: ChangeRequestMergePreview): void {
       `  ${C.yellow}⚠${C.reset} Conflicts in ${preview.conflicts.length} file${preview.conflicts.length === 1 ? '' : 's'}:\n`,
     );
     for (const path of preview.conflicts) {
-      process.stdout.write(`    ${C.faded}${path}${C.reset}\n`);
+      process.stdout.write(`    ${C.faded}${terminalName(path)}${C.reset}\n`);
     }
     process.stdout.write('\n');
   }
 }
 
 export function displayBranch(name: string): string {
-  return UUID_RE.test(name) ? `${name.slice(0, 8)}…` : name;
+  // A branch name is anyone's words: terminal-safe.
+  return UUID_RE.test(name) ? `${name.slice(0, 8)}…` : terminalName(name);
 }
 
 /**
@@ -183,7 +186,13 @@ export async function resolveCr(
       process.stderr.write(`${status.err(`No CR #${n} on this workspace.`)}\n`);
       return null;
     }
-    return match;
+    // The list serves each row as stored. The detail read refreshes an open
+    // CR's head and base against the branches, so `head_commit_sha` names
+    // the latest push. When it fails, the list row still answers.
+    return await ctx.client
+      .get<ChangeRequestDetailResponse>(`/workspaces/${ctx.projectId}/change-requests/${match.cr_id}`)
+      .then((resp) => resp.change_request ?? match)
+      .catch(() => match);
   } catch (err) {
     surfaceApiError(err);
     return null;
@@ -215,10 +224,13 @@ export async function crDiff(argv: string[], opts: CtxOpts, json = false): Promi
     process.stdout.write(`${C.dim}No changes to show.${C.reset}\n`);
     return 0;
   }
+  // File names and the patch are anyone's words: terminal-safe once, for every branch below.
+  const files = diff.files.map((file) => ({ ...file, path: terminalName(file.path) }));
+  const patch = terminalText(diff.patch);
 
   // Files-changed header
   process.stdout.write('\n');
-  for (const f of diff.files) {
+  for (const f of files) {
     const tag =
       f.status === 'added'
         ? `${C.green}+${C.reset}`
@@ -230,21 +242,26 @@ export async function crDiff(argv: string[], opts: CtxOpts, json = false): Promi
     );
   }
   process.stdout.write(
-    `\n  ${C.dim}${diff.files_changed} file${diff.files_changed === 1 ? '' : 's'},${C.reset} ${C.green}+${diff.additions}${C.reset} ${C.red}-${diff.deletions}${C.reset}\n\n`,
+    `\n  ${C.dim}${diff.files_changed} file${diff.files_changed === 1 ? '' : 's'},${C.reset} ${C.green}+${diff.additions}${C.reset} ${C.red}-${diff.deletions}${C.reset}\n`,
   );
+  // `cr` was read before the diff: the revision printed is never newer than the diff. Only a diff it
+  // printed names the merge: a dropped patch (`patch_truncated`) shows no body, so it names none.
+  if (patch.length > 0 && diff.patch_truncated !== true) printSuggestionRevision(cr, 'content');
+  else if (suggestionRevision(cr) !== undefined) printUnshownRevision(cr, diff.patch_truncated === true, await changeRequestWebUrl(ctx, cr));
+  process.stdout.write('\n');
 
   if (noColor) {
-    process.stdout.write(diff.patch);
+    process.stdout.write(patch);
     return 0;
   }
 
   // Lightweight terminal coloring for the unified patch
   const useColor = process.stdout.isTTY ?? false;
   if (!useColor) {
-    process.stdout.write(diff.patch);
+    process.stdout.write(patch);
     return 0;
   }
-  for (const line of diff.patch.split('\n')) {
+  for (const line of patch.split('\n')) {
     if (line.startsWith('+++') || line.startsWith('---')) {
       process.stdout.write(`${C.bold}${line}${C.reset}\n`);
     } else if (line.startsWith('@@')) {
@@ -312,13 +329,20 @@ export async function crVersionDiff(argv: string[], opts: CtxOpts, json = false)
 }
 
 /** The server's workspace URL is authoritative; old servers fall back to the selected host. */
+/**
+ * The page a person decides a change request on. For a request this session
+ * opened: the session itself, where the ask is docked on the chat input. For
+ * any other request: Review, because the session that opened it can be gone.
+ */
 export async function changeRequestWebUrl(
   ctx: { client: ApiClient; projectId: string },
-  crId: string,
+  cr: Pick<ChangeRequest, 'cr_id' | 'origin_session_id'>,
 ): Promise<string> {
   const project = await ctx.client.get<{ dashboard_url?: string }>(`/workspaces/${ctx.projectId}`).catch(() => null);
   const host = listHosts().find(({ host }) => sameApiBase(host.url, ctx.client.apiBase))?.host;
   const workspaceUrl = project?.dashboard_url || `${webDashboardUrl(ctx.client.apiBase, host?.dashboard_url)}/workspaces/${encodeURIComponent(ctx.projectId)}`;
-  const path = changeRequestReviewPath(ctx.projectId, crId);
-  return `${workspaceUrl.replace(/\/+$/, '')}/review${path.slice(path.indexOf('?'))}`;
+  const own = cr.origin_session_id && cr.origin_session_id === process.env.KORTIX_SESSION_ID;
+  const path = own ? changeRequestSessionPath(ctx.projectId, cr.origin_session_id!, cr.cr_id) : changeRequestReviewPath(ctx.projectId, cr.cr_id);
+  // The server's workspace URL can carry its own origin and prefix: keep only what follows the workspace.
+  return `${workspaceUrl.replace(/\/+$/, '')}${path.slice(`/workspaces/${encodeURIComponent(ctx.projectId)}`.length)}`;
 }

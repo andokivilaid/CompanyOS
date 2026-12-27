@@ -37,6 +37,8 @@ import {
   setSandboxStatus,
   subscribeSandboxConnectionOwner,
 } from '../browser/stores/sandbox-connection-store';
+import { useSessionWorkingStore } from '../browser/stores/session-working-store';
+import { sameValue } from '../browser/stores/sync-store/keep-unchanged';
 import { noteSessionStopped } from '../core/http/session-stopped';
 import { sessionStartKey } from '../core/rest/projects-client';
 import {
@@ -56,7 +58,7 @@ import {
 import { sessionWorkState, type ProjectSession } from '../core/rest/projects-client/sessions';
 import { invalidateWorkspaceProviderQueries } from './provider-refresh';
 import { qk } from './query-keys';
-import { updateCachedWorkspaceSessions } from './session-cache-write';
+import { applyToCachedSessionShape, updateCachedWorkspaceSessions } from './session-cache-write';
 import type { SessionTurnObservation } from './use-session-working';
 
 /** `sessionStreamConnected` as a hook. Re-renders when that answer moves. */
@@ -89,8 +91,20 @@ export type { SessionStreamEnd, SessionStreamEndReason } from '../core/session/c
  * below are the whole dispatch. A type added to `SESSION_CONTROL_FRAME_TYPES`
  * fails the typecheck here until it is handled.
  */
-type FrameMemory = { secretsRev?: string; runtimeKey?: string; modelRev?: string };
+type FrameMemory = { secretsRev?: string; runtimeKey?: string; modelRev?: string; title?: string };
 type ControlFrameApplier = (queryClient: QueryClient, projectId: string, sessionId: string, frame: SessionControlFrame, memory: FrameMemory, nowMs: number) => void;
+
+const TURN_AT_REFRESH_MARGIN_MS = 15_000;
+
+function sameTurnObservationPayload(a: SessionTurnObservation, b: SessionTurnObservation): boolean {
+  return (
+    a.can_stop === b.can_stop &&
+    sameValue(a.working, b.working) &&
+    sameValue(a.turns, b.turns) &&
+    sameValue(a.last_ended, b.last_ended) &&
+    sameValue(a.recent_failures, b.recent_failures)
+  );
+}
 
 const CONTROL_FRAME_APPLIERS: Record<SessionControlFrameType, ControlFrameApplier> = {
   'kortix.control.turn': (queryClient, projectId, sessionId, frame, memory, nowMs) => {
@@ -107,6 +121,7 @@ const CONTROL_FRAME_APPLIERS: Record<SessionControlFrameType, ControlFrameApplie
         : previous && openTurnsKey(previous.turns) === openTurnsKey(payload.turns)
           ? previous.can_stop
           : undefined;
+    const nextAtMs = frame.receivedAtMs ?? nowMs;
     const observation: SessionTurnObservation = {
       turns: payload.turns,
       ...(payload.last_ended ? { last_ended: payload.last_ended } : {}),
@@ -116,9 +131,22 @@ const CONTROL_FRAME_APPLIERS: Record<SessionControlFrameType, ControlFrameApplie
       // This tab's clock at arrival. The server re-publishes an unchanged frame
       // every 20 s, so a live stream keeps the entry fresh. A frame replayed to
       // a late joiner keeps the instant it first arrived.
-      atMs: frame.receivedAtMs ?? nowMs,
+      atMs: nextAtMs,
     };
-    queryClient.setQueryData(key, observation);
+    const workingState = useSessionWorkingStore.getState();
+    const hasLocalReceipt = Boolean(workingState.receipts[sessionId] || workingState.aborts[sessionId]);
+    const unchangedAndFresh =
+      !hasLocalReceipt &&
+      previous !== undefined &&
+      sameTurnObservationPayload(previous, observation) &&
+      nextAtMs >= previous.atMs &&
+      nextAtMs - previous.atMs < TURN_AT_REFRESH_MARGIN_MS;
+    if (!unchangedAndFresh) {
+      queryClient.setQueryData(key, observation);
+    }
+    // The server knows of this send now, so its verdict decides from here on.
+    const sendId = workingState.receipts[sessionId]?.messageId;
+    if (sendId && frameKnowsSend(payload, sendId)) workingState.clearSendReceipt(sessionId, sendId);
     // The same verdict is `ProjectSession.working`, which the session list
     // reads for its status (`sessionListStatus`). Those caches refresh on a
     // 60 s poll, so without this the row said "Working" well after the turn
@@ -128,7 +156,8 @@ const CONTROL_FRAME_APPLIERS: Record<SessionControlFrameType, ControlFrameApplie
   'kortix.control.session': (queryClient, projectId, sessionId, frame, memory) => {
     const payload = frame.payload as SessionPayload;
     if (!payload?.known) return;
-    if (typeof payload.title === 'string' && payload.title) {
+    if (typeof payload.title === 'string' && payload.title && memory.title !== payload.title) {
+      memory.title = payload.title;
       patchCachedSessionTitle(queryClient, projectId, sessionId, payload.title);
     }
     if (typeof payload.secrets_rev === 'string') {
@@ -192,6 +221,19 @@ interface TurnPayload {
   recent_failures?: SessionTurnObservation['recent_failures'];
   can_stop?: boolean;
   working?: SessionWorkingVerdict;
+}
+
+/**
+ * Did the runtime take the prompt sent under `messageId`, by this frame? Its turn is active, or it
+ * ran to its end. Not while it is `delivering`, and not for an `abandoned`, `runtime_gone` or
+ * `unknown` end: the server may deliver that prompt again.
+ */
+function frameKnowsSend(payload: TurnPayload, messageId: string): boolean {
+  const ended = payload.last_ended;
+  return (
+    !!payload.turns?.some((turn) => turn.message_id === messageId && turn.state === 'active') ||
+    (ended?.message_id === messageId && (ended.end_reason === 'completed' || ended.end_reason === 'failed'))
+  );
 }
 
 /** The open turns, as one comparable key: which run a `can_stop` answer is about. */
@@ -286,10 +328,6 @@ function patchCachedSessionWorking(
   });
 }
 
-function readTitle(row: Record<string, unknown>): string | null {
-  return typeof row.name === 'string' ? row.name : null;
-}
-
 /** Put a server title on every cached row of this session. No request. */
 export function patchCachedSessionTitle(
   queryClient: QueryClient,
@@ -297,49 +335,27 @@ export function patchCachedSessionTitle(
   sessionId: string,
   title: string,
 ): void {
-  const patchRow = (row: unknown): unknown => {
+  const patchRow = <T,>(row: T): T => {
     if (!row || typeof row !== 'object') return row;
-    const record = row as Record<string, unknown>;
-    const id = typeof record.session_id === 'string' ? record.session_id : record.sessionId;
+    const id = 'session_id' in row && typeof row.session_id === 'string' ? row.session_id : 'sessionId' in row ? row.sessionId : undefined;
     if (id !== sessionId) return row;
     // A user's own name for the session is the title; never overwrite it.
-    if (typeof record.custom_name === 'string' && record.custom_name.trim()) return row;
-    return readTitle(record) === title ? row : { ...record, name: title };
+    if ('custom_name' in row && typeof row.custom_name === 'string' && row.custom_name.trim()) return row;
+    return 'name' in row && row.name === title ? row : { ...row, name: title };
   };
-  const patch = (data: unknown): unknown => {
-    if (Array.isArray(data)) {
-      let changed = false;
-      const next = data.map((row) => {
-        const patched = patchRow(row);
-        if (patched !== row) changed = true;
-        return patched;
-      });
-      return changed ? next : data;
-    }
-    if (data && typeof data === 'object' && Array.isArray((data as { pages?: unknown }).pages)) {
-      const paged = data as { pages: Array<{ items?: unknown[] }> };
-      let changed = false;
-      const pages = paged.pages.map((page) => {
-        if (!Array.isArray(page?.items)) return page;
-        const items = page.items.map((row) => {
-          const patched = patchRow(row);
-          if (patched !== row) changed = true;
-          return patched;
-        });
-        return changed ? { ...page, items } : page;
-      });
-      return changed ? { ...paged, pages } : data;
-    }
-    return patchRow(data);
+  const update = (rows: ProjectSession[]): ProjectSession[] => {
+    if (!Array.isArray(rows)) return rows;
+    const next = rows.map(patchRow);
+    return next.some((row, i) => row !== rows[i]) ? next : rows;
   };
+  updateCachedWorkspaceSessions(queryClient, projectId, update);
+  // Compatibility only: nested entries and legacy sessionId-only detail rows were
+  // title targets before the canonical session-key filter existed. Do not widen it.
   for (const [key, data] of queryClient.getQueriesData({ queryKey: qk.project.sessionsScope(projectId) })) {
-    const next = patch(data);
+    const shaped = applyToCachedSessionShape(data, update);
+    const next = shaped === data ? patchRow(data) : shaped;
     if (next !== data) queryClient.setQueryData(key, next);
   }
-  const detailKey = qk.project.session(projectId, sessionId);
-  const detail = queryClient.getQueryData(detailKey);
-  const nextDetail = patch(detail);
-  if (nextDetail !== detail) queryClient.setQueryData(detailKey, nextDetail);
 }
 
 /** Feed the connection store from the server's frames. Exported for tests. */

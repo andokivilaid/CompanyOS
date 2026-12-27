@@ -1,6 +1,6 @@
 export type SessionModelDecision =
   | { kind: 'kept' }
-  | { kind: 'repoint'; to: string; reason: 'project_default' | 'platform_default' };
+  | { kind: 'repoint'; to: string; reason: 'replacement' | 'project_default' | 'platform_default' };
 
 /**
  * PURE. What a session's pinned model should become at boot, mirroring
@@ -12,8 +12,11 @@ export type SessionModelDecision =
  * `storedWireModel` is the session's stored model, reduced to its bare
  * gateway wire id (`effective.ts`'s `toWireModel`). `projectDefaultWireModel`
  * is the project's current declared default, also reduced to its wire id.
- * No successor is hardcoded: the platform default is the configured model when
- * Platinum serves it, else the first model Platinum lists.
+ * `replacementWireModel` is the model that replaced the stored one
+ * (`retiredManagedModelReplacement`, Kimi K3.1 Pro → Amazon Ergo): the person
+ * picked the old model, so its replacement comes before any default. The
+ * platform default is the configured model when Platinum serves it, else the
+ * automatic choice (DeepSeek V4.1 Flash first, never Kimi or Ergo).
  *
  * Never fires for a BYOK/codex ref or a managed id still in the lineup —
  * both are `kept`. A retired id with nothing to move to is also `kept`: the
@@ -24,7 +27,11 @@ export function resolveSessionManagedModel(
   storedWireModel: string,
   projectDefaultWireModel: string | null,
   platformDefaultWireModel: string | null = null,
+  replacementWireModel: string | null = null,
 ): SessionModelDecision {
+  if (replacementWireModel && replacementWireModel !== storedWireModel) {
+    return { kind: 'repoint', to: replacementWireModel, reason: 'replacement' };
+  }
   if (projectDefaultWireModel && projectDefaultWireModel !== storedWireModel) {
     return { kind: 'repoint', to: projectDefaultWireModel, reason: 'project_default' };
   }

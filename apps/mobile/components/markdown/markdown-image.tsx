@@ -14,8 +14,8 @@
  */
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Image } from 'expo-image';
 import {
-  Image,
   Pressable,
   View,
   type LayoutChangeEvent,
@@ -27,7 +27,9 @@ import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { markdownPalette } from '@/components/markdown/markdown-theme';
 import { useSandboxImage } from '@/components/session/turn/use-sandbox-image';
-import { useToolFilePreviewStore } from '@/stores/tool-file-preview-store';
+import { useOpenSessionFile } from '@/components/session/SessionFileScope';
+import { IMAGE_FADE, imageCachePolicy } from '@/lib/files/image-cache';
+import { cachedImageAspect, rememberImageAspect } from '@/lib/markdown/image-aspect-cache';
 import { ImageIcon } from '@/lib/icons';
 import { describeMarkdownImage, type MarkdownImageRef } from '@/lib/markdown/markdown-image';
 import { RADIUS } from '@/lib/markdown/markdown-layout';
@@ -191,11 +193,6 @@ function RemoteImage({
   );
 }
 
-/** A sandbox file needs the session's token, so it opens in the app's file preview, not a browser. */
-function openSandboxPreview(path: string) {
-  useToolFilePreviewStore.getState().openPreview(path);
-}
-
 function SandboxImage({
   path,
   src,
@@ -212,6 +209,7 @@ function SandboxImage({
   look?: MarkdownImageLook;
 }) {
   const image = useSandboxImage(path, true);
+  const openSandboxPreview = useOpenSessionFile();
   // A failed file hands its failure to the caller, as a failed remote image does (FramedImage). Once per
   // failure: the caller's handler is a new function on every render.
   const onError = useRef(look?.onError);
@@ -290,7 +288,9 @@ function FramedImage({
   onPress?: () => void;
 }) {
   const [width, setWidth] = useState(0);
-  const [aspect, setAspect] = useState<number | null>(null);
+  // A ratio this run already loaded for the URI: the frame takes its real
+  // height at once, instead of 200pt that jumps when the image arrives.
+  const [aspect, setAspect] = useState<number | null>(() => cachedImageAspect(uri));
   const [failed, setFailed] = useState(false);
   const onLayout = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
   if (failed) return <MarkdownImagePlaceholder src={src} alt={alt} isDark={isDark} compact={look?.compact} />;
@@ -310,12 +310,14 @@ function FramedImage({
           <Image
             source={{ uri, headers }}
             // Downsampled by the native loader to the frame, never decoded at full size.
-            resizeMethod="resize"
-            resizeMode={look?.resizeMode ?? 'contain'}
+            contentFit={look?.resizeMode ?? 'contain'}
+            cachePolicy={imageCachePolicy({ headers })}
+            transition={IMAGE_FADE}
             style={{ width: '100%', height: '100%' }}
             onLoad={(e) => {
-              const { width: w, height: h } = e.nativeEvent.source;
+              const { width: w, height: h } = e.source;
               if (w > 0 && h > 0) {
+                rememberImageAspect(uri, w / h);
                 setAspect(w / h);
                 look?.onSize?.(w, h);
               }

@@ -159,8 +159,7 @@ export function freeGrantUnspentElsewhere(
 export const LOW_BALANCE_USD = 5;
 const LOW_BALANCE_SHARE = 0.2;
 
-function lowBalanceLine(credits: NonNullable<AccountStateLike['credits']>): number {
-  const funded = (credits.lifetime_granted ?? 0) + (credits.lifetime_purchased ?? 0);
+function lowBalanceLine(funded: number): number {
   return funded > 0 ? Math.min(LOW_BALANCE_USD, funded * LOW_BALANCE_SHARE) : LOW_BALANCE_USD;
 }
 
@@ -195,10 +194,13 @@ export function walletSeverity(state: AccountStateLike | null | undefined): Wall
   if (typeof balance !== 'number' || !state.credits) return null;
   // Prefer the recurring USD grant; lifetime funding grows across renewals.
   // Retain the lifetime-based line for older responses without a recurring grant.
+  // Cap the grant at what the account was ever funded (KRTX-5733): a signup
+  // trial grants $5 while `monthly_credits` reports the $50 plan it renews into.
   const grant = state.tier?.monthly_credits;
+  const funded = (state.credits.lifetime_granted ?? 0) + (state.credits.lifetime_purchased ?? 0);
   const threshold = typeof grant === 'number' && grant > 0
-    ? Math.min(LOW_BALANCE_USD, grant * 0.1)
-    : lowBalanceLine(state.credits);
+    ? Math.min(LOW_BALANCE_USD, Math.min(grant, funded || grant) * 0.1)
+    : lowBalanceLine(funded);
   return balance < threshold ? 'low' : null;
 }
 
@@ -207,17 +209,23 @@ export function walletSeverity(state: AccountStateLike | null | undefined): Wall
  * same reason as `billingModalCopy`: the strings a user reads about billing are
  * a function of billing state, and a component that writes its own is a
  * component that can contradict the server.
+ *
+ * `mayTopUp` is `canOfferTopup`: only those plans sell one-off credits. Every
+ * other plan gets more credits by raising the plan, and the dialog the row
+ * opens says so (KRTX-5777).
  */
 export function walletAlertCopy(
   severity: Exclude<WalletSeverity, null>,
   tI18nComplete: UiTranslator,
+  mayTopUp: boolean,
 ): {
   label: string;
   action: string;
 } {
-  return severity === 'blocked'
-    ? { label: tI18nComplete.raw('textf1c24ec92034'), action: 'Add credits' }
-    : { label: tI18nComplete.raw('text9757b0277bb1'), action: 'Add credits' };
+  return {
+    label: tI18nComplete.raw(severity === 'blocked' ? 'textf1c24ec92034' : 'text9757b0277bb1'),
+    action: mayTopUp ? 'Add credits' : tI18nComplete.raw('text39b7ec1e8402'),
+  };
 }
 
 export interface BillingModalCopy {

@@ -18,10 +18,21 @@ type PublicResponseRouteProps = {
 // it must never enter a search index.
 const ROBOTS: Metadata['robots'] = { index: false, follow: false };
 
+const MEDIUM_DATE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+function getMediumDateFormat(locale: string): Intl.DateTimeFormat {
+  let formatter = MEDIUM_DATE_FORMATS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
+    MEDIUM_DATE_FORMATS.set(locale, formatter);
+  }
+  return formatter;
+}
+
 export async function generateMetadata({ params }: PublicResponseRouteProps): Promise<Metadata> {
-  const { token } = await params;
-  const t = await getTranslations('turnShare');
-  const result = await loadPublicResponse(token);
+  const [t, result] = await Promise.all([
+    getTranslations('turnShare'),
+    params.then(({ token }) => loadPublicResponse(token)),
+  ]);
   if (result.kind !== 'shared') {
     return {
       title:
@@ -45,9 +56,11 @@ export async function generateMetadata({ params }: PublicResponseRouteProps): Pr
 }
 
 export default async function PublicResponsePage({ params }: PublicResponseRouteProps) {
-  const { locale, token } = await params;
-  const t = await getTranslations('turnShare');
-  const result = await loadPublicResponse(token);
+  const [{ locale }, t, result] = await Promise.all([
+    params,
+    getTranslations('turnShare'),
+    params.then(({ token }) => loadPublicResponse(token)),
+  ]);
   if (result.kind === 'missing') notFound();
 
   // Revoked or busy: the quiet auth frame, the same one an unavailable session
@@ -69,7 +82,7 @@ export default async function PublicResponsePage({ params }: PublicResponseRoute
   const respondedAt = new Date(response.responded_at);
   const respondedOn = Number.isNaN(respondedAt.getTime())
     ? null
-    : new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(respondedAt);
+    : getMediumDateFormat(locale).format(respondedAt);
 
   // Same chrome as the session share page: a bg-card canvas, the h-12 bar
   // (symbol + title left, one secondary action right), and a rounded
@@ -80,13 +93,13 @@ export default async function PublicResponsePage({ params }: PublicResponseRoute
         <ShareHeader
           title={title}
           actions={
-            <Button size="sm" variant="secondary" asChild>
+            <Button variant="secondary" asChild>
               <Link href="/">{t('tryKortix')}</Link>
             </Button>
           }
         />
       }
-      sheetClassName="bg-background border-border relative min-h-0 flex-1 overflow-y-auto rounded-t-md border-x border-t"
+      sheetClassName="bg-background border-border relative min-h-0 flex-1 overflow-y-auto rounded-t-lg border-x border-t"
     >
       <article className="mx-auto w-full max-w-3xl px-6 py-10">
         {respondedOn ? <p className="text-muted-foreground mb-6 text-xs">{respondedOn}</p> : null}

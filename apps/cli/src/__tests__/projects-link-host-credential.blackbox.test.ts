@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // Black-box reproduction of the dogfood report: `kortix projects link <id>
 // --host <host>` inside a sandbox 403'd cross-project because the command
@@ -15,8 +16,6 @@ import { join, resolve } from 'node:path';
 // production's refusal: the GET succeeds only for the named host's token and
 // 403s for the session token, exactly like a cross-project read.
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 
 // The project the session token is scoped to (the sandbox's own project) and
 // the foreign project the user is linking — the fixture refuses the latter
@@ -93,7 +92,7 @@ function seedWorkspace(): void {
 
 async function runCli(args: string[]) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env: {
       ...process.env,

@@ -12,7 +12,6 @@ import type {
   HttpRouteSpec,
   McpToolLike,
   NormalizedAction,
-  PipedreamActionLike,
   Risk,
 } from './types';
 import { unannotatedActionRisk } from './action-risk';
@@ -321,12 +320,18 @@ function typeRefName(t: any): string {
 /* ─── MCP ────────────────────────────────────────────────────────────────── */
 
 /** Normalize an MCP `listTools` result. Honors readOnlyHint / destructiveHint. */
-export function normalizeMcp(tools: McpToolLike[]): NormalizedAction[] {
+/**
+ * Normalize an MCP server's tools. `dotted`: a dot in a tool name separates
+ * path segments (the `kortix` connector's registered operation ids), preserved
+ * exactly so a rule names the action as the API does. Every other server's
+ * name is normalized as one segment.
+ */
+export function normalizeMcp(tools: McpToolLike[], opts: { dotted?: boolean } = {}): NormalizedAction[] {
   if (!Array.isArray(tools)) return [];
   const actions: NormalizedAction[] = tools
     .filter((t) => t && typeof t.name === 'string' && t.name)
     .map((t) => ({
-      path: seg(t.name),
+      path: opts.dotted ? t.name : seg(t.name),
       name: t.name,
       description: String(t.description || t.name),
       inputSchema: (t.inputSchema as Record<string, unknown>) ?? null,
@@ -360,85 +365,6 @@ export function normalizeHttp(routes: HttpRouteSpec[]): NormalizedAction[] {
       binding: { kind: 'http', method: r.method.toUpperCase(), path: r.path } as ActionBinding,
     }));
   return dedupePaths(actions);
-}
-
-/* ─── Pipedream ──────────────────────────────────────────────────────────── */
-
-/** Normalize Pipedream Connect actions for an app into the catalog. */
-export function normalizePipedream(actions: PipedreamActionLike[], app: string): NormalizedAction[] {
-  if (!Array.isArray(actions)) return [];
-  const out: NormalizedAction[] = actions
-    .filter((a) => a && typeof a.key === 'string' && a.key)
-    .map((a) => {
-      const properties: Record<string, unknown> = {};
-      const required: string[] = [];
-      for (const p of a.params ?? []) {
-        // Skip the account-selector prop. Pipedream names it after the app slug
-        // (type "app"), not literally "app" — filter by type, not name, so it
-        // never surfaces as a fillable arg. (The catalog fetch strips it too;
-        // this is the second line of defence.)
-        if (!p?.name || p.type === 'app') continue;
-        properties[p.name] = { type: pdType(p.type), ...(p.description ? { description: p.description } : {}) };
-        if (p.required) required.push(p.name);
-      }
-      // tool path = action key minus the app prefix (e.g. gmail-send-email → send_email)
-      const path = seg(a.key.startsWith(`${app}-`) ? a.key.slice(app.length + 1) : a.key);
-      const description = String(a.description || a.name);
-      return {
-        path,
-        name: a.name,
-        description,
-        inputSchema: Object.keys(properties).length ? { type: 'object', properties, ...(required.length ? { required } : {}) } : null,
-        outputSchema: null,
-        // Pipedream sends no risk annotation: the reviewed classifier decides,
-        // and anything it cannot prove a read is write (action-risk.ts).
-        risk: unannotatedActionRisk('pipedream', { path, description, risk: 'write' }),
-        binding: { kind: 'pipedream', app, actionKey: a.key } as ActionBinding,
-      };
-    });
-  // Every Pipedream connector also gets a generic `request` tool that proxies
-  // to ANY endpoint of the app's API (Connect Proxy). This is what makes a
-  // Pipedream connector behave like an openapi/http one — the agent can reach
-  // the complete API surface, not just the curated actions above. Listed last
-  // so dedupePaths keeps a real action named `request` if one ever collides.
-  out.push(pipedreamProxyAction(app));
-  return dedupePaths(out);
-}
-
-/** The synthetic catch-all `request` action backing the Connect Proxy. */
-function pipedreamProxyAction(app: string): NormalizedAction {
-  return {
-    path: 'request',
-    name: `${app} API request`,
-    description:
-      `Make an authenticated request to ANY ${app} API endpoint via the Pipedream Connect ` +
-      `proxy (the credential is injected server-side). Use this for anything the named ` +
-      `actions don't cover. Provide the full target URL and HTTP method; include a JSON ` +
-      `body for writes. Example: method="POST", url="https://api.github.com/repos/{owner}/{repo}/issues/{n}/comments", body={"body":"..."}.`,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        method: { type: 'string', description: 'HTTP method: GET, POST, PUT, PATCH, or DELETE.' },
-        url: { type: 'string', description: `Absolute target API URL for ${app} (e.g. https://api.github.com/...).` },
-        body: { type: 'object', description: 'Optional JSON request body for POST/PUT/PATCH.' },
-        headers: { type: 'object', description: 'Optional extra request headers (auth is added automatically).' },
-      },
-      required: ['method', 'url'],
-    },
-    outputSchema: null,
-    // Catch-all can do anything up to and including deletes; treat as write so
-    // it's gated under risk-mode policies. Pin tighter with a connector policy.
-    risk: 'write' as Risk,
-    binding: { kind: 'pipedream_proxy', app } as ActionBinding,
-  };
-}
-
-function pdType(t: string): string {
-  if (t.includes('integer') || t.includes('number')) return 'number';
-  if (t.includes('boolean')) return 'boolean';
-  if (t.includes('[]') || t.includes('array')) return 'array';
-  if (t.includes('object')) return 'object';
-  return 'string';
 }
 
 /* ─── Composio ──────────────────────────────────────────────────────────── */

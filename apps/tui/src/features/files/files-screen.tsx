@@ -13,13 +13,6 @@
  *   `FileLoaders`, so `files-screen.test.tsx` drives the real component with
  *   fake loaders and no mocked module.
  *
- * Readiness: the sandbox file endpoints live on the session's own runtime, and
- * `session(...).files.*` calls `ensureReady()` first — on a cold session that
- * awaits a full provision, which is minutes. So when the host passes its
- * `useSession` result, this screen renders that phase and stops, instead of
- * hanging on a promise nobody can see. Without a `session` prop it reads
- * immediately and lets the loader wait; the host is then responsible for only
- * opening this screen on a started session.
  */
 
 import { listDriveFolder, readDriveFile } from '@kortix/sdk';
@@ -77,7 +70,7 @@ export interface FilesScreenProps {
   width: number;
   height: number;
   onBack(): void;
-  /** The host's `useSession` result. Gates the reads on the runtime phase. */
+  /** The host runtime is not required for persistent workspace files. */
   session?: SessionState;
   /** A file to open on mount (`/shown` → a shown file). */
   target?: string | null;
@@ -113,7 +106,6 @@ function FilesScreenBody({
   width,
   height,
   onBack,
-  session,
   target: reveal = null,
   onToast,
 }: FilesScreenProps & { projectId: string; sessionId: string }) {
@@ -138,34 +130,9 @@ function FilesScreenBody({
     [projectId, sessionId, mounts],
   );
 
-  useKeyboard((key) => {
-    if (!focused) return;
-    if (session && session.phase !== 'ready' && matchesFilesBinding(key, 'files.back')) onBack();
-  });
-
-  if (session && session.phase !== 'ready') {
-    const stage = session.stage ?? 'starting';
-    const detail = session.startError
-      ? errorText(session.startError)
-      : (session.reason ?? (session.activelyStarting ? 'the provider is starting the box' : null));
-    return (
-      <box flexDirection="column" width={width}>
-        <text fg={theme.fg}>Sandbox files</text>
-        <text fg={session.phase === 'error' ? theme.danger : theme.dim}>
-          {`runtime ${stage}${detail ? ` · ${detail}` : ''}`}
-        </text>
-        <text fg={theme.faint}>
-          {session.phase === 'error'
-            ? 'The session runtime failed. Open the session and retry, then come back.'
-            : 'Files read from the session sandbox. Open the session to start it, then come back.'}
-        </text>
-        <text fg={theme.faint}>Esc back</text>
-      </box>
-    );
-  }
-
   return (
     <FilesView
+      key={`${projectId}:${sessionId}`}
       loaders={loaders}
       focused={focused}
       width={width}

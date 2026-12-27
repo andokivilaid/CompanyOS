@@ -26,6 +26,9 @@ export async function answerColleagueAccessAsk(input: {
   decidedBy: string;
   isManager: boolean;
   project: GitBackedProject;
+  /** False: record the decision, and send the session nothing. A deny by a person
+   *  who may not run the session's agent stands without waking its box. */
+  deliver?: boolean;
 }): Promise<ColleagueAccessAnswer> {
   const { ask, decision } = input;
   if (decision === 'allow' && !input.isManager) {
@@ -44,6 +47,7 @@ export async function answerColleagueAccessAsk(input: {
   }
   const decided = await decideColleagueAccessAsk({ id: ask.id, decision, decidedBy: input.decidedBy });
   if (!decided) return { status: 409, body: { error: 'This ask was already decided', code: 'ALREADY_DECIDED' } };
+  if (input.deliver === false) return { status: 200, body: { ok: true, delivery: 'recorded' } };
   const text = renderColleagueAccessDecision(ask, decision);
   const outcome = await deliverThroughQueue(
     {
@@ -54,6 +58,8 @@ export async function answerColleagueAccessAsk(input: {
       // Harness context, not the person's words: the transcript draws it as the decision.
       parts: [{ type: 'text', text, synthetic: true }],
       userId: input.decidedBy,
+      // A person decided: delivery re-checks they may run the agent it runs.
+      checkSenderAgent: true,
     },
     { wait: false },
   ).catch((err: unknown) => {

@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { C, help, status } from '../style.ts';
 import { isSupervised, SUPERVISED_NOTICE } from '../supervised.ts';
+import { resolveCliVersion } from '../cli-version.ts';
+import { isDevChannelVersion, runDevUpdate } from '../dev-update.ts';
 
 const HELP = help`Usage: kortix update
 
 Fetch the latest \`kortix\` binary from kortix.com and replace this one.
+A dev channel build updates from the \`dev-latest\` release instead, and
+also updates itself in the background (set KORTIX_NO_AUTO_UPDATE=1 to stop it).
 
 This re-runs the install script (kortix.com/install) which downloads
 the matching binary for your OS + arch from GitHub Releases.
@@ -38,6 +42,29 @@ export async function runUpdate(argv: string[]): Promise<number> {
         `  ${C.dim}Update the CLI by restarting the session; the box converges it at boot.${C.reset}\n`,
     );
     return 1;
+  }
+
+  // A dev build stays on the dev channel: it updates from `dev-latest`, never
+  // from the installer's default (prod) channel.
+  const version = resolveCliVersion(process.env.KORTIX_CLI_VERSION ?? 'dev', process.env);
+  if (isDevChannelVersion(version)) {
+    process.stdout.write(`${status.info(`Updating the dev channel build ${version} from dev-latest…`)}\n`);
+    try {
+      const result = await runDevUpdate({ version, notice: false, log: (text) => process.stdout.write(`  ${C.dim}${text}${C.reset}`) });
+      if (result.kind === 'busy') {
+        process.stderr.write(`${status.err('Another update is running. Try again in a minute.')}\n`);
+        return 1;
+      }
+      process.stdout.write(
+        result.kind === 'updated'
+          ? `${status.ok(`Updated ${result.from} → ${result.to}.`)}\n`
+          : `${status.ok(`Already the newest dev build (${version}).`)}\n`,
+      );
+      return 0;
+    } catch (error) {
+      process.stderr.write(`${status.err(`update failed: ${error instanceof Error ? error.message : String(error)}`)}\n`);
+      return 1;
+    }
   }
 
   process.stdout.write(`${status.info(`Updating Kortix CLI from ${C.cyan}${INSTALL_URL}${C.reset}…`)}\n`);

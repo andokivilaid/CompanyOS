@@ -30,7 +30,10 @@ const d = RUN ? describe : describe.skip;
 let db: Database;
 let accountId: string;
 
-async function freshProject(defaultProvider = 'daytona'): Promise<string> {
+// Platinum is the only provider, so the one switch that still prepares is a
+// project whose pin names the removed Daytona moving to Platinum: every
+// transition here records `sourceProvider: 'daytona'`, the historical source.
+async function freshProject(): Promise<string> {
   const [row] = await db
     .insert(projects)
     .values({ splitPending: true, accountId, name: 'ptx', repoUrl: 'https://example.test/r.git', metadata: {} })
@@ -551,17 +554,18 @@ d('provider transition — durable flow (throwaway Postgres)', () => {
     expect(outcome).toBe('activated');
   });
 
-  test('switching back (setPin + generation bump) supersedes an in-flight prepare — no late re-flip', async () => {
+  test('clearing the pin (setPin + generation bump) supersedes an in-flight prepare — no late re-flip', async () => {
     const projectId = await freshProject();
     const id = identity(projectId, 'commit-a', 'kortix-default-r1');
     const world = makeWorld(id);
     const res = await reserveSwitchTransition(db, { accountId, sourceProvider: 'daytona', identity: { projectId, targetProvider: 'platinum', ...id } });
-    await setPinWithGenerationBump(db, { projectId, pin: 'daytona', now: new Date() });
+    await setPinWithGenerationBump(db, { projectId, pin: null, now: new Date() });
     expect((await getTransition(db, res.row.transitionId))?.status).toBe('cancelled');
     const outcome = await driveProviderTransition(makeDeps(world), res.row.transitionId);
     expect(outcome).toBe('not_leased');
+    expect(world.buildCount).toBe(0);
     const routing = await readActiveRouting(db, projectId);
-    expect(routing?.activeProvider).toBe('daytona');
+    expect(routing?.activeProvider).toBeNull();
   });
 
   test('a prebuild row builds the image but stays invisible to routing until adopted', async () => {

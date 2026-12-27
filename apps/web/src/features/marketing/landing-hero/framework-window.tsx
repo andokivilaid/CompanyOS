@@ -107,7 +107,7 @@ export function FrameworkWindow({
     if (!list || !first) return;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const scroll = () =>
-      list.scrollTo({
+      list.scrollTo?.({
         top: Math.max(0, first.offsetTop - 12),
         behavior: reduced ? 'auto' : 'smooth',
       });

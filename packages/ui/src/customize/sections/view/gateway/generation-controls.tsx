@@ -29,7 +29,7 @@ import {
   SelectValue,
 } from '../../../../primitives/select';
 import { Slider } from '../../../../primitives/slider';
-import { generationControlCapabilities } from '@kortix/llm-catalog';
+import { generationControlCapabilities } from '@kortix/llm-catalog/lite';
 import type { GatewayCatalogModel, GatewayModelGenerationConfig } from '@kortix/sdk';
 
 const EMPTY_CONFIG: GatewayModelGenerationConfig = {};
@@ -108,7 +108,6 @@ export function GenerationControlsPanel({
           >
             <SelectTrigger
               className="w-36"
-              size="sm"
               aria-label={tI18nComplete.raw('text3236aeec43e5')}
             >
               <SelectValue />
@@ -218,7 +217,7 @@ export function GenerationControlsPanel({
             value={config.maxOutputTokens ?? ''}
             placeholder={tI18nComplete.raw('text37a8eec1ce19')}
             variant="popover"
-            className="h-8 w-28 text-xs"
+            className="w-28"
             disabled={disabled}
             onChange={(e) => {
               const ceiling = caps.maxOutputTokens?.ceiling;

@@ -1,6 +1,6 @@
-import { toolCallBlock } from '@kortix/sdk';
+import { configureKortix, platformConfig, toolCallBlock } from '@kortix/sdk';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { describe, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { act, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -11,9 +11,11 @@ import { TooltipProvider } from '../../../primitives/tooltip';
 import * as uiProvider from '../../../providers/ui-provider';
 import { IntlTestProvider } from '../../../test-utils/intl';
 import * as sdkReact from '@kortix/sdk/react';
-import { useFilePreviewStore } from '../../../internal/stores/file-preview-store';
+import { fileCaptionKey, fileOwnerScope, useFilePreviewStore } from '../../../internal/stores/file-preview-store';
 import { useKortixComputerStore } from '../../../internal/stores/kortix-computer-store';
 import { ImageGenRunsContext, InTranscriptTurnContext, ReadOnlySessionContext, TurnLiveContext } from '../shared/infrastructure';
+import { SessionIdsProvider } from '../../../providers/session-ids';
+import { ToolNavigationContext } from '../shared/infrastructure-preview';
 import { ImageGenTool } from './image-gen-tool';
 
 // The file read, as the card sees it: still loading by default.
@@ -23,8 +25,8 @@ let blob: { blobUrl: string | null; blob: Blob | null; isLoading: boolean; error
 mock.module('../../../files/runtime/hooks/use-binary-blob', () => ({ useBinaryBlob: () => blob }));
 
 // The model picker's connect routing, as the card sees it: a project with the
-// provider modal mounted. `opened` records each tab the card asked to open.
-const opened: string[] = [];
+// provider modal mounted. `opened` records the tab and provider the card opened.
+const opened: [string, string | undefined][] = [];
 let canConnectProvider = true;
 /** `project.model.write` for the viewer. */
 let canWriteProviders = true;
@@ -32,7 +34,7 @@ mock.module('../../models/use-model-connection-gate', () => ({
   useModelConnectionGate: () => ({
     canConnectProvider,
     canWriteProviders,
-    openConnectProvider: (tab: string) => opened.push(tab),
+    openConnectProvider: (tab: string, provider?: string) => opened.push([tab, provider]),
     modal: <div data-provider-modal="" />,
   }),
 }));
@@ -47,6 +49,7 @@ mock.module('../../models/chatgpt-connection-button', () => ({
 const VIEWER = 'user-viewer';
 let sessionRow: { visibility: string; created_by: string } = { visibility: 'private', created_by: VIEWER };
 let readOnly = false;
+let embedded = false;
 mock.module('@kortix/sdk/react', () => ({ ...sdkReact, useProjectSession: () => ({ data: sessionRow }) }));
 mock.module('../../../providers/ui-provider', () => ({ ...uiProvider, useUiViewerId: () => VIEWER }));
 
@@ -61,6 +64,25 @@ function batch(images: [string, string, string][], failed: { prompt: string; err
   });
 }
 const FOX = '/workspace/output/images/fox.png';
+
+// The embedded child's computer, as the backend serves it: its session row
+// names its proxy, and its file at FOX holds the child's bytes.
+const childReads: string[] = [];
+/** The child's raw read: its bytes, or a readiness 503 while its computer is not ready. */
+let childReady = true;
+const previousConfig = platformConfig();
+beforeAll(() => configureKortix({ backendUrl: 'https://api.example.test/v1', getToken: async () => 'synthetic', fetch: async (input) => {
+  const url = String(input);
+  childReads.push(url);
+  if (url.endsWith('/workspace-volume')) return Response.json({ error: 'no volume', code: 'no_workspace_volume' }, { status: 404 });
+  if (url.includes('/sessions/ses_child')) return Response.json({ session_id: 'ses_child', sandbox_url: 'https://api.example.test/v1/p/child-box/8000' });
+  if (!childReady && url.includes('/p/child-box/8000/file/')) return new Response('Sandbox not ready', { status: 503 });
+  // A runaway reread loop stops here, so a test counts it instead of timing out.
+  if (childReads.filter((read) => read.includes('/file/raw')).length > 5) return new Response('read cap', { status: 503 });
+  if (url.includes('/p/child-box/8000/file/raw')) return new Response('CHILD BYTES');
+  throw new Error(`Unexpected request: ${url}`);
+} }));
+afterAll(() => configureKortix(previousConfig));
 const THREE = ['A fox in a shuttle', 'An owl in a shuttle', 'A hare in a shuttle'];
 const count = (html: string, needle: string) => html.split(needle).length - 1;
 /** The bento's rectangle: its tile count and its CSS aspect ratio (width over height). */
@@ -100,6 +122,8 @@ function card(state: Record<string, unknown>, turn?: { live: boolean }): ReactEl
     <IntlTestProvider locale="en" onError={() => {}}>
       <QueryClientProvider client={new QueryClient()}>
         <TooltipProvider>
+          <SessionIdsProvider projectId={embedded ? "proj_test" : undefined} sessionId={embedded ? "ses_child" : undefined}>
+          <ToolNavigationContext.Provider value={!embedded}>
           <ReadOnlySessionContext.Provider value={readOnly}>
           {turn ? (
             <InTranscriptTurnContext.Provider value>
@@ -111,6 +135,8 @@ function card(state: Record<string, unknown>, turn?: { live: boolean }): ReactEl
             <ImageGenTool call={call} />
           )}
           </ReadOnlySessionContext.Provider>
+          </ToolNavigationContext.Provider>
+          </SessionIdsProvider>
         </TooltipProvider>
       </QueryClientProvider>
     </IntlTestProvider>
@@ -151,6 +177,16 @@ async function inDom(state: Record<string, unknown>, run: (container: HTMLElemen
       else Reflect.deleteProperty(globalThis, key);
     }
   }
+}
+
+/** The tile's image source once its bytes are in (the embedded child's read is async). */
+async function drawnSrc(container: HTMLElement): Promise<string> {
+  for (let i = 0; i < 20; i++) {
+    const src = container.querySelector('img')?.getAttribute('src');
+    if (src) return src;
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  }
+  throw new Error('The image never drew.');
 }
 
 describe('ImageGenTool', () => {
@@ -312,6 +348,108 @@ describe('ImageGenTool', () => {
       blob = { blobUrl: null, blob: null, isLoading: true, error: null };
       useKortixComputerStore.getState().setIsExpanded(false);
       useFilePreviewStore.setState({ isOpen: false, filePath: null, lineNumber: undefined, captions: {} });
+    }
+  });
+
+  test('an embedded child image opens its own file while tool navigation is disabled', async () => {
+    const previous = useKortixComputerStore.getState();
+    embedded = true;
+    useKortixComputerStore.setState({ _activeProjectSessionId: 'ses_parent' });
+    try {
+      await inDom({ status: 'completed', output: batch([[FOX, '1024x1024', 'a fox']]) }, async (container) => {
+        await drawnSrc(container);
+        const tile = container.querySelector<HTMLButtonElement>('button[aria-label="Open full screen: a fox"]');
+        expect(tile).not.toBeNull();
+        if (!tile) throw new Error('Child image opener missing.');
+        await act(async () => tile.click());
+      });
+      expect(useFilePreviewStore.getState()).toMatchObject({ filePath: FOX, owner: { projectId: 'proj_test', sessionId: 'ses_child' } });
+      // The child's caption keys under the child, never the parent's caption at the same path.
+      const captions = useFilePreviewStore.getState().captions;
+      expect(captions[fileCaptionKey(FOX, fileOwnerScope({ projectId: 'proj_test', sessionId: 'ses_child' }))]).toMatchObject({ text: 'a fox' });
+      expect(captions[fileCaptionKey(FOX)]).toBeUndefined();
+    } finally {
+      embedded = false;
+      useFilePreviewStore.setState({ captions: {} });
+      useKortixComputerStore.setState(previous);
+      useFilePreviewStore.getState().closePreview();
+    }
+  });
+
+  test('an embedded child image draws its own bytes, never the active runtime file at the same path', async () => {
+    // The active (parent) computer has a different file at the same path.
+    blob = { blobUrl: null, blob: new Blob(['PARENT BYTES']), isLoading: false, error: null };
+    const previous = useKortixComputerStore.getState();
+    embedded = true;
+    useKortixComputerStore.setState({ _activeProjectSessionId: 'ses_parent' });
+    childReads.length = 0;
+    try {
+      await inDom({ status: 'completed', output: batch([[FOX, '1024x1024', 'a fox']]) }, async (container) => {
+        expect(await (await fetch(await drawnSrc(container))).text()).toBe('CHILD BYTES');
+      });
+      expect(childReads.some((url) => url.includes('/p/child-box/8000/file/raw'))).toBe(true);
+    } finally {
+      embedded = false;
+      blob = { blobUrl: null, blob: null, isLoading: true, error: null };
+      useKortixComputerStore.setState(previous);
+    }
+  });
+
+  test('an embedded child image whose computer is not ready offers Try again, which draws its bytes', async () => {
+    const previous = useKortixComputerStore.getState();
+    embedded = true;
+    childReady = false;
+    useKortixComputerStore.setState({ _activeProjectSessionId: 'ses_parent' });
+    try {
+      await inDom({ status: 'completed', output: batch([[FOX, '1024x1024', 'a fox']]) }, async (container) => {
+        let retry: HTMLButtonElement | undefined;
+        for (let i = 0; i < 20 && !retry; i++) {
+          await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+          retry = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Try again');
+        }
+        expect(container.textContent).toContain('Image unavailable');
+        if (!retry) throw new Error('No Try again for a child computer that is not ready.');
+        childReady = true;
+        const button = retry;
+        await act(async () => button.click());
+        expect(await (await fetch(await drawnSrc(container))).text()).toBe('CHILD BYTES');
+      });
+    } finally {
+      embedded = false;
+      childReady = true;
+      useKortixComputerStore.setState(previous);
+    }
+  });
+
+  test('an embedded child image whose bytes differ from the output digest is read again once, not forever', async () => {
+    const previous = useKortixComputerStore.getState();
+    embedded = true;
+    useKortixComputerStore.setState({ _activeProjectSessionId: 'ses_parent' });
+    childReads.length = 0;
+    // The file was rewritten after the tool hashed it: the output names older bytes.
+    const output = JSON.stringify({ action: 'generate', model: 'codex/gpt-image-2', provider: 'openai-codex', images: [{ path: FOX, size: '1024x1024', prompt: 'a fox', sha256: '0'.repeat(64) }] });
+    try {
+      await inDom({ status: 'completed', output }, async (container) => {
+        expect(await (await fetch(await drawnSrc(container))).text()).toBe('CHILD BYTES');
+        for (let i = 0; i < 20; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+      });
+      expect(childReads.filter((url) => url.includes('/p/child-box/8000/file/raw')).length).toBe(2);
+    } finally {
+      embedded = false;
+      useKortixComputerStore.setState(previous);
+    }
+  });
+
+  test('a main-session image still draws the active runtime file and reads no session source', async () => {
+    blob = { blobUrl: null, blob: new Blob(['ACTIVE BYTES']), isLoading: false, error: null };
+    childReads.length = 0;
+    try {
+      await inDom({ status: 'completed', output: batch([[FOX, '1024x1024', 'a fox']]) }, async (container) => {
+        expect(await (await fetch(await drawnSrc(container))).text()).toBe('ACTIVE BYTES');
+      });
+      expect(childReads).toEqual([]);
+    } finally {
+      blob = { blobUrl: null, blob: null, isLoading: true, error: null };
     }
   });
 
@@ -516,7 +654,17 @@ describe('ImageGenTool', () => {
       expect(button).toBeDefined();
       await act(async () => button?.click());
     });
-    expect(opened).toEqual(['providers']);
+    expect(opened).toEqual([['providers', undefined]]);
+  });
+
+  test('a Google key refusal opens Google in the project Providers panel', async () => {
+    opened.length = 0;
+    await inDom({ status: 'error', error: 'Image generation failed (400): No google API key is connected for this project. [provider:google] [provider_not_connected]' }, async (container) => {
+      const button = [...container.querySelectorAll('button')].find((item) => item.textContent === 'Open Google in Models');
+      expect(button).toBeDefined();
+      await act(async () => button?.click());
+    });
+    expect(opened).toEqual([['providers', 'google']]);
   });
 
   const NOT_CONNECTED = 'Image generation failed (400): Connect Codex to use this model. Connect your ChatGPT account in Models, then retry. [provider_not_connected]';
@@ -538,7 +686,7 @@ describe('ImageGenTool', () => {
       for (const code of ['provider_reauth_required', 'provider_not_connected']) {
         const html = refused(provider, code);
         expect(html).not.toContain('data-chatgpt-slot');
-        expect(count(html, 'Connect model')).toBe(1);
+        expect(count(html, ' in Models')).toBe(1);
       }
     }
     expect(refused('openai-codex', 'provider_reauth_required')).toContain('data-chatgpt-slot="reconnect"');
@@ -608,8 +756,7 @@ describe('ImageGenTool', () => {
 
 describe('one grid per turn (R38)', () => {
   /** One image_gen call of `n` prompts, running, or completed with every image in. */
-  function genCall(id: string, n: number, done = false, ratio = '1:1') {
-    const prompts = Array.from({ length: n }, (_, i) => `${id} prompt ${i}`);
+  function genCall(id: string, n: number, done = false, ratio = '1:1', prompts = Array.from({ length: n }, (_, i) => `${id} prompt ${i}`)) {
     return toolCallBlock({
       type: 'tool',
       tool: 'image_gen',
@@ -623,6 +770,16 @@ describe('one grid per turn (R38)', () => {
       },
     } as unknown as ToolPart);
   }
+  function imageCall(id: string, state: ToolPart['state']) {
+    return toolCallBlock({ type: 'tool', tool: 'image_gen', callID: id, id, sessionID: 'ses_test', messageID: 'msg_test', state });
+  }
+  function refusedCall(id: string, model: string, error: string) {
+    return imageCall(id, { status: 'error', input: { model, prompts: ['a cube', 'a sphere'], aspect_ratio: '2:3' }, error, time: { start: 1, end: 2 } });
+  }
+  function completedCall(id: string, input: Record<string, unknown>, output: string) {
+    return imageCall(id, { status: 'completed', input, output, title: '', metadata: {}, time: { start: 1, end: 2 } });
+  }
+
   /** The run's first call, drawn in a live turn with the run in context. */
   function renderRun(calls: ReturnType<typeof genCall>[]) {
     const runs = new Map(calls.map((one) => [one.id, calls]));
@@ -661,6 +818,83 @@ describe('one grid per turn (R38)', () => {
   }
   const placesOf = (html: string) => tilesOf(html).map((tile) => /style="([^"]*)"/.exec(tile.tag)?.[1] ?? '');
   const gridOf = (html: string) => /data-image-gen-grid="([^"]+)"/.exec(html)?.[1] ?? null;
+
+  const GOOGLE_ERROR = 'Image generation failed (400): No google API key is connected for this project. Add a google API key in project settings, then retry. [provider:google] [provider_not_connected]';
+  const GOOGLE_KEY = refusedCall('google', 'google/gemini-2.5-flash-image', GOOGLE_ERROR);
+
+  test('failed image requests stay compact, and only the request missing a key offers setup', () => {
+    const codex = refusedCall('codex', 'codex/gpt-image-2', 'Image generation failed (403): {"detail":"Forbidden"} Retry, or check the ChatGPT connection in project settings. [provider:openai-codex] [image_upstream_error]');
+    const html = renderRun([codex, GOOGLE_KEY]);
+    expect(tilesOf(html)).toHaveLength(0);
+    expect(count(html, 'Forbidden')).toBe(1);
+    expect(count(html, 'No google API key is connected')).toBe(1);
+    expect(html).toMatch(/No google API key is connected[^<]*<\/span>.*Open Google in Models/);
+    expect(count(html, 'Open Google in Models')).toBe(1);
+    expect(renderRun([codex])).not.toContain('Google');
+    for (const prior of [[codex], [GOOGLE_KEY], [codex, GOOGLE_KEY]]) {
+      const retried = renderRun([...prior, genCall('retry', 2, true, '2:3', ['a cube', 'a sphere'])]);
+      expect(retried).toContain('Loading image');
+      expect(retried).not.toContain('Forbidden');
+      expect(retried).not.toContain('Open Google in Models');
+    }
+    expect(renderRun([GOOGLE_KEY, genCall('unrelated', 1, true)])).toContain('Open Google in Models');
+    expect(renderRun([genCall('delivered', 2, true, '2:3', ['a cube', 'a sphere']), GOOGLE_KEY])).toContain('Open Google in Models');
+    expect(renderRun([GOOGLE_KEY, genCall('other-size', 2, true, '1:1', ['a cube', 'a sphere'])])).toContain('Open Google in Models');
+  });
+
+  test('a retry clears a refusal when the tool trims the prompt before delivery', () => {
+    const input = { prompts: ['  a cube\n'] };
+    const failed = imageCall('failed', { status: 'error', input, error: GOOGLE_ERROR, time: { start: 1, end: 2 } });
+    const retry = completedCall('retry', input, batch([[FOX, '1024x1024', 'a cube']]));
+    const html = renderRun([failed, retry]);
+    expect(count(html, 'Loading image')).toBe(1);
+    expect(html).not.toContain('Open Google in Models');
+  });
+
+  test('retrying a failed image from a partial batch clears that failure and keeps the other results', () => {
+    const partial = completedCall('partial', { aspect_ratio: '1:1', prompts: ['a fox', 'a cube', 'a sphere'] }, batch(
+      [[FOX, '1024x1024', 'a fox']],
+      [{ prompt: 'a cube', error: GOOGLE_ERROR }, { prompt: 'a sphere', error: 'The request was refused.' }],
+    ));
+    const retried = renderRun([partial, genCall('retry', 1, true, '1:1', ['a cube'])]);
+    expect(tilesOf(retried)).toHaveLength(3);
+    expect(count(retried, 'Loading image')).toBe(2);
+    expect(retried).toContain('The request was refused.');
+    expect(retried).not.toContain('Open Google in Models');
+  });
+
+  test('one successful image clears only one of two failures for identical prompts in a batch', () => {
+    const failed = imageCall('failed', { status: 'error', input: { aspect_ratio: '1:1', prompts: ['a cube', 'a cube'] }, error: GOOGLE_ERROR, time: { start: 1, end: 2 } });
+    const retry = genCall('retry', 1, true, '1:1', ['a cube']);
+    const html = renderRun([failed, retry]);
+    expect(tilesOf(html)).toHaveLength(2);
+    expect(count(html, 'Open Google in Models')).toBe(1);
+  });
+
+  test('an edit success supersedes a failure only for the same ordered references', () => {
+    const prompts = ['make it blue'];
+    const reference_images = ['/workspace/a.png', '/workspace/b.png'];
+    const input = { action: 'edit', prompts, reference_images };
+    const denied = imageCall('denied', { status: 'error', input, error: GOOGLE_ERROR, time: { start: 1, end: 2 } });
+    const output = batch([[FOX, '1024x1024', 'make it blue']]);
+    const success = (references: string[]) => completedCall('retry', { ...input, reference_images: references }, output);
+    expect(renderRun([denied, success([...reference_images].reverse())])).toContain('Open Google in Models');
+    expect(renderRun([denied, success(['/workspace/c.png'])])).toContain('Open Google in Models');
+    expect(renderRun([denied, success(reference_images)])).not.toContain('Open Google in Models');
+    // The tool resolves each path from /workspace, so these spell the same two files.
+    expect(renderRun([denied, success(['a.png', './b.png'])])).not.toContain('Open Google in Models');
+    expect(renderRun([denied, success(['output/../a.png', '/workspace//b.png'])])).not.toContain('Open Google in Models');
+    expect(renderRun([denied, success(['./b.png', 'a.png'])])).toContain('Open Google in Models');
+    // An absolute path outside /workspace is another file.
+    expect(renderRun([denied, success(['/a.png', '/b.png'])])).toContain('Open Google in Models');
+  });
+
+  test('a Google setup action does not hide a different ChatGPT recovery action', () => {
+    const codex = refusedCall('codex', 'codex/gpt-image-2', 'Image generation failed (401): The ChatGPT login expired. [provider:openai-codex] [provider_reauth_required]');
+    const html = renderRun([GOOGLE_KEY, codex]);
+    expect(count(html, 'Open Google in Models')).toBe(1);
+    expect(count(html, 'data-chatgpt-slot="reconnect"')).toBe(1);
+  });
 
   test('two consecutive image_gen calls render one grid of five', () => {
     const html = renderRun([genCall('space', 3, true), genCall('apples', 2)]);

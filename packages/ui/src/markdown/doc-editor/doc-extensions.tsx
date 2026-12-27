@@ -29,9 +29,11 @@ import { SessionDotMatrix } from '../../primitives/dot-matrix/session-dot-matrix
 import { MermaidRenderer } from '../../primitives/mermaid-renderer';
 import { TextShimmer } from '../../primitives/text-shimmer';
 import { CopyButton } from '../copy-button';
+import { isFileSchemeLink } from '../file-links';
 import { SafeAttributes, attrBoolean, attrString, attrStringOrNull } from './doc-attrs';
 import { LinkEmbed } from './doc-embed';
 import { MarkdownSource, PastedMarkdownSource, RAW_ATTRIBUTE } from './doc-fidelity';
+import { DocLinkClicks, openInNewTab, type OpenLink } from './doc-links';
 import { safeNodeView } from './doc-node-view';
 import { MarkdownPaste } from './doc-paste';
 
@@ -121,8 +123,8 @@ function CodeBlockView({ node, editor, updateAttributes }: ReactNodeViewProps) {
   const source = node.textContent.trim();
   const language = attrString(node.attrs.language);
   const diagram = language === 'mermaid' && source;
-  // A diagram shows as a picture; its source opens only for someone editing it.
-  const showSource = !diagram || editing;
+  // A diagram shows as a picture; its source opens only for someone editing it, in Editing.
+  const showSource = !diagram || (editing && editor.isEditable);
   return (
     <NodeViewWrapper as="div">
       {/* The UnifiedMarkdown code figure: a language caption with copy, then the code. */}
@@ -154,7 +156,7 @@ function CodeBlockView({ node, editor, updateAttributes }: ReactNodeViewProps) {
                 <Hint label={editing ? t('diagramDone') : t('diagramEdit')} side="top">
                   <Button
                     variant="secondary"
-                    size="icon-sm"
+                    size="icon"
                     aria-label={editing ? t('diagramDone') : t('diagramEdit')}
                     aria-pressed={editing}
                     onClick={() => setEditing((v) => !v)}
@@ -266,18 +268,23 @@ const DocCode = Code.extend({ excludes: '' });
 
 /** The document editor's extensions. `placeholder` names the empty line. */
 export function docExtensions({
-  editable,
   placeholder,
+  openLink = openInNewTab,
 }: {
-  editable: boolean;
-  placeholder: (node: { type: { name: string } }) => string;
+  /** The caret's empty line's placeholder; `pos` is the line's document position. */
+  placeholder: (node: { type: { name: string }; attrs: Record<string, unknown> }, pos: number) => string;
+  /** How a link opens (`DocLinkClicks`). Default: a new tab. */
+  openLink?: OpenLink;
 }): Extensions {
   return [
     StarterKit.configure({
       code: false,
       codeBlock: false,
-      link: { openOnClick: !editable, autolink: true, defaultProtocol: 'https' },
+      // `DocLinkClicks` opens links, by the editor's mode now, not the one it was created in.
+      // An agent's file link (`sandbox:/workspace/a.md`) stays a link: `openLink` opens the file.
+      link: { openOnClick: false, autolink: true, defaultProtocol: 'https', isAllowedUri: (url, ctx) => ctx.defaultValidate(url) || isFileSchemeLink(url) },
     }),
+    DocLinkClicks.configure({ open: openLink }),
     DocCode,
     DocCodeBlock,
     SoftBreak,
@@ -292,6 +299,6 @@ export function docExtensions({
     PastedMarkdownSource,
     MarkdownPaste,
     SafeAttributes,
-    Placeholder.configure({ placeholder: ({ node }) => placeholder(node) }),
+    Placeholder.configure({ placeholder: ({ node, pos }) => placeholder(node, pos) }),
   ];
 }

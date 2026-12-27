@@ -202,6 +202,24 @@ describe('burstWorkLabel', () => {
     );
   });
 
+  test('names at most the two largest families and counts the rest', () => {
+    const parts = [
+      ...[1, 2, 3, 4, 5].map((i) => tool(`r${i}`, 'read')),
+      ...[1, 2].map((i) => tool(`s${i}`, 'codemode')),
+      ...[1, 2, 3, 4, 5, 6].map((i) => tool(`b${i}`, 'bash')),
+      tool('w1', 'edit', { filePath: '/a.ts' }),
+    ];
+    expect(burstWorkLabel(parts)).toBe('Ran 6 commands, read 5 files and 3 more');
+  });
+
+  test('two clauses with the same verb share it', () => {
+    expect(burstWorkLabel([tool('1', 'bash'), tool('2', 'bash'), tool('3', 'codemode')])).toBe('Ran 2 commands and a script');
+  });
+
+  test('a tie keeps call order', () => {
+    expect(burstWorkLabel([tool('1', 'read'), tool('2', 'bash')])).toBe('Read 1 file, ran a command');
+  });
+
   test('plumbing never shows up in the label', () => {
     expect(burstWorkLabel([tool('1', 'bash'), tool('p', 'dcp_compress')])).toBe('Ran a command');
   });

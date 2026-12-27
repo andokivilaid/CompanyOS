@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { defaultUiMessages as en } from '../../../i18n';
-import { CodemodeTool, scriptCalls, scriptResult } from './codemode-tool';
+import { CodemodeTool, scriptCalls, scriptCards, scriptResult, scriptSummary } from './codemode-tool';
 
 /** The text of rendered markup: tags removed until none remain (one pass can leave a tag behind). */
 function textOf(html: string): string {
@@ -112,7 +112,7 @@ describe('CodemodeTool', () => {
     expect(html.match(/The project policy denies this bash call\./g)).toHaveLength(2);
   });
 
-  test('a closed row summarises the calls by count and name', () => {
+  test('a closed row names the distinct tools it called, with no count', () => {
     const html = render(
       <CodemodeTool
         call={toolCallBlock(
@@ -124,7 +124,15 @@ describe('CodemodeTool', () => {
         )}
       />,
     );
-    expect(html).toContain('3 tool calls · bash · read');
+    expect(html).toContain('>bash, read<');
+    expect(html).not.toContain('tool calls');
+  });
+
+  test('a summary of more than three tools keeps three names and counts the rest', () => {
+    const calls = ['bash', 'read', 'bash', 'grep', 'write', 'glob'].map((name, i) => ({ id: String(i), name, arg: '', status: 'ok' as const }));
+    expect(scriptSummary(calls)).toBe('bash, read, grep +2');
+    expect(scriptSummary(calls.slice(0, 2))).toBe('bash, read');
+    expect(scriptSummary([])).toBe('');
   });
 
   test('a nested image_gen call reads as its first prompt, not as JSON; the image stays its own card', () => {
@@ -147,10 +155,34 @@ describe('CodemodeTool', () => {
     const text = textOf(html);
     expect(text).toContain('A fox in a shuttle (+2)');
     expect(text).not.toContain('"prompts"');
-    // The closed row counts the image call as one call.
-    expect(render(<CodemodeTool call={block} />)).toContain('2 tool calls · image_gen · bash');
+    // The closed row names the image call once.
+    expect(render(<CodemodeTool call={block} />)).toContain('>image_gen, bash<');
     // The script card lists the call; it draws no image frame.
     expect(html).not.toContain('aria-busy');
     expect(html).not.toContain('<img');
+  });
+});
+
+describe('scriptCards', () => {
+  const card = (title: string, rows: { title: string; detail?: string }[] = []) =>
+    JSON.stringify({ ok: true, tool: 'task_stop', action: 'stop', card: { title, status: 'done', rows }, data: {} });
+  test('a script that returns Kortix tool results reads as their cards, rows included', () => {
+    expect(scriptCards(JSON.stringify([card('faq-writer had already ended'), card('2 sessions', [{ title: 'pricing-scout', detail: 'Working' }])]))).toEqual([
+      { title: 'faq-writer had already ended', rows: [] },
+      { title: '2 sessions', rows: ['pricing-scout · Working'] },
+    ]);
+  });
+  test('a card with a link or a change keeps the original output', () => {
+    const signIn = JSON.stringify({ ok: true, tool: 'kortix_connectors', action: 'connect', card: { title: 'Sign in to Linear', links: [{ label: 'Sign in', href: 'https://example.test/oauth' }] }, data: {} });
+    expect(scriptCards(JSON.stringify([signIn]))).toBeNull();
+    const listed = JSON.stringify({ ok: true, tool: 'kortix_sessions', action: 'list', card: { title: '2 sessions', rows: [{ title: 'pricing-scout', href: '/sessions/s1' }] }, data: {} });
+    expect(scriptCards(JSON.stringify([listed]))).toBeNull();
+    // More rows than a card holds: nothing may be cut, so the original output stays.
+    const long = JSON.stringify({ ok: true, tool: 'kortix_sessions', action: 'list', card: { title: '60 sessions', rows: Array.from({ length: 60 }, (_, i) => ({ title: `s${i}` })) }, data: {} });
+    expect(scriptCards(JSON.stringify([long]))).toBeNull();
+  });
+  test('any other output stays as it was', () => {
+    expect(scriptCards('hello')).toBeNull();
+    expect(scriptCards('[1, 2]')).toBeNull();
   });
 });

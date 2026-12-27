@@ -16,52 +16,6 @@ export type TurnWait = 'permission' | 'question';
 /** The turn waits on a person, still works (`none`), or this read cannot tell. */
 export type TurnWaitReading = TurnWait | 'none' | 'unknown';
 
-/** A parent chain longer than this is a cycle, not a task tree. */
-const MAX_TREE_DEPTH = 64;
-
-/** One open ask: the conversation it sits on, and what it asks for. */
-interface TurnAsk {
-  conversationId: string;
-  kind: TurnWait;
-}
-
-/**
- * The waiting rule, over any runtime's reading. The turn waits on a person when
- * an open ask sits on a running conversation in `rootId`'s tree, AND every
- * running conversation in the tree holds such an ask or is an ancestor of one.
- * A running conversation outside that set still works, so the turn does not
- * wait. An ask on a conversation that is not running is a stale entry (a lost
- * `replied` frame) and does not count.
- */
-function waitingRule(
-  rootId: string,
-  asks: TurnAsk[],
-  runningIds: Iterable<string>,
-  parentOf: (id: string) => string | undefined,
-): TurnWait | 'none' {
-  const running = new Set(runningIds);
-  /** `id` and each ancestor, up to the first conversation with no parent. */
-  const chain = (id: string): string[] => {
-    const ids = [id];
-    for (let parent = parentOf(id); parent && ids.length < MAX_TREE_DEPTH; parent = parentOf(parent)) {
-      ids.push(parent);
-    }
-    return ids;
-  };
-  const askers = new Map<string, TurnWait>();
-  for (const ask of asks) {
-    if (running.has(ask.conversationId) && chain(ask.conversationId).includes(rootId)) {
-      askers.set(ask.conversationId, ask.kind);
-    }
-  }
-  if (askers.size === 0) return 'none';
-  const blocked = new Set([...askers.keys()].flatMap(chain));
-  for (const id of running) {
-    if (chain(id).includes(rootId) && !blocked.has(id)) return 'none';
-  }
-  return [...askers.values()].includes('permission') ? 'permission' : 'question';
-}
-
 /**
  * What the turn on the runtime conversation `rootId` waits on, read from
  * `GET /kortix/runtime/pending` (`runtime.log.v1`). The answer covers one session: its root
@@ -80,14 +34,15 @@ export function turnWaitingInPending(pending: unknown, rootId: string): TurnWait
   const running = Object.entries(statuses as Record<string, unknown>)
     .filter(([, status]) => status === 'busy' || status === 'compacting')
     .map(([id]) => id);
-  const asks: TurnAsk[] = [];
+  const askers = new Map<string, TurnWait>();
   for (const [kind, list] of [['question', questions], ['permission', permissions]] as const) {
     for (const ask of list) {
       const conversationId = (ask as { thread_id?: unknown } | null)?.thread_id;
-      if (typeof conversationId === 'string') asks.push({ conversationId, kind });
+      if (typeof conversationId === 'string' && running.includes(conversationId)) askers.set(conversationId, kind);
     }
   }
-  return waitingRule(rootId, asks, running, (id) => (id === rootId ? undefined : rootId));
+  if (askers.size === 0 || running.some((id) => id !== rootId && !askers.has(id))) return 'none';
+  return [...askers.values()].includes('permission') ? 'permission' : 'question';
 }
 
 /** Ask the daemon whether the turn on `runtimeSessionId` waits on a person. Never throws. */

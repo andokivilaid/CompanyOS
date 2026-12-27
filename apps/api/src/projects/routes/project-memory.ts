@@ -7,7 +7,9 @@
  * Every route needs `session` project access and the `drives` flag (Memory
  * lives in Files), never `chat`: with Channels off the files are
  * the same and the routes keep working; only the Channels UI is hidden.
- * Read and write rights are the Drive folder rights. A session token (an
+ * Read and write rights are the Drive folder rights; workspace memory
+ * (`company`) follows the project folder, from the request's repository
+ * rights (`projectCapabilityAllowed`). A session token (an
  * agent) gets 403 `use_files` on every route: agents use their `/drives` mounts.
  * The one exception is `project-my-memory.ts`: a My Kortix session reads and
  * writes the memory of the person it acts for.
@@ -52,11 +54,18 @@ import {
   updatePage,
   type Viewer,
 } from '../../memory';
+import type { ProjectFolderRight } from '../../drives/project-folder';
+import { resolveFeatureFlag } from '../../feature-flags/registry';
+import { storeAccess } from '../../memory/store-access';
+import { usableDriveAgents, writableDriveAgents } from '../../drives/agent-drives';
+import { mayWriteConfigPath } from '../../iam/path-access';
+import { threadStoreUsage } from '../../memory/thread-loads';
+import { actorOf } from '../../middleware/actor';
 import { callerKortixSessionId } from '../../middleware/caller-session';
 import { getRequestOnBehalfOf } from '../../middleware/on-behalf-of';
 import { auth, boundedIssues, errors, json } from '../../openapi';
 import type { AppEnv } from '../../types';
-import { loadProjectForUser, loadVisibleSession } from '../lib/access';
+import { loadProjectForUser, loadVisibleSession, projectCapabilityAllowed } from '../lib/access';
 import { projectsApp } from '../lib/app';
 import { addChannelsMark } from '../lib/channels-onboarding';
 import { workspaceIdParam } from '../../shared/route-params';
@@ -90,13 +99,24 @@ export async function withMemoryCaller<R>(
     if (!options.myKortixSession) {
       return c.json({ error: 'Agents read and write memory as files in their /drives mounts.', code: 'use_files' }, 403);
     }
-    // `kortix_memory`: a My Kortix session, for the person it acts for (`on_behalf_of`), in that person's own folder.
+    // `kortix memory.me.agent.*` from a My Kortix box, for the person it acts for (`on_behalf_of`), in that person's own folder.
     const person = getRequestOnBehalfOf(c);
     if (!person || !(await isMyKortixSession(row.projectId, sessionId))) {
       return c.json({ error: 'Only My Kortix keeps memory here, and only for the person it acts for.', code: 'my_kortix_only' }, 403);
     }
     userId = person;
   }
+  // The project folder follows the repository rights of the request's own credential; a session reaches only `mykortix` here.
+  const projectRights = sessionId ? undefined : (action: ProjectFolderRight) => projectCapabilityAllowed(c, userId, row.accountId, row.projectId, action);
+  // An agent's own memory follows its folder's rights, as the Files routes read them (drives/routes.ts).
+  const agents = sessionId
+    ? undefined
+    : {
+        usable: async (opts?: { person?: boolean }) => usableDriveAgents(await actorOf(c, row.accountId), row.projectId, opts),
+        writable: async (names: readonly string[]) =>
+          writableDriveAgents(await actorOf(c, row.accountId), row.projectId, names, () =>
+            mayWriteConfigPath('agents', (action) => projectCapabilityAllowed(c, userId, row.accountId, row.projectId, action))),
+      };
   const may = async (action: 'session' | 'write') => {
     try {
       return !!(await loadProjectForUser(c, row.projectId, action));
@@ -108,7 +128,7 @@ export async function withMemoryCaller<R>(
   try {
     return await run({
       project: { projectId: row.projectId, accountId: row.accountId, metadata: row.metadata },
-      viewer: { userId, may },
+      viewer: { userId, may, projectRights, agents },
       canOpenSession: async (sessionId) => (await loadVisibleSession(loaded, sessionId, c.get('sessionId') ?? null, null)) !== null,
     });
   } catch (error) {
@@ -152,9 +172,15 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/memory/layers/{layerKey}',
+      operationId: 'memory.layers.get',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'Read a memory layer: its Drive folder and page counts',
-      description: '`layerKey` is `company` or the space id of a channel or the caller’s DM. Another member’s DM is 404 `memory_not_found`.',
+      description:
+        '`layerKey` is `company` (workspace memory: the project folder’s `/Project/Memory`, or `/Memory` with `config_one_tree` on; flag `config_volume` on; 404 with it off), `mykortix`, ' +
+        '`agent:<slug>` (an agent’s own memory, from `Bot.memory_layer_keys.bot`; flag `kortix_v2_ux` on), ' +
+        'or the space id of a channel or the caller’s DM. Another member’s DM is 404 `memory_not_found`.',
       ...auth,
       request: { params: layerParams },
       responses: { 200: json(MemoryLayerSchema, 'The layer'), ...ERRORS },
@@ -171,6 +197,9 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/memory/layers/{layerKey}/pages',
+      operationId: 'memory.layers.pages.list',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'List the pages of a memory layer',
       description: 'One summary per Markdown file, newest first (a DM’s agent folder first), at most 500 (`truncated` past it).',
@@ -194,11 +223,15 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/memory/layers/{layerKey}/pages',
+      operationId: 'memory.layers.pages.create',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'Create a memory page',
       description:
         'Writes `<folder>/<type>/<slug>.md` (`other`: `<folder>/<slug>.md`; a DM page in the agent folder unless `agent_folder: false`). ' +
-        '409 `title_taken` (with `page_id`) when the file exists, `layer_read_only` for an archived channel; 413 `page_too_large` over 262,144 bytes; 422 `secret_detected`.',
+        '409 `title_taken` (with `page_id`) when the file exists, `layer_read_only` for an archived channel, `project_folder_not_imported` for workspace memory before the project folder import; ' +
+        '413 `page_too_large` over 262,144 bytes; 422 `secret_detected`.',
       ...auth,
       request: { params: layerParams, body: { content: { 'application/json': { schema: MemoryPageCreateInputSchema } } } },
       responses: { 201: json(MemoryPageSchema, 'The created page'), ...ERRORS },
@@ -218,6 +251,9 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/memory/layers/{layerKey}/notes',
+      operationId: 'memory.layers.notes.create',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'Save a note to a memory layer',
       description:
@@ -247,6 +283,9 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/memory/pages/{pageId}',
+      operationId: 'memory.pages.get',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'Read a memory page',
       description: '413 `page_too_large` (with `path`) for a file over 256 KiB: open it in Files.',
@@ -267,6 +306,9 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/memory/pages/{pageId}',
+      operationId: 'memory.pages.update',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'Edit the body of a memory page',
       description: 'The body only: front-matter and the `# ` title line are kept. 409 `version_conflict` when the file changed since `base_version`.',
@@ -288,6 +330,9 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/memory/pages/{pageId}',
+      operationId: 'memory.pages.delete',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'Delete a memory page',
       description: 'Deletes the file for good (a Drive delete). Anyone who may write the layer.',
@@ -310,6 +355,9 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/memory/pages/{pageId}/history',
+      operationId: 'memory.pages.history.list',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'List the versions of a memory page',
       description: 'From the drive’s newest 100 Drive commits, one entry per distinct file version, newest first, at most 20. Older versions: Files → Versions.',
@@ -330,10 +378,13 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/memory/search',
+      operationId: 'memory.search',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'agent',
       tags: ['memory'],
       summary: 'Search memory pages',
       description:
-        'Case-insensitive text match over title and body, title hits first. A person searches Company, every live channel and their own Memory folder, ' +
+        'Case-insensitive text match over title and body, title hits first. A person searches workspace memory (when they read the project folder), every live channel and their own Memory folder, ' +
         'or the one layer `layer` names.',
       ...auth,
       request: {
@@ -366,20 +417,29 @@ export function registerProjectMemoryRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/memory-usage',
+      operationId: 'sessions.memory_usage.get',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'human',
       tags: ['memory'],
-      summary: 'List the memory files a thread’s agent was listed',
+      summary: 'List the memory used in a thread',
       description:
-        'The files listed to the agent at the thread’s first turn, by layer; files deleted since are left out. `loaded_at` is null before the first turn. ' +
+        'Memory v2 records pages the agent opened; legacy memory records pages listed at the first turn. Deleted files are left out. ' +
         'A thread the caller cannot open is 404 `session_not_found`.',
       ...auth,
       request: { params: projectParams.extend({ sessionId: z.string() }) },
       responses: { 200: json(MemoryUsageSchema, 'The pages, by layer'), ...ERRORS },
     }),
     (c) =>
-      withMemoryCaller(c, async ({ viewer, canOpenSession }) => {
+      withMemoryCaller(c, async ({ project, viewer, canOpenSession }) => {
         const sessionId = c.req.valid('param').sessionId;
         if (!(await canOpenSession(sessionId))) throw new MemoryError(404, 'session_not_found', 'Thread not found.');
-        return c.json(await threadUsage(sessionId, viewer.userId), 200);
+        if (resolveFeatureFlag(project.metadata, 'memory_v2')) {
+          const actor = await actorOf(c, project.accountId);
+          const { resolve } = await storeAccess(project, { actor, agent: null, session: null, person: viewer.userId }, 'api');
+          return c.json(await threadStoreUsage(sessionId, viewer.userId, resolve), 200);
+        }
+        const mayRead = (key: string) => resolveLayer(project, key, viewer).then(() => true, () => false);
+        return c.json(await threadUsage(sessionId, viewer.userId, mayRead), 200);
       }),
     memoryValidationHook,
   );

@@ -2,13 +2,14 @@
  * File Preview Renderers — the text half: markdown, code, JSON, HTML, text,
  * CSV previews, the fallback screens, and the `FilePreview` dispatch that
  * picks the renderer. The WebView plumbing and the shared `PreviewStatus`
- * live in `./file-preview-webview`; the blob document renderers (image, PDF,
- * DOCX) in `./file-preview-documents`.
+ * live in `./file-preview-webview`; the blob renderers (image, PDF, Office,
+ * zip, SQLite, video, audio) in `./file-preview-documents`.
  */
 
 import React, { useMemo } from 'react';
 import { View, ScrollView, Platform } from 'react-native';
 import { MermaidBlock } from '@/components/markdown/mermaid/MermaidBlock';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { Icon } from '@/components/ui/icon';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
@@ -21,7 +22,7 @@ import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
 import { THEME, withAlpha } from '@/lib/utils/theme';
 import { CSV_MAX_COLUMNS, JSON_PRETTY_PRINT_MAX_CHARS, TEXT_TRUNCATE_DISPLAY_BYTES, previewDecision, truncateForPreview } from '@/lib/files/preview-limits';
 import { generateHighlightedCodeHtml } from './file-preview-html';
-import { FilePreviewType, getLanguageFromFilename } from '@/lib/files/preview-type';
+import { FilePreviewType, getLanguageFromFilename, isMediaPreview, isScriptedPreview } from '@/lib/files/preview-type';
 import type { SharedImageSource } from '@/lib/files/shared-image';
 import {
   constructHtmlPreviewUrl,
@@ -29,7 +30,7 @@ import {
   PreviewWebView,
   usePreviewNavigationGuard,
 } from './file-preview-webview';
-import { ImagePreview, PdfPreview, DocxPreview } from './file-preview-documents';
+import { ImagePreview, PdfPreview, DocumentPreview, MediaPreview } from './file-preview-documents';
 
 /**
  * Markdown Preview Component
@@ -191,6 +192,7 @@ function HtmlPreview({
 
 /**
  * Text Preview Component. Also the "Pasted text" sheet's body (`PastedTextSheet`).
+ * `MarkdownText`: on iOS a long press selects a range, not only the whole text.
  */
 export function TextPreview({ content }: { content: string }) {
   const { colorScheme } = useColorScheme();
@@ -204,7 +206,7 @@ export function TextPreview({ content }: { content: string }) {
       contentContainerStyle={{ paddingBottom: bottomInset }}
       style={{ backgroundColor: isDark ? THEME.dark.background : THEME.light.background }}
     >
-      <Text
+      <MarkdownText
         style={{
           color: isDark ? THEME.dark.foreground : THEME.light.foreground,
           fontFamily: MONO_FONT_FAMILY,
@@ -214,7 +216,7 @@ export function TextPreview({ content }: { content: string }) {
         selectable
       >
         {content}
-      </Text>
+      </MarkdownText>
     </ScrollView>
   );
 }
@@ -308,24 +310,11 @@ function CsvPreview({ content }: { content: string }) {
 /**
  * Fallback Preview Component
  */
-function FallbackPreview({
-  fileName,
-  previewType,
-  tooLarge = false,
-}: {
-  fileName: string;
-  previewType: FilePreviewType;
-  tooLarge?: boolean;
-}) {
+function FallbackPreview({ fileName, tooLarge = false }: { fileName: string; tooLarge?: boolean }) {
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
 
-  let message = 'Preview not available';
-  if (tooLarge) {
-    message = 'This file is too large to preview. Download it instead.';
-  } else if (previewType === FilePreviewType.XLSX) {
-    message = 'Spreadsheet preview requires download';
-  }
+  const message = tooLarge ? 'This file is too large to preview. Download it instead.' : 'Preview not available';
 
   return (
     <View className="flex-1 items-center justify-center p-8">
@@ -400,9 +389,8 @@ function TextContentPreview({
     case FilePreviewType.CSV:
       return <CsvPreview content={content} />;
 
-    case FilePreviewType.XLSX:
     case FilePreviewType.BINARY:
-      return <FallbackPreview fileName={fileName} previewType={previewType} />;
+      return <FallbackPreview fileName={fileName} />;
 
     case FilePreviewType.OTHER:
     default:
@@ -462,7 +450,7 @@ export function FilePreview({
 
   // Files known to exceed the limits are never rendered; Download stays available.
   if (sizeDecision === 'too-large') {
-    return <FallbackPreview fileName={fileName} previewType={previewType} tooLarge />;
+    return <FallbackPreview fileName={fileName} tooLarge />;
   }
 
   // For images, we need the blob URL
@@ -477,18 +465,30 @@ export function FilePreview({
     return <PdfPreview blobUrl={blobUrl} fileName={fileName} />;
   }
 
-  // For DOCX, we need the blob URL
-  if (previewType === FilePreviewType.DOCX) {
-    return <DocxPreview blobUrl={blobUrl} fileName={fileName} />;
+  // DOCX, spreadsheets, decks, zips and SQLite render from the file's bytes.
+  // A caller that cannot load them (the repo Files page reads text only and
+  // has no sandbox URL) gets the fallback, never a loader that never ends.
+  if (previewType === FilePreviewType.DOCX || isScriptedPreview(previewType)) {
+    if (!blobUrl && !sandboxUrl) return <FallbackPreview fileName={fileName} />;
+    return <DocumentPreview blobUrl={blobUrl} previewType={previewType} />;
+  }
+
+  // Video and audio play from the cache file `useFilePreviewData` downloaded.
+  // A caller with no file (the repo Files page reads text only) gets the
+  // fallback, never a loader: nothing is loading there.
+  if (isMediaPreview(previewType)) {
+    if (!blobUrl) return <FallbackPreview fileName={fileName} />;
+    // One player per file: a new file starts its own load.
+    return <MediaPreview key={blobUrl} uri={blobUrl} audio={previewType === FilePreviewType.AUDIO} fileName={fileName} />;
   }
 
   // For other types, we need text content
   if (!textPreview) {
-    return <FallbackPreview fileName={fileName} previewType={previewType} />;
+    return <FallbackPreview fileName={fileName} />;
   }
 
   if (textPreview.decision === 'too-large') {
-    return <FallbackPreview fileName={fileName} previewType={previewType} tooLarge />;
+    return <FallbackPreview fileName={fileName} tooLarge />;
   }
 
   const preview = (

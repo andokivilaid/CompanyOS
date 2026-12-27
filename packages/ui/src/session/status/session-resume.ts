@@ -102,6 +102,8 @@ export interface WakeFailureInput {
   /** Raw `/start` reason. */
   reason: string | null | undefined;
   sandbox: ResumableSandboxLike | null | undefined;
+  /** `/start` failure category; a provider-level error on an existing box is wake-class. */
+  failureCategory?: string | null;
 }
 
 /**
@@ -134,7 +136,14 @@ export function isWakeClassFailure(input: WakeFailureInput): boolean {
   if (!input.sandbox?.external_id) return false;
   if (isRuntimeIdentityUnavailable(input.sandbox)) return false;
   const stopReason = input.sandbox?.metadata?.stopReason;
+  // An existing box whose row reads `error` is an established runtime, not a
+  // failed first provisioning: the volume and transcript are intact and a wake
+  // or restart resumes it. Hold the card and let the ladder recover silently,
+  // instead of painting "Couldn't start session … / No saved prompt".
+  const providerErrorOnExistingBox =
+    input.sandbox.status === 'error' && input.failureCategory === 'sandbox-provider';
   return (
+    providerErrorOnExistingBox ||
     input.reason === 'runtime_wake_failed' ||
     input.reason === 'runtime_wake_cooldown' ||
     stopReason === 'runtime_wake_failed' ||

@@ -33,6 +33,9 @@ import {
 import { sdkBackendUrl } from '@kortix/shared/host-config';
 import type { ValidateTokenResult } from '@kortix/sdk';
 import { createScopedKortix } from '@kortix/sdk/server';
+import { beginBrowserLogin, beginDeviceLogin, remoteShell } from '@kortix/cli/src/commands/login.ts';
+
+import { openUrl } from '../../lib/open-url.ts';
 
 import { type ResolvedHost, resolvedFromHost } from '../../auth/hosts.ts';
 
@@ -71,6 +74,17 @@ export interface LoginFlowDeps {
   /** Remove a stored host. */
   remove(name: string): { removed: boolean; switchedTo?: string };
   now(): Date;
+  /**
+   * `kortix login`'s browser flow: a one-shot callback server on localhost and
+   * the dashboard URL that sends a new token back to it. A remote shell gets
+   * the device-code flow instead, and `code` is the code the page shows.
+   */
+  beginBrowserLogin(
+    apiBase: string,
+    dashboardUrl?: string,
+  ): Promise<{ url: string; code?: string; token: Promise<string>; cancel(): void }>;
+  /** Hand the sign-in URL to the desktop's browser. Must not throw. */
+  openBrowser(url: string): void;
 }
 
 /**
@@ -168,6 +182,11 @@ export const defaultLoginDeps: LoginFlowDeps = {
   read: getHost,
   remove: removeHost,
   now: () => new Date(),
+  beginBrowserLogin: (apiBase, dashboardUrl) =>
+    remoteShell() ? beginDeviceLogin(apiBase, dashboardUrl) : beginBrowserLogin(apiBase, dashboardUrl),
+  openBrowser: (url) => {
+    void openUrl(url).catch(() => {});
+  },
 };
 
 /**

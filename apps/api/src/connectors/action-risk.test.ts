@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { unannotatedActionRisk } from './action-risk';
-import { normalizeComposio, normalizeMcp, normalizePipedream } from './normalize';
+import { normalizeComposio, normalizeMcp } from './normalize';
 import { resolveEffectiveAction } from './policy';
 
 const tool = (name: string, description: string) => ({ type: 'function' as const, function: { name, description } });
 
-describe('Composio and Pipedream actions are gated on the reviewed classifier', () => {
+describe('Composio actions are gated on the reviewed classifier', () => {
   const gmail = normalizeComposio(
     [
       tool('GMAIL_LIST_LABELS', "Retrieves a list of all system and user-created labels for the user's account."),
@@ -51,15 +51,7 @@ describe('Composio and Pipedream actions are gated on the reviewed classifier', 
 
   test('a row stored before the rule is gated the same way', () => {
     expect(unannotatedActionRisk('composio', { path: 'list_labels', description: 'Lists labels.', risk: 'write' })).toBe('read');
-    expect(unannotatedActionRisk('pipedream', { path: 'find_email', description: 'Finds an email.', risk: 'write' })).toBe('read');
     expect(unannotatedActionRisk('composio', { path: 'send_email', description: 'Sends an email.', risk: 'write' })).toBe('write');
-  });
-
-  test('the Pipedream Connect Proxy stays write', () => {
-    const pd = normalizePipedream([{ key: 'gmail-list-labels', name: 'List Labels', description: 'Lists labels.' }], 'gmail');
-    expect(pd.find((a) => a.path === 'list_labels')?.risk).toBe('read');
-    expect(pd.find((a) => a.path === 'request')?.risk).toBe('write');
-    expect(unannotatedActionRisk('pipedream', { path: 'list', risk: 'write', bindingKind: 'pipedream_proxy' })).toBe('write');
   });
 
   test('every other source keeps its own risk', () => {

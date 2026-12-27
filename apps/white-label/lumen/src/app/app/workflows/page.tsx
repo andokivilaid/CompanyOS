@@ -88,7 +88,6 @@ function WorkflowsLibrary() {
           ).map(([k, label]) => (
             <Button
               key={k}
-              size="sm"
               variant="ghost"
               aria-pressed={tab === k}
               onClick={() => setTab(k)}
@@ -133,7 +132,7 @@ function WorkflowsLibrary() {
               </span>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${w.name}`}>
+                  <Button variant="ghost" size="icon" aria-label={`Actions for ${w.name}`}>
                     <DotsThreeIcon className="size-4" weight="bold" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -165,7 +164,7 @@ function WorkflowsLibrary() {
               <span className="hidden text-[13px] text-muted-foreground md:block">Any</span>
               <span className="hidden text-[13px] text-muted-foreground md:block">Any</span>
               <span className="hidden text-[13px] text-muted-foreground md:block">Built in</span>
-              <Button variant="ghost" size="icon-sm" aria-label={`Use ${b.name}`} onClick={() => setBuiltin(b)}>
+              <Button variant="ghost" size="icon" aria-label={`Use ${b.name}`} onClick={() => setBuiltin(b)}>
                 <PlayIcon className="size-4" />
               </Button>
             </li>
@@ -175,7 +174,7 @@ function WorkflowsLibrary() {
           <div className="flex flex-col items-center gap-3 py-16 text-center">
             <p className="font-display text-2xl tracking-tight">No workflows here yet</p>
             <p className="max-w-sm text-sm text-muted-foreground">Write instructions the Assistant follows, or a column set for a review, once. Use it on every matter.</p>
-            <Button size="sm" onClick={() => setEditing('new')}>
+            <Button onClick={() => setEditing('new')}>
               <PlusIcon className="size-4" /> New workflow
             </Button>
           </div>

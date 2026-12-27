@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, mock, setSystemTime, test } fr
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createElement, useState, type ReactNode } from 'react';
+import { Activity, createElement, useState, type ReactNode } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
-import type { LoadSessionLogPage, SessionLogPage } from '../core/session-log/source';
+import type { LoadSessionLogPage, SessionLogPage, SessionLogPageQuery } from '../core/session-log/source';
 import type { SessionControlStreamOptions } from '../core/session/control-stream';
 import type { SessionLog } from '../core/session-log/types';
 
@@ -23,10 +23,9 @@ mock.module('../core/rest/projects-client', () => ({
 
 const { useSyncStore } = await import('../browser/stores/sync-store');
 const { setRuntimeCapabilities } = await import('../browser/stores/sandbox-connection-store');
-const { setSessionLogThreadLoader, useSessionLog, useSessionLogOlder, useSessionLogRecord, useSessionLogSync, useSessionLogThread } = await import('./use-session-log');
+const { setSessionLogThreadLoader, useRetainSessionLog, useSessionLog, useSessionLogOlder, useSessionLogRecord, useSessionLogSync, useSessionLogThread } = await import('./use-session-log');
 const { notifyHostSignal } = await import('../core/session/host-signals');
 const { createSavedCopyStore, setSavedCopyStore } = await import('../core/session-sync/saved-copy-store');
-const { savedSessionLogCopies } = await import('../core/session-log/saved-log');
 const v1Convert = await import('../core/session-log/v1');
 
 const log: SessionLog = JSON.parse(readFileSync(join(import.meta.dir, '../../../api-contract/src/__tests__/fixtures/session-log/golden21.v2.json'), 'utf8'));
@@ -136,6 +135,31 @@ describe('useSessionLogThread on v2: throttleMs paces the thread', () => {
     expect(seen.at(-1)!.messages.at(-1)).toEqual(put(20));
   });
 
+  test('a native thread skips the v1 join until a local send arrives', () => {
+    const initial = page();
+    const id = initial.thread_id;
+    act(() => useSyncStore.getState().applySessionLogPage(SESSION, initial));
+    const build = useSyncStore.getState().buildSessionMessages;
+    let joins = 0;
+    const seen: Array<ReturnType<typeof useSessionLogThread>> = [];
+    useSyncStore.setState({ buildSessionMessages: (...args) => { joins++; return build(...args); } });
+    try {
+      render(() => {
+        seen.push(useSessionLogThread({ projectId: PROJECT, sessionId: SESSION }));
+        return null;
+      });
+      expect(seen.at(-1)?.messages).toEqual(initial.messages);
+      expect(joins).toBe(0);
+      const sent = { id: 'msg_local', sessionID: id, role: 'user', time: { created: 4102444800000 }, agent: 'build' };
+      const part = { id: 'prt_local', sessionID: id, messageID: sent.id, type: 'text', text: 'sending' };
+      act(() => useSyncStore.getState().optimisticAdd(id, sent as never, [part as never]));
+      expect(seen.at(-1)?.messages.at(-1)?.message_id).toBe(sent.id);
+      expect(joins).toBeGreaterThan(0);
+    } finally {
+      useSyncStore.setState({ buildSessionMessages: build });
+    }
+  });
+
   test('KRTX-2880: N streamed deltas inside one window run the transcript selector once per flush, not once per event', async () => {
     const root = log.threads[0]!;
     const target = root.messages.find((m) => m.blocks.some((b) => b.type === 'text'))!;
@@ -143,6 +167,9 @@ describe('useSessionLogThread on v2: throttleMs paces the thread', () => {
     const streamed = page();
     streamed.messages = streamed.messages.map((m) => (m.message_id === target.message_id ? { ...m, status: 'streaming' as const } : m));
     act(() => useSyncStore.getState().applySessionLogPage(SESSION, streamed));
+    // Keep the mixed v1/v2 selector active so its invocation count measures pacing.
+    const local = { id: 'msg_paced', sessionID: root.thread_id, role: 'user', time: { created: 4102444800000 }, agent: 'build' };
+    act(() => useSyncStore.getState().optimisticAdd(root.thread_id, local as never, []));
     const block = target.blocks.find((b) => b.type === 'text')!;
     const seen: Array<ReturnType<typeof useSessionLogThread>> = [];
     render(() => {
@@ -168,7 +195,9 @@ describe('useSessionLogThread on v2: throttleMs paces the thread', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 300));
     });
+    expect(selects).toBeGreaterThan(0);
     expect(selects).toBeLessThanOrEqual(3);
+    useSyncStore.setState({ buildSessionMessages: build });
     const text = (seen.at(-1)!.messages.find((m) => m.message_id === target.message_id)!.blocks.find((b) => b.id === block.id) as { text: string }).text;
     expect(text).toBe((block as { text: string }).text + Array.from({ length: 50 }, (_, i) => `d${i}`).join(''));
   });
@@ -405,12 +434,31 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     timers = [];
   });
   type LivePage = ((query: { limit: number }) => Promise<unknown>) | null;
-  function mount(options: { enabled?: boolean; loader?: LoadSessionLogPage | null; livePage?: LivePage }) {
-    const state = { dialect: '', setLivePage: (_: LivePage) => {} };
+  /**
+   * `livePage`: the box's page as the API reads it for `GET …/log?live=1`. With it the box is
+   * ready, and the loader answers a live read the way the API does: the box's page
+   * (`source: 'box'`), else (no page, a failure) its stored page (`source: 'store'`).
+   */
+  const viaApi = (loader: LoadSessionLogPage | null | undefined, livePage: LivePage): LoadSessionLogPage | null | undefined =>
+    !loader || !livePage
+      ? loader
+      : async (projectId, sessionId, query, signal) => {
+          if (!query.live) return loader(projectId, sessionId, query, signal);
+          const box = await livePage({ limit: query.limit ?? 40 }).catch(() => null);
+          // A cancelled request answers nothing: the API's fallback never reaches the client.
+          if (signal?.aborted) throw new DOMException('The read was cancelled', 'AbortError');
+          if (box) return { ...(box as SessionLogPage), source: 'box' };
+          const stored = await loader(projectId, sessionId, query, signal);
+          return stored && typeof stored === 'object' ? { ...(stored as SessionLogPage), source: 'store' } : stored;
+        };
+  function mount(options: { enabled?: boolean; loader?: LoadSessionLogPage | null; livePage?: LivePage; boxReady?: boolean; deadlines?: boolean }) {
+    const state = { dialect: '', setBoxReady: (_: boolean) => {} };
+    // Built once: a new loader on each render would restart the read.
+    const loader = viaApi(options.loader, options.livePage ?? null);
     render(() => {
-      const [livePage, setLivePage] = useState<LivePage>(() => options.livePage ?? null);
-      state.setLivePage = (next) => setLivePage(() => next);
-      state.dialect = useSessionLogSync(PROJECT, SESSION, { enabled: options.enabled ?? true, loader: options.loader, livePage: livePage as never, joinStream, schedule });
+      const [boxReady, setBoxReady] = useState(options.boxReady ?? !!options.livePage);
+      state.setBoxReady = setBoxReady;
+      state.dialect = useSessionLogSync(PROJECT, SESSION, { enabled: options.enabled ?? true, loader, boxReady, joinStream, schedule, ...(options.deadlines ? { readSchedule: schedule } : {}) });
       return null;
     });
     return state;
@@ -420,7 +468,362 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     const promise = new Promise<SessionLogPage | null>((done) => { resolve = done; });
     return { promise, resolve };
   }
+  test('KRTX-5046: disposal aborts pending stored and live reads without repainting', async () => {
+    for (const live of [false, true]) {
+      const pending = deferredPage();
+      let signal: AbortSignal | undefined;
+      const loader: LoadSessionLogPage = async (_p, _s, query, abort) => {
+        signal = abort;
+        return !!query.live === live ? pending.promise : page();
+      };
+      mount({ loader, boxReady: live });
+      await flush();
+      act(() => renderer?.unmount());
+      renderer = null;
+      expect(signal?.aborted).toBe(true);
+      await act(async () => pending.resolve(page()));
+      await flush();
+      expect(useSyncStore.getState().sessionLogs[SESSION]).toBeUndefined();
+    }
+  });
+
+  test('disposing one of two readers preserves the remaining reader transcript', async () => {
+    let removeFirst = () => {};
+    function Reader() {
+      useSessionLogSync(PROJECT, SESSION, { enabled: true, loader, joinStream, schedule });
+      return null;
+    }
+    const loader: LoadSessionLogPage = async () => page();
+    render(() => {
+      const [first, setFirst] = useState(true);
+      removeFirst = () => setFirst(false);
+      return createElement('div', null, first ? createElement(Reader, { key: 'first' }) : null, createElement(Reader, { key: 'second' }));
+    });
+    await flush();
+    const expected = page().messages.map((message) => [message.message_id, message.blocks]);
+    expect(heldMessages().map((message) => [message.message_id, message.blocks])).toEqual(expected);
+    act(() => removeFirst());
+    await flush();
+    expect(heldMessages().map((message) => [message.message_id, message.blocks])).toEqual(expected);
+  });
+
+  test('KRTX-5860: a reader hidden in an Activity keeps the older pages it read while the log is retained; the release drops it', async () => {
+    const all = () => structuredClone(log.threads[0]!.messages);
+    // The newest page lacks the first 4 messages; an older page (`before_seq`) answers them.
+    const loader: LoadSessionLogPage = async (_p, _s, query) =>
+      query.before_seq !== undefined ? { ...page(), messages: all().slice(0, 4), has_more: false } : { ...page(), messages: all().slice(4), has_more: true };
+    const view = { loadOlder: async () => {}, show: (_: boolean) => {}, keep: (_: boolean) => {} };
+    function Reader() {
+      useSessionLogSync(PROJECT, SESSION, { enabled: true, loader, joinStream, schedule });
+      view.loadOlder = useSessionLogOlder({ projectId: PROJECT, sessionId: SESSION }, undefined, { loader }).loadOlder;
+      return null;
+    }
+    function Kept() {
+      useRetainSessionLog(SESSION);
+      return null;
+    }
+    render(() => {
+      const [visible, setVisible] = useState(true);
+      const [kept, setKept] = useState(true);
+      view.show = setVisible;
+      view.keep = setKept;
+      return kept ? createElement('div', null, createElement(Kept), createElement(Activity, { mode: visible ? 'visible' : 'hidden', children: createElement(Reader) })) : null;
+    });
+    await flush();
+    await act(async () => { await view.loadOlder(); });
+    const ids = () => heldMessages().map((message) => message.message_id);
+    const every = all().map((message) => message.message_id);
+    expect(ids()).toEqual(every);
+
+    act(() => view.show(false));
+    await flush();
+    // Hidden: the reader's stream is closed, the transcript stays.
+    expect(joined.every((entry) => entry.closed)).toBe(true);
+    expect(ids()).toEqual(every);
+
+    act(() => view.show(true));
+    await flush();
+    expect(ids()).toEqual(every);
+
+    act(() => view.keep(false));
+    expect(useSyncStore.getState().sessionLogs[SESSION]).toBeUndefined();
+  });
+
+  test('reconnect fills a missed interval larger than the newest page', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 100 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_recovery${String(index).padStart(12, '0')}`, seq: index + 1 }));
+    let reconnected = false;
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      const available = reconnected ? records : records.slice(0, 40);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), messages, has_more: eligible.length > messages.length };
+    };
+    mount({ loader });
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.slice(0, 40).map((message) => message.message_id));
+    reconnected = true;
+    act(() => latestStream().onConnectionChange?.(false));
+    act(() => latestStream().onConnectionChange?.(true));
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+  });
+
+  test('a disjoint box tail does not claim that a lagging journal covered its missing interval', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 200 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_lag${String(index).padStart(17, '0')}`, seq: index + 1 }));
+    let storedCount = 40;
+    let live = false;
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      const box = !!query.live && live;
+      const available = box ? records : records.slice(0, storedCount);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), source: box ? 'box' : 'store', messages, has_more: eligible.length > messages.length };
+    };
+    mount({ loader });
+    await flush();
+    live = true;
+    storedCount = 100;
+    const reconnect = () => { latestStream().onConnectionChange?.(false); latestStream().onConnectionChange?.(true); };
+    act(reconnect);
+    await flush();
+    expect(heldMessages().map((message) => message.seq)).toEqual([...records.slice(0, 100), ...records.slice(160)].map((message) => message.seq));
+    storedCount = 200;
+    act(reconnect);
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+  });
+
+  test('box-only initialization still reconciles a journal that appears after a disconnect', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 100 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_initialbox${String(index).padStart(10, '0')}`, seq: index + 1 }));
+    let advanced = false;
+    let journal = false;
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      if (!query.live && !journal) throw new Error('journal not available');
+      const available = advanced ? records : records.slice(0, 40);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), source: query.live ? 'box' : 'store', messages, has_more: eligible.length > messages.length };
+    };
+    mount({ loader, boxReady: true });
+    await flush();
+    advanced = true;
+    const reconnect = () => { latestStream().onConnectionChange?.(false); latestStream().onConnectionChange?.(true); };
+    act(reconnect);
+    await flush();
+    journal = true;
+    act(reconnect);
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+  });
+
+  test('a disjoint live tail retries durable coverage on settlement without another host signal', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 100 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_settle${String(index).padStart(14, '0')}`, seq: index + 1 }));
+    let advanced = false;
+    let storedCount = 40;
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      const box = !!query.live && advanced;
+      const available = box ? records : records.slice(0, storedCount);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), source: box ? 'box' : 'store', messages, has_more: eligible.length > messages.length };
+    };
+    mount({ loader });
+    await flush();
+    advanced = true;
+    act(() => { latestStream().onConnectionChange?.(false); latestStream().onConnectionChange?.(true); });
+    await flush();
+    expect(heldMessages()).toHaveLength(80);
+    storedCount = 100;
+    await runTimers();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+    expect(timers.filter((timer) => !timer.cancelled)).toHaveLength(0);
+  });
+
+  test('durable coverage retries exhaust after three attempts and disposal cancels pending work', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 100 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_bounded${String(index).padStart(13, '0')}`, seq: index + 1 }));
+    let advanced = false;
+    let reads = 0;
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      reads += 1;
+      const box = !!query.live && advanced;
+      const available = box ? records : records.slice(0, 40);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), source: box ? 'box' : 'store', messages, has_more: eligible.length > messages.length };
+    };
+    mount({ loader });
+    await flush();
+    advanced = true;
+    const reconnect = () => { latestStream().onConnectionChange?.(false); latestStream().onConnectionChange?.(true); };
+    act(reconnect);
+    await flush();
+    for (const delay of [2_000, 10_000, 30_000]) {
+      expect(timers.filter((timer) => !timer.cancelled).map((timer) => timer.ms)).toEqual([delay]);
+      await runTimers();
+    }
+    expect(timers.filter((timer) => !timer.cancelled)).toHaveLength(0);
+    const exhausted = reads;
+    await runTimers();
+    expect(reads).toBe(exhausted);
+    act(reconnect);
+    await flush();
+    expect(timers.filter((timer) => !timer.cancelled)).toHaveLength(1);
+    act(() => renderer?.unmount());
+    renderer = null;
+    const disposed = reads;
+    expect(timers.every((timer) => timer.cancelled)).toBe(true);
+    await runTimers();
+    expect(reads).toBe(disposed);
+    expect(useSyncStore.getState().sessionLogs[SESSION]).toBeUndefined();
+  });
+
+  test('a staggered second reader bridges shared history before the first reader leaves', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 200 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_shared${String(index).padStart(14, '0')}`, seq: index + 1 }));
+    let advanced = false;
+    let addSecond = () => {};
+    let removeFirst = () => {};
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      const available = advanced ? records : records.slice(0, 40);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), messages, has_more: eligible.length > messages.length };
+    };
+    function Reader() { useSessionLogSync(PROJECT, SESSION, { enabled: true, loader, joinStream, schedule }); return null; }
+    render(() => {
+      const [first, setFirst] = useState(true);
+      const [second, setSecond] = useState(false);
+      addSecond = () => setSecond(true);
+      removeFirst = () => setFirst(false);
+      return createElement('div', null, first ? createElement(Reader, { key: 'a' }) : null, second ? createElement(Reader, { key: 'b' }) : null);
+    });
+    await flush();
+    advanced = true;
+    act(addSecond);
+    await flush();
+    act(removeFirst);
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+  });
+
+  test('a delayed box page from one reader cannot erase another reader newer stored recovery', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 200 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_order${String(index).padStart(15, '0')}`, seq: index + 1 }));
+    const pending = deferredPage();
+    let advanced = false;
+    let addSecond = () => {};
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      if (query.live && !advanced) return pending.promise;
+      const available = advanced ? records : records.slice(0, 40);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), source: 'store', messages, has_more: eligible.length > messages.length };
+    };
+    function Reader({ boxReady = false }: { boxReady?: boolean }) {
+      useSessionLogSync(PROJECT, SESSION, { enabled: true, loader, boxReady, joinStream, schedule });
+      return null;
+    }
+    render(() => {
+      const [second, setSecond] = useState(false);
+      addSecond = () => setSecond(true);
+      return createElement('div', null, createElement(Reader, { key: 'a', boxReady: true }), second ? createElement(Reader, { key: 'b' }) : null);
+    });
+    await flush();
+    advanced = true;
+    act(addSecond);
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+    await act(async () => pending.resolve({ ...page(), source: 'box', messages: records.slice(0, 40), has_more: false }));
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+  });
+
+  test('a runtime tail put cannot suppress recovery of the missed stored interval', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 100 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_tail${String(index).padStart(16, '0')}`, seq: index + 1 }));
+    let reconnected = false;
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      const available = reconnected ? records : records.slice(0, 40);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), messages, has_more: eligible.length > messages.length };
+    };
+    mount({ loader });
+    await flush();
+    act(() => useSyncStore.getState().applySessionLogEvent(SESSION, { type: 'log.message', properties: { rev: 999, message: records[99]! } }));
+    reconnected = true;
+    act(() => { latestStream().onConnectionChange?.(false); latestStream().onConnectionChange?.(true); });
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+  });
+
+  test('a failed bridge retains the old window and a later reconnect retries the gap', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 100 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_bridge${String(index).padStart(14, '0')}`, seq: index * 2 + 1 }));
+    let reconnected = false;
+    let bridgeAvailable = false;
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      if (query.before_seq !== undefined && !bridgeAvailable) throw new Error('bridge offline');
+      const available = reconnected ? records : records.slice(0, 40);
+      const eligible = available.filter((message) => query.before_seq === undefined || message.seq < query.before_seq);
+      const messages = eligible.slice(-(query.limit ?? 40));
+      return { ...page(), messages, has_more: eligible.length > messages.length };
+    };
+    mount({ loader });
+    await flush();
+    reconnected = true;
+    const reconnect = () => { latestStream().onConnectionChange?.(false); latestStream().onConnectionChange?.(true); };
+    act(reconnect);
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.slice(0, 40).map((message) => message.message_id));
+    bridgeAvailable = true;
+    act(reconnect);
+    await flush();
+    expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
+  });
+
+  test('KRTX-5046: disposal cancels pending retries', async () => {
+    let reads = 0;
+    mount({ loader: async () => { reads++; throw new Error('offline'); } });
+    await flush();
+    expect(timers.filter((timer) => !timer.cancelled)).toHaveLength(1);
+    act(() => renderer?.unmount());
+    renderer = null;
+    expect(timers.every((timer) => timer.cancelled)).toBe(true);
+    await runTimers();
+    expect(reads).toBe(1);
+  });
+
+  test('KRTX-5046: replacing the loader disposes the old read before the new answer', async () => {
+    const pending = deferredPage();
+    const first: LoadSessionLogPage = () => pending.promise;
+    const second: LoadSessionLogPage = async () => userPage();
+    let replace = (_loader: LoadSessionLogPage) => {};
+    render(() => {
+      const [loader, setLoader] = useState<LoadSessionLogPage>(() => first);
+      replace = (next) => setLoader(() => next);
+      useSessionLogSync(PROJECT, SESSION, { enabled: true, loader, joinStream, schedule });
+      return null;
+    });
+    await flush();
+    act(() => replace(second));
+    await flush();
+    const held = useSyncStore.getState().sessionLogs[SESSION];
+    expect(held).toBeDefined();
+    await act(async () => pending.resolve(page()));
+    await flush();
+    expect(useSyncStore.getState().sessionLogs[SESSION]).toBe(held);
+  });
+
   const userPage = (): SessionLogPage => ({ ...page(), messages: page().messages.filter((m) => m.role === 'user') });
+  // What a user-only page settles to: every reply inside its span leaves; the reply after its
+  // last seq is newer than the page (the journal had not posted it) and stays.
+  const settledByUserPage = () => [...userPage().messages, page().messages.at(-1)!];
   const latestStream = () => {
     const entry = joined.at(-1);
     if (!entry) throw new Error('stream not joined');
@@ -429,22 +832,72 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
   const heldMessages = () => Object.values(useSyncStore.getState().sessionLogs[SESSION]?.messages ?? {}).flat();
   const ended = (token: string) => ({ type: 'kortix.control.turn', payload: { last_ended: { turn_token: token } } });
 
-  test('KRTX-4973: delayed same-generation API fallback cannot settle over a newer runtime page', async () => {
-    let apiReads = 0;
-    const pending = deferredPage();
-    let liveWorks = false;
-    const loader: LoadSessionLogPage = async () => ++apiReads === 1 ? page() : pending.promise;
-    mount({ loader, livePage: async () => liveWorks ? page() : null });
+  // Replies vanish until a hard refresh: the box page delivered the newest turns, a box read
+  // then failed, and each re-read (a resync, a reconnect, a visible tab, a turn end) fell back
+  // to the API page, which lags the box by the journal. That page settled every newer reply away.
+  test('a lagging API page read after a failed box read keeps the replies the box page delivered', async () => {
+    const lagging = (): SessionLogPage => ({ ...page(), messages: page().messages.slice(0, -4) });
+    let boxUp = true;
+    let shown: ReturnType<typeof useSessionLogThread> = null;
+    const loader: LoadSessionLogPage = async () => lagging();
+    const livePage = async () => (boxUp ? page() : null);
+    const api = viaApi(loader, livePage);
+    render(() => {
+      useSessionLogSync(PROJECT, SESSION, { enabled: true, loader: api, boxReady: true, joinStream, schedule });
+      shown = useSessionLogThread({ projectId: PROJECT, sessionId: SESSION });
+      return null;
+    });
+    const replies = () => shown?.messages.filter((m) => m.role === 'assistant').map((m) => m.message_id) ?? [];
+    const all = page().messages.filter((m) => m.role === 'assistant').map((m) => m.message_id);
     await flush();
-    const stream = latestStream();
-    act(() => stream.onRuntimeResync());
+    expect(replies()).toEqual(all);
+    boxUp = false;
+    act(() => latestStream().onRuntimeResync());
     await flush();
-    liveWorks = true;
-    act(() => stream.onRuntimeResync());
+    act(() => latestStream().onControl(ended('first')));
+    act(() => latestStream().onControl(ended('second')));
     await flush();
-    await act(async () => pending.resolve(userPage()));
+    await runTimers();
+    expect(replies()).toEqual(all);
+  });
+
+  test('the box page answers for the tail: a reply the box no longer holds leaves on its next read', async () => {
+    let box = page();
+    const livePage = async () => box;
+    mount({ loader: async () => page(), livePage });
     await flush();
     expect(heldMessages()).toEqual(page().messages);
+    box = { ...page(), messages: page().messages.slice(0, -1) };
+    act(() => latestStream().onRuntimeResync());
+    await flush();
+    expect(heldMessages()).toEqual(page().messages.slice(0, -1));
+  });
+
+  // The API answers the stored log in place of a box page of an older generation (a zombie box);
+  // a stale page that reaches the client anyway changes nothing.
+  test('a stale box page (an older generation) answering a live read changes nothing', async () => {
+    const loader: LoadSessionLogPage = async () => ({ ...page(), generation: 2 });
+    const livePage = async () => ({ ...page(), generation: 1, messages: page().messages.slice(0, -1) });
+    mount({ loader, livePage });
+    await flush();
+    expect(heldMessages()).toEqual(page().messages);
+    act(() => latestStream().onRuntimeResync());
+    await flush();
+    expect(heldMessages()).toEqual(page().messages);
+  });
+
+  test('a stale API page (an older generation) is not applied and does not replace the saved copy', async () => {
+    const data = new Map<string, string>();
+    const copies = createSavedCopyStore({ storage: { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) }, userId: 'u1' });
+    setSavedCopyStore(copies);
+    let generation = 2;
+    mount({ loader: async () => ({ ...page(), generation, messages: generation === 2 ? page().messages : page().messages.slice(0, -1) }) });
+    await flush();
+    generation = 1;
+    act(() => latestStream().onRuntimeResync());
+    await flush();
+    expect(heldMessages()).toEqual(page().messages);
+    expect((await copies.read(PROJECT, SESSION))?.generation).toBe(2);
   });
 
   test('KRTX-4973: newer failed read does not discard a successful page during log traffic', async () => {
@@ -466,16 +919,18 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     act(() => stream.onRuntimeEvent({ type: 'log.state', properties: { rev: 100, session: {} } }));
     await act(async () => pending.resolve(userPage()));
     await flush();
-    expect(heldMessages()).toEqual(userPage().messages);
+    expect(heldMessages()).toEqual(settledByUserPage());
   });
 
   test('KRTX-4973: failed and incomplete turn-end reads recover the assistant in the thread hook', async () => {
+    // The turn-end read fails once; every read before the journal commits is incomplete.
     let reads = 0;
+    let committed = false;
     let shown: ReturnType<typeof useSessionLogThread> = null;
     const loader: LoadSessionLogPage = async () => {
       reads++;
       if (reads === 2) throw new Error('temporary read failure');
-      return reads < 4 ? userPage() : page();
+      return committed ? page() : userPage();
     };
     render(() => {
       useSessionLogSync(PROJECT, SESSION, { enabled: true, loader, joinStream, schedule });
@@ -490,6 +945,7 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     expect(roles()).not.toContain('assistant');
     await runTimers();
     expect(roles()).not.toContain('assistant');
+    committed = true;
     await runTimers();
     expect(roles()).toContain('assistant');
   });
@@ -502,6 +958,18 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     act(() => latestStream().onControl(ended('already-ended')));
     committed = true;
     await runTimers();
+    expect(heldMessages()).toEqual(page().messages);
+  });
+
+  test('foreground retries initial history after its timed failures exhaust', async () => {
+    let available = false;
+    mount({ loader: async () => { if (!available) throw new Error('offline'); return page(); } });
+    await flush();
+    for (let retry = 0; retry < 3; retry += 1) await runTimers();
+    expect(heldMessages()).toEqual([]);
+    available = true;
+    act(() => notifyHostSignal('visible'));
+    await flush();
     expect(heldMessages()).toEqual(page().messages);
   });
 
@@ -562,15 +1030,18 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
       let reads = 0;
       let liveReads = 0;
       let switchSession: (id: string) => void = () => { throw new Error('not mounted'); };
+      // The old session's reads: the new session's own reads (and the API's fallback for them) are not the subject.
       const loader: LoadSessionLogPage = async (_project, id) => {
+        if (id !== SESSION) return page();
         reads++;
-        return id === SESSION && source === 'api' && reads > 1 ? pending.promise : page();
+        return source === 'api' && reads > 1 ? pending.promise : page();
       };
       const livePage = async () => ++liveReads === 1 ? page() : pending.promise;
+      const api = source === 'runtime' ? viaApi(loader, livePage) : loader;
       render(() => {
         const [id, setId] = useState(SESSION);
         switchSession = setId;
-        useSessionLogSync(PROJECT, id, { enabled: true, loader, livePage: source === 'runtime' ? livePage : null, joinStream, schedule });
+        useSessionLogSync(PROJECT, id, { enabled: true, loader: api, boxReady: source === 'runtime', joinStream, schedule });
         return null;
       });
       await flush();
@@ -581,18 +1052,18 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
       act(() => stream.onControl(ended('new')));
       act(() => switchSession('kses_other'));
       await flush();
-      const before = reads;
-      await act(async () => pending.resolve(null));
+      const before = [reads, liveReads];
+      await act(async () => pending.resolve(page()));
       await flush();
       await runTimers();
-      expect(reads).toBe(before);
+      expect([reads, liveReads]).toEqual(before);
       expect(useSyncStore.getState().sessionLogs[SESSION]).toBeUndefined();
       expect(useSyncStore.getState().sessionLogs.kses_other).toBeDefined();
       expect(timers.filter((t) => !t.cancelled)).toHaveLength(0);
     });
   }
 
-  test('KRTX-4973: current authoritative pages still remove absent unrevisioned messages', async () => {
+  test('KRTX-4973: current authoritative pages still remove absent unrevisioned messages inside their span; a reply after the last seq stays', async () => {
     let newest: SessionLogPage = page();
     const loader: LoadSessionLogPage = async () => newest;
     mount({ loader });
@@ -600,7 +1071,7 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     newest = userPage();
     act(() => latestStream().onRuntimeResync());
     await flush();
-    expect(heldMessages()).toEqual(newest.messages);
+    expect(heldMessages()).toEqual(settledByUserPage());
   });
 
   const failure = (status: number, fields: { code?: string; retryAfter?: string } = {}) =>
@@ -615,7 +1086,7 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     setSavedCopyStore(store);
     const saved = v1Page();
     saved.messages = saved.messages.slice(0, 3);
-    await savedSessionLogCopies(store)!.write(PROJECT, SESSION, saved);
+    await store.write(PROJECT, SESSION, saved);
   }
 
   test('a failed read (500, a bare 404, the network) keeps the device copy painted and retries after 2 s, 10 s and 30 s, then only at a turn end', async () => {
@@ -742,12 +1213,13 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     const data = new Map<string, string>();
     const store = createSavedCopyStore({ storage: { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) }, userId: 'u1' });
     setSavedCopyStore(store);
-    const v1Copy = { available: true, source: 'mirror', runtime_session_id: 'ses_a', captured_at: '2026-10-11T11:00:00Z', messages: [{ info: { id: 'msg_1', role: 'user' }, parts: [] }] };
-    await store.write(PROJECT, SESSION, v1Copy as never);
+    // The v1 copy an SDK before the session-log major kept, at its own key.
+    const v1Key = `kortix.saved-copy:u1:${PROJECT}/${SESSION}`;
+    data.set(v1Key, JSON.stringify({ v: 1, user: 'u1', at: Date.now(), e: { available: true, source: 'mirror', messages: [{}] } }));
     mount({ loader: async () => page() });
     await flush();
-    expect((await savedSessionLogCopies(store)!.read(PROJECT, SESSION))!.messages).toHaveLength(log.threads[0]!.messages.length);
-    expect(store.read(PROJECT, SESSION)).toBeNull();
+    expect((await store.read(PROJECT, SESSION))!.messages).toHaveLength(log.threads[0]!.messages.length);
+    expect(data.has(v1Key)).toBe(false);
     act(() => renderer?.unmount());
     renderer = null;
     mount({ loader: () => new Promise(() => {}) });
@@ -804,6 +1276,173 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     expect(calls).toBe(2);
     expect(state.dialect).toBe('v2');
     expect(joined.at(-1)!.options.schema).toBe('v2');
+  });
+
+  // One read endpoint: `GET …/log?live=1` answers the running box's page (`source: 'box'`) or,
+  // when the box does not answer in time, the stored log (`source: 'store'`). The API decides.
+  describe('one read endpoint: GET …/log?live=1 answers the box page or the stored log', () => {
+    const missing = () => Object.assign(new Error('No session log for this session'), { status: 404, code: 'session_log_missing' });
+    const asBox = (p: SessionLogPage): SessionLogPage => ({ ...p, source: 'box' });
+    const asStore = (p: SessionLogPage): SessionLogPage => ({ ...p, source: 'store' });
+    const lagging = (): SessionLogPage => ({ ...page(), messages: page().messages.slice(0, -4) });
+
+    test('with a ready box the first read is the stored log, the next one is live, and every re-read is live', async () => {
+      const queries: SessionLogPageQuery[] = [];
+      mount({ boxReady: true, loader: async (_p, _s, query) => { queries.push(query); return query.live ? asBox(page()) : asStore(page()); } });
+      await flush();
+      expect(queries.map((q) => q.live === true)).toEqual([false, true]);
+      act(() => latestStream().onRuntimeResync());
+      await flush();
+      expect(queries.map((q) => q.live === true)).toEqual([false, true, true]);
+    });
+
+    test('a page the box served answers for the tail: a reply the box no longer holds leaves', async () => {
+      let box = page();
+      mount({ boxReady: true, loader: async (_p, _s, query) => (query.live ? asBox(box) : asStore(page())) });
+      await flush();
+      expect(heldMessages()).toEqual(page().messages);
+      box = { ...page(), messages: page().messages.slice(0, -1) };
+      act(() => latestStream().onRuntimeResync());
+      await flush();
+      expect(heldMessages()).toEqual(page().messages.slice(0, -1));
+    });
+
+    test('the stored log answering a live read (the box did not answer) keeps every reply after its last seq', async () => {
+      let boxUp = true;
+      mount({ boxReady: true, loader: async (_p, _s, query) => (query.live && boxUp ? asBox(page()) : asStore(lagging())) });
+      await flush();
+      expect(heldMessages()).toEqual(page().messages);
+      boxUp = false;
+      act(() => latestStream().onRuntimeResync());
+      await flush();
+      act(() => latestStream().onControl(ended('first')));
+      act(() => latestStream().onControl(ended('second')));
+      await flush();
+      await runTimers();
+      expect(heldMessages()).toEqual(page().messages);
+    });
+
+    // An API from before `live` ignores the parameter and answers its stored page with no source.
+    test('a page with no source is the stored log: the replies a saved copy holds after its last seq stay', async () => {
+      const data = new Map<string, string>();
+      const copies = createSavedCopyStore({ storage: { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) }, userId: 'u1' });
+      await copies.write(PROJECT, SESSION, page());
+      setSavedCopyStore(copies);
+      mount({ loader: async () => lagging() });
+      await flush();
+      expect(heldMessages()).toEqual(page().messages);
+    });
+
+    // KRTX-4973: the person leaves a busy session and comes back. The saved copy is the page of the
+    // last open; more than a page of messages came since. The view showed the saved copy, a hole,
+    // then the newest page: every reply in the hole was gone until a hard refresh.
+    test('a re-open after more than a page of messages: the newest page alone, older pages offered', async () => {
+      const all = page().messages;
+      const data = new Map<string, string>();
+      const copies = createSavedCopyStore({ storage: { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => void data.set(k, v), removeItem: (k) => void data.delete(k) }, userId: 'u1' });
+      await copies.write(PROJECT, SESSION, { ...page(), messages: all.slice(0, 4) });
+      setSavedCopyStore(copies);
+      const newest = (): SessionLogPage => ({ ...page(), messages: all.slice(10), has_more: true });
+      mount({ boxReady: true, loader: async (_p, _s, query) => (query.live ? asBox(newest()) : asStore(newest())) });
+      await flush();
+      expect(heldMessages().map((m) => m.message_id)).toEqual(all.slice(10).map((m) => m.message_id));
+      expect(useSyncStore.getState().sessionLogs[SESSION]!.older[log.threads[0]!.thread_id]).toBe(true);
+    });
+
+    test('a new session the API holds no log for: the box getting ready reads the page at once and turns v2', async () => {
+      let boxUp = false;
+      const state = { dialect: '', setBoxReady: (_: boolean) => {} };
+      render(() => {
+        const [boxReady, setBoxReady] = useState(false);
+        state.setBoxReady = setBoxReady;
+        state.dialect = useSessionLogSync(PROJECT, SESSION, {
+          enabled: true,
+          loader: async (_p, _s, query) => {
+            if (query.live && boxUp) return asBox(page());
+            throw missing();
+          },
+          boxReady,
+          joinStream,
+          schedule,
+        });
+        return null;
+      });
+      await flush();
+      expect(state.dialect).toBe('missing');
+      boxUp = true;
+      act(() => state.setBoxReady(true));
+      await flush();
+      expect(state.dialect).toBe('v2');
+      expect(heldMessages()).toEqual(page().messages);
+      expect(latestStream().schema).toBe('v2');
+    });
+
+    test('overlapping re-read triggers share one live read', async () => {
+      let liveReads = 0;
+      let release = () => {};
+      mount({
+        boxReady: true,
+        loader: async (_p, _s, query) => {
+          if (!query.live) return asStore(page());
+          liveReads++;
+          return liveReads === 1 ? asBox(page()) : new Promise((resolve) => { release = () => resolve(asBox(page())); });
+        },
+      });
+      await flush();
+      expect(liveReads).toBe(1);
+      act(() => latestStream().onRuntimeResync());
+      act(() => latestStream().onRuntimeResync());
+      act(() => latestStream().onConnectionChange(false));
+      act(() => latestStream().onConnectionChange(true));
+      await flush();
+      expect(liveReads).toBe(2);
+      release();
+      await flush();
+    });
+    test('a live read with no page this client can read (an unknown record, the network) reads the stored log instead', async () => {
+      let live: 'ok' | 'invalid' | 'error' = 'ok';
+      const queries: SessionLogPageQuery[] = [];
+      mount({
+        boxReady: true,
+        loader: async (_p, _s, query) => {
+          queries.push(query);
+          if (!query.live) return asStore(page());
+          if (live === 'error') throw new Error('network');
+          return live === 'invalid' ? { ...asBox(page()), messages: [{ seq: 'x' }] } : asBox(page());
+        },
+      });
+      await flush();
+      for (const failure of ['invalid', 'error'] as const) {
+        live = failure;
+        const before = queries.length;
+        act(() => latestStream().onRuntimeResync());
+        await flush();
+        expect(queries.slice(before).map((q) => q.live === true)).toEqual([true, false]);
+      }
+      expect(heldMessages()).toEqual(page().messages);
+    });
+
+    test('the box getting ready while a live read is on the wire reads again once that read settles', async () => {
+      let liveReads = 0;
+      const first = deferredPage();
+      const state = mount({
+        boxReady: false,
+        loader: async (_p, _s, query) => {
+          if (!query.live) return asStore(page());
+          liveReads++;
+          return liveReads === 1 ? first.promise : asBox(page());
+        },
+      });
+      await flush();
+      act(() => latestStream().onRuntimeResync());
+      await flush();
+      expect(liveReads).toBe(1);
+      act(() => state.setBoxReady(true));
+      await flush();
+      await act(async () => first.resolve(asStore(page())));
+      await flush();
+      expect(liveReads).toBe(2);
+    });
   });
 
   describe('a box that serves its log (runtime.log.v1): the box page is the newest page', () => {
@@ -879,19 +1518,6 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
       expect([apiReads, boxReads]).toEqual([1, 2]);
     });
 
-    test('the box loader arriving after the first read (the box got ready later) reads the box page then, and a missing log turns v2', async () => {
-      let boxReads = 0;
-      const state = mount({ loader: async () => { throw missing(); } });
-      await flush();
-      expect(state.dialect).toBe('missing');
-      expect(joined.map((j) => j.options.schema)).toEqual([undefined]);
-      act(() => state.setLivePage(async () => { boxReads++; return boxPage(); }));
-      await flush();
-      expect(boxReads).toBe(1);
-      expect(state.dialect).toBe('v2');
-      expect(joined.at(-1)!.options.schema).toBe('v2');
-    });
-
     test('a box read that fails changes nothing: the API page stays, and the stream stays on schema v2', async () => {
       mount({ loader: async () => page(), livePage: async () => { throw new Error('daemon 503'); } });
       await flush();
@@ -899,42 +1525,136 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
       expect(joined.at(-1)!.options.schema).toBe('v2');
     });
 
-    test('three consecutive box failures stop the box reads for 10 min (a wedged box answers every read 502 after the proxy budget); a success or a new box resets', async () => {
+    for (const signal of ['reconnect', 'resync', 'visible'] as const) {
+      test(`KRTX-4973: ${signal} during a pre-gap box read queues one fresh read and restores the assistant`, async () => {
+        const pending = deferredPage();
+        let apiReads = 0;
+        let boxReads = 0;
+        let committed = false;
+        mount({
+          loader: async () => { apiReads++; return userPage(); },
+          livePage: async () => {
+            boxReads++;
+            if (boxReads === 2) return pending.promise;
+            return committed ? page() : userPage();
+          },
+        });
+        await flush();
+        expect([apiReads, boxReads]).toEqual([1, 1]);
+        expect(heldMessages()).toEqual(userPage().messages);
+        const stream = latestStream();
+        act(() => stream.onConnectionChange(true));
+        // This snapshot was taken before the gap; hold its response on the wire.
+        act(() => stream.onRuntimeResync());
+        await flush();
+        expect(boxReads).toBe(2);
+        committed = true;
+        const notify = () => {
+          if (signal === 'reconnect') {
+            stream.onConnectionChange(false);
+            stream.onConnectionChange(true);
+          } else if (signal === 'resync') {
+            stream.onRuntimeResync();
+          } else {
+            notifyHostSignal('visible');
+          }
+        };
+        // Repeated invalidations must not start parallel reads or queue one per signal.
+        act(() => { notify(); notify(); notify(); });
+        await flush();
+        expect([apiReads, boxReads]).toEqual([1, 2]);
+        expect(heldMessages()).toEqual(userPage().messages);
+        await act(async () => pending.resolve(userPage()));
+        await flush();
+        expect([apiReads, boxReads]).toEqual([1, 3]);
+        expect(heldMessages()).toEqual(page().messages);
+        // No turn-end, reload, or further signal is needed to recover the reply.
+        await flush();
+        await runTimers();
+        expect([apiReads, boxReads]).toEqual([1, 3]);
+        expect(heldMessages()).toEqual(page().messages);
+      });
+    }
+
+    test('a read that never settles (its body stalled after the headers) gives up at its deadline, and the reply recovers without a refresh', async () => {
+      let apiReads = 0;
       let boxReads = 0;
-      let boxAnswers = false;
+      let committed = false;
       mount({
-        loader: async () => page(),
-        livePage: async () => { boxReads++; if (!boxAnswers) throw new Error('connect timeout'); return boxPage(); },
+        deadlines: true,
+        loader: async () => { apiReads++; return committed ? page() : userPage(); },
+        livePage: async () => {
+          boxReads++;
+          // The second box read hangs for good, and ignores its abort signal too.
+          if (boxReads === 2) return new Promise<never>(() => {});
+          return committed ? page() : userPage();
+        },
       });
       await flush();
-      expect(boxReads).toBe(1); // the first read failed once
-      const v2 = joined.at(-1)!;
-      const reconnect = async () => {
-        act(() => v2.options.onConnectionChange(false));
-        act(() => v2.options.onConnectionChange(true));
-        await flush();
-      };
-      await reconnect();
-      await reconnect();
-      expect(boxReads).toBe(3); // three consecutive failures arm the skip
-      await reconnect();
-      expect(boxReads).toBe(3); // the box page is skipped; the API page still re-read
-      // The window passes: the box is asked again (and fails, so the skip re-arms).
-      setSystemTime(Date.now() + 10 * 60_000 + 1_000);
-      await reconnect();
-      expect(boxReads).toBe(4);
-      // The box answers again: the skip is gone and stays gone while it answers.
-      setSystemTime(Date.now() + 10 * 60_000 + 1_000);
-      boxAnswers = true;
-      await reconnect();
-      expect(boxReads).toBe(5);
-      await reconnect();
-      await reconnect();
-      expect(boxReads).toBe(7);
-      setSystemTime(); // restore the real clock
+      expect([apiReads, boxReads]).toEqual([1, 1]);
+      const stream = latestStream();
+      act(() => stream.onRuntimeResync());
+      await flush();
+      expect(boxReads).toBe(2);
+      // The reply commits while the read hangs, and its stream frames are lost.
+      committed = true;
+      act(() => {
+        stream.onConnectionChange(false);
+        stream.onConnectionChange(true);
+        notifyHostSignal('visible');
+      });
+      await flush();
+      expect(heldMessages()).toEqual(userPage().messages);
+      // The deadline ends the hung read; the queued invalidation reads again.
+      await runTimers();
+      await flush();
+      expect(heldMessages()).toEqual(page().messages);
     });
 
-    test('overlapping reload triggers share one in-flight box read', async () => {
+    test('KRTX-4973: invalidations during stored fallback after a failed live read queue one fresh live read', async () => {
+      const fallback = deferredPage();
+      let storedReads = 0;
+      let liveReads = 0;
+      mount({
+        boxReady: true,
+        loader: async (_project, _session, query) => {
+          if (!query.live) {
+            storedReads++;
+            return storedReads === 1 ? userPage() : fallback.promise;
+          }
+          liveReads++;
+          if (liveReads === 2) throw new Error('daemon 503');
+          return { ...(liveReads === 1 ? userPage() : page()), source: 'box' };
+        },
+      });
+      await flush();
+      expect([storedReads, liveReads]).toEqual([1, 1]);
+      expect(heldMessages()).toEqual(userPage().messages);
+      const stream = latestStream();
+      act(() => stream.onRuntimeResync());
+      await flush();
+      expect([storedReads, liveReads]).toEqual([2, 2]);
+      // The failed live read is now awaiting its stale stored fallback.
+      act(() => {
+        stream.onConnectionChange(false);
+        stream.onConnectionChange(true);
+        stream.onRuntimeResync();
+        stream.onRuntimeResync();
+      });
+      await flush();
+      expect([storedReads, liveReads]).toEqual([2, 2]);
+      expect(heldMessages()).toEqual(userPage().messages);
+      await act(async () => fallback.resolve(userPage()));
+      await flush();
+      expect([storedReads, liveReads]).toEqual([2, 3]);
+      expect(heldMessages()).toEqual(page().messages);
+      await flush();
+      await runTimers();
+      expect([storedReads, liveReads]).toEqual([2, 3]);
+      expect(heldMessages()).toEqual(page().messages);
+    });
+
+    test('overlapping reconnects share the pending read and coalesce one post-gap read', async () => {
       let boxReads = 0;
       let hang = false;
       let release: ((v: unknown) => void) | null = null;
@@ -957,37 +1677,17 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
       act(() => v2.options.onConnectionChange(true));
       await flush();
       expect(boxReads).toBe(2); // the second reload joined the in-flight read
+      hang = false;
       await act(async () => release?.(undefined));
       await flush();
-      expect(boxReads).toBe(2); // the failed read counted once; one failure arms nothing
-      // A later reconnect reads again (one failure so far).
+      expect(boxReads).toBe(3); // one fresh snapshot follows the pre-gap read
+      // A later reconnect starts a new read.
       act(() => v2.options.onConnectionChange(false));
       act(() => v2.options.onConnectionChange(true));
       await flush();
-      expect(boxReads).toBe(3);
+      expect(boxReads).toBe(4);
     });
 
-    test('a different box loader (a failover) never inherits the old box\'s skip', async () => {
-      let boxReads = 0;
-      const state = mount({ loader: async () => page(), livePage: async () => { boxReads++; throw new Error('connect timeout'); } });
-      await flush();
-      const v2 = joined.at(-1)!;
-      act(() => v2.options.onConnectionChange(false));
-      act(() => v2.options.onConnectionChange(true));
-      await flush();
-      act(() => v2.options.onConnectionChange(false));
-      act(() => v2.options.onConnectionChange(true));
-      await flush();
-      expect(boxReads).toBe(3); // armed
-      // A failover: the session moved to a new box, so a new loader arrives.
-      act(() => state.setLivePage(async () => { boxReads++; return boxPage(); }));
-      await flush();
-      act(() => v2.options.onConnectionChange(false));
-      act(() => v2.options.onConnectionChange(true));
-      await flush();
-      expect(boxReads).toBe(4); // the new box's first read runs despite the old box's skip
-      expect(state.dialect).toBe('v2');
-    });
   });
 
   test('session_log_missing while a turn runs: the page is read again within seconds, one pending read at a time, not only at the turn end', async () => {
@@ -1088,31 +1788,6 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     expect(reply()).toEqual(finished);
   });
 
-  test('F-012: a turn end during a box read that then fails reads the API page, not the box again', async () => {
-    const turn = (token: string) => ({ type: 'kortix.control.turn', cseq: 1, cepoch: 'c', at: 1, payload: { known: true, turns: [], last_ended: { turn_token: token } } });
-    let boxReads = 0;
-    let apiReads = 0;
-    let failStale: (error: unknown) => void = () => {};
-    const livePage = () => {
-      boxReads++;
-      if (boxReads === 1) return Promise.resolve(page());
-      return new Promise((_, reject) => { failStale = reject; });
-    };
-    mount({ loader: async () => { apiReads++; return page(); }, livePage });
-    await flush();
-    const v2 = joined.at(-1)!.options;
-    act(() => v2.onControl(turn('t1')));
-    act(() => v2.onRuntimeResync());
-    await flush();
-    expect([boxReads, apiReads]).toEqual([2, 1]);
-    act(() => v2.onControl(turn('t2')));
-    // The wedged box answers 502 after the proxy budget: the turn end reads the API page once.
-    await act(async () => failStale(new Error('502')));
-    await flush();
-    expect(boxReads).toBe(2);
-    expect(apiReads).toBe(3);
-  });
-
   test('a kortix.resync on the v2 connection re-reads the page once, with no duplicate messages', async () => {
     let calls = 0;
     mount({ loader: async () => { calls++; return v1Page(); } });
@@ -1174,7 +1849,7 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     setSavedCopyStore(store);
     const saved = v1Page();
     saved.messages = saved.messages.slice(0, 3);
-    await savedSessionLogCopies(store)!.write(PROJECT, SESSION, saved);
+    await store.write(PROJECT, SESSION, saved);
     let release: (value: unknown) => void = () => {};
     mount({ loader: () => new Promise((resolve) => { release = resolve; }) });
     await flush();
@@ -1182,7 +1857,7 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     await act(async () => release(v1Page()));
     await flush();
     expect(useSyncStore.getState().sessionLogs[SESSION]!.messages[log.threads[0]!.thread_id]).toHaveLength(log.threads[0]!.messages.length);
-    expect((await savedSessionLogCopies(store)!.read(PROJECT, SESSION))!.messages).toHaveLength(log.threads[0]!.messages.length);
+    expect((await store.read(PROJECT, SESSION))!.messages).toHaveLength(log.threads[0]!.messages.length);
   });
 
   test('v2 stays latched while a reconnect clears the capability list: no drop, no refetch', async () => {
@@ -1311,12 +1986,36 @@ describe('useSessionLogOlder: older pages of a thread from GET …/log?before_se
     expect(state.value.isLoadingOlder).toBe(false);
   });
 
+  test('a stale older page (an older generation) is a failed read: it neither fills the thread nor keeps offering the same cursor', async () => {
+    act(() => useSyncStore.getState().applySessionLogPage(SESSION, newest()));
+    const state = mountOlder(async () => ({ ...page(), generation: 0, messages: all().slice(0, 4), has_more: false }));
+    await act(async () => { await state.value.loadOlder(); });
+    expect(state.value.hasOlder).toBe(false);
+    expect(ids()).toEqual(all().slice(4).map((m) => m.message_id));
+  });
+
   test('a failed read stops offering older messages, so a drain loop ends', async () => {
     act(() => useSyncStore.getState().applySessionLogPage(SESSION, newest()));
     const state = mountOlder(async () => { throw new Error('500'); });
     await act(async () => { await state.value.loadOlder(); });
     expect(state.value.hasOlder).toBe(false);
     expect(ids()).toEqual(all().slice(4).map((m) => m.message_id));
+  });
+
+  test('foreground reopens older history after a transient pagination failure', async () => {
+    act(() => useSyncStore.getState().applySessionLogPage(SESSION, newest()));
+    let available = false;
+    const state = mountOlder(async () => {
+      if (!available) throw new Error('temporary outage');
+      return { ...page(), messages: all().slice(0, 4), has_more: false };
+    });
+    await act(async () => { await state.value.loadOlder(); });
+    expect(state.value.hasOlder).toBe(false);
+    available = true;
+    act(() => notifyHostSignal('visible'));
+    expect(state.value.hasOlder).toBe(true);
+    await act(async () => { await state.value.loadOlder(); });
+    expect(ids()).toEqual(all().map((message) => message.message_id));
   });
 
   test('a child thread pages by its own thread id', async () => {
@@ -1352,7 +2051,7 @@ describe('useSessionLogThread on v2: a sub-agent thread loads its first page', (
       return null;
     });
     await flush();
-    expect(calls).toEqual([[PROJECT, SESSION, { thread: CHILD, limit: 40 }]]);
+    expect(calls).toEqual([[PROJECT, SESSION, { thread: CHILD, limit: 40, live: true }]]);
     expect(seen.at(-1)!.messages.map((m) => m.message_id)).toEqual(log.threads[1]!.messages.map((m) => m.message_id));
   });
 

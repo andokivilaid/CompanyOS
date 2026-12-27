@@ -1,4 +1,4 @@
-# Marketing Loop: tracked questions
+# Marketing Factory: tracked questions
 
 The `aeo-audit` role reads this file on `{{defaultBranch}}`. Edit it there.
 The audit proposes new questions in its issue. A person adds them here.

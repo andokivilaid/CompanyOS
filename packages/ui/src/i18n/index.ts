@@ -45,6 +45,12 @@ function useCatalogTranslations(namespace?: string) {
 /** next-intl's `useTranslations`: `t(key, values)`, `t.rich`, `t.markup`, `t.raw`, `t.has`. */
 export const useTranslations = ((namespace?: string) => {
   const useHost = useUiI18nHost()?.useTranslations as ((ns?: string) => unknown) | undefined;
+  // The web host always provides next-intl. Do not retain a second English
+  // catalog for the standalone fallback in its client graph.
+  if (process.env.NEXT_PUBLIC_UI_HOST_I18N === 'true') {
+    if (!useHost) throw new Error('Missing host translations');
+    return useHost(namespace);
+  }
   return (useHost ?? useCatalogTranslations)(namespace);
 }) as UiUseTranslations;
 

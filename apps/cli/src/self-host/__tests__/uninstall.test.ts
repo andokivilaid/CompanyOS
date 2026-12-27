@@ -1,7 +1,8 @@
+import { cliCommand } from '../../__tests__/support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 import { confirmsUninstall, uninstallComposeArgs } from '../../commands/self-host.ts';
 
@@ -29,7 +30,6 @@ describe('uninstall pure helpers', () => {
 describe('kortix self-host uninstall (CLI arg gating — no Docker invoked)', () => {
   let tmp: string;
   let configRoot: string;
-  const CLI_ENTRY = resolve(import.meta.dir, '..', '..', 'index.ts');
 
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), 'kortix-self-host-uninstall-'));
@@ -40,7 +40,7 @@ describe('kortix self-host uninstall (CLI arg gating — no Docker invoked)', ()
 
   async function run(args: string[]) {
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI_ENTRY, 'self-host', ...args],
+      cmd: [...cliCommand, 'self-host', ...args],
       cwd: tmp,
       env: {
         ...process.env,

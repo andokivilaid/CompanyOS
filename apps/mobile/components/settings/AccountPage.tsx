@@ -2,15 +2,16 @@
  * Account page — the app's one settings page (COR-120: "less is more").
  *
  * One entry point: the project sidebar's avatar (`presentation="project"`,
- * route `/projects/[id]/account`): a header with the hamburger that opens the
- * project drawer. No Go back. (The Account tab that also rendered it is gone
- * with the tab bar, COR-161.)
+ * route `/projects/[id]/account`), the first page of the Settings sheet
+ * (SettingsSheet): a × close circle at the left and the title centred. No
+ * hamburger, no Go back.
  *
- * Top to bottom: profile tile (photo; name over email, the one two-line row;
- * opens EditProfileSheet),
- * an untitled group for the current workspace (its settings, then
- * "Billing and members"), Preferences, Help, Log out, the version footer, and a
- * quiet "Delete account" link. Layout rules:
+ * Top to bottom, untitled cards: profile tile (photo; name over email, the
+ * one two-line row; opens EditProfileSheet), Workspace settings (the
+ * workspace name as its value), preferences, help, Sign out (a red row in its
+ * own card), the version footer, and a quiet "Delete account" link.
+ * Appearance and Language are `SettingsSelectRow`s: the value opens the
+ * platform's own dropdown, not a dialog or a page. Layout rules:
  * apps/mobile/design.md → Account page and account screens.
  */
 
@@ -20,31 +21,21 @@ import { useRouter } from 'expo-router';
 import {
   BellIcon as Bell,
   BookOpenIcon as BookOpen,
+  BuildingsIcon as Buildings,
   CaretRightIcon as ChevronRight,
   GlobeIcon as Globe,
   LifebuoyIcon as LifeBuoy,
   SignOutIcon as LogOut,
   SpeakerHighIcon as Volume2,
   SquaresFourIcon as SquaresFour,
-  UsersIcon as Users,
 } from '@/lib/icons';
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import Constants from 'expo-constants';
 import { useColorScheme } from 'nativewind';
-import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Switch } from '@/components/kortix/switch';
+import { PendingConfirmDialog } from '@/components/kortix/pending-confirm-dialog';
 import { Text } from '@/components/ui/text';
-import { Avatar } from '@/components/kortix/avatar';
 import { KortixLogo } from '@/components/kortix/KortixLogo';
 import {
   AppearanceRow,
@@ -52,29 +43,34 @@ import {
   SettingsHeader,
   SettingsPage,
   SettingsRow,
+  SettingsSelectRow,
 } from '@/components/kortix/settings-list';
+import { NATIVE_SELECT_AVAILABLE } from '@/components/kortix/native-select';
 import type { SheetRef } from '@/components/kortix/sheet';
-import { PricingTierBadge } from '@/components/billing/PricingTierBadge';
 import { EditProfileSheet } from '@/components/settings/EditProfileSheet';
 import { ProfilePicture } from '@/components/settings/ProfilePicture';
 import { KORTIX_WEB_URL } from '@/lib/kortix-web';
 import { useAuthContext, useLanguage } from '@/contexts';
 import { useAccountDeletionStatus } from '@/hooks/useAccountDeletion';
-import { useActiveAccount } from '@/hooks/useActiveAccount';
 import { useProfileEditor } from '@/hooks/useProfileEditor';
-import { useActivePlanName } from '@/hooks/useActivePlanName';
 import { haptics } from '@/lib/haptics';
 import { openLink } from '@/lib/utils/open-link';
 import { LANGUAGE_PICKER_ENABLED } from '@/lib/utils/locale-config';
 import { useGenuiStore } from '@/stores/genui-store';
+import type { AccountSettingsPage } from '@/components/settings/settings-sheet-context';
 
 export interface AccountPageProps {
-  /** `project`: a route in the project stack, with the hamburger header. */
+  /** `project`: the first page of the project's Settings sheet. */
   presentation: 'project';
-  /** `project` only: open the project drawer (the header hamburger). */
-  onOpenMenu?: () => void;
-  /** `project` only: the open project's name, for the "current context" row. */
+  /** Close the Settings sheet (the header's × circle). */
+  onClose?: () => void;
+  /** The open project's name: the Workspace settings row's value. */
   projectName?: string;
+  /**
+   * Open one of Settings' own pages inside the sheet. Without it the root
+   * `/(settings)/<page>` route opens.
+   */
+  onOpenPage?: (page: AccountSettingsPage) => void;
   /**
    * `project` only: open the project Settings page (`page:settings`) — the
    * same navigation the project drawer's gear button uses
@@ -85,21 +81,19 @@ export interface AccountPageProps {
 
 export function AccountPage({
   presentation,
-  onOpenMenu,
+  onClose,
   projectName,
+  onOpenPage,
   onOpenProjectSettings,
 }: AccountPageProps) {
   const isProject = presentation === 'project';
   const { user, signOut, isSigningOut } = useAuthContext();
-  const { t, currentLanguage, availableLanguages } = useLanguage();
+  const { t, currentLanguage, availableLanguages, setLanguage } = useLanguage();
   const router = useRouter();
 
   const profile = useProfileEditor();
   const editProfileRef = React.useRef<SheetRef>(null);
 
-  const { account: activeAccount } = useActiveAccount();
-  // Plan of the active account, shown as the plan badge next to its name.
-  const planName = useActivePlanName();
   // Rich answers: render generative UI blocks as UI, or as their markdown.
   const genuiEnabled = useGenuiStore((s) => s.enabled);
   const setGenuiEnabled = useGenuiStore((s) => s.setEnabled);
@@ -112,11 +106,12 @@ export function AccountPage({
   const title = t('account.title', 'Settings');
 
   const go = React.useCallback(
-    (path: string) => {
+    (page: AccountSettingsPage) => {
       haptics.tap();
-      router.push(path as any);
+      if (onOpenPage) onOpenPage(page);
+      else router.push(`/(settings)/${page}`);
     },
-    [router]
+    [router, onOpenPage]
   );
 
   // Docs and Support open kortix.com in the in-app browser (`openLink`).
@@ -135,18 +130,14 @@ export function AccountPage({
     onOpenProjectSettings?.();
   }, [onOpenProjectSettings]);
 
-  const openAccount = React.useCallback(() => {
-    if (!activeAccount) return;
-    go(`/accounts/${activeAccount.account_id}`);
-  }, [activeAccount, go]);
-
   const openDeleteAccount = React.useCallback(
-    () => go('/(settings)/account-deletion'),
+    () => go('account-deletion'),
     [go]
   );
 
-  // Sign out confirms in an AlertDialog. The dialog stays open while signing
-  // out, so a failure is shown in place instead of in a second alert.
+  // Sign out confirms in `PendingConfirmDialog`: the native alert on iOS, an
+  // AlertDialog on Android that stays open while signing out. A failure shows
+  // the confirm again with the error, instead of a second alert.
   const [signOutOpen, setSignOutOpen] = React.useState(false);
   const [signOutFailed, setSignOutFailed] = React.useState(false);
 
@@ -173,7 +164,7 @@ export function AccountPage({
 
   return (
     <View className="flex-1 bg-background">
-      <SettingsHeader title={title} onOpenMenu={onOpenMenu} />
+      <SettingsHeader title={title} onClose={onClose} />
       <SettingsPage>
         {/* Profile tile: photo, name over email — opens EditProfileSheet. */}
         <SettingsGroup>
@@ -186,55 +177,58 @@ export function AccountPage({
           />
         </SettingsGroup>
 
-        {/* Current workspace: its settings (project presentation only), then
-            its plan, billing and members (`/accounts/<id>`). One workspace,
-            so the second row names what it opens, not the account. */}
-        <SettingsGroup>
-          {isProject && projectName ? (
+        {isProject && projectName ? (
+          <SettingsGroup>
             <SettingsRow
-              leading={<Avatar chalk size={28} fallbackText={projectName} />}
-              label={projectName}
-              value={t('account.workspace', 'Workspace')}
+              icon={Buildings}
+              label={t('workspace.settings', 'Workspace settings')}
+              value={projectName}
               onPress={openProjectSettings}
             />
-          ) : null}
-          <SettingsRow
-            icon={Users}
-            label={t('workspace.billingAndMembers', 'Billing and members')}
-            onPress={openAccount}
-            right={
-              <View className="flex-row items-center gap-2">
-                {planName ? <PricingTierBadge planName={planName} /> : null}
-                <Icon as={ChevronRight} size={16} className="text-muted-foreground/70" />
-              </View>
-            }
-          />
-        </SettingsGroup>
+          </SettingsGroup>
+        ) : null}
 
-        <SettingsGroup title={t('account.preferences', 'Preferences')}>
+        {/* No group titles (Jay, 2026-12-08): the cards and the gaps between
+            them are the grouping. */}
+        <SettingsGroup>
           <AppearanceRow />
-          <SettingsRow icon={Volume2} label={t('account.sounds', 'Sounds')} onPress={() => go('/(settings)/sounds')} />
+          <SettingsRow icon={Volume2} label={t('account.sounds', 'Sounds')} onPress={() => go('sounds')} />
           <SettingsRow
             icon={SquaresFour}
             label={t('account.richAnswers', 'Rich answers')}
-            right={<Switch checked={genuiEnabled} onCheckedChange={setGenuiEnabled} />}
+            right={
+              <Switch
+                checked={genuiEnabled}
+                onCheckedChange={setGenuiEnabled}
+                accessibilityLabel={t('account.richAnswers', 'Rich answers')}
+              />
+            }
           />
           <SettingsRow
             icon={Bell}
             label={t('notifications.title', 'Notifications')}
-            onPress={() => go('/(settings)/notifications')}
+            onPress={() => go('notifications')}
           />
-          {LANGUAGE_PICKER_ENABLED && (
+          {LANGUAGE_PICKER_ENABLED && NATIVE_SELECT_AVAILABLE && availableLanguages.length > 0 ? (
+            <SettingsSelectRow
+              icon={Globe}
+              label={t('settings.language', 'Language')}
+              value={currentLanguage}
+              options={availableLanguages.map((l) => ({ value: l.code, label: l.nativeName }))}
+              onChange={(code) => void setLanguage(code)}
+            />
+          ) : LANGUAGE_PICKER_ENABLED ? (
+            // No `ExpoUI` in this binary: the Language page lists them.
             <SettingsRow
               icon={Globe}
               label={t('settings.language', 'Language')}
               value={languageName}
-              onPress={() => go('/(settings)/language')}
+              onPress={() => go('language')}
             />
-          )}
+          ) : null}
         </SettingsGroup>
 
-        <SettingsGroup title={t('account.help', 'Help')}>
+        <SettingsGroup>
           <SettingsRow icon={BookOpen} label={t('account.docs', 'Docs')} external onPress={() => openWebPage('/docs')} />
           <SettingsRow
             icon={LifeBuoy}
@@ -248,7 +242,9 @@ export function AccountPage({
           <SettingsGroup>
             <SettingsRow
               icon={LogOut}
-              label={t('account.logOut', 'Log out')}
+              label={t('auth.signOut', 'Sign out')}
+              destructive
+              right={null}
               onPress={isSigningOut ? undefined : openSignOut}
             />
           </SettingsGroup>
@@ -274,50 +270,32 @@ export function AccountPage({
         onChangePhoto={profile.changePhoto}
       />
 
-      <AlertDialog
+      <PendingConfirmDialog
         open={signOutOpen}
-        onOpenChange={(open) => {
-          // Keep the dialog up until an in-flight sign out settles.
-          if (!isSigningOut) setSignOutOpen(open);
-        }}>
-        <AlertDialogContent className="rounded-3xl">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('account.logOut', 'Log out')}</AlertDialogTitle>
-            <AlertDialogDescription className={signOutFailed ? 'text-destructive' : undefined}>
-              {signOutFailed
-                ? t('auth.signOutFailed', 'Unable to sign out. Check your connection and try again.')
-                : t('auth.signOutConfirm')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel asChild disabled={isSigningOut}>
-              <Button variant="secondary" size="lg" className="rounded-full">
-                <Text>{t('common.cancel')}</Text>
-              </Button>
-            </AlertDialogCancel>
-            <Button
-              variant="destructive"
-              size="lg"
-              className="rounded-full"
-              disabled={isSigningOut}
-              onPress={confirmSignOut}>
-              <Text>
-                {isSigningOut ? t('auth.signingOut', 'Signing out…') : t('account.logOut', 'Log out')}
-              </Text>
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onOpenChange={setSignOutOpen}
+        pending={isSigningOut}
+        title={t('auth.signOutConfirm')}
+        description={
+          signOutFailed
+            ? t('auth.signOutFailed', 'Unable to sign out. Check your connection and try again.')
+            : undefined
+        }
+        descriptionError={signOutFailed}
+        confirmLabel={t('auth.signOut', 'Sign out')}
+        cancelLabel={t('common.cancel')}
+        confirmVariant="destructive"
+        onConfirm={() => void confirmSignOut()}
+      />
     </View>
   );
 }
 
 /**
- * The profile tile (Paper board 04, "Profile"): 48pt photo, the display name
- * (16pt semibold, one line) over the email (14pt muted, one line), and the
- * row chevron. The one settings row with a second line (design.md §1 Row).
- * It sits in a `SettingsGroup`, so it has the same `bg-card` surface and
- * `rounded-2xl` corners as every other row, and the row's `px-4 py-3`.
+ * The profile tile: 46pt photo, the display name (18pt, one line) over the
+ * email (15pt muted, one line), and the row chevron (14pt). The one settings
+ * row with a second line (design.md §1 Row). It is alone in its
+ * `SettingsGroup`, so it is its own card (76pt tall), with the rows' 22pt
+ * leading and 20pt trailing insets.
  */
 function ProfileTile({
   avatarUrl,
@@ -339,22 +317,22 @@ function ProfileTile({
       accessibilityLabel={email ? `${name}, ${email}` : name}
       accessibilityHint={hint}
       className="active:bg-accent">
-      <View className="flex-row items-center px-4 py-3">
-        <View className="mr-3">
-          <ProfilePicture imageUrl={avatarUrl} size={12} fallbackText={name} email={email} />
+      <View className="flex-row items-center py-3" style={{ minHeight: 76, paddingLeft: 22, paddingRight: 20 }}>
+        <View className="mr-4">
+          <ProfilePicture imageUrl={avatarUrl} size={11.5} fallbackText={name} email={email} />
         </View>
         <View className="min-w-0 flex-1">
-          <Text className="font-roobert-semibold" numberOfLines={1}>
+          <Text className="text-[18px] leading-6" numberOfLines={1}>
             {name}
           </Text>
           {email ? (
-            <Text variant="muted" numberOfLines={1}>
+            <Text variant="muted" className="text-[15px] leading-5" numberOfLines={1}>
               {email}
             </Text>
           ) : null}
         </View>
-        <View className="ml-3">
-          <Icon as={ChevronRight} size={16} className="text-muted-foreground/70" />
+        <View className="ml-2.5">
+          <Icon as={ChevronRight} size={14} className="text-muted-foreground/70" />
         </View>
       </View>
     </Pressable>

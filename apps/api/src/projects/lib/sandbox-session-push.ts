@@ -12,15 +12,13 @@ import { errorMessage } from '../../shared/error-message';
 // would shadow the app config import inside those function bodies.
 import { config as appConfig } from '../../config';
 import { resolveLlmGatewayBaseUrl } from '../../llm-gateway/sandbox-base-url';
-import {
-  agentConfigEtag,
-  resolveCompiledAgentConfigForSession,
-  resolveSelectedAgentConfigForSession,
-} from './compile-agent-config';
+import { agentConfigEtag } from './compile-agent-config';
+import { sessionGovernance } from './session-governance';
 import { repositoryAccessFromSessionMetadata } from './session-sandbox-metadata';
 import { hasConfigReleaseCapability } from './session-config-release';
 import { resolveSandboxEnvSnapshot } from './sandbox-env-snapshot';
 import { SANDBOX_SERVICE_PORT, postEnvToDaemon } from './sandbox-env-transport';
+import { fenceEnvSyncRecord } from './env-sync-durable-state';
 
 /**
  * A push target that exists but is not `active` is a control-plane DIVERGENCE,
@@ -113,6 +111,48 @@ async function daemonListsCapability(
 }
 
 /**
+ * The compiled config a push sends the session's box: the session row's
+ * agent and repository access, compiled at `baseRef` by the one helper the
+ * env build and the reload use (gap G1). With `path_access` on, the session's
+ * view: its etag is the one its release carries.
+ */
+export async function sessionPushGovernance(input: {
+  projectId: string;
+  sessionId: string;
+  repoUrl: string;
+  defaultBranch: string;
+  manifestPath?: string | null;
+  baseRef?: string | null;
+  projectMetadata?: unknown;
+}): Promise<string | null> {
+  const [session] = await db
+    .select({
+      agentName: projectSessions.agentName,
+      metadata: projectSessions.metadata,
+    })
+    .from(projectSessions)
+    .where(eq(projectSessions.sessionId, input.sessionId))
+    .limit(1);
+  const gitProject = {
+    projectId: input.projectId,
+    repoUrl: input.repoUrl,
+    defaultBranch: input.defaultBranch,
+    manifestPath: input.manifestPath ?? 'kortix.yaml',
+    gitAuthToken: null,
+    ...(input.projectMetadata === undefined ? {} : { metadata: input.projectMetadata }),
+  };
+  return sessionGovernance(
+    gitProject,
+    {
+      sessionId: input.sessionId,
+      agentName: session?.agentName || null,
+      repositoryAccess: repositoryAccessFromSessionMetadata(session?.metadata),
+    },
+    input.baseRef,
+  );
+}
+
+/**
  * Recompile this session's agent config from git and deliver it to the running box.
  *
  * The compiled agent config — agents, their prompts, permissions, model — is the
@@ -137,6 +177,8 @@ export async function pushSessionAgentConfigToSandbox(input: {
   defaultBranch: string;
   manifestPath?: string | null;
   baseRef?: string | null;
+  /** The project row's `metadata`: the config store decides the `config_volume` flag from it with no query. */
+  projectMetadata?: unknown;
   /** Reports real operation boundaries to callers that expose progress. */
   onPhase?: (phase: 'compiling-config' | 'applying-config') => void;
 }): Promise<{
@@ -147,30 +189,7 @@ export async function pushSessionAgentConfigToSandbox(input: {
 }> {
   try {
     input.onPhase?.('compiling-config');
-    const [session] = await db
-      .select({
-        agentName: projectSessions.agentName,
-        metadata: projectSessions.metadata,
-      })
-      .from(projectSessions)
-      .where(eq(projectSessions.sessionId, input.sessionId))
-      .limit(1);
-    const gitProject = {
-      projectId: input.projectId,
-      repoUrl: input.repoUrl,
-      defaultBranch: input.defaultBranch,
-      manifestPath: input.manifestPath ?? 'kortix.yaml',
-      gitAuthToken: null,
-    };
-    const compiled =
-      !repositoryAccessFromSessionMetadata(session?.metadata) &&
-      session?.agentName
-        ? await resolveSelectedAgentConfigForSession(
-            gitProject,
-            session.agentName,
-            input.baseRef,
-          )
-        : await resolveCompiledAgentConfigForSession(gitProject, input.baseRef);
+    const compiled = await sessionPushGovernance(input);
     // `null` is a project with no manifest file. Pushing an empty value would
     // DELETE the agent config the box is running. Leave the box as it is.
     if (!compiled) return { applied: false, reason: 'no compiled agent config' };
@@ -396,6 +415,9 @@ export async function pushSessionScopeToSandbox(input: {
       port: SANDBOX_SERVICE_PORT,
       transport: 'http',
     });
+    // The next prompt pushes again whatever this push does: a removed secret
+    // never stays in the box behind a record of the env before it was added.
+    await fenceEnvSyncRecord(input.sessionId);
     await postEnvToDaemon({
       previewUrl: url,
       providerHeaders: headers,

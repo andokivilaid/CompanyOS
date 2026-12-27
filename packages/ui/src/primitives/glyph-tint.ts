@@ -14,9 +14,9 @@
  * Every class below is a LITERAL string. Tailwind v4 extracts class names by
  * scanning source TEXT, so an interpolated name emits no CSS at all.
  *
- * `border-0` is part of the tint: both hosts bring a 1px border of their own
- * (EntityAvatar's base class list, Button's `outline` variant), and the tile
- * has no edge in this design.
+ * `border-0` is part of the tint: a host can bring a 1px border of its own
+ * (Button's `outline` variant), and the tile has no edge in this design.
+ * EntityAvatar has no border.
  */
 import type { CSSProperties } from 'react';
 

@@ -23,7 +23,7 @@ export function Status({ tone = 'ok', children }: { tone?: Tone; children: React
   return (
     <span
       className={cn(
-        'text-foreground inline-flex shrink-0 items-center gap-1.5 rounded-sm px-2 py-0.5 text-sm font-medium',
+        'text-foreground inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-sm font-medium',
         t.tint,
       )}
     >

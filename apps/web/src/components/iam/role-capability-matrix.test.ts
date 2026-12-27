@@ -191,13 +191,18 @@ function seededRolePermissions(): Map<string, string[]> {
 }
 
 /**
- * Grants a later migration copies from an Apps leaf with INSERT ... SELECT
+ * Grants a later migration copies from another leaf with INSERT ... SELECT
  * (20261009115640000: every role holding project.app.write also gets
- * project.app.admin). The parser above reads only literal rows, so the
- * fixture applies the same copy rule.
+ * project.app.admin; 20261202140515082: every role holding
+ * project.gitops.merge also gets project.config.automerge; 20261223194258000:
+ * built-in roles holding file read or write get the corresponding memory leaf). The parser above
+ * reads only literal rows, so the fixture applies the same copy rule.
  */
 const MIRRORED: Record<string, string> = {
   'project.app.write': 'project.app.admin',
+  'project.gitops.merge': 'project.config.automerge',
+  'project.file.read': 'project.memory.read',
+  'project.file.write': 'project.memory.write',
 };
 const withMirrored = (actions: readonly string[]): string[] => [
   ...actions,
@@ -243,7 +248,7 @@ describe('the built-in member role reads no directory', () => {
 
 describe('the area table covers the catalog', () => {
   test('the seeded catalog is the shape the matrix expects (drift alarm)', () => {
-    expect(PROJECT_LEAVES.length).toBe(56);
+    expect(PROJECT_LEAVES.length).toBe(60);
     // 31 since Kortix Capture's `capture.read_all` and `capture.manage` (20261015003000001).
     expect(ACCOUNT_LEAVES.length).toBe(31);
     // The retired spellings must not come back: `project.cr.*` collapsed into
@@ -311,14 +316,14 @@ describe('foldSelection → expandFold is lossless', () => {
     const fold = foldSelection('project', CATALOG, new Set());
     expect([...expandFold(fold)]).toEqual([]);
     expect(fold.selectedCount).toBe(0);
-    expect(fold.totalCount).toBe(56);
+    expect(fold.totalCount).toBe(60);
   });
 
   test('a full project role round-trips', () => {
     const selected = new Set(PROJECT_LEAVES);
     const fold = foldSelection('project', CATALOG, selected);
     expect(sorted(expandFold(fold))).toEqual(sorted(selected));
-    expect(fold.selectedCount).toBe(56);
+    expect(fold.selectedCount).toBe(60);
     expect(fold.areas.every((a) => a.view.state !== 'partial' && a.edit.state !== 'partial')).toBe(
       true,
     );
@@ -347,13 +352,14 @@ describe('cell state', () => {
     return { view: row.view.state, edit: row.edit.state, partial: row.partial };
   }
 
-  test('the built-in manager reads as fully checked in every cell', () => {
+  test('the built-in manager does not gain the new session inventory permission', () => {
     const fold = foldSelection('project', CATALOG, new Set(PROJECT_MANAGER));
-    // The `git` cell used to read `partial` because the client table still
-    // carried `project.cr.open` / `project.cr.merge`, which no role ever held.
-    // The catalog dropped them, so the manager is now on everywhere.
-    expect(fold.areas.filter((a) => a.partial).map((a) => a.area.key)).toEqual([]);
-    expect(fold.areas.every((a) => a.view.state === 'on' && a.edit.state === 'on')).toBe(true);
+    expect(PROJECT_MANAGER).not.toContain('project.session.list');
+    expect(fold.areas.filter((a) => a.partial).map((a) => a.area.key)).toEqual(['sessions']);
+    const sessions = fold.areas.find((a) => a.area.key === 'sessions');
+    expect(sessions?.view.state).toBe('partial');
+    expect(sessions?.edit.state).toBe('on');
+    expect(sorted(expandFold(fold))).toEqual(sorted(new Set(PROJECT_MANAGER)));
   });
 
   test('the member floor role reads as partial where §7 splits a cell', () => {
@@ -393,9 +399,9 @@ describe('cell state', () => {
 // ─── applyCell: implications ────────────────────────────────────────────────
 
 describe('applyCell — Edit implies View', () => {
-  test('checking Edit checks View', () => {
+  test('checking Files Edit checks both File and Memory View', () => {
     const next = applyCell('project', new Set(), 'files', 'edit', true, CATALOG);
-    expect(sorted(next)).toEqual(['project.file.read', 'project.file.write']);
+    expect(sorted(next)).toEqual(['project.file.read', 'project.file.write', 'project.memory.read', 'project.memory.write']);
   });
 
   test('checking Edit on Customize pulls in its reads', () => {
@@ -415,13 +421,13 @@ describe('applyCell — Edit implies View', () => {
 
   test('checking View alone does not grant Edit', () => {
     const next = applyCell('project', new Set(), 'files', 'view', true, CATALOG);
-    expect([...next]).toEqual(['project.file.read']);
+    expect(sorted(next)).toEqual(['project.file.read', 'project.memory.read']);
   });
 
   test('unchecking Edit leaves View in place', () => {
     const on = applyCell('project', new Set(), 'files', 'edit', true, CATALOG);
     const off = applyCell('project', on, 'files', 'edit', false, CATALOG);
-    expect([...off]).toEqual(['project.file.read']);
+    expect(sorted(off)).toEqual(['project.file.read', 'project.memory.read']);
   });
 
   test('account Members Edit implies Members View', () => {
@@ -501,7 +507,7 @@ describe('applyCell — a push rewrites Files, Customize and Triggers', () => {
   test('the Git row carries the note that explains it', () => {
     const git = buildAreaTable('project', CATALOG).find((a) => a.key === 'git')!;
     expect(git.note).toBe(
-      'Push access also grants Files, Customize and Triggers edit — a push rewrites those.',
+      'Push also grants Files, Customize and Triggers edit, because a push rewrites them.',
     );
   });
 });
@@ -631,7 +637,7 @@ describe('label fallbacks', () => {
 });
 
 describe('an incomplete catalog never invents a grant', () => {
-  const trimmed = CATALOG.filter((a) => a.action !== 'project.file.write');
+  const trimmed = CATALOG.filter((a) => a.action !== 'project.file.write' && a.action !== 'project.memory.write');
 
   test('a leaf missing from the catalog cannot be granted at all', () => {
     // Stronger than it used to be: the table is BUILT from the catalog, so a
@@ -640,11 +646,11 @@ describe('an incomplete catalog never invents a grant', () => {
     const edit = applyCell('project', new Set(), 'files', 'edit', true, trimmed);
     expect(edit.has('project.file.write')).toBe(false);
     const view = applyCell('project', new Set(), 'files', 'view', true, trimmed);
-    expect([...view]).toEqual(['project.file.read']);
+    expect(sorted(view)).toEqual(['project.file.read', 'project.memory.read']);
   });
 
   test('and the cell reads as off rather than partial', () => {
-    const fold = foldSelection('project', trimmed, new Set(['project.file.read']));
+    const fold = foldSelection('project', trimmed, new Set(['project.file.read', 'project.memory.read']));
     const files = fold.areas.find((a) => a.area.key === 'files')!;
     expect(files.edit.leaves).toEqual([]);
     expect(files.edit.state).toBe('off');

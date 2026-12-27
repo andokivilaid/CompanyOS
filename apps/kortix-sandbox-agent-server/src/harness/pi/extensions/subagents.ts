@@ -29,7 +29,7 @@
  * this session as a new message when it finishes, so the parent keeps working
  * or ends its turn meanwhile, and the person keeps talking to it. Default:
  * true for a separate session started from depth 0 (a session a person
- * started, My Kortix included), as Claude Code's main conversation does;
+ * started, My Kortix included), so the person keeps talking to it;
  * false deeper, and for every workflow `agent()` (the workflow waits itself).
  * `task_stop` stops a child by its `task_id` or its name; a follow-up is
  * `agent` with the `task_id`.
@@ -38,8 +38,8 @@
  * it, and `list_agents` lists it (metadata `agent_handle`, unique among this
  * session's children that still work). A `name` that an earlier child of this
  * session holds and that child finished its turn is a FOLLOW-UP to that child,
- * the same as its `task_id` (`cloud-subagent.ts`): reuse first, as Claude Code
- * continues an agent instead of starting a second one. `team: true` (with a
+ * the same as its `task_id` (`cloud-subagent.ts`): reuse first, continuing an
+ * agent instead of starting a second one. `team: true` (with a
  * name, flag `agent_teams`, depth 0 only) starts a TEAMMATE: metadata
  * `team_lead` = this session, always in the background, told about
  * `send_message` and the shared task list (`team-tasks.ts`), and told to claim
@@ -53,8 +53,11 @@
  * Named subagent types: `general` (every workspace tool), `explore` (read-only
  * search), and every compiled agent whose `mode` is `subagent` or `all`. A
  * compiled agent with a built-in's name replaces it. kortix.yaml v3 has no
- * built-in: only declared agents. The calling agent's `permission.task` rule
- * filters the list: a denied type is not offered, and a call to it is refused.
+ * built-in: only declared agents. A box holds only its own agent's config;
+ * where it can start separate sessions it names any other project agent
+ * (`namesProjectAgents`), and the API decides which agents this one may call
+ * (the agent boundary's `@call` rules). A `permission.task` deny from a
+ * release compiled before 2026-12-07 still filters the list.
  * An inline agent has no name to deny; the session's tool rules still gate every
  * call its child makes, so delegating never unlocks a denied call.
  * A `same` child gets no `agent`/`task` (no nesting) and no `question` (nobody answers a
@@ -106,7 +109,7 @@ export interface KortixHost {
   compiledAgents(): Record<string, CompiledAgent>
   /** False for kortix.yaml v3: no built-in `general`/`explore`. */
   builtInSubagents(): boolean
-  /** The calling agent's `permission.task` rule for this subagent name is not `deny`. */
+  /** Not the calling agent itself, and its `permission.task` rule for this subagent name is not `deny`. */
   subagentAllowed(name: string): boolean
   /**
    * True with codemode `only`: `agent` is then declared to the model beside
@@ -122,12 +125,19 @@ export interface KortixHost {
    */
   anyProjectAgent?(): boolean
   /**
+   * True when a separate session may name a project agent this box does not
+   * compile: the API decides whether this agent may call it (`@call`).
+   */
+  namesProjectAgents?(): boolean
+  /**
    * The router (flag `chat_front`, harness/pi/front.ts): every `agent`
    * call starts or continues one named background worker, as the project
    * agent the call picks (`frontCall`). Returns the agents it may name; null
    * for every other session.
    */
   frontRouter?(): FrontRouter | null
+  /** My Kortix talking with its person: work a workspace agent is made for goes to that agent first. */
+  dispatches?(): boolean
   /** The agent this session runs as (its resolved name). */
   currentAgentName?(): string
   /** Every tool this session's agent may use: a child's `tools` must name only these. */
@@ -152,12 +162,8 @@ export interface KortixHost {
   projectApi(): { apiUrl: string; projectId: string; token: string } | null
 }
 
-/** What bounds a workflow run on this box. */
+/** What bounds a workflow run on this box. There is no fixed count cap: the depth cap is the only refusal. */
 export interface WorkflowLimits {
-  /** Children one run keeps working at once: the workflow cap, never above the box's separate-session cap. */
-  maxParallel: number
-  /** `agent()` calls one run may make (`KORTIX_WORKFLOW_MAX_AGENTS`). */
-  maxAgents: number
   /** Why this session cannot run a workflow (it is at the subagent depth cap). */
   refusal?: string
   /** This session's subagent depth (0 for a session a person started) and the cap. */
@@ -231,6 +237,12 @@ export interface SpawnSessionInput {
   onQuiet?: (since: number) => void
   /** The most this call waits for a separate child's turn; 30 min when absent. */
   waitMs?: number
+  /**
+   * Checked before the create (and before each capacity wait retry): false ends
+   * the call as aborted, like an aborted signal. A workflow pauses its queued
+   * launches with this, so a hold starts no new agent.
+   */
+  beforeCreate?: () => Promise<boolean>
   signal?: AbortSignal
   /** Called once the child exists, before its model runs. */
   onSession?: (session: { sessionId: string; model: { providerID: string; modelID: string } }) => void
@@ -275,7 +287,7 @@ interface SubagentType {
 
 export const SUBAGENT_PROMPT = [
   'You are a subagent working inside a Kortix sandbox. Another agent delegated one task to you.',
-  'Complete the task end to end with the tools you have. Your final message is returned to that agent, not shown to the user: make it a concise, complete report of what you did and found.',
+  'Complete the task end to end with the tools you have. Your final message is returned to that agent, not shown to the user: it is your report (its shape is under Session ids).',
 ].join('\n')
 
 /** A model ref: `provider/model`, the model id may hold more slashes (`kortix/codex/gpt-5`). */
@@ -319,7 +331,7 @@ const BUILT_IN: Record<string, SubagentType> = {
 export function subagentTypes(host: KortixHost): Map<string, SubagentType> {
   const types = new Map(host.builtInSubagents() ? Object.entries(BUILT_IN) : [])
   for (const [name, agent] of Object.entries(host.compiledAgents())) {
-    if (agent.disable === true || (agent.mode !== 'subagent' && agent.mode !== 'all')) continue
+    if (agent.disable === true) continue
     types.set(name, {
       description: agent.description ?? `The ${name} agent.`,
       prompt: agent.prompt?.trim() || SUBAGENT_PROMPT,
@@ -357,11 +369,11 @@ const inlineAgent = Type.Object(
 
 /** The call shape. `defaultGeneral`: the original wording (an omitted type runs `general`; My Kortix names it). False where `general` does not exist and this is not My Kortix. */
 const parametersFor = (defaultGeneral: boolean) => Type.Object({
-  description: Type.String({ description: 'A short (3-5 words) description of the task' }),
+  description: Type.Optional(Type.String({ description: 'A short (3-5 words) description of the task. Required for a new hand-off; a follow-up with task_id keeps its own.' })),
   name: Type.Optional(
     Type.String({
       description:
-        'A short name for the subagent (letters, digits, "-", "_"), such as "auditor". It makes the subagent addressable: send_message({ to: name }) reaches it while it runs and after it finishes, and task_stop({ name }) stops it. The name of a subagent you started earlier that has finished continues THAT subagent (the same as its task_id): it keeps its context. The name of one that still works is refused.',
+        'A short name for the subagent (letters, digits, "-", "_"), such as "auditor". It makes the subagent addressable: send_message({ to: name }) reaches it while it runs and after it finishes, and task_stop({ name }) stops it. The name of a subagent you started earlier that has finished continues THAT subagent (the same as its task_id): it keeps its context. The name of one that still works is refused. With session: "same" the name is only a label: that subagent is not addressable.',
     }),
   ),
   team: Type.Optional(
@@ -373,14 +385,14 @@ const parametersFor = (defaultGeneral: boolean) => Type.Object({
   fork: Type.Optional(
     Type.Boolean({
       description:
-        'true: the subagent starts from a copy of this conversation instead of a fresh context, so the prompt can be short. Needs session "separate". Use it to try an alternative or to hand off a branch of the current work.',
+        'true: the subagent starts from a copy of this conversation instead of a fresh context, so the prompt can be short, and with a copy of your /workspace files when this session keeps them on a volume. Needs session "separate". Use it to try an alternative or to hand off a branch of the current work.',
     }),
   ),
   prompt: Type.String({ description: 'The task for the agent to perform' }),
   model: Type.Optional(
     Type.String({
       description:
-        'A `provider/model` ref for this hand-off, such as kortix/glm-5.3: it overrides the model of the named subagent_type, the inline agent and a fork. The agent\'s own model (else this session\'s) when absent. A follow-up (task_id) keeps its model.',
+        'A `provider/model` ref for this hand-off, such as kortix/glm-5.3: it overrides the model of the named subagent_type, the inline agent and a fork. The agent\'s own model (else this session\'s) when absent. Set it only when the person named a model for this work. A follow-up (task_id) keeps its model.',
     }),
   ),
   subagent_type: Type.Optional(
@@ -428,16 +440,29 @@ interface InlineAgent {
   secrets?: string[]
 }
 
-function describe(types: Map<string, SubagentType>, anyProjectAgent = false, top = false, teams = false): string {
+const WHEN_TO_USE =
+  'When to use: independent work to run in parallel, a long job that should keep running after your turn, or work that needs an agent with access or a computer you lack. ' +
+  'Do the work yourself when it is a handful of tool calls, a file you can read or edit, or a command you can run: a subagent knows only what you put in the prompt, and you see only its summary. When in doubt, do not spawn.'
+
+/** {@link WHEN_TO_USE} for My Kortix with its person (`KortixHost.dispatches`): the rule of its own prompt, "Who does the work". */
+const WHEN_TO_DISPATCH =
+  'When to use: work that an agent under "Agents you can hand work to" is made for: hand it over before you start it yourself. Also independent work to run in parallel, a long job that should keep running after your turn, or work that needs an agent with access or a computer you lack. ' +
+  'Do not use it to answer a question or give advice, or for work no agent is made for: do that yourself. A subagent knows only what you put in the prompt, and you see only its summary.'
+
+function describe(types: Map<string, SubagentType>, anyProjectAgent = false, top = false, teams = false, otherAgents = false, dispatches = false): string {
   return [
     'Launch a subagent to handle a complex, multi-step task on its own, with a fresh context. The subagent returns one final report.',
+    dispatches ? WHEN_TO_DISPATCH : WHEN_TO_USE,
     anyProjectAgent || types.size > 0 ? 'Pick a named agent type below, or define an inline ephemeral agent in the call.' : 'Define an inline ephemeral agent in the call.',
     '',
     ...(anyProjectAgent
-      ? ["Agent types: any agent of this project, by its name (kortix_agents `list` shows them). It runs in its own new session as that agent, with that agent's instructions and access."]
+      ? ["Agent types: any agent of this project, by its name (`kortix agents ls` shows them). It runs in its own new session as that agent, with that agent's instructions and access."]
       : types.size > 0
         ? ['Available agent types:', ...[...types].map(([name, type]) => `- ${name}: ${type.description}`)]
-        : [NO_SUBAGENT_TYPES]),
+        : otherAgents
+          ? []
+          : [NO_SUBAGENT_TYPES]),
+    ...(otherAgents && !anyProjectAgent ? [OTHER_PROJECT_AGENTS] : []),
     '',
     'Usage:',
     `- ${anyProjectAgent || types.size > 0 ? `Set subagent_type to one of the types above${types.has('general') && !anyProjectAgent ? ' (omitted: general)' : ''}, OR pass` : 'Pass'} an inline \`agent\` spec ({ instructions, model?, tools?, description? }) to define one on the fly: its own system prompt, its own model, and a subset of your tools.`,
@@ -454,7 +479,7 @@ function describe(types: Map<string, SubagentType>, anyProjectAgent = false, top
     '- A follow-up with task_id (or the name of a finished subagent) needs no subagent_type: the subagent keeps its own agent and instructions.',
     '',
     'Session (where the subagent runs):',
-    '- session: "separate" (default): the subagent gets its own new Kortix session with its own computer. It is linked to this session as its parent, the user sees it in the sidebar, and it keeps running after your turn ends. Use it for real tasks, long or parallel work, and any whole job you hand to another agent.',
+    '- session: "separate" (default): the subagent gets its own new Kortix session with its own computer. It is linked to this session as its parent, the user sees it in the sidebar, and it keeps running after your turn ends. Use it for real tasks, long or parallel work, and any whole job you hand to another agent. There is no fixed cap on how many separate sessions can run at once: launch as many as the work needs. A launch is never refused for a count; when capacity is briefly full it waits and starts by itself.',
     '- session: "same": the subagent runs inside this session, on this computer. It starts instantly and costs no extra computer. Use it for quick lookups and small sub-steps.',
     '- If a separate session is not possible here, the subagent runs in this session and the result says so.',
     '',
@@ -465,7 +490,7 @@ function describe(types: Map<string, SubagentType>, anyProjectAgent = false, top
     '',
     'Names and forks:',
     '- name (for example "auditor") makes the subagent addressable by send_message and task_stop. Give one to every subagent you may want to talk to later. Calling agent again with the name of a finished subagent continues it; a name that still works is refused.',
-    '- fork: true starts the subagent from a copy of this conversation, so it knows everything you know; a short prompt is enough. A fork runs as your own agent.',
+    '- fork: true starts the subagent from a copy of this conversation, so it knows everything you know; a short prompt is enough. It also gets a copy of your /workspace files as they are now, so its edits never touch yours. A fork runs as your own agent.',
     ...(teams
       ? [
           '',
@@ -511,6 +536,10 @@ export const SUBAGENT_SPEC_REQUIRED = 'Set subagent_type to a named agent, or pa
 const NO_SUBAGENT_TYPES =
   'This session can start no named subagent type. Omit subagent_type: the subagent runs as a general-purpose inline agent with your own access. Pass an inline `agent: { instructions }` spec to give it its own instructions.'
 
+/** The roster line for the other agents of the project, which a separate session may name. */
+const OTHER_PROJECT_AGENTS =
+  "Any other agent of this project, by its name (kortix_agents `list` shows them), runs in its own new session as that agent, with that agent's instructions and access. The workspace's rules decide which agents you may call: a refusal names the rule."
+
 /** The child agent name an inline ephemeral spec runs under; labels the child's messages. */
 export const INLINE_AGENT = 'inline'
 
@@ -521,7 +550,7 @@ function register(pi: ExtensionAPI, host: KortixHost): void {
     const top = host.subagentDepth() === 0 && host.separateSessions()
     const types = subagentTypes(host)
     const anyProjectAgent = host.anyProjectAgent?.() === true
-    const description = describe(types, anyProjectAgent, top, host.teamLeadForSpawn() !== null)
+    const description = describe(types, anyProjectAgent, top, host.teamLeadForSpawn() !== null, host.namesProjectAgents?.() === true, host.dispatches?.() === true)
     const parameters = parametersFor(types.has('general') || anyProjectAgent)
     // Several calls in one message run their subagents at the same time.
     const tool = (name: string, toolDescription: string) => ({
@@ -534,7 +563,14 @@ function register(pi: ExtensionAPI, host: KortixHost): void {
       async execute(_toolCallId: string, input: SubagentParams, signal: AbortSignal | undefined, onUpdate?: (update: { content: never[]; details: unknown }) => void) {
         // A router's call always starts or continues one named worker, in the background, in its own session.
         const front = host.frontRouter?.() ?? null
-        const params: SubagentParams = front ? frontCall(input, front) : input
+        const called: SubagentParams = front ? frontCall(input, front) : input
+        // A follow-up (task_id) continues a child that already has its title. QualiLoop on dev: 3 of 10
+        // failed hand-offs were follow-ups refused for a missing description.
+        const description = called.description?.trim() || (called.task_id ? 'Follow-up' : '')
+        if (!description) throw new Error('description: name the task in 3-5 words. Nothing was started.')
+        // A project agent this box does not compile runs only in its own session, whatever the call asks.
+        const elsewhere = !!called.subagent_type && !types.has(called.subagent_type) && startsProjectAgents(host)
+        const params: SubagentParams = { ...called, description, ...(elsewhere ? { session: 'separate' as const } : {}) }
         const spawn = resolveSpawn(params, host)
         const shape = spawnShape(params, host)
         const result = await host.spawnSession({
@@ -566,7 +602,10 @@ function register(pi: ExtensionAPI, host: KortixHost): void {
             : result.status === 'started'
               ? `<task_started>\n${teammate ? TEAMMATE_STARTED(result.sessionId, teammate.handle) : BACKGROUND_STARTED(result.sessionId, handle)}\n</task_started>`
               : `<task_result>\n${result.text}\n</task_result>`
-        const where = result.session ? `\nsession: ${result.session}${result.notice ? ` (${result.notice})` : ''}` : ''
+        const label = sameSessionLabel(params)
+        const where = result.session
+          ? `\nsession: ${result.session}${result.notice ? ` (${result.notice})` : ''}${label ? `\n${label} is a label here: a subagent in this session is not addressable by name. Continue it with task_id.` : ''}`
+          : ''
         const continued = followUp && result.session !== 'same' && result.status !== 'error' ? `\n${CONTINUED_NOTE(result.sessionId, handle)}` : ''
         return {
           content: [{ type: 'text' as const, text: `task_id: ${result.sessionId} (for resuming to continue this task if needed)${where}${continued}\n\n${body}` }],
@@ -597,7 +636,7 @@ const stopParameters = Type.Object({
   name: Type.Optional(Type.String({ description: 'The name you started the subagent with.' })),
 })
 
-/** `task_stop`: Claude Code's TaskStop for separate-session subagents. Returns at once; it waits on nothing. */
+/** `task_stop`: stops a separate-session subagent. Returns at once; it waits on nothing. */
 function stopTool(host: KortixHost) {
   return {
     name: TASK_STOP_TOOL,
@@ -625,10 +664,14 @@ function stopTool(host: KortixHost) {
   }
 }
 
-/** The fork's instructions: it continues this conversation as a branch of its own. */
+/**
+ * The fork's instructions: it continues this conversation as a branch of its own. An inline
+ * fork runs on it; a fork to a named agent gets it beside that agent's prompt (`initial_context`).
+ */
 export const FORK_PROMPT = [
   'You are a fork of the session whose conversation you see above: a copy that continues on its own, in its own session.',
-  'Do the task in the next message end to end. Your final message is returned to the session you were forked from, not shown to the person: make it a concise, complete report.',
+  'The `agent` call that ends that conversation is the call that started you, so it has no result there. Never make it again: everything before it is context.',
+  'Do the task in the next message yourself, end to end. Your final message is returned to the session you were forked from, not shown to the person: it is your report (its shape is under Session ids).',
   'That session is your parent_session_id: read what it says after the fork with `kortix sessions log <parent_session_id>`.',
 ].join('\n')
 
@@ -656,19 +699,33 @@ export function teamRefusal(host: KortixHost): string {
   return `Agent teams are off in this workspace: team: true needs the agent_teams feature. ${omit}`
 }
 
+/** The name of a subagent in this session: a label, since it has no session to address. */
+function sameSessionLabel(params: SubagentParams): string | undefined {
+  if (params.session !== 'same' || typeof params.name !== 'string') return undefined
+  return params.name.trim().replace(/^@/, '') || undefined
+}
+
+/** A separate session may name a project agent this box does not compile. */
+function startsProjectAgents(host: KortixHost): boolean {
+  return host.anyProjectAgent?.() === true || host.namesProjectAgents?.() === true
+}
+
 /** The call's name, team, fork and background shape. */
 function spawnShape(params: SubagentParams, host: KortixHost): Pick<SpawnSessionInput, 'background' | 'handle' | 'teammate' | 'fork'> {
-  const name = typeof params.name === 'string' && params.name.trim() ? params.name.trim().replace(/^@/, '') : undefined
+  const given = typeof params.name === 'string' && params.name.trim() ? params.name.trim().replace(/^@/, '') : undefined
+  // A subagent in this session has no session to address, so its name is only a label
+  // (`sameSessionLabel`). Refusing the call cost every named inline subagent a failed
+  // first attempt and a retry without the name.
+  const name = params.session === 'same' ? undefined : given
   const fork = params.fork === true
   if (fork && params.session === 'same') throw new Error('A fork runs in its own session: omit session, or pass session: "separate".')
   if (fork && params.task_id) throw new Error('fork starts a new subagent: omit task_id, or omit fork to send the existing one a follow-up.')
   if (fork && !host.separateSessions()) throw new Error('This session cannot start a separate session, so it cannot fork. Pass session: "same" without fork instead.')
-  if (name && params.session === 'same') throw new Error('A name makes a subagent addressable in its own session: omit session, or omit name.')
   // `team: true` is the only way to start a teammate; a follow-up (task_id) continues the child as it was.
   if (params.team === true && !params.task_id) {
+    if (params.session === 'same') throw new Error('A teammate runs in its own session: omit session, or omit team.')
     if (!name) throw new Error('team: true starts a teammate, and a teammate needs a name: add name (for example "researcher").')
     if (fork) throw new Error('A fork is never a teammate: omit fork, or omit team.')
-    if (params.session === 'same') throw new Error('A teammate runs in its own session: omit session, or omit team.')
     const lead = host.teamLeadForSpawn()
     if (!lead) throw new Error(teamRefusal(host))
     return { teammate: { lead, handle: name, instructions: teammateInstructions(name, lead.slice(0, 8)) }, handle: name, background: true }
@@ -758,7 +815,7 @@ function resolveSpec(params: SubagentParams, host: KortixHost): Omit<SpawnSessio
     // (2026-11-10): `general` stays one explicit choice among the rest.
     if (anyProjectAgent) {
       throw new Error(
-        'Name who works: set subagent_type to a workspace agent (kortix_agents list shows them; "general" runs with your own access), or pass an inline `agent: { instructions }` spec. Nothing was started.',
+        'Name who works: set subagent_type to a workspace agent (`kortix agents ls` shows them; "general" runs with your own access), or pass an inline `agent: { instructions }` spec. Nothing was started.',
       )
     }
     // No type named: the general-purpose agent, where this session may start it.
@@ -771,7 +828,7 @@ function resolveSpec(params: SubagentParams, host: KortixHost): Omit<SpawnSessio
   // The title is the task alone: the child carries its agent as `agent_name`, and every list shows it from there.
   const type = types.get(params.subagent_type)
   // A project agent this box does not compile: the API authorizes the name and the child runs as it.
-  if (!type && anyProjectAgent && params.session !== 'same') {
+  if (!type && startsProjectAgents(host)) {
     return { title: params.description, agent: params.subagent_type, systemPrompt: SUBAGENT_PROMPT }
   }
   if (!type) {

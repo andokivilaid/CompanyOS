@@ -62,7 +62,7 @@ export async function copySharedSecretsIntoProject(
     if (narrowed.has(row.secretId)) {
       throw new RepositorySecretCopyError(`${identifier} is shared with specific people and cannot be copied`);
     }
-    if (row.scope !== 'runtime' || row.strategy !== 'runtime' || identifier.toUpperCase().startsWith('KORTIX_') || identifier.toUpperCase() === 'CODEX_AUTH_JSON') {
+    if (row.consumer !== 'sandbox' || row.strategyLocked || row.scope !== 'runtime' || row.strategy !== 'runtime' || identifier.toUpperCase().startsWith('KORTIX_') || identifier.toUpperCase() === 'CODEX_AUTH_JSON') {
       throw new RepositorySecretCopyError(`${identifier} cannot be copied with a repository replacement`);
     }
   }
@@ -71,7 +71,7 @@ export async function copySharedSecretsIntoProject(
     return {
       projectId: copy.targetProjectId, identifier, name: row.name,
       valueEnc: encryptProjectSecret(copy.targetProjectId, decryptProjectSecret(sourceProjectId, row.valueEnc)),
-      scope: row.scope, strategy: row.strategy, consumer: row.consumer,
+      scope: row.scope, strategy: row.strategy, consumer: row.consumer, strategyLocked: row.strategyLocked,
       description: row.description, createdBy: copy.actorId, updatedAt: copy.now,
     };
   }));

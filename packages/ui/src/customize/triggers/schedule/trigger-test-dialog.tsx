@@ -118,7 +118,7 @@ export function TriggerTestDialog({
               <span className="text-foreground text-xs font-medium">
                 {t.raw('text324b134f57c7')}
               </span>
-              <Button variant="ghost" size="xs" disabled={!parsed.ok || busy} onClick={runPreview}>
+              <Button variant="ghost" disabled={!parsed.ok || busy} onClick={runPreview}>
                 {dryRun.isPending ? <Loading className="size-3.5 shrink-0" /> : null}
                 {t.raw('text4309aba52556')}
               </Button>
@@ -154,7 +154,7 @@ export function TriggerTestDialog({
                 </dl>
                 <div className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground text-xs">{t.raw('text5c39123805ff')}</span>
-                  <pre className="bg-background text-foreground max-h-80 overflow-auto rounded-md border px-3 py-2.5 font-mono text-xs tracking-tight break-words whitespace-pre-wrap">
+                  <pre className="bg-background text-foreground max-h-80 overflow-auto rounded-lg border px-3 py-2.5 font-mono text-xs tracking-tight break-words whitespace-pre-wrap">
                     {preview.rendered_prompt}
                   </pre>
                 </div>
@@ -165,10 +165,10 @@ export function TriggerTestDialog({
         <ModalFooter className="items-center sm:justify-between">
           <span className="text-muted-foreground text-xs">{t.raw('text15e8856d4d77')}</span>
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" onClick={() => onOpenChange(false)}>
               {t.raw('text19766ed6ccb2')}
             </Button>
-            <Button size="sm" disabled={!parsed.ok || busy} onClick={runFire}>
+            <Button disabled={!parsed.ok || busy} onClick={runFire}>
               {fire.isPending ? (
                 <Loading className="size-3.5 shrink-0" />
               ) : (

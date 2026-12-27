@@ -41,6 +41,7 @@ import {
 } from '@kortix/ui/modal';
 import { Skeleton } from '@kortix/ui/skeleton';
 import { Switch } from '@kortix/ui/switch';
+import { SETTINGS_ROW_GROUP_CLASS } from '@kortix/ui/settings-row';
 import { ErrorState } from '@kortix/ui/error-state';
 import { useAuth } from '@/features/providers/auth-provider';
 import {
@@ -234,18 +235,12 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
               </Badge>
             )}
           </p>
-          <p className="text-muted-foreground text-xs">
-            {provider
-              ? tI18nComplete.raw('textfa497ac79066')
-              : tI18nComplete.raw('textb769a269132c')}
-          </p>
         </div>
         {canManage &&
           (provider ? (
             <Button
-              variant="outline"
+              variant="secondary"
               onClick={() => setEditOpen(true)}
-              size="sm"
               className="shrink-0"
             >
               {tI18nComplete.raw('text464c4ffd019e')}
@@ -253,7 +248,7 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
           ) : (
             // New providers go through the guided setup wizard (per-IdP
             // steps + inline import) instead of the bare dialog.
-            <Button asChild size="sm" variant="secondary" className="shrink-0">
+            <Button asChild variant="secondary" className="shrink-0">
               <HubLink to={hubTarget(accountId, { tab: 'identity', setup: 'sso' })}>
                 {tI18nComplete.raw('text6defafa2caa6')}
               </HubLink>
@@ -261,13 +256,13 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
           ))}
       </div>
 
-      <div className="bg-popover rounded-md border">
+      <div className={SETTINGS_ROW_GROUP_CLASS}>
         {/* Not connected → a calm call-to-action, not a wall of URLs. The
             guided wizard hands over the SP values at the step that needs
             them; the collapsed section below is the re-copy escape hatch. */}
         {!provider && providerQuery.isLoading && (
           <div className="px-4 py-5">
-            <Skeleton className="h-12 w-full rounded-md" />
+            <Skeleton className="h-12 w-full rounded-lg" />
           </div>
         )}
         {!provider && !providerQuery.isLoading && providerQuery.isError && (
@@ -279,7 +274,7 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
                 providerQuery.error instanceof Error ? providerQuery.error.message : undefined
               }
               action={
-                <Button variant="outline" size="sm" onClick={() => providerQuery.refetch()}>
+                <Button variant="outline" onClick={() => providerQuery.refetch()}>
                   {tI18nComplete.raw('text942087cc2d41')}
                 </Button>
               }
@@ -287,14 +282,9 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
           </div>
         )}
         {!provider && !providerQuery.isLoading && !providerQuery.isError && (
-          <div className="px-4 py-5">
-            <p className="text-foreground text-sm font-medium">
-              {tI18nComplete.raw('text898569356612')}
-            </p>
-            <p className="text-muted-foreground mt-1 text-xs leading-relaxed">
-              {tI18nComplete.raw('textec89d54062ea')}
-            </p>
-          </div>
+          <p className="text-muted-foreground px-4 py-3 text-sm">
+            {tI18nComplete.raw('text898569356612')}
+          </p>
         )}
 
         {provider && (
@@ -324,7 +314,7 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
                   {tI18nComplete.raw('textae030e046fcf')}
                 </dt>
                 <dd className="mt-1">
-                  <code className="bg-muted/60 text-foreground rounded-sm px-1.5 py-0.5 font-mono text-xs">
+                  <code className="bg-muted/60 text-foreground rounded-md px-1.5 py-0.5 font-mono text-xs">
                     {provider.group_claim_name}
                   </code>
                 </dd>
@@ -365,7 +355,7 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
         )}
 
         {provider && (
-          <div className="border-border border-t px-4 py-4">
+          <div className="px-4 py-4">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0 space-y-0.5">
                 <p className="text-foreground flex items-center gap-2 text-sm font-medium">
@@ -383,7 +373,6 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
               {canManage && !domainVerified && (
                 <Button
                   variant="outline"
-                  size="sm"
                   className="shrink-0"
                   onClick={() => verifyDomainMutation.mutate()}
                   disabled={verifyDomainMutation.isPending}
@@ -409,7 +398,7 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
         )}
 
         {provider && (
-          <div className="border-border border-t px-4 py-4">
+          <div className="px-4 py-4">
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0 space-y-0.5">
                 <p className="text-foreground text-sm font-medium">
@@ -440,7 +429,7 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
         )}
 
         {provider && (
-          <div className="border-border border-t">
+          <div>
             <Disclosure className="group">
               <DisclosureTrigger>
                 <div className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3">
@@ -462,11 +451,10 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
                   <ChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[state=open]:rotate-180" />
                 </div>
               </DisclosureTrigger>
-              <DisclosureContent contentClassName="border-border border-t">
+              <DisclosureContent contentClassName="border-border/60 border-t">
                 {canManage && (
                   <div className="flex justify-end px-4 pt-3">
                     <Button
-                      size="sm"
                       variant="outline"
                       className="gap-1.5"
                       onClick={() => setMapOpen(true)}
@@ -478,7 +466,7 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
                 )}
                 {mappingsQuery.isLoading ? (
                   <div className="px-4 py-3">
-                    <Skeleton className="h-8 w-full rounded-md" />
+                    <Skeleton className="h-8 w-full rounded-lg" />
                   </div>
                 ) : mappings.length === 0 ? (
                   <p className="text-muted-foreground px-4 py-4 text-xs">
@@ -522,7 +510,7 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
         {/* Reference values, collapsed in BOTH states — needed only while
             configuring the IdP side, so they stay out of the way otherwise. */}
         {spUrls && (
-          <div className="border-border border-t">
+          <div>
             <Disclosure className="group">
               <DisclosureTrigger>
                 <div className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3">
@@ -530,14 +518,11 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
                     <p className="text-foreground text-sm font-medium">
                       {tI18nComplete.raw('textc4be9515eb1a')}
                     </p>
-                    <p className="text-muted-foreground mt-0.5 text-xs">
-                      {tI18nComplete.raw('texta48a3f3dfb45')}
-                    </p>
                   </div>
                   <ChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[state=open]:rotate-180" />
                 </div>
               </DisclosureTrigger>
-              <DisclosureContent contentClassName="border-border border-t">
+              <DisclosureContent contentClassName="border-border/60 border-t">
                 <div className="px-4 py-4">
                   <SpDetails urls={spUrls} heading={false} />
                 </div>
@@ -547,9 +532,8 @@ export function SsoCard({ accountId, canManage }: SsoCardProps) {
         )}
 
         {provider && canManage && (
-          <div className="border-border flex justify-end border-t px-4 py-3">
+          <div className="flex justify-end px-4 py-3">
             <Button
-              size="sm"
               variant="ghost"
               className="text-destructive hover:text-destructive gap-1.5"
               onClick={() => setDeleteOpen(true)}
@@ -694,7 +678,7 @@ export function EditProviderDialog({
 
         <ModalBody className="max-h-[60vh] space-y-4 overflow-y-auto">
           {spUrls && (
-            <SpDetails urls={spUrls} className="bg-muted/20 rounded-md border px-3 py-3" />
+            <SpDetails urls={spUrls} className="bg-muted/20 rounded-lg border px-3 py-3" />
           )}
 
           <div className="space-y-1.5">
@@ -788,15 +772,13 @@ export function EditProviderDialog({
         <ModalFooter className="sm:justify-between">
           <Button
             type="button"
-            variant="outline-ghost"
-            size="sm"
+            variant="outline"
             onClick={() => onOpenChange(false)}
             disabled={mutation.isPending}
           >
             {tI18nComplete.raw('text19766ed6ccb2')}
           </Button>
           <Button
-            size="sm"
             onClick={() => mutation.mutate()}
             disabled={!ready || mutation.isPending}
             className="gap-1.5"
@@ -888,15 +870,13 @@ function AddMappingDialog({
         <ModalFooter className="sm:justify-between">
           <Button
             type="button"
-            variant="outline-ghost"
-            size="sm"
+            variant="outline"
             onClick={() => onOpenChange(false)}
             disabled={mutation.isPending}
           >
             {tI18nComplete.raw('text19766ed6ccb2')}
           </Button>
           <Button
-            size="sm"
             onClick={() => mutation.mutate()}
             disabled={!ready || mutation.isPending}
             className="gap-1.5"

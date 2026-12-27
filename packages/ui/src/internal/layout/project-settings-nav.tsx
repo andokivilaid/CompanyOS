@@ -20,7 +20,7 @@ import {
 import { PROJECT_ACTIONS } from '../lib/project-actions';
 import { useFeatureFlag } from '@kortix/sdk/react';
 import { useProjectPageCans, type CanResult } from '../lib/use-project-can';
-import { useReviewSessionSummary } from '../hooks/use-review-session-summary';
+import { useReviewNeedsYouCount } from '../hooks/use-review-session-summary';
 import { HubLink } from '../account-hub/account-hub-location';
 import { hubTarget } from '../stores/account-panel-store';
 import { HoverPrefetchLink } from '../components/hover-prefetch-link';
@@ -39,18 +39,18 @@ import {
   GitBranchIcon,
   LockKeyIcon,
   PlugIcon,
-  RobotIcon,
-  SquaresFourIcon,
   TrayIcon,
   UsersIcon,
   type Icon,
+  LightningIcon,
 } from '@phosphor-icons/react';
 import { Fragment } from 'react';
+import { AgentIcon } from '../../icons';
 
 /** Each tab's glyph: the one the command palette shows for the same page (`menu-registry.ts`). */
 const TAB_ICONS: Record<CapabilityTab['key'], Icon> = {
-  agent: RobotIcon,
-  skills: SquaresFourIcon,
+  agent: AgentIcon,
+  skills: LightningIcon,
   connectors: PlugIcon,
   triggers: AlarmIcon,
   reminders: CalendarIcon,
@@ -175,7 +175,7 @@ export const TAB_PREFERENCE: readonly {
     action: PROJECT_ACTIONS.PROJECT_REVIEW_READ,
     manage: [PROJECT_ACTIONS.PROJECT_REVIEW_ACT],
   },
-  // Settings (`/workspaces/<id>/admin/general`) is configuration by
+  // Settings (`/workspaces/<id>/settings/general`) is configuration by
   // definition: its read leaf is already a write leaf.
   { key: 'config', action: PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE },
 ];
@@ -211,7 +211,19 @@ export interface CapabilityAccess {
 export interface CapabilityFlags {
   drives: boolean | undefined;
   reminders: boolean | undefined;
+  /** `path_access` on: a person's level on an agent's file, not `project.agent.write`, decides who edits it. */
+  pathAccess?: boolean;
 }
+
+/**
+ * PR4b design question 2, answered by Drive-style Access Plan A7.2: with
+ * `path_access` on, the Agents tab opens to every reader of agents
+ * (`project.agent.read`), because a share of an agent's file gives write
+ * without `project.agent.write`. Each agent page then gates by the level:
+ * manage saves, write saves or suggests, read is view only. False: the tab
+ * needs `project.agent.write`, as with the flag off.
+ */
+export const AGENTS_TAB_BY_FILE_LEVEL = true;
 
 export function capabilityAccess(
   caps: Record<string, CanResult>,
@@ -228,7 +240,7 @@ export function capabilityAccess(
       (flags.drives || tab.key !== 'files') &&
       (flags.reminders || tab.key !== 'reminders') &&
       allowed(tab.action) &&
-      (!tab.manage || tab.manage.some(allowed)),
+      (!tab.manage || tab.manage.some(allowed) || (tab.key === 'agent' && flags.pathAccess === true && AGENTS_TAB_BY_FILE_LEVEL)),
   ).map((tab) => tab.key);
   return { settled, tabs };
 }
@@ -266,9 +278,11 @@ export function useCapabilityAccess(projectId: string | undefined): CapabilityAc
   const caps = useProjectPageCans(projectId);
   const drives = useFeatureFlag(projectId, 'drives');
   const reminders = useFeatureFlag(projectId, 'reminders');
+  const pathAccess = useFeatureFlag(projectId, 'path_access');
   return capabilityAccess(caps, {
     drives: drives.isLoading ? undefined : drives.enabled,
     reminders: reminders.isLoading ? undefined : reminders.enabled,
+    pathAccess: pathAccess.enabled,
   });
 }
 
@@ -340,8 +354,8 @@ export function ProjectCustomizeNavItem({ projectId }: { projectId: string }) {
   const rows = useProjectNavRows(projectId);
   const tab = rows.customize;
   // Review lives under Customize, so the decisions waiting on the caller badge
-  // this row: the same `needs_you` count the session row dots read.
-  const needsYou = useReviewSessionSummary(projectId ?? '', { enabled: !!projectId }).totalNeedsYou;
+  // this row: the one count every Review surface shows.
+  const needsYou = useReviewNeedsYouCount(projectId ?? '');
   const reviewCount = access.tabs.includes('review') ? needsYou : 0;
   // Active on the legacy index (`/customize`, for the instant before it
   // redirects) AND on any capability tab — the row stays lit while browsing

@@ -1,7 +1,7 @@
-import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test';
 
 type Config = {
-  level: 'none' | 'info' | 'blocking';
+  level: 'none' | 'info' | 'critical' | 'blocking';
   title: string;
   message: string;
   updatedAt: string;
@@ -365,5 +365,67 @@ describe('background reconcile', () => {
     await reconcileMaintenanceEdgeConfig();
 
     expect(events).toEqual([]);
+  });
+});
+
+describe('stale CI rollout notice', () => {
+  // The notice scripts/ci-rollout-notice.ts raises, with updatedAt stamped at the write.
+  const RAISED_AT = '2026-12-07T19:16:14.527Z';
+  const raisedMs = Date.parse(RAISED_AT);
+  const LIFETIME_MS = 3 * 3_600_000;
+  const ROLLOUT: Config = {
+    level: 'critical',
+    title: 'Release in progress',
+    message: 'Deploying v0.0.0 — Kortix may be briefly unavailable.',
+    updatedAt: RAISED_AT,
+  };
+  const NORMAL: Config = { level: 'none', title: '', message: '', updatedAt: RAISED_AT };
+
+  afterEach(() => setSystemTime());
+
+  test('a fresh rollout notice is served', async () => {
+    edgeItems.set('maintenance_config_prod', ROLLOUT);
+    setSystemTime(raisedMs + 10 * 60_000);
+    expect(await getMaintenanceConfig()).toEqual(ROLLOUT);
+  });
+
+  test('a rollout notice past its lifetime reads as normal operation, also from the cache', async () => {
+    edgeItems.set('maintenance_config_prod', ROLLOUT);
+    setSystemTime(raisedMs + LIFETIME_MS - 1_000);
+    expect((await getMaintenanceConfig()).level).toBe('critical');
+    setSystemTime(raisedMs + LIFETIME_MS + 1);
+    expect(await getMaintenanceConfig()).toEqual(NORMAL);
+    expect(edgeReadKeys).toEqual(['maintenance_config_prod']);
+  });
+
+  test('manual critical and blocking incidents never expire', async () => {
+    setSystemTime(raisedMs + 30 * 24 * 3_600_000);
+    const incident: Config = { ...ROLLOUT, title: 'Database incident' };
+    edgeItems.set('maintenance_config_prod', incident);
+    expect(await getMaintenanceConfig()).toEqual(incident);
+    __resetMaintenanceCacheForTests();
+    const lockdown: Config = { ...ROLLOUT, level: 'blocking' };
+    edgeItems.set('maintenance_config_prod', lockdown);
+    expect(await getMaintenanceConfig()).toEqual(lockdown);
+  });
+
+  test('the in-memory store (no Edge Config) expires it too', async () => {
+    const edgeConfig = process.env.EDGE_CONFIG;
+    delete process.env.EDGE_CONFIG;
+    try {
+      await setMaintenanceConfig(ROLLOUT, 'admin-token');
+      setSystemTime(raisedMs + LIFETIME_MS + 1);
+      expect(await getMaintenanceConfig()).toEqual(NORMAL);
+    } finally {
+      process.env.EDGE_CONFIG = edgeConfig;
+    }
+  });
+
+  test('reconcile writes nothing when the API already serves the expired notice as normal', async () => {
+    setSystemTime(raisedMs + LIFETIME_MS + 1);
+    edgeItems.set('maintenance_config_prod', ROLLOUT);
+    databaseConfig = NORMAL;
+    await reconcileMaintenanceEdgeConfig();
+    expect(edgeWrites).toEqual([]);
   });
 });

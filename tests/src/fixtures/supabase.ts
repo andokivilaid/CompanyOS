@@ -8,6 +8,7 @@
  * or misconfigured KE2E_SUPABASE_URL hangs the whole run silently at world setup
  * (before any flow logs), so a hang must surface as a fast, clear failure instead.
  */
+import { createHmac } from "node:crypto";
 import type { Env } from "../core/env";
 import { supabaseAdminHeaders } from "../core/supabase-admin";
 import type { SupabaseGrant } from "./supabase-session";
@@ -60,6 +61,72 @@ export async function passwordGrantSession(env: Env, email: string, password: st
   });
   if (!res.ok) throw new Error(`password grant failed for ${email}: ${res.status} ${await res.text()}`);
   return toGrant((await res.json()) as TokenResponse, `password grant for ${email}`);
+}
+
+/** RFC 4648 base32, the encoding GoTrue returns a TOTP secret in. */
+function base32Decode(secret: string): Buffer {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const char of secret.replace(/=+$/, '').toUpperCase()) {
+    const index = alphabet.indexOf(char);
+    if (index < 0) throw new Error('TOTP secret is not base32');
+    value = (value << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+/** The 6-digit RFC 6238 code (SHA-1, 30 s step) GoTrue verifies. */
+export function totpCode(secret: string, nowMs = Date.now()): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(nowMs / 1000 / 30)));
+  const digest = createHmac('sha1', base32Decode(secret)).update(counter).digest();
+  const offset = digest[digest.length - 1]! & 0x0f;
+  const binary = (digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000;
+  return binary.toString().padStart(6, '0');
+}
+
+/**
+ * Enrol a TOTP factor for the signed-in user and verify it: the session the
+ * token belongs to becomes `aal2`, the level every platform-admin route needs
+ * (CASA ASVS 3.3.1). Returns the new session. GoTrue signs out the user's
+ * OTHER sessions below aal2 when a factor verifies, so call this right after
+ * the password grant, before any other session of the user is in use.
+ */
+export async function totpStepUpSession(env: Env, accessToken: string): Promise<SupabaseGrant> {
+  if (!env.supabaseAnonKey) throw new Error("KE2E_SUPABASE_ANON_KEY required for the TOTP step-up");
+  const headers = {
+    apikey: env.supabaseAnonKey,
+    authorization: `Bearer ${accessToken}`,
+    "content-type": "application/json",
+  };
+  const call = async <T>(what: string, path: string, body: Record<string, unknown>): Promise<T> => {
+    const res = await supaFetch(`${env.supabaseUrl}/auth/v1/${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`TOTP ${what} failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
+    return (await res.json()) as T;
+  };
+  const factor = await call<{ id: string; totp?: { secret?: string } }>("enrol", "factors", {
+    factor_type: "totp",
+    friendly_name: `ke2e-${crypto.randomUUID().slice(0, 8)}`,
+  });
+  const secret = factor.totp?.secret;
+  if (!factor.id || !secret) throw new Error("TOTP enrol answered no factor id or secret");
+  const challenge = await call<{ id: string }>("challenge", `factors/${factor.id}/challenge`, {});
+  const verified = await call<TokenResponse>("verify", `factors/${factor.id}/verify`, {
+    challenge_id: challenge.id,
+    code: totpCode(secret),
+  });
+  return toGrant(verified, "TOTP verify");
 }
 
 /** Exchange email + password for a one-shot access token (no renewal). */

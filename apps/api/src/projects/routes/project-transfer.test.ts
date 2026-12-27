@@ -45,18 +45,59 @@ let quotaDenial: Record<string, unknown> | null = null;
 let targetOccupied = false;
 let transferCalls: Array<{ projectId: string; fromAccountId: string; toAccountId: string }> = [];
 let transferError: Error | null = null;
+/** The agents the (stubbed) movement finds it would leave with no role. */
+let unboundAgents: Array<{ serviceAccountId: string; agentName: string }> = [];
+/** The agents the route's ceiling check was asked about, and the one it refuses. */
+let ceilingChecks: Array<{ accountId: string; projectId: string; agentName: string }> = [];
+let ceilingRefuses: string | null = null;
+/** The accounts the target gate for the moved agents was asked in, and whether it refuses. */
+let bringChecks: string[] = [];
+let bringRefuses = false;
 let targetExists = true;
 let loadedProject: ReturnType<typeof projectRow> | null = projectRow();
 
 // ── The collaborators. Stubs that THROW on unexpected use, so a wiring
 // mistake fails loudly instead of silently returning undefined.
+const { HTTPException } = await import('hono/http-exception');
 const realTransfer = await import('../lib/project-transfer');
 mock.module('../lib/project-transfer', () => ({
   ...realTransfer,
-  transferProjectOwnership: async (input: { projectId: string; fromAccountId: string; toAccountId: string }) => {
+  transferProjectOwnership: async (
+    input: { projectId: string; fromAccountId: string; toAccountId: string },
+    options: { mayEndAgentRoles?: (agents: Array<{ serviceAccountId: string; agentName: string }>) => Promise<void> } = {},
+  ) => {
+    // The real service runs the check before anything moves (project-transfer.integration.test.ts).
+    if (unboundAgents.length > 0) await options.mayEndAgentRoles?.(unboundAgents);
     transferCalls.push(input);
     if (transferError) throw transferError;
     return { projectId: input.projectId, accountId: input.toAccountId };
+  },
+}));
+
+const realAssignments = await import('../../iam/assignments');
+mock.module('../../iam/assignments', () => ({
+  ...realAssignments,
+  assertMayLeaveAgentWithoutRole: async (writer: { accountId: string }, projectId: string, agentName: string) => {
+    ceilingChecks.push({ accountId: writer.accountId, projectId, agentName });
+    if (agentName === ceilingRefuses) {
+      throw new HTTPException(403, {
+        res: new Response(JSON.stringify({ error: `cannot leave agent "${agentName}" with no role`, code: 'grant_exceeds_own_access' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        }),
+      });
+    }
+  },
+  assertMayBringAgentsInto: async (writer: { accountId: string }) => {
+    bringChecks.push(writer.accountId);
+    if (bringRefuses) {
+      throw new HTTPException(403, {
+        res: new Response(JSON.stringify({ error: 'cannot move this workspace there', code: 'grant_exceeds_own_access' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        }),
+      });
+    }
   },
 }));
 
@@ -100,6 +141,9 @@ mock.module('../../iam/actor', () => ({
     credential: { kind: 'jwt' },
     ctx: {},
   }),
+  // drives/project-folder.ts and projects/lib/session-token-grant.ts import these; inert in this suite.
+  actorForToken: async (userId: string, accountId: string) => ({ userId, accountId, credential: { kind: 'jwt' }, ctx: {} }),
+  loadTokenBinding: Object.assign(async () => null, { invalidate: () => {}, clear: () => {} }),
 }));
 
 const realQuota = await import('../lib/project-quota');
@@ -111,6 +155,18 @@ mock.module('../lib/project-quota', () => ({
       : quotaDenial
         ? { status: 403, body: quotaDenial }
         : null,
+}));
+
+/** Another workspace's repository signs in through this project's Git connector. */
+let gitSourceReferenced = false;
+let gitGuardCalls: Array<{ projectId?: string }> = [];
+const realGitDependency = await import('../../shared/git-hosting-dependency');
+mock.module('../../shared/git-hosting-dependency', () => ({
+  ...realGitDependency,
+  assertGitHostingSourceDeletable: async (input: { projectId?: string }) => {
+    gitGuardCalls.push(input);
+    if (gitSourceReferenced) throw new HTTPException(409, { message: realGitDependency.GIT_HOSTING_DEPENDENCY_MESSAGE });
+  },
 }));
 
 // The handler reads the target account through `db.select(...)`.
@@ -146,6 +202,13 @@ beforeEach(() => {
   targetOccupied = false;
   targetExists = true;
   loadedProject = projectRow();
+  gitSourceReferenced = false;
+  gitGuardCalls = [];
+  unboundAgents = [];
+  ceilingChecks = [];
+  ceilingRefuses = null;
+  bringChecks = [];
+  bringRefuses = false;
 });
 
 describe('POST /v1/projects/:projectId/transfer', () => {
@@ -174,6 +237,53 @@ describe('POST /v1/projects/:projectId/transfer', () => {
     expect(transferCalls).toEqual([
       { projectId: PROJECT_ID, fromAccountId: SOURCE_ACCOUNT, toAccountId: TARGET_ACCOUNT },
     ]);
+  });
+
+  test("a project whose Git sign-in another workspace's repository uses is refused 409 before the movement", async () => {
+    targetVerdict = { allowed: true, reason: 'role' };
+    gitSourceReferenced = true;
+    const res = await post({ account_id: TARGET_ACCOUNT });
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain('This Git sign-in is used by a workspace repository');
+    expect(gitGuardCalls).toEqual([{ projectId: PROJECT_ID }]);
+    expect(transferCalls).toEqual([]);
+  });
+
+  test('an agent the move leaves with no role needs a caller who holds every agent action: refused 403, nothing moves', async () => {
+    targetVerdict = { allowed: true, reason: 'role' };
+    unboundAgents = [
+      { serviceAccountId: '00000000-0000-4000-a000-00000000b201', agentName: 'scribe' },
+      { serviceAccountId: '00000000-0000-4000-a000-00000000b202', agentName: 'boss' },
+    ];
+    ceilingRefuses = 'boss';
+    const res = await post({ account_id: TARGET_ACCOUNT });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'grant_exceeds_own_access' });
+    // Asked as the caller in the SOURCE account, for each agent, on this project.
+    expect(ceilingChecks).toEqual([
+      { accountId: SOURCE_ACCOUNT, projectId: PROJECT_ID, agentName: 'scribe' },
+      { accountId: SOURCE_ACCOUNT, projectId: PROJECT_ID, agentName: 'boss' },
+    ]);
+    expect(transferCalls).toEqual([]);
+    // A caller who holds every one moves it.
+    ceilingRefuses = null;
+    const ok = await post({ account_id: TARGET_ACCOUNT });
+    expect(ok.status).toBe(200);
+    expect(transferCalls.length).toBe(1);
+  });
+
+  test("the moved workspace's agents act on the target account: a caller who does not hold every account action an agent may hold there is refused 403, nothing moves", async () => {
+    targetVerdict = { allowed: true, reason: 'role' };
+    bringRefuses = true;
+    const res = await post({ account_id: TARGET_ACCOUNT });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'grant_exceeds_own_access' });
+    // Asked as the caller in the TARGET account.
+    expect(bringChecks).toEqual([TARGET_ACCOUNT]);
+    expect(transferCalls).toEqual([]);
+    bringRefuses = false;
+    expect((await post({ account_id: TARGET_ACCOUNT })).status).toBe(200);
+    expect(transferCalls.length).toBe(1);
   });
 
   test('a happy transfer answers ok with the new account', async () => {

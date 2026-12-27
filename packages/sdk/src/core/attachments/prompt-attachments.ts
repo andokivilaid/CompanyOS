@@ -43,10 +43,12 @@ export interface PromptAttachmentItem {
   readonly receivedBytes: number;
   readonly attachment?: PromptAttachment;
   readonly error?: Error;
+  /** A send holds this upload, and `submit` kept it listed (`keepListed`). */
+  readonly submitted?: true;
 }
 
 export interface PromptAttachmentSnapshot {
-  /** The composer selection. Entries handed to a send with `submit` are not listed. */
+  /** The composer selection. Entries handed to a send with `submit` are not listed, unless it kept them. */
   readonly attachments: readonly PromptAttachmentItem[];
 }
 
@@ -85,9 +87,11 @@ export interface PromptAttachmentController {
   abort(id: string): void;
   /**
    * Hand `ids` to one send. They leave `attachments`, stop counting toward the
-   * limits, and keep uploading after `dispose()`.
+   * limits, and keep uploading after `dispose()`. With `keepListed` (a composer
+   * that keeps the draft on screen until its send is accepted) they stay listed,
+   * marked `submitted`, so their progress still reaches the composer.
    */
-  submit(ids: readonly string[]): void;
+  submit(ids: readonly string[], options?: { keepListed?: boolean }): void;
   /** Return handed-off `ids` to `attachments`, for a failed send that restores its draft. */
   reclaim(ids: readonly string[]): void;
   /**
@@ -205,7 +209,7 @@ export function createPromptAttachmentController(
     removed?: boolean;
     /** This entry's removal already issued its one DELETE. */
     removalDeleted?: boolean;
-    /** Held by a send: unlisted, outside the limits, and alive after dispose. */
+    /** Held by a send: alive after dispose, and unlisted (outside the limits) unless `item.submitted`. */
     handedOff?: boolean;
   };
   const entries = new Map<string, Entry>();
@@ -216,7 +220,8 @@ export function createPromptAttachmentController(
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let snapshot: PromptAttachmentSnapshot = { attachments: [] };
 
-  const listed = () => [...entries.values()].filter((entry) => !entry.handedOff);
+  const listed = () =>
+    [...entries.values()].filter((entry) => !entry.handedOff || entry.item.submitted);
 
   /** A removal deletes its server upload exactly once, whenever the id becomes known. */
   function deleteAfterRemoval(entry: Entry, attachmentId: string) {
@@ -229,7 +234,7 @@ export function createPromptAttachmentController(
   function emit() {
     if (expiryTimer) clearTimeout(expiryTimer);
     const attachments = listed().map(({ item }) => item);
-    // A held upload's progress changes nothing a composer draws.
+    // An unlisted upload's progress changes nothing a composer draws.
     if (
       attachments.length !== snapshot.attachments.length ||
       attachments.some((item, index) => item !== snapshot.attachments[index])
@@ -523,11 +528,13 @@ export function createPromptAttachmentController(
       if (attachmentId) deleteAfterRemoval(entry, attachmentId);
     },
     abort,
-    submit(ids: readonly string[]): void {
+    submit(ids: readonly string[], { keepListed = false }: { keepListed?: boolean } = {}): void {
       if (disposed) return;
       for (const id of ids) {
         const entry = entries.get(id);
-        if (entry) entry.handedOff = true;
+        if (!entry) continue;
+        entry.handedOff = true;
+        if (keepListed) entry.item = { ...entry.item, submitted: true };
       }
       emit();
     },
@@ -535,7 +542,9 @@ export function createPromptAttachmentController(
       if (disposed) return;
       for (const id of ids) {
         const entry = entries.get(id);
-        if (entry) entry.handedOff = false;
+        if (!entry) continue;
+        entry.handedOff = false;
+        entry.item = { ...entry.item, submitted: undefined };
       }
       emit();
     },

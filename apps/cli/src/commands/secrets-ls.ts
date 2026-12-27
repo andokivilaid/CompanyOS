@@ -19,6 +19,9 @@ type SecretRow = {
   /** Can the server decrypt the value this caller's sessions read? Null when
    *  no value reaches them, or the server did not say. */
   status: 'ok' | 'undecryptable' | null;
+  /** Why the sandbox environment cannot carry the value this caller's
+   *  sessions read, so none receives it. Null when it can. */
+  valueIssue: 'contains_nul' | 'too_large' | null;
   strategy: 'runtime' | 'egress' | 'broker' | 'denied';
   consumer: ProjectSecret['consumer'];
   deliveryStatus: 'available' | 'unavailable' | 'disabled';
@@ -26,12 +29,16 @@ type SecretRow = {
   /** False for a declared key the calling agent's grant excludes: a value may
    *  be set, but this session never receives it and the API does not list it. */
   granted: boolean;
+  /** Why this session does not receive it, from the server's delivery decision. */
+  withheldReason?: string | null;
   /** Audience labels; empty = everyone in the project. */
   sharedWith: string[];
   /** Enabled manifest agents admitted by identifier; unknown on older servers. */
   agents?: string[] | 'all' | null;
   /** False when the value is shared with specific people and not the caller. */
   usable: boolean;
+  /** False when only people are in its audience: a schedule or an automation never receives it. */
+  reachesScheduledRuns: boolean;
 };
 
 /**
@@ -39,12 +46,15 @@ type SecretRow = {
  * grant to the project), else the audience labels. `(not you)` marks a value
  * the caller lists only because they manage the project's secrets.
  */
-function secretAudienceLabel(row: { sharedWith: string[]; usable: boolean; agents?: string[] | 'all' | null }): string {
+function secretAudienceLabel(row: { sharedWith: string[]; usable: boolean; agents?: string[] | 'all' | null; reachesScheduledRuns: boolean }): string {
   const audience = row.sharedWith.length === 0 ? 'everyone' : row.sharedWith.join(', ');
   const people = row.usable ? audience : `${audience} (not you)`;
-  if (row.agents == null) return people;
+  // Agent sessions: the agents listed use it only in sessions of the people above, never in a
+  // schedule or an automation (Agent Evals on dev: "agents: worker" read as the worker's schedule having it).
+  const scope = row.reachesScheduledRuns ? '' : ' (in their own sessions only, never a schedule or automation)';
+  if (row.agents == null) return `${people}${scope}`;
   const agents = row.agents === 'all' ? 'all' : row.agents.join(', ') || 'none';
-  return `${people}; agents: ${agents}`;
+  return `${people}; agents: ${agents}${scope}`;
 }
 
 /**
@@ -73,7 +83,9 @@ export function deliveryCell(row: {
       : row.strategy === 'denied'
         ? 'disabled'
         : row.strategy === 'broker'
-          ? (row.consumer ?? 'Kortix service')
+          ? row.consumer === 'browser'
+            ? 'website login'
+            : (row.consumer ?? 'Kortix service')
           : // Colon, not the ` · ` the markers below use — the exposure and its
             // hosts are one fact, and a second ` · ` would read as a third one.
             'enforced: approved hosts';
@@ -125,11 +137,20 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
     const status =
       (effectiveSource === 'mine' ? secret.mine?.status : effectiveSource === 'shared' ? secret.status : null) ??
       null;
+    // A value with a NUL byte or over the env var limit is stored, but the
+    // server withholds it from every sandbox.
+    const valueIssue =
+      (effectiveSource === 'mine'
+        ? secret.mine?.value_issue
+        : effectiveSource === 'shared'
+          ? secret.value_issue
+          : null) ?? null;
     return {
       configured,
       effectiveSource,
       status,
-      available: effectiveSource !== 'none' && status !== 'undecryptable',
+      valueIssue,
+      available: effectiveSource !== 'none' && status !== 'undecryptable' && !valueIssue,
       strategy: secret.strategy ?? 'runtime',
       consumer: secret.consumer ?? (secret.strategy === 'denied' ? null : 'sandbox'),
       deliveryStatus:
@@ -140,6 +161,8 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
         ? []
         : (secret.shared_with ?? []).map((share) => share.label),
       usable: secret.usable ?? true,
+      // Only people (members, groups) in the audience: no schedule or automation receives the value.
+      reachesScheduledRuns: !(secret.shared_with ?? []).length || !(secret.shared_with ?? []).every((share) => ['member', 'group', 'user'].includes(String(share.principal_type))),
     };
   };
   // Inside an agent session the API lists only the identifiers that agent is
@@ -182,6 +205,7 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
         available: false,
         effectiveSource: 'none',
         status: null,
+        valueIssue: null,
         strategy: 'runtime',
         consumer: 'sandbox',
         deliveryStatus: 'available',
@@ -189,11 +213,12 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
         granted: isGranted(key),
         sharedWith: [],
         usable: true,
+        reachesScheduledRuns: true,
       });
     } else {
       for (const s of backing) {
         const state = itemState(s);
-        allRows.push({ identifier: s.identifier, key: s.name, spec, ...state, granted: true });
+        allRows.push({ identifier: s.identifier, key: s.name, spec, ...state, granted: !s.withheld_reason, withheldReason: s.withheld_reason ?? null });
       }
     }
   }
@@ -205,7 +230,8 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
         key: s.name,
         spec: 'undeclared',
         ...state,
-        granted: true,
+        granted: !s.withheld_reason,
+        withheldReason: s.withheld_reason ?? null,
       });
     }
   }
@@ -219,14 +245,17 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
         available: r.available,
         effective_source: r.effectiveSource,
         status: r.status,
+        value_issue: r.valueIssue,
         strategy: r.strategy,
         consumer: r.consumer,
         delivery_status: r.deliveryStatus,
         requires_rotation: r.requiresRotation,
         granted: r.granted,
+        withheld_reason: r.withheldReason ?? null,
         shared_with: r.sharedWith,
         agents: r.agents,
         usable: r.usable,
+        reaches_scheduled_runs: r.reachesScheduledRuns,
         // Backward-compatible aliases for older CLI JSON consumers.
         key: r.key,
         has_value: r.available,
@@ -273,7 +302,11 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
       ? 'not granted'
       : r.status === 'undecryptable'
         ? 'undecryptable'
-        : r.available
+        : r.valueIssue === 'contains_nul'
+          ? 'NUL byte'
+          : r.valueIssue === 'too_large'
+            ? 'too large'
+            : r.available
         ? r.effectiveSource === 'mine'
           ? 'personal'
           : 'set'
@@ -294,7 +327,7 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
     // A stored value is not a delivered one. Green-for-configured alone let a
     // secret whose delivery path this deployment cannot run print as healthy,
     // so the dot answers "will this arrive?", not just "is a value set?".
-    const undecryptable = r.status === 'undecryptable';
+    const undecryptable = r.status === 'undecryptable' || r.valueIssue !== null;
     const marker = undecryptable
       ? `${C.red}● ${C.reset}`
       : !r.available
@@ -348,7 +381,34 @@ export async function secretsLs(opts: CtxOpts, json = false): Promise<number> {
         `Secrets page. Your own value: Delete my value on the Secrets page.${C.reset}\n`,
     );
   }
-  const notGranted = allRows.filter((row) => !row.granted);
+  const unfitRows = allRows.filter((row) => row.valueIssue !== null);
+  if (unfitRows.length > 0) {
+    const names = unfitRows
+      .map((row) => `${row.identifier} (${row.valueIssue === 'contains_nul' ? 'NUL byte' : 'over 128 KiB'})`)
+      .join(', ');
+    process.stdout.write(
+      `  ${status.warn(
+        `${unfitRows.length} secret${unfitRows.length === 1 ? '' : 's'} cannot be an environment variable ` +
+          `(${names}) — no sandbox receives ${unfitRows.length === 1 ? 'it' : 'them'}; the other secrets still arrive.`,
+      )}\n` +
+        `  ${C.dim}Fix: set a value without NUL bytes and at most 64 KiB with \`kortix secrets set KEY=VALUE\`, ` +
+        `or remove it with \`kortix secrets unset KEY\`.${C.reset}\n`,
+    );
+  }
+  // An egress or broker secret reaches only an agent whose grant names it:
+  // `secrets: all` withholds it (the server's `agent_grant_unscoped`).
+  const unscoped = allRows.filter((row) => row.withheldReason === 'agent_grant_unscoped');
+  if (agentScope && unscoped.length > 0) {
+    const names = unscoped.map((row) => row.key).join(', ');
+    process.stdout.write(
+      `  ${status.warn(
+        `${unscoped.length === 1 ? 'This egress or broker secret reaches' : 'These egress or broker secrets reach'} only an agent ` +
+          `that names ${unscoped.length === 1 ? 'it' : 'them'} (${names}). Agent ${agentScope.agent} has \`secrets: all\`, ` +
+          'so this session does not receive ' + (unscoped.length === 1 ? 'it.' : 'them.'),
+      )}\n`,
+    );
+  }
+  const notGranted = allRows.filter((row) => !row.granted && row.withheldReason !== 'agent_grant_unscoped');
   if (agentScope && notGranted.length > 0) {
     const names = notGranted.map((row) => row.key).join(', ');
     process.stdout.write(

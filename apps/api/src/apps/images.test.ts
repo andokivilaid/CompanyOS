@@ -178,7 +178,7 @@ describe('reclaimAppDeploymentImages', () => {
         appDeploymentSnapshotName(DEPLOYMENT_B),
         appDeploymentSnapshotName(FOREIGN),
         'kortix-default-abc123',
-        'daytonaio/stock-image',
+        'library/stock-image',
       ],
     });
     const io = fakeIo({ providers: [{ name: 'platinum', adapter: provider }], reclaimable: [DEPLOYMENT_A] });
@@ -198,16 +198,16 @@ describe('reclaimAppDeploymentImages', () => {
     expect(result).toMatchObject({ released: 0, errors: 1 });
   });
 
-  test('a failed provider listing skips that provider and still sweeps the others', async () => {
+  test('a failed provider listing skips that provider: no lookup, no delete, one error', async () => {
     const broken = fakeProvider({ failList: true });
-    const healthy = fakeProvider({ images: [appDeploymentSnapshotName(DEPLOYMENT_B)] });
     const io = fakeIo({
-      providers: [{ name: 'platinum', adapter: broken }, { name: 'daytona', adapter: healthy }],
+      providers: [{ name: 'platinum', adapter: broken }],
       reclaimable: [DEPLOYMENT_B],
     });
     const result = await reclaimAppDeploymentImages({}, io);
-    expect(healthy.deleted).toEqual([appDeploymentSnapshotName(DEPLOYMENT_B)]);
-    expect(result).toMatchObject({ providers: 1, released: 1, errors: 1 });
+    expect(broken.deleted).toEqual([]);
+    expect(io.lookups).toEqual([]);
+    expect(result).toMatchObject({ providers: 0, listed: 0, released: 0, errors: 1 });
   });
 
   test('a pinned image is pending and retried next pass, never counted released', async () => {
@@ -277,7 +277,7 @@ describe('shared App image names', () => {
       { environment: 'staging:https://api.example.test' },
       { environment: 'dev:https://other.example.test' },
       { accountId: '00000000-0000-4000-a000-0000000000a2' },
-      { provider: 'daytona' },
+      { provider: 'retired' },
       { artifactDigest: `sha256:${'cd'.repeat(32)}` },
       { source: { kind: 'dockerfile', dockerfile: 'Dockerfile.prod' } },
       { dockerfile: 'FROM node:24-alpine\n' },
@@ -355,8 +355,6 @@ describe('template quota guard', () => {
   // template count: neither may reclaim or fail the deployment permanently.
   test.each([
     ['a Dockerfile RUN step that prints a disk quota error', 'Platinum template kortix-appimg-dev-abc build failed: RUN npm ci: write /app/node_modules: Disk quota exceeded'],
-    ['a Daytona organization disk quota', 'Snapshot build failed: Total disk quota exceeded (100GB). Please contact support'],
-    ['a Daytona CPU quota', 'Snapshot build failed: Total CPU quota exceeded'],
     ['a pip quota line in a Platinum build log', 'Platinum template kortix-appimg-dev-abc build failed: ERROR: quota exceeded for package index'],
   ])('%s passes through without a reclaim', async (_label, message) => {
     let reclaims = 0;
@@ -370,20 +368,6 @@ describe('template quota guard', () => {
     expect((failure as Error).message).toBe(message);
     expect(reclaims).toBe(0);
     expect(builds).toBe(1);
-  });
-
-  test('a Daytona snapshot-count refusal reclaims like the Platinum template quota', async () => {
-    let reclaims = 0;
-    let builds = 0;
-    await buildWithImageQuotaGuard({
-      provider: 'daytona',
-      build: async () => {
-        builds += 1;
-        if (builds === 1) throw new Error('Snapshot build failed: Organization has reached the maximum number of snapshots (100)');
-      },
-      reclaim: async () => { reclaims += 1; },
-    });
-    expect([builds, reclaims]).toEqual([2, 1]);
   });
 
   test('any other build failure passes through without a reclaim', async () => {
@@ -422,28 +406,25 @@ describe('shared image reclaim pass', () => {
     const asked: string[][] = [];
     const released: string[] = [];
     const io = fakeIo({
-      providers: [
-        { name: 'daytona', adapter: fakeProvider({ failList: true }) },
-        { name: 'platinum', adapter: fakeProvider() },
-      ],
+      providers: [{ name: 'platinum', adapter: fakeProvider({ failList: true }) }],
       sharedReleased: released,
     });
     const result = await reclaimAppDeploymentImages({}, {
       ...io,
       loadUnusedImages: async (limit, providers) => {
         asked.push(providers);
-        return providers.includes('daytona')
-          ? [{ imageName: 'kortix-appimg-prod-aaaaaaaaaaaaaaaaaaaaaaaa', provider: 'daytona' }]
-          : [{ imageName: 'kortix-appimg-dev-bbbbbbbbbbbbbbbbbbbbbbbb', provider: 'platinum' }];
+        return providers.includes('platinum')
+          ? [{ imageName: 'kortix-appimg-dev-bbbbbbbbbbbbbbbbbbbbbbbb', provider: 'platinum' }]
+          : [];
       },
       releaseImage: async (image) => {
         released.push(image.imageName);
-        return image.imageName.includes('-prod-') ? 'pending' : 'released';
+        return 'released';
       },
     });
-    expect(asked).toEqual([['platinum']]);
-    expect(released).toEqual(['kortix-appimg-dev-bbbbbbbbbbbbbbbbbbbbbbbb']);
-    expect(result).toMatchObject({ errors: 1, released: 1, pending: 0 });
+    expect(asked).toEqual([[]]);
+    expect(released).toEqual([]);
+    expect(result).toMatchObject({ errors: 1, released: 0, pending: 0 });
   });
 
   test('the pass asks only for images on the providers configured here', async () => {

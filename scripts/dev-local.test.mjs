@@ -74,7 +74,9 @@ case "$*" in
   *) exit 0 ;;
 esac
 `);
-  stub(bin, 'pgrep', '#!/bin/sh\nexit "$PGREP_ALIVE"\n');
+  // Model one exited tunnel, then a live replacement. A live first tunnel now
+  // correctly stays inside the production DNS grace period.
+  stub(bin, 'pgrep', '#!/bin/sh\n[ "$(cat "$STUB_STATE/cloudflared-n" 2>/dev/null || echo 0)" -gt 1 ]\n');
   stub(bin, 'pkill', '#!/bin/sh\nexit 0\n');
   stub(bin, 'cloudflared', `#!/bin/sh
 n=$(cat "$STUB_STATE/cloudflared-n" 2>/dev/null || echo 0)
@@ -106,7 +108,6 @@ exec /bin/sleep 120
     KORTIX_STRIPE_LISTEN: '0',
     SUPABASE_URL: 'https://supabase.example.test',
     DATABASE_URL: 'postgresql://db.example.test:5432/db',
-    PGREP_ALIVE: '1',
     ...caseEnv,
   };
   const r = spawnSync('bash', [scriptCopy], {
@@ -171,7 +172,7 @@ test('SECONDS already at 40: a fresh wait still gets its own 30s budget', () => 
   // seeds it at 40 and the stub delays the URL, so the tunnel wait must poll
   // several times before it can succeed: a deadline anchored to script
   // uptime instead of the loop gives up after the first poll and fails.
-  const r = runDevLocal({ PGREP_ALIVE: '0', SECONDS: '40', CLOUDFLARED_URL_DELAY: '0.3' });
+  const r = runDevLocal({ SECONDS: '40', CLOUDFLARED_URL_DELAY: '0.3' });
   const output = r.stdout + r.stderr;
   assert.doesNotMatch(output, /timed out waiting for the Cloudflare tunnel URL/);
   assert.match(output, /Cloud sandbox callback ready/);
@@ -184,7 +185,7 @@ test('SECONDS already at 40: a fresh wait still gets its own 30s budget', () => 
 });
 
 test('started quick tunnel: the watchdog still rotates a dead tunnel and bounces the API', () => {
-  const r = runDevLocal({ PGREP_ALIVE: '0' });
+  const r = runDevLocal({});
   const output = r.stdout + r.stderr;
   assert.match(output, /Cloud sandbox callback ready/);
   assert.match(output, /tunnel rotated/);
@@ -195,4 +196,15 @@ test('started quick tunnel: the watchdog still rotates a dead tunnel and bounces
     'https://stub-tunnel-1.trycloudflare.com',
     'https://stub-tunnel-2.trycloudflare.com',
   ]);
+});
+
+test('default provider e2b: a quick tunnel starts, the API never gets a loopback KORTIX_URL', () => {
+  const r = runDevLocal({ ALLOWED_SANDBOX_PROVIDERS: 'e2b', E2B_API_KEY: 'e2b_stub_key', PGREP_ALIVE: '0' });
+  const output = r.stdout + r.stderr;
+  assert.match(output, /Cloud sandbox callback ready/);
+  assert.doesNotMatch(output, /Tunnel skipped/);
+  assert.equal(r.status, 0, output);
+  const urls = apiStarts(r).map((line) => line.split('KORTIX_URL=')[1]);
+  assert.ok(urls.length > 0, output);
+  assert.ok(urls.every((u) => u.endsWith('.trycloudflare.com')), urls.join(', '));
 });

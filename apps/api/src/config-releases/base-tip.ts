@@ -21,11 +21,28 @@
  */
 
 import { baseTipChecks } from '@kortix/db';
-import { and, eq, isNull, lt, ne, or } from 'drizzle-orm';
+import { and, eq, gte, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { refreshIntervalMs, refreshMirror, resolveCommitShaAt, type GitBackedProject } from '../projects/surface';
-import { db } from '../shared/db';
+import { db, withDbTransaction } from '../shared/db';
 
 const EXPIRED = new Date(0);
+// Empty is not a Git ref. This row retains the project's last invalidation,
+// including for refs no process had checked when that invalidation ran.
+const PROJECT_FENCE = '';
+
+async function withProjectFence<T>(projectId: string, action: () => Promise<T>, exclusive = false): Promise<T> {
+  return withDbTransaction(async () => {
+    const lock = exclusive ? sql`pg_advisory_xact_lock` : sql`pg_advisory_xact_lock_shared`;
+    await db.execute(sql`select ${lock}(hashtextextended(${`base-tips:${projectId}`}, 0))`);
+    return action();
+  });
+}
+
+async function projectInvalidatedAt(projectId: string): Promise<Date | null> {
+  const [fence] = await db.select({ at: baseTipChecks.provenAt }).from(baseTipChecks)
+    .where(and(eq(baseTipChecks.projectId, projectId), eq(baseTipChecks.ref, PROJECT_FENCE)));
+  return fence?.at ?? null;
+}
 
 /** Ask the upstream for `ref`'s tip now, and bring the mirror to it. */
 async function askUpstream(project: GitBackedProject, ref: string): Promise<string> {
@@ -42,22 +59,42 @@ export interface BaseTipStore {
 
 export const dbBaseTipStore: BaseTipStore = {
   async claim(projectId, ref, now, staleBefore) {
-    const [won] = await db
-      .insert(baseTipChecks)
-      .values({ projectId, ref, tip: null, checkedAt: now })
-      .onConflictDoUpdate({
-        target: [baseTipChecks.projectId, baseTipChecks.ref],
-        set: { checkedAt: now },
-        setWhere: lt(baseTipChecks.checkedAt, staleBefore),
-      })
-      .returning({ checkedAt: baseTipChecks.checkedAt });
-    if (won) return { won: now };
-    const [row] = await db
+    // Nearly every ask finds a tip proven inside the interval. This is the answer the fence gives
+    // it, in one read: no transaction, and no lock on the one row every box of the project asks for.
+    // An expiry clears the tip and `checked_at` in one commit, so a read after it goes to the fence.
+    const [fresh] = await db
       .select({ tip: baseTipChecks.tip })
       .from(baseTipChecks)
-      .where(and(eq(baseTipChecks.projectId, projectId), eq(baseTipChecks.ref, ref)))
+      .where(
+        and(
+          eq(baseTipChecks.projectId, projectId),
+          eq(baseTipChecks.ref, ref),
+          gte(baseTipChecks.checkedAt, staleBefore),
+          isNotNull(baseTipChecks.tip),
+          isNotNull(baseTipChecks.provenAt),
+        ),
+      )
       .limit(1);
-    return { tip: row?.tip ?? null };
+    if (fresh?.tip) return { tip: fresh.tip };
+    return withProjectFence(projectId, async () => {
+      const invalidatedAt = await projectInvalidatedAt(projectId);
+      const [won] = await db
+        .insert(baseTipChecks)
+        .values({ projectId, ref, tip: null, checkedAt: now, provenAt: invalidatedAt })
+        .onConflictDoUpdate({
+          target: [baseTipChecks.projectId, baseTipChecks.ref],
+          set: { checkedAt: now },
+          setWhere: lt(baseTipChecks.checkedAt, staleBefore),
+        })
+        .returning({ checkedAt: baseTipChecks.checkedAt });
+      if (won) return { won: now };
+      const [row] = await db
+        .select({ tip: baseTipChecks.tip, provenAt: baseTipChecks.provenAt })
+        .from(baseTipChecks)
+        .where(and(eq(baseTipChecks.projectId, projectId), eq(baseTipChecks.ref, ref)))
+        .limit(1);
+      return { tip: row?.provenAt ? row.tip : null };
+    });
   },
   async record(projectId, ref, claimedAt, tip) {
     await db
@@ -65,7 +102,16 @@ export const dbBaseTipStore: BaseTipStore = {
       // The claim time is when this check asked: the tip was current then or later.
       .set(tip ? { tip, provenAt: claimedAt } : { checkedAt: EXPIRED })
       .where(
-        and(eq(baseTipChecks.projectId, projectId), eq(baseTipChecks.ref, ref), eq(baseTipChecks.checkedAt, claimedAt)),
+        and(
+          eq(baseTipChecks.projectId, projectId),
+          eq(baseTipChecks.ref, ref),
+          eq(baseTipChecks.checkedAt, claimedAt),
+          or(
+            isNull(baseTipChecks.provenAt),
+            lt(baseTipChecks.provenAt, claimedAt),
+            and(isNotNull(baseTipChecks.tip), eq(baseTipChecks.provenAt, claimedAt)),
+          ),
+        ),
       );
   },
 };
@@ -105,10 +151,16 @@ export async function sharedBaseTip(
 
 /** A base ref of the project moved: the next request asks the upstream. Every ref, as `invalidateDesiredRelease` does. */
 export async function expireBaseTips(projectId: string): Promise<void> {
-  await db
-    .update(baseTipChecks)
-    .set({ checkedAt: EXPIRED, provenAt: null })
-    .where(eq(baseTipChecks.projectId, projectId));
+  await withProjectFence(projectId, async () => {
+    await db.insert(baseTipChecks).values({ projectId, ref: PROJECT_FENCE, tip: null, checkedAt: EXPIRED })
+      .onConflictDoNothing();
+    await db
+      .update(baseTipChecks)
+      // With no tip, proven_at is an invalidation fence, not a proof. Claims
+      // preserve it so work started before the move cannot repopulate the row.
+      .set({ tip: null, checkedAt: EXPIRED, provenAt: sql`clock_timestamp()` })
+      .where(eq(baseTipChecks.projectId, projectId));
+  }, true);
 }
 
 /**
@@ -143,19 +195,24 @@ export async function storedBaseTipProof(
  * rejects this proof everywhere (`invalidatedAt`). Three rules keep the claim
  * protocol intact: an expired row stays expired (a base move must make the
  * next check ask), a newer proof is never replaced by an older one, and
- * `checked_at` moves only for a new row.
+ * `checked_at` moves only for a new row. Invalidation clears the tip but
+ * keeps its time in `proven_at`, so a new claim cannot erase that fence.
  */
 export async function publishBaseTipProof(projectId: string, ref: string, tip: string, askedAt: number): Promise<void> {
   const at = new Date(askedAt);
-  await db
-    .insert(baseTipChecks)
-    .values({ projectId, ref, tip, checkedAt: at, provenAt: at })
-    .onConflictDoUpdate({
-      target: [baseTipChecks.projectId, baseTipChecks.ref],
-      set: { tip, provenAt: at },
-      setWhere: and(
-        ne(baseTipChecks.checkedAt, EXPIRED),
-        or(isNull(baseTipChecks.provenAt), lt(baseTipChecks.provenAt, at)),
-      ),
-    });
+  await withProjectFence(projectId, async () => {
+    const invalidatedAt = await projectInvalidatedAt(projectId);
+    if (invalidatedAt && askedAt <= invalidatedAt.getTime()) return;
+    await db
+      .insert(baseTipChecks)
+      .values({ projectId, ref, tip, checkedAt: at, provenAt: at })
+      .onConflictDoUpdate({
+        target: [baseTipChecks.projectId, baseTipChecks.ref],
+        set: { tip, provenAt: at },
+        setWhere: and(
+          ne(baseTipChecks.checkedAt, EXPIRED),
+          or(isNull(baseTipChecks.provenAt), lt(baseTipChecks.provenAt, at)),
+        ),
+      });
+  });
 }

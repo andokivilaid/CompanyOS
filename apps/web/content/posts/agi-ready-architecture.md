@@ -79,7 +79,7 @@ Work reaches `main` one way: through an approved change request. The sandbox is 
 
 AGI-level work will not fit into a single HTTP request. An agent should be able to sleep for three months, wake because an event fired, reload its identity and state, and continue correctly. Kortix sessions are durable: stop a running session and it pauses in place with its compute metering closed; resume it and it picks up where it left off. Retryable failures auto-resume a turn with bounded backoff; the user keeps control through a kill switch.
 
-Triggers declare their own session strategy — a fresh session each run, a reused loop session, or a pinned one — so a long-lived operator can carry context across invocations instead of restarting cold every time the clock ticks.
+Triggers declare their own session strategy — a fresh session each run, a reused session, or a pinned one — so a long-lived operator can carry context across invocations instead of restarting cold every time the clock ticks.
 
 ## Every consequential action is auditable and evaluable
 

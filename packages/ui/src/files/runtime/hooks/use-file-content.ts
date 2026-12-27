@@ -2,7 +2,7 @@
 
 import type { FileContent } from '../../../internal/files/types';
 import { isSandboxNotReadyError } from '@kortix/sdk';
-import { fileContentKeys, useRuntimeStore } from '@kortix/sdk/react';
+import { fileContentKeys } from '@kortix/sdk/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { readRuntimeFileWithRetry } from '../../../internal/files/runtime-file-read';
 import { readFile } from '../../../internal/files/runtime-files';
@@ -16,6 +16,7 @@ import {
 } from '../../../internal/files/file-read-retry';
 import { useServerHealth } from './use-server-health';
 import { isSystemDirectoryPath } from './system-dir';
+import { useFilesScope } from './use-files-scope';
 
 // Keyed by the SDK factory: the live event stream invalidates it on
 // `file.edited` and at turn end, so an open viewer shows the agent's edit.
@@ -31,7 +32,7 @@ export function useFileContent(
   filePath: string | null,
   options?: { enabled?: boolean; staleTime?: number },
 ) {
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
+  const serverUrl = useFilesScope();
   // Asleep, not booting — the re-read below takes the slow lane.
   const { parked } = useServerHealth();
 
@@ -70,7 +71,7 @@ export function useFileContent(
  */
 export function useInvalidateFileContent() {
   const queryClient = useQueryClient();
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
+  const serverUrl = useFilesScope();
 
   return (filePath?: string) => {
     if (filePath) {

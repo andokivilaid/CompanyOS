@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Grammar contract: forbidden chrome that must never reappear in ANY
-// tool view — gradients, shadows, the old rounded-2xl cards, raw palette
+// tool view — gradients, shadows, the old rounded-3xl cards, raw palette
 // accent colors (sky/emerald/purple/amber), and a literal "Loading..." text
 // node rendered outside `TextShimmer` (the grammar's one sanctioned pending
 // treatment). The last clause is a JSX-text-position match — `>Loading...<`
@@ -14,12 +14,12 @@ import { join } from 'node:path';
 // prop-bearing tag (`<TextShimmer className=...>Loading...`) would
 // false-positive; none exist today, tighten if one legitimately appears.
 const FORBIDDEN =
-  /rounded-2xl|shadow-(sm|md|lg|xl)|bg-gradient|text-(sky|emerald|purple)-\d|text-amber-\d|(?<!TextShimmer)>\s*Loading\.\.\.\s*</;
+  /rounded-3xl|shadow-(sm|md|lg|xl)|bg-gradient|text-(sky|emerald|purple)-\d|text-amber-\d|(?<!TextShimmer)>\s*Loading\.\.\.\s*</;
 
 // Task 8 goes exhaustive: every .tsx view file in tool/tools/ must conform —
 // not just the files converted so far. Test files (*.test.tsx) are excluded
 // because they legitimately assert on these strings as literals (e.g.
-// `expect(html).not.toContain('rounded-2xl')`), which would otherwise read
+// `expect(html).not.toContain('rounded-3xl')`), which would otherwise read
 // as false positives.
 describe('tool/tools/ conformance — no bespoke design system anywhere in tool/tools/', () => {
   const dir = join(__dirname);
@@ -32,7 +32,7 @@ describe('tool/tools/ conformance — no bespoke design system anywhere in tool/
   });
 
   for (const file of viewFiles) {
-    test(`${file} has no forbidden gradient/shadow/rounded-2xl/raw-palette/literal-Loading classes`, () => {
+    test(`${file} has no forbidden gradient/shadow/rounded-3xl/raw-palette/literal-Loading classes`, () => {
       const source = readFileSync(join(dir, file), 'utf8');
       const match = source.match(FORBIDDEN);
       expect(match).toBeNull();

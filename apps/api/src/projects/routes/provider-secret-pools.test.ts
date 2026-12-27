@@ -252,7 +252,7 @@ test('a stored selection reads back, and a null selection clears it', async () =
 test('an unknown provider is refused', async () => {
   const response = await put('nobody', [keyId(1)]);
   expect(response.status).toBe(400);
-  expect(await response.json()).toEqual({ error: 'Unknown provider' });
+  expect(await response.json()).toEqual({ error: 'Unknown provider', code: 'provider_unknown' });
   expect(writes).toBe(0);
 });
 
@@ -263,7 +263,7 @@ test('at most ten distinct keys per provider', async () => {
   expect((await put('anthropic', tooMany)).status).toBe(400);
   const duplicate = await put('anthropic', [keyId(1), keyId(1)]);
   expect(duplicate.status).toBe(400);
-  expect(await duplicate.json()).toEqual({ error: 'Invalid or duplicate secret id' });
+  expect(await duplicate.json()).toEqual({ error: 'Invalid or duplicate secret id', code: 'invalid_secret_ids' });
   expect(writes).toBe(0);
   expect((await put('anthropic', tooMany.slice(0, MAX_KEYS_PER_PROVIDER))).status).toBe(200);
 });
@@ -299,7 +299,7 @@ test('the caller cannot select a key granted only to the session owner', async (
   keys = [projectKey(1, { accessMode: 'members', grants: [ownerId] })];
   const response = await put('anthropic', [keyId(1)]);
   expect(response.status).toBe(403);
-  expect(await response.json()).toEqual({ error: 'Secret unavailable or not granted' });
+  expect(await response.json()).toEqual({ error: 'Secret unavailable or not granted', code: 'provider_secret_not_usable' });
 });
 
 test('a key of another project, an inactive key, or a missing key is refused', async () => {
@@ -307,7 +307,7 @@ test('a key of another project, an inactive key, or a missing key is refused', a
   for (const id of [keyId(1), keyId(2), keyId(3)]) {
     const response = await put('anthropic', [id]);
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'Secret unavailable or not granted' });
+    expect(await response.json()).toEqual({ error: 'Secret unavailable or not granted', code: 'provider_secret_not_usable' });
   }
   expect(writes).toBe(0);
 });
@@ -370,7 +370,9 @@ test('ChatGPT connections are the codex provider`s CODEX_AUTH_JSON keys', async 
   agentEnv = ['ANTHROPIC_API_KEY'];
   const response = await put('codex', [keyId(1)]);
   expect(response.status).toBe(403);
-  expect(await response.json()).toEqual({ error: 'Agent cannot use this provider secret' });
+  const body = (await response.json()) as { error: string; code: string };
+  expect(body.code).toBe('agent_secret_not_granted');
+  expect(body.error).toContain('CODEX_AUTH_JSON');
 });
 
 test('a machine-owned session cannot select personal resources', async () => {
@@ -412,7 +414,7 @@ test('a service-account caller cannot select a key granted to one member', async
   keys = [projectKey(1, { accessMode: 'members', grants: [ownerId] })];
   const response = await put('anthropic', [keyId(1)]);
   expect(response.status).toBe(403);
-  expect(await response.json()).toEqual({ error: 'Secret unavailable or not granted' });
+  expect(await response.json()).toEqual({ error: 'Secret unavailable or not granted', code: 'provider_secret_not_usable' });
   expect(writes).toBe(0);
 });
 

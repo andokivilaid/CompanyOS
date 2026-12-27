@@ -99,6 +99,25 @@ export function authRateLimitCopy(
   return null;
 }
 
+/**
+ * Human copy for a new password that GoTrue refuses (`422 weak_password`).
+ * Hosted Supabase requires 8 characters and refuses passwords found in the
+ * HaveIBeenPwned breach list (CASA 1.1.1, 2026-12-05). `reasons` comes from
+ * supabase-js `AuthWeakPasswordError`. A short password names the minimum
+ * first, because that is the first thing to fix. Null for any other error or
+ * an unknown reason: the caller keeps its existing handling.
+ */
+export function authWeakPasswordCopy(
+  error: { code?: string | null; reasons?: readonly string[] | null } | null | undefined,
+  tI18nComplete: UiTranslator,
+): string | null {
+  if (error?.code !== 'weak_password') return null;
+  const reasons = error.reasons ?? [];
+  if (reasons.includes('length')) return tI18nComplete.raw('text2005290ddda9');
+  if (reasons.includes('pwned')) return tI18nComplete.raw('authPasswordBreached');
+  return null;
+}
+
 export interface CredentialsCopy {
   title: string;
   description: string | null;

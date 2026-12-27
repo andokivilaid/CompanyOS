@@ -3,71 +3,11 @@ import { describe, expect, test } from 'bun:test';
 import type { RoleAssignment } from '@kortix/sdk';
 
 import {
-  GRANTABLE_PROJECT_PERMISSIONS,
-  HUMAN_ONLY_PERMISSIONS,
   agentIdentityFor,
   agentRolesQueryKey,
   ceilingAssignments,
-  computeAgentAuthority,
-  expandPermissionGrant,
   projectAgentAssignmentsQueryKey,
-  rolePermissionsId,
 } from './agent-principals';
-
-describe('computeAgentAuthority — kortix_permissions ∩ ceiling − HUMAN_ONLY', () => {
-  test('no bound role: the default ceiling keeps every declared permission except human-only', () => {
-    const result = computeAgentAuthority(
-      ['project.file.read', 'project.members.manage', 'project.credentials.issue'],
-      null,
-    );
-    expect(result.effective).toEqual(['project.file.read', 'project.members.manage', 'project.read']);
-    expect(result.humanOnly).toEqual(['project.credentials.issue']);
-    expect(result.outsideCeiling).toEqual([]);
-  });
-
-  test('a bound role caps the declared list; project.read is always granted', () => {
-    const result = computeAgentAuthority(
-      ['project.file.read', 'project.file.write', 'project.credentials.issue'],
-      ['project.read', 'project.file.read'],
-    );
-    expect(result.effective).toEqual(['project.file.read', 'project.read']);
-    expect(result.outsideCeiling).toEqual(['project.file.write']);
-    expect(result.humanOnly).toEqual(['project.credentials.issue']);
-  });
-
-  test('"*" alone or in a list is `all`', () => {
-    const all = computeAgentAuthority('all', null);
-    expect(computeAgentAuthority(['*', 'project.gitops.merge'], null)).toEqual(all);
-    expect(computeAgentAuthority('*', null)).toEqual(all);
-  });
-
-  test('`all` expands to every grantable permission and never yields a human-only one', () => {
-    const result = computeAgentAuthority('all', null);
-    expect(result.declared.length).toBe(GRANTABLE_PROJECT_PERMISSIONS.length);
-    for (const p of HUMAN_ONLY_PERMISSIONS) expect(result.effective).not.toContain(p);
-    expect(result.humanOnly).toEqual([]);
-    expect(result.effective.length).toBe(GRANTABLE_PROJECT_PERMISSIONS.length);
-  });
-
-  test('a human-only permission named in an explicit list is dropped and reported', () => {
-    const result = computeAgentAuthority(['project.credentials.issue', 'billing.write'], null);
-    expect(result.humanOnly).toEqual(['billing.write', 'project.credentials.issue']);
-    expect(result.effective).toEqual(['project.read']);
-  });
-
-  test('none / missing grant leaves only project.read', () => {
-    expect(computeAgentAuthority('none', null).effective).toEqual(['project.read']);
-    expect(computeAgentAuthority(undefined, ['project.file.read']).effective).toEqual([
-      'project.read',
-    ]);
-    expect(expandPermissionGrant([])).toEqual([]);
-  });
-
-  test('no human-only permission is in the grantable catalog (drift guard)', () => {
-    expect(HUMAN_ONLY_PERMISSIONS).toContain('project.credentials.issue');
-    for (const p of HUMAN_ONLY_PERMISSIONS) expect(GRANTABLE_PROJECT_PERMISSIONS).not.toContain(p);
-  });
-});
 
 describe('agent identity + ceiling assignment selection', () => {
   const row = (over: Partial<RoleAssignment>): RoleAssignment => ({
@@ -112,36 +52,6 @@ describe('agent identity + ceiling assignment selection', () => {
       'keep-project',
       'keep-account',
     ]);
-  });
-});
-
-describe('rolePermissionsId — system roles go by wire id, custom roles by id', () => {
-  const roles = [
-    { role_id: 'builtin:user', key: 'member', is_system: true, resource_type: 'project' as const },
-    { role_id: 'builtin:member', key: 'member', is_system: true, resource_type: 'account' as const },
-    { role_id: 'builtin:manager', key: 'manager', is_system: true, resource_type: 'project' as const },
-  ];
-  test('a project `member` assignment resolves to builtin:user, not the account member', () => {
-    expect(
-      rolePermissionsId(
-        { role_id: 'uuid-1', role_key: 'member', role_is_system: true, scope_type: 'project' },
-        roles,
-      ),
-    ).toBe('builtin:user');
-  });
-  test('a custom role keeps its own id; an unknown system role is null', () => {
-    expect(
-      rolePermissionsId(
-        { role_id: 'custom-9', role_key: 'finance', role_is_system: false, scope_type: 'project' },
-        roles,
-      ),
-    ).toBe('custom-9');
-    expect(
-      rolePermissionsId(
-        { role_id: 'uuid-2', role_key: 'viewer', role_is_system: true, scope_type: 'project' },
-        roles,
-      ),
-    ).toBeNull();
   });
 });
 

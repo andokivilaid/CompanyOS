@@ -203,7 +203,7 @@ function Invite({ onDone }: { onDone: () => void }) {
             )}
           </div>
         ))}
-        <Button variant="ghost" size="sm" className="-ml-2" onClick={() => setRows([...rows, { email: '', role: 'member' }])}>
+        <Button variant="ghost" className="-ml-2" onClick={() => setRows([...rows, { email: '', role: 'member' }])}>
           <PlusIcon className="size-4" /> Add another
         </Button>
       </div>

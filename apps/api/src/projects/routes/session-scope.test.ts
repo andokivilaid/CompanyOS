@@ -34,6 +34,7 @@ let sessionRow: {
 };
 let agentGrant: { env: string[] | 'all'; connectors: string[] | 'all' } | null = null;
 let grantThrows = false;
+let grantError = 'manifest unreadable';
 /** Stored session-binding rows, keyed by alias. */
 let durableBindings: Record<string, string> = {};
 /** What the (mocked) resolver answers before and after the write+invalidate. */
@@ -68,6 +69,7 @@ beforeEach(() => {
   };
   agentGrant = null;
   grantThrows = false;
+  grantError = 'manifest unreadable';
   durableBindings = {};
   effectiveBefore = {};
   effectiveAfter = {};
@@ -125,7 +127,7 @@ const realSecretGrant = await import('../lib/secret-grant');
 mock.module('../lib/secret-grant', () => ({
   ...realSecretGrant,
   resolveSessionAgentGrant: async () => {
-    if (grantThrows) throw new Error('manifest unreadable');
+    if (grantThrows) throw new Error(grantError);
     return agentGrant;
   },
 }));
@@ -229,6 +231,18 @@ const fakeDb: any = {
   transaction: async (fn: (tx: unknown) => Promise<void>) => fn(fakeDb),
 };
 mock.module('../../shared/db', () => ({ db: fakeDb }));
+
+const loggedWarnings: Array<{ message: string; context?: Record<string, unknown> }> = [];
+mock.module('../../lib/logger', () => ({
+  logger: {
+    debug: () => {},
+    info: () => {},
+    warn: (message: string, context?: Record<string, unknown>) => {
+      loggedWarnings.push({ message, context });
+    },
+    error: () => {},
+  },
+}));
 
 (await import('./session-scope')).registerSessionScopeRoutes();
 
@@ -511,5 +525,26 @@ describe('GET scope — page-view git reads', () => {
     const response = await app.request(base);
     expect(response.status).toBe(200);
     expect(staleReadCalls).toBe(1);
+  });
+
+  test('the 409 body holds a short sentence and no git output; the raw text stays in the server log', async () => {
+    grantThrows = true;
+    grantError = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+    loggedWarnings.length = 0;
+    const response = await app.request(base);
+    expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body).toEqual({
+      error: 'This repository could not be read, so the session scope cannot be determined.',
+      code: 'AGENT_GRANT_UNRESOLVED',
+    });
+    expect(JSON.stringify(body)).not.toContain('fatal');
+    expect(JSON.stringify(body)).not.toContain('terminal prompts disabled');
+    expect(loggedWarnings).toHaveLength(1);
+    expect(loggedWarnings[0].context).toMatchObject({
+      projectId,
+      sessionId,
+      error: grantError,
+    });
   });
 });

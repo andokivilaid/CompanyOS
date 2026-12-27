@@ -284,6 +284,19 @@ describe('handleImageRequest', () => {
     expect(body.provider).toBe('xai');
   });
 
+  test('a Google AI Ultra plan login is an OAuth bearer, not an API key; a 401 refreshes it once', async () => {
+    const planLogin: UpstreamDescriptor = { ...google, apiKey: 'ya29.plan-access-1', refreshableCredential: true };
+    let n = 0;
+    const { calls, run } = setup(
+      { resolveUpstream: async () => [planLogin], refreshCredential: async (_p, d) => ({ ...d, apiKey: 'ya29.plan-access-2' }) },
+      async () => (n++ === 0 ? new Response('expired', { status: 401 }) : geminiImage()),
+    );
+    const response = await run({ model: 'google/gemini-2.5-flash-image', prompt: 'a red cube' });
+    expect(response.status).toBe(200);
+    expect(calls.map((call) => header(call, 'authorization'))).toEqual(['Bearer ya29.plan-access-1', 'Bearer ya29.plan-access-2']);
+    expect(calls.map((call) => header(call, 'x-goog-api-key'))).toEqual([null, null]);
+  });
+
   test('gemini native generate with aspect ratio and an edit with inlineData', async () => {
     const { calls, run } = setup({ resolveUpstream: async () => [google] }, async () => geminiImage());
     const generated = await run({ model: 'google/gemini-2.5-flash-image', prompt: 'a red cube', aspect_ratio: '16:9' });
@@ -753,6 +766,19 @@ describe('handleImageRequest', () => {
     expect(body.resolved_model).toBe('gpt-image-2');
   });
 
+  test('a pooled account that does not run the model moves to the next; any other 400 is final', async () => {
+    const pooled = async () => [codex, { ...codex, apiKey: 'access-b', poolSecretId: 'secret-2' }];
+    const answer = (detail: string) => async (_url: string, init?: RequestInit) =>
+      new Headers(init?.headers).get('authorization') === 'Bearer access-b' ? okImage() : json({ detail }, 400);
+    const refused = setup({ resolveUpstream: pooled }, answer("The 'gpt-image-2' model is not supported when using Codex with a ChatGPT account."));
+    expect((await refused.run({ model: 'codex/gpt-image-2', prompt: 'a red cube' })).status).toBe(200);
+    expect(refused.calls).toHaveLength(2);
+
+    const invalid = setup({ resolveUpstream: pooled }, answer('Invalid size.'));
+    expect((await invalid.run({ model: 'codex/gpt-image-2', prompt: 'a red cube' })).status).toBe(400);
+    expect(invalid.calls).toHaveLength(1);
+  });
+
   test('a 429 on one pooled account moves to the next without a cooldown', async () => {
     let n = 0;
     const cooldowns: unknown[][] = [];
@@ -783,6 +809,41 @@ describe('handleImageRequest', () => {
       expect(body.message).toBe(JSON.parse(raw).error.message);
       expect(body.suggestion).toBe(suggestion);
     }
+  });
+
+  test('an explicit ChatGPT image denial preserves provider and status without exposing the JSON envelope', async () => {
+    const { run, calls } = setup({}, async () => Response.json({ detail: 'Forbidden' }, { status: 403 }));
+    const response = await run({ model: 'codex/gpt-image-2', prompt: 'a red cube' });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      code: 'image_upstream_error',
+      provider: 'openai-codex',
+      message: 'Forbidden',
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  test('a failed image request does not leak another provider or contaminate a successful retry', async () => {
+    const google = 'google/gemini-2.5-flash-image';
+    const chatgpt = 'codex/gpt-image-2';
+    const resolved: string[] = [];
+    const { run, calls } = setup({
+      resolveUpstream: async (_principal, model) => {
+        resolved.push(model);
+        if (model === google) throw new GatewayResolutionError('provider_not_connected', 'No google API key is connected for this project.', 'Add a google API key in project settings, then retry.');
+        return [codex];
+      },
+    }, async () => calls.length === 1 ? Response.json({ detail: 'Forbidden' }, { status: 403 }) : okImage());
+
+    const denied = await run({ model: chatgpt, prompt: 'a red cube' });
+    expect(await denied.json()).toMatchObject({ provider: 'openai-codex', code: 'image_upstream_error' });
+    expect(resolved).toEqual([chatgpt]);
+    const missing = await run({ model: google, prompt: 'a red cube' });
+    expect(await missing.json()).toMatchObject({ provider: 'google', code: 'provider_not_connected', message: 'No google API key is connected for this project.' });
+    expect(calls).toHaveLength(1);
+    const success = await run({ model: chatgpt, prompt: 'a red cube' });
+    expect(success.status).toBe(200);
+    expect(await success.json()).toMatchObject({ provider: 'openai-codex', data: [{ b64_json: FAKE_B64 }] });
   });
 
   test('a missing bearer token is 401 before the body is read', async () => {

@@ -932,6 +932,35 @@ describe('the owner changes access through Kortix (POST /tunnel/connections/:id/
     expect((await post(BOB, { mode: 'off' })).status).toBe(404);
   });
 
+  test('linked sessions show to the owner while online, outlive an access change, and never show offline or to another member', async () => {
+    const links = [{ sessionId: 's-1', projectId: 'p-1', sessionTitle: 'Dev server', ports: [{ port: 3000, local: 3000, web: true }] }];
+    const seen = async (userId: string) => {
+      const rows = (await (await request('GET', '/v1/tunnel/connections', tokens[userId]!)).json()) as Array<{ tunnelId: string; access: { links?: unknown } }>;
+      return rows.find((row) => row.tunnelId === laptop);
+    };
+    await connectFakeAgent({ controlsAccess: true, access: { ...NOW_ACCESS, links } });
+    expect((await seen(ALICE))?.access.links).toEqual(links);
+    expect(await seen(BOB)).toBeUndefined();
+    answer = async () => ({ ...NOW_ACCESS, mode: 'always' });
+    expect((await post(ALICE, { mode: 'always' })).status).toBe(200);
+    expect((await seen(ALICE))?.access).toMatchObject({ mode: 'always', links });
+    // The session unlinks while the machine holds the change: its newer report wins.
+    const desktopPermissions = { accessibility: true, screenRecording: true };
+    answer = async () => {
+      await db
+        .update(tunnelConnections)
+        .set({ machineInfo: { controlsAccess: true, access: { ...NOW_ACCESS, desktopPermissions, links: [] } } })
+        .where(eq(tunnelConnections.tunnelId, laptop));
+      return { ...NOW_ACCESS, mode: 'off' };
+    };
+    const changed = await post(ALICE, { mode: 'off' });
+    expect(changed.status).toBe(200);
+    expect((await seen(ALICE))?.access).toMatchObject({ mode: 'off', desktopPermissions, links: [] });
+    answer = async () => NOW_ACCESS;
+    await db.update(tunnelConnections).set({ status: 'offline' }).where(eq(tunnelConnections.tunnelId, laptop));
+    expect((await seen(ALICE))?.access).not.toHaveProperty('links');
+  });
+
   test('a session credential is refused: an agent never changes access', async () => {
     const tunnel = new Hono();
     tunnel.use('*', async (c, next) => {
@@ -1022,6 +1051,7 @@ describe('the owner changes access through Kortix (POST /tunnel/connections/:id/
       keepAwakeSupported: true,
       pendingRequest: { capability: 'shell', requestedAt: '2030-01-01T11:58:00.000Z', id: 'dropped' },
       desktopPermissions: { accessibility: false, screenRecording: true },
+      links: [{ sessionId: 's-1', projectId: 'p-1', sessionTitle: 'Dev server', since: 'dropped', ports: [{ port: 3000, local: 3001, web: true }] }],
       extra: 'dropped',
     };
     expect(parseAccessState(report)).toEqual({
@@ -1032,7 +1062,9 @@ describe('the owner changes access through Kortix (POST /tunnel/connections/:id/
       keepAwakeSupported: true,
       pendingRequest: { capability: 'shell', requestedAt: '2030-01-01T11:58:00.000Z' },
       desktopPermissions: { accessibility: false, screenRecording: true },
+      links: [{ sessionId: 's-1', projectId: 'p-1', sessionTitle: 'Dev server', ports: [{ port: 3000, local: 3001, web: true }] }],
     });
+    expect(parseAccessState({ ...report, links: [{ sessionId: 's-1', ports: [{ port: 'x' }] }] })).not.toHaveProperty('links');
     expect(computerAccessView({ access: report, controlsAccess: true }, now)).toMatchObject({
       grantedUntil: null,
       deniedUntil: '2030-01-01T12:05:00.000Z',

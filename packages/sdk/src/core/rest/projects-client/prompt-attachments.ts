@@ -38,6 +38,8 @@ export interface PromptAttachmentUpload extends PromptAttachment {
    * succeeded. Reset to 0 when completion answers `attachment_not_uploaded`.
    */
   received_bytes: number;
+  /** Retained across completion retries after an ambiguous S3 PUT. */
+  expected_sha256?: string;
 }
 
 export interface PromptAttachmentUploadOptions {
@@ -349,8 +351,13 @@ async function sendDirect(
       await retry(() => putDirect(target, file, options), options.signal);
     } catch (error) {
       const status = storageStatus(error);
-      // 409: an earlier PUT whose response was lost stored the object. Completion verifies it.
-      if (status !== 409) {
+      // A conditional S3 retry can find bytes from a previous PUT whose reply
+      // was lost. Ask completion to verify the file before accepting those bytes.
+      if ((status === 409 || status === 412) && target.headers['if-none-match'] === '*') {
+        const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+        const expected_sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+        upload = { ...upload, expected_sha256 };
+      } else if (status !== 409) {
         if (resigned || !(status === 400 || status === 401 || status === 403)) throw error;
         // Storage refused the token (expiry or clock skew). Re-sign the same attachment once.
         resigned = true;
@@ -445,7 +452,7 @@ export async function uploadPromptAttachment(
         unwrap(
           await backendApi.post<PromptAttachment>(
             `${endpoint}/complete`,
-            {},
+            upload.expected_sha256 ? { expected_sha256: upload.expected_sha256 } : {},
             { ...quiet, signal: options.signal, timeout: COMPLETE_TIMEOUT_MS },
           ),
           'Failed to complete attachment upload',

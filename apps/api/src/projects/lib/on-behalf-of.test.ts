@@ -62,6 +62,18 @@ describe('decideSessionOnBehalfOf', () => {
     expect(decideSessionOnBehalfOf({ ...child, parentOnBehalfOf: undefined })).toBeNull();
   });
 
+  test('a private session acts for its creator only, never for a parent handed to someone else', () => {
+    const child = { ...base, metadata: { spawned_by_session: 'parent' }, visibility: 'private', createdBy: HUMAN };
+    // The parent session was shared and a colleague prompted it: its token now acts for OTHER.
+    expect(decideSessionOnBehalfOf({ ...child, parentOnBehalfOf: OTHER })).toBeNull();
+    expect(decideSessionOnBehalfOf({ ...child, parentOnBehalfOf: HUMAN })).toBe(HUMAN);
+    // A wake by someone else re-mints a root private session: not on their behalf.
+    expect(decideSessionOnBehalfOf({ ...base, userId: OTHER, visibility: 'private', createdBy: HUMAN })).toBeNull();
+    expect(decideSessionOnBehalfOf({ ...base, visibility: 'private', createdBy: HUMAN })).toBe(HUMAN);
+    // A shared session keeps the inherited value.
+    expect(decideSessionOnBehalfOf({ ...child, visibility: 'restricted', parentOnBehalfOf: OTHER })).toBe(OTHER);
+  });
+
   test('a value cleared by another human prompt is never restored by a re-mint', () => {
     expect(decideSessionOnBehalfOf({ ...base, metadata: { on_behalf_of_cleared_at: '2026-09-22T00:00:00Z' } })).toBeNull();
   });

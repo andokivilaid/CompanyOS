@@ -20,7 +20,7 @@ import { UiLink as Link } from '../../providers/ui-provider';
 import { openStepsFor } from './setup-steps';
 import { useSetupBannerSnoozed } from './setup-banner-snooze';
 import { useSetupSteps } from './use-setup-steps';
-import { StepLogoStack, useStepCopy } from './workspace-setup-modal';
+import { StepLogoStack, useStepCopy } from './setup-step-visuals';
 
 export function SetupBanner({ projectId, className }: { projectId: string; className?: string }) {
   const t = useTranslations('workspaceSetup');
@@ -45,7 +45,7 @@ export function SetupBanner({ projectId, className }: { projectId: string; class
       className={cn(
         // Floats over the home page: the light preset of the soft layered shadow
         // (shadow.floriankiem.com `ring-sm`, the toasts' shadow), hairline included.
-        'bg-popover smooth-shadow-ring-sm flex items-center gap-3 rounded-xl py-2 pr-2 pl-3',
+        'bg-popover smooth-shadow-ring-sm flex items-center gap-3 rounded-2xl py-2 pr-2 pl-3',
         'animate-in fade-in-0 zoom-in-95 duration-normal ease-out motion-reduce:animate-none',
         className,
       )}
@@ -54,7 +54,7 @@ export function SetupBanner({ projectId, className }: { projectId: string; class
       <p className="text-foreground min-w-0 flex-1 truncate text-sm font-medium" title={open.map((step) => step.name).join(', ')}>
         {title}
       </p>
-      <Button asChild size="sm">
+      <Button asChild>
         {/* Verb first, and true to where the person is: nothing done yet starts, some done continues. */}
         <Link href={`/workspaces/${projectId}/setup`}>{steps.some((step) => step.done) ? t('bannerContinue') : t('bannerStart')}</Link>
       </Button>

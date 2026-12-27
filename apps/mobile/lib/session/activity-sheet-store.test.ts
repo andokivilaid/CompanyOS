@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { blocksOf } from '@/lib/testing/session-log';
 
 import { burstView } from './activity';
+import { workSheetSteps } from './activity-sheet';
 import { useActivitySheetStore } from './activity-sheet-store';
 
 function tool(id: string): unknown {
@@ -29,11 +30,12 @@ describe('activity sheet store', () => {
 
   test('show opens the sheet for a burst', () => {
     const parts = burst('a', 'b');
-    useActivitySheetStore.getState().show(parts, burstView(parts, false), context);
+    const view = burstView(parts, false);
+    useActivitySheetStore.getState().show(parts, view, context);
     const { sheet } = useActivitySheetStore.getState();
     expect(sheet?.blockIds).toEqual(['a', 'b']);
     expect(sheet?.callIds).toEqual(['call_a', 'call_b']);
-    expect(sheet?.view.summary.total).toBe(2);
+    expect(sheet?.view).toBe(view);
   });
 
   test('sync updates the sheet from a burst that shares a block, and remembers every call', () => {
@@ -70,5 +72,19 @@ describe('activity sheet store', () => {
     useActivitySheetStore.getState().show(parts, burstView(parts, false), context);
     useActivitySheetStore.getState().close();
     expect(useActivitySheetStore.getState().sheet).toBeNull();
+  });
+
+  test('showWork opens a titled sheet of a settled turn that no burst owns', () => {
+    const { showWork, sync } = useActivitySheetStore.getState();
+    const parts = burst('a', 'b');
+    showWork(workSheetSteps([{ kind: 'burst', blocks: parts }]), context, 'Worked for 3s');
+    const opened = useActivitySheetStore.getState().sheet;
+    expect(opened?.title).toBe('Worked for 3s');
+    expect(opened?.blockIds).toEqual([]);
+    expect(opened?.callIds).toEqual(['call_a', 'call_b']);
+    expect(opened?.view.running).toBe(false);
+    // A burst row that still holds the same blocks never replaces it.
+    sync(parts, burstView(parts, true, true), context);
+    expect(useActivitySheetStore.getState().sheet).toBe(opened);
   });
 });

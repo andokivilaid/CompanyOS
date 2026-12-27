@@ -8,14 +8,15 @@
  * created takes prompts (the API reaches it through the provider) and never
  * answers: its replies, connector calls and turn reports go to the dead tunnel.
  *
- * The box row keeps its tunnel in `config.devTunnelUrl`; a delivery to a box
- * of another tunnel answers `no-session` (session-lifecycle/continue-session.ts),
- * so a channel starts the conversation over in a new session, on a new box.
+ * The box row keeps its tunnel in `config.devTunnelUrl`. Before a delivery,
+ * a box of a tunnel that is gone is swapped for a new one on the same files
+ * and chat (session-lifecycle/stale-tunnel-box.ts). One that cannot be swapped
+ * refuses the message.
  * Deployed environments have one stable URL: nothing is stamped or read there.
  */
 import { config } from '../config';
 
-export const DEV_TUNNEL_URL_KEY = 'devTunnelUrl';
+const DEV_TUNNEL_URL_KEY = 'devTunnelUrl';
 
 const tunnelUrl = (kortixUrl: string) => kortixUrl.replace(/\/+$/, '');
 
@@ -36,16 +37,23 @@ export function devTunnelStamp(kortixUrl = config.KORTIX_URL): Record<string, st
 /** This stack runs on a quick tunnel: a box's stamp is worth reading. */
 export const onDevTunnel = (kortixUrl = config.KORTIX_URL) => isQuickTunnel(tunnelUrl(kortixUrl));
 
-/**
- * Why a box cannot answer, or null: on a quick-tunnel stack, a box stamped
- * with another tunnel. A box without the stamp predates it and is let through.
- */
-export function staleDevTunnelReason(boxConfig: unknown, kortixUrl = config.KORTIX_URL): string | null {
+/** The earlier tunnel a box calls back to, or null: this stack's own, no stamp (it predates it), or a stable URL. */
+export function staleDevTunnel(boxConfig: unknown, kortixUrl = config.KORTIX_URL): string | null {
   if (!onDevTunnel(kortixUrl)) return null;
   const created = (boxConfig as Record<string, unknown> | null)?.[DEV_TUNNEL_URL_KEY];
-  if (typeof created !== 'string' || created === tunnelUrl(kortixUrl)) return null;
-  return (
-    `This session's sandbox was created by an earlier dev stack run, under the tunnel ${created}. ` +
-    `It calls that tunnel for every reply, and the tunnel is gone. Start a new session.`
-  );
+  return typeof created === 'string' && created !== tunnelUrl(kortixUrl) ? created : null;
+}
+
+/**
+ * Whether a quick tunnel is gone for good: its name no longer resolves, or
+ * Cloudflare answers 530 for it. Any other answer, or none in time, may be
+ * another stack that runs (its API restarting answers 502), so it is not.
+ */
+export async function devTunnelGone(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5_000) });
+    return res.status === 530;
+  } catch (error) {
+    return !(error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'));
+  }
 }

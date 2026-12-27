@@ -57,11 +57,7 @@ const FLAGGED_ACTION_PREFIXES = {
   event_triggers: ['trigger.event_apps.', 'trigger.event_types.', 'webhook.event.'],
   chat: ['project.space.', 'space.'],
   session_groups: ['project.session_group.', 'session.group.'],
-  calendar: ['project.calendar.'],
 };
-
-// Actions of the legacy sandbox provider: its code still serves old boxes, and the docs name Platinum only.
-const LEGACY_ACTION_PREFIXES = ['webhook.daytona.'];
 
 // Actions of a removed feature: old audit rows still carry them, and the API answers 410 (routes/retired.ts).
 const REMOVED_ACTION_PREFIXES = [
@@ -71,15 +67,19 @@ const REMOVED_ACTION_PREFIXES = [
   'project.artifact.live.',
   'project.artifact.doc.',
   'project.artifact.activity',
+  // The workspace calendar (removed 2026-12-04).
+  'project.calendar.',
+  // The Daytona sandbox provider's lifecycle webhook (removed 2026-12-06). The
+  // route is deleted, not retired: it answers 404, and only old rows carry it.
+  'webhook.daytona.',
 ];
 
 function hiddenActionFilter(actions) {
   const prefixes = [
     ...Object.entries(FLAGGED_ACTION_PREFIXES).flatMap(([flag, list]) => (onByDefault(flag) ? [] : list)),
-    ...LEGACY_ACTION_PREFIXES,
     ...REMOVED_ACTION_PREFIXES,
   ];
-  for (const prefix of [...Object.values(FLAGGED_ACTION_PREFIXES).flat(), ...LEGACY_ACTION_PREFIXES]) {
+  for (const prefix of Object.values(FLAGGED_ACTION_PREFIXES).flat()) {
     if (!actions.some((action) => action.startsWith(prefix))) throw new Error(`no audit action starts with ${prefix}: update FLAGGED_ACTION_PREFIXES`);
   }
   return (action) => prefixes.some((prefix) => action.startsWith(prefix));

@@ -103,24 +103,35 @@ export async function retireIdleVolumeBoxes(
       await holdIdleBox(row.sandboxId, externalId, hold, now);
       continue;
     }
-    const retired = await transitionSandbox('retireIdle', row.sandboxId, {
-      at: now,
-      // The identity guard admits a null external id only with the marker naming the old one.
-      columns: { externalId: null },
-      metadata: { merge: { [RETIRED_EXTERNAL_ID_KEY]: externalId, [IDLE_RETIRED_AT_KEY]: now.toISOString() } },
-      guard: and(eq(sessionSandboxes.externalId, externalId), sql`${sessionSandboxes.metadata} ->> 'runtimeWakeId' is null`),
-    }).catch((error) => {
-      logger.warn(`[idle-volume-retire] retire of ${row.sandboxId} failed`, { error: error instanceof Error ? error.message : String(error) });
-      return null;
-    });
+    const retired = await retireStoppedVolumeBox(row.sandboxId, externalId, now);
     if (!retired) continue;
     out.retired++;
-    if (await removeRetiredBox(row.sandboxId, externalId, now)) out.removed++;
+    if (retired === 'removed') out.removed++;
     else out.failed++;
   }
 
   if (out.retired || out.removed || out.failed || out.held) logger.info('[idle-volume-retire] pass', out);
   return out;
+}
+
+/**
+ * Retire one stopped row whose volume holds everything (`workspaceVolumeHoldReason`
+ * is null) and remove its box. Null: the row moved on (a wake, another box) and
+ * nothing changed. Never throws.
+ */
+export async function retireStoppedVolumeBox(sandboxId: string, externalId: string, now: Date): Promise<'removed' | 'retired' | null> {
+  const retired = await transitionSandbox('retireIdle', sandboxId, {
+    at: now,
+    // The identity guard admits a null external id only with the marker naming the old one.
+    columns: { externalId: null },
+    metadata: { merge: { [RETIRED_EXTERNAL_ID_KEY]: externalId, [IDLE_RETIRED_AT_KEY]: now.toISOString() } },
+    guard: and(eq(sessionSandboxes.externalId, externalId), sql`${sessionSandboxes.metadata} ->> 'runtimeWakeId' is null`),
+  }).catch((error) => {
+    logger.warn(`[idle-volume-retire] retire of ${sandboxId} failed`, { error: error instanceof Error ? error.message : String(error) });
+    return null;
+  });
+  if (!retired) return null;
+  return (await removeRetiredBox(sandboxId, externalId, now)) ? 'removed' : 'retired';
 }
 
 /** Keep the box and stamp the row, so the next check waits HOLD_RECHECK_MINUTES. Never throws. */

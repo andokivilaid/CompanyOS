@@ -78,6 +78,8 @@ describe('stored value', () => {
   test('a plain API key is not a login', () => {
     expect(parseOpencodeLogin('sk-abc')).toBeNull();
     expect(parseOpencodeLogin('{"type":"api","key":"x"}')).toBeNull();
+    // A Google AI Ultra plan login never goes to OpenCode: its refresh token belongs to Google.
+    expect(parseOpencodeLogin('{"type":"oauth","plan":"google-ai-ultra","access":"a","refresh":"r","expires":1,"dpop":{"jwk":{}}}')).toBeNull();
   });
 
   test('a login is sent to the inference endpoint of its wire format', () => {

@@ -12,7 +12,9 @@ export type SecretConsumer =
   | 'connector'
   | 'git_proxy'
   | 'http_broker'
-  | 'network';
+  | 'network'
+  /** A website login the sandbox browser types (`submitBrowserLoginSetupLink`). */
+  | 'browser';
 export type SecretDeliveryStatus = 'available' | 'unavailable' | 'disabled';
 export type SecretDeliveryBlockedReason = 'no_agent_grant';
 /**
@@ -22,6 +24,7 @@ export type SecretDeliveryBlockedReason = 'no_agent_grant';
  * that set it.
  */
 export type SecretValueStatus = 'ok' | 'undecryptable';
+type SecretValueIssue = 'contains_nul' | 'too_large';
 export type SecretInjectionSlot =
   | { kind: 'header'; name: string; template?: string }
   | { kind: 'query'; name: string }
@@ -82,6 +85,8 @@ export interface ProjectSecret {
   /** The env var KEY injected into the sandbox. Not unique. */
   name: string;
   project_id: string;
+  /** Same as `project_id`; older servers omit it. */
+  workspace_id?: string;
   /** Shared row id; null when only a personal override (or nothing) exists. */
   secret_id: string | null;
   created_by: string | null;
@@ -99,7 +104,7 @@ export interface ProjectSecret {
    *  While `active`, it is the value my sessions read: an `undecryptable` one
    *  fails them until I set it again (`setPersonalProjectSecret`) or remove it
    *  (`deletePersonalProjectSecret`). */
-  mine: { active: boolean; updated_at: string; status?: SecretValueStatus } | null;
+  mine: { active: boolean; updated_at: string; status?: SecretValueStatus; value_issue?: SecretValueIssue | null } | null;
   /** What actually runs in my sessions for this identifier. */
   effective_source: 'mine' | 'shared' | 'none';
   /** I'm allowed to edit the shared row (project manager). */
@@ -115,6 +120,8 @@ export interface ProjectSecret {
    *  when the manifest's agent roster admits no agent for it. Null when some
    *  agent admits it, or when the project has published no roster at all. */
   delivery_blocked_reason?: SecretDeliveryBlockedReason | null;
+  /** Why the calling session does not receive this secret. */
+  withheld_reason?: 'denied' | 'agent_grant_unscoped' | 'agent_grant_excludes' | null;
   /** Manifest agent grants; null or absent means the roster is unknown. */
   agents?: string[] | 'all' | null;
   /** Whether this project can enforce a secret at the network boundary at all.
@@ -139,6 +146,8 @@ export interface ProjectSecret {
    *  with `upsertProjectSecret`. Absent when no shared value is set, and on
    *  older servers. `mine.status` reports my own override. */
   status?: SecretValueStatus;
+  /** Why the shared value cannot be delivered as an environment variable. */
+  value_issue?: SecretValueIssue | null;
   /** A provider key write only: the provider's verdict on the saved key.
    *  `null` when no check ran. Absent on every other write and on older servers. */
   verification?: AccountKeyVerification | null;
@@ -146,6 +155,17 @@ export interface ProjectSecret {
 
 /** The workspace name of {@link ProjectSecret}: the same type. */
 export type WorkspaceSecret = ProjectSecret;
+
+type ProjectSecretWriteResult = ProjectSecret & {
+  /** Delivery to active sandboxes; null when the write did not trigger a sync. */
+  delivery_sync?: {
+    ok: boolean;
+    targeted: number;
+    synced: number;
+    failed: number;
+    failures: { session_id: string; sandbox_id: string | null; reason: string }[];
+  } | null;
+};
 
 /** One principal a secret value is shared with. `agent`: `principal_id` is the
  *  agent's service account (`listAgentIdentities`) — every session of that
@@ -238,7 +258,7 @@ export async function upsertWorkspaceSecret(
     shared_with?: SecretSharePrincipal[];
   },
 ) {
-  return unwrap(await backendApi.post<ProjectSecret>(`/workspaces/${projectId}/secrets`, input));
+  return unwrap(await backendApi.post<ProjectSecretWriteResult>(`/workspaces/${projectId}/secrets`, input));
 }
 
 /** @deprecated Use `upsertWorkspaceSecret`. Kept permanently. */
@@ -251,7 +271,7 @@ export async function setWorkspaceSecretStrategy(
   options: UpdateSecretStrategyOptions = {},
 ) {
   return unwrap(
-    await backendApi.put<ProjectSecret>(
+    await backendApi.put<ProjectSecretWriteResult>(
       `/workspaces/${projectId}/secrets/${encodeURIComponent(identifier)}/strategy`,
       { strategy, ...options },
     ),
@@ -357,6 +377,25 @@ export async function pollWorkspaceProviderOAuth(
 
 /** @deprecated Use `pollWorkspaceProviderOAuth`. Kept permanently. */
 export const pollProjectProviderOAuth = pollWorkspaceProviderOAuth;
+
+/**
+ * Finish a redirect sign-in (`google`, the Google AI Ultra plan): `start`
+ * returned the provider's consent page as `verification_url` with no
+ * `user_code`; after approving, the member pastes the address the browser
+ * landed on. `failed` stores nothing; `expired` means start again.
+ */
+export async function completeWorkspaceProviderOAuth(
+  projectId: string,
+  provider: string,
+  input: { flowId: string; callbackUrl: string },
+): Promise<Exclude<ProviderOAuthPoll, { status: 'pending' }>> {
+  return unwrap(
+    await backendApi.post<Exclude<ProviderOAuthPoll, { status: 'pending' }>>(
+      `/workspaces/${projectId}/oauth/${encodeURIComponent(provider)}/complete`,
+      { flow_id: input.flowId, callback_url: input.callbackUrl },
+    ),
+  );
+}
 
 export async function deleteWorkspaceProviderOAuth(projectId: string, provider: string) {
   return unwrap(

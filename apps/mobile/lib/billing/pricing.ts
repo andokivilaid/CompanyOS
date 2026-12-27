@@ -17,8 +17,6 @@ import { SparkleIcon as Sparkles, UsersIcon as Users, BuildingsIcon as Building2
 
 export type PricingPlanId = 'free' | 'credits' | 'enterprise';
 
-export type UpgradeModalPlanId = Exclude<PricingPlanId, 'enterprise'>;
-
 export interface PricingPlan {
   id: PricingPlanId;
   name: string;
@@ -80,8 +78,3 @@ export const PRICING_PLANS: PricingPlan[] = [
     ],
   },
 ];
-
-/** Plans shown in the in-app upgrade surface — action-focused, no Enterprise card. */
-export const UPGRADE_MODAL_PLANS = PRICING_PLANS.filter(
-  (plan): plan is PricingPlan & { id: UpgradeModalPlanId } => plan.id !== 'enterprise',
-);

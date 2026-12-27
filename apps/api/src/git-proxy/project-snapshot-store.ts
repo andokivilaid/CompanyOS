@@ -68,11 +68,11 @@ export interface ProjectSnapshotManifest {
 }
 
 export function projectSnapshotStorageConfigured(): boolean {
-  return config.KORTIX_PROJECT_SNAPSHOT_S3_BUCKET.trim().length > 0;
+  return Boolean(config.KORTIX_PROJECT_SNAPSHOT_PLATINUM_BUCKET.trim() || config.KORTIX_PROJECT_SNAPSHOT_S3_BUCKET.trim());
 }
 
 export function projectSnapshotBucket(): string {
-  const bucket = config.KORTIX_PROJECT_SNAPSHOT_S3_BUCKET.trim();
+  const bucket = config.KORTIX_PROJECT_SNAPSHOT_PLATINUM_BUCKET.trim() || config.KORTIX_PROJECT_SNAPSHOT_S3_BUCKET.trim();
   if (!bucket) throw new Error('KORTIX_PROJECT_SNAPSHOT_S3_BUCKET is not configured');
   return bucket;
 }
@@ -128,7 +128,7 @@ export function projectSnapshotManifestKey(prefix: string): string {
  * The target is re-read on every call, so a test that swaps a setting (see
  * `__tests__/integration-project-snapshot.test.ts`) takes effect at once.
  */
-const store = new ObjectStore(() => ({
+const original = new ObjectStore(() => ({
   name: 'project snapshot',
   bucket: config.KORTIX_PROJECT_SNAPSHOT_S3_BUCKET,
   region: config.KORTIX_PROJECT_SNAPSHOT_S3_REGION,
@@ -140,13 +140,33 @@ const store = new ObjectStore(() => ({
   secretAccessKey: config.KORTIX_PROJECT_SNAPSHOT_S3_SECRET_ACCESS_KEY,
 }));
 
+const platinum = new ObjectStore(() => ({
+  name: 'project snapshot volume',
+  bucket: config.KORTIX_PROJECT_SNAPSHOT_PLATINUM_BUCKET,
+  endpoint: config.KORTIX_PROJECT_SNAPSHOT_PLATINUM_ENDPOINT,
+  accessKeyId: config.KORTIX_PROJECT_SNAPSHOT_PLATINUM_ACCESS_KEY_ID,
+  secretAccessKey: config.KORTIX_PROJECT_SNAPSHOT_PLATINUM_SECRET_ACCESS_KEY,
+  region: 'auto',
+  forcePathStyle: true,
+  checksumsWhenRequired: true,
+}));
+
+function primary(): ObjectStore {
+  return config.KORTIX_PROJECT_SNAPSHOT_PLATINUM_BUCKET.trim() ? platinum : original;
+}
+
+function hasFallback(): boolean {
+  return primary() === platinum && Boolean(config.KORTIX_PROJECT_SNAPSHOT_S3_BUCKET.trim());
+}
+
 /** The client the API uses to read/write objects (its own network path). */
 export function projectSnapshotS3Client(): S3Client {
-  return store.client();
+  return primary().client();
 }
 
 export function __resetProjectSnapshotS3ClientForTests(): void {
-  store.reset();
+  original.reset();
+  platinum.reset();
 }
 
 /**
@@ -170,6 +190,7 @@ function httpStatus(error: unknown): number | undefined {
  */
 export async function ensureProjectSnapshotBucket(): Promise<void> {
   if (!config.KORTIX_PROJECT_SNAPSHOT_S3_CREATE_BUCKET || !projectSnapshotStorageConfigured()) return;
+  const store = primary();
   const client = store.client();
   const Bucket = store.bucket;
   try {
@@ -208,21 +229,34 @@ export function putObjectIfAbsent(input: {
   body: ObjectBody;
   contentType: string;
 }): Promise<PutOutcome> {
-  return store.putIfAbsent(input);
+  return primary().putIfAbsent(input);
 }
 
-export function headObject(key: string): Promise<{ bytes: number; etag: string | null } | null> {
-  return store.head(key);
+export async function headObject(key: string): Promise<{ bytes: number; etag: string | null } | null> {
+  return (await primary().head(key)) ?? (hasFallback() ? original.head(key) : null);
 }
 
-export function getObjectText(key: string): Promise<string | null> {
-  return store.getText(key);
+export async function getObjectText(key: string): Promise<string | null> {
+  return (await primary().getText(key)) ?? (hasFallback() ? original.getText(key) : null);
 }
 
 /** Short-lived, read-only download URL for one archive object. */
-export function presignProjectSnapshotDownload(
+export async function presignProjectSnapshotDownload(
   key: string,
   ttlSeconds = config.KORTIX_PROJECT_SNAPSHOT_DOWNLOAD_TTL_SECONDS,
 ): Promise<{ url: string; expiresAt: Date }> {
-  return store.presignDownload(key, ttlSeconds);
+  // Signing itself never checks existence. Only a definite miss permits
+  // fallback. In particular an unavailable primary must surface as an error.
+  if (hasFallback() && !(await platinum.head(key))) {
+    // Keep the original local signing behavior even for optional bundles
+    // that might be absent on both stores. Their consumer handles a 404.
+    return original.presignDownload(key, ttlSeconds);
+  }
+  return primary().presignDownload(key, ttlSeconds);
+}
+
+/** Discover every possible download host locally, without probing a fake key over HTTP. */
+export function projectSnapshotProbeUrls(key: string): Promise<string>[] {
+  const stores = hasFallback() ? [platinum, original] : [primary()];
+  return stores.map((store) => store.presignDownload(key, 60).then(({ url }) => url));
 }

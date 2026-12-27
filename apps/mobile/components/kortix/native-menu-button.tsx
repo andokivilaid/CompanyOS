@@ -4,8 +4,10 @@
  * checkmarks (Jay, 2026-11-11: the Files page's View options on iOS).
  *
  * A tap opens the menu, as a native pull-down button does. Items are data:
- * an `action` row (title, SF Symbol, `checked` draws a checkmark, `destructive`)
- * or a `submenu` of action rows. The button draws only the glyph in a 44pt box
+ * an `action` row (title, optional `subtitle` line, SF Symbol, `checked` draws a checkmark, `destructive`),
+ * a `submenu` of action rows, or a `section`: an inline group (SwiftUI
+ * `Section`) the menu separates from its neighbours with a divider, so a red
+ * Delete sits alone at the bottom. The button draws only the glyph in a 44pt box
  * (`HEADER_BUTTON_PT`): the glass around it comes from where it sits
  * (`PageHeader`'s right column is one glass capsule).
  *
@@ -21,7 +23,8 @@ import { HEADER_BUTTON_PT } from '@/components/kortix/header-button';
 
 type SwiftUIModule = typeof import('@expo/ui/swift-ui');
 type SwiftUIModifiers = typeof import('@expo/ui/swift-ui/modifiers');
-type SFSymbol = NonNullable<React.ComponentProps<SwiftUIModule['Image']>['systemName']>;
+/** An SF Symbol name `@expo/ui` accepts. */
+export type SFSymbol = NonNullable<React.ComponentProps<SwiftUIModule['Image']>['systemName']>;
 
 /** `@expo/ui` only where the binary has it: required, not imported, so Android and bun tests never load it. */
 const swiftUI: { ui: SwiftUIModule; modifiers: SwiftUIModifiers } | null = (() => {
@@ -44,6 +47,12 @@ export const NATIVE_MENU_AVAILABLE = swiftUI != null;
 export interface NativeMenuAction {
   type: 'action';
   title: string;
+  /**
+   * A second, smaller line under the title (a count, or why the row is
+   * disabled). The Button holds a `Label` and a `Text` side by side, which
+   * a menu draws as title and subtitle.
+   */
+  subtitle?: string;
   systemImage?: SFSymbol;
   /** Draws a checkmark in place of `systemImage` (the active choice). */
   checked?: boolean;
@@ -60,7 +69,13 @@ export interface NativeSubmenu {
   items: NativeMenuAction[];
 }
 
-export type NativeMenuItem = NativeMenuAction | NativeSubmenu;
+/** An inline group: a divider above and below it, no submenu. */
+export interface NativeMenuSection {
+  type: 'section';
+  items: (NativeMenuAction | NativeSubmenu)[];
+}
+
+export type NativeMenuItem = NativeMenuAction | NativeSubmenu | NativeMenuSection;
 
 export function NativeMenuButton({
   systemImage,
@@ -74,20 +89,40 @@ export function NativeMenuButton({
 }) {
   const { colorScheme } = useColorScheme();
   if (!swiftUI) return null;
-  const { Host, Menu, Button, Image } = swiftUI.ui;
+  const { Host, Menu, Button, Image, Section, Label, Text } = swiftUI.ui;
   const { frame, contentShape, shapes, disabled, accessibilityLabel: a11yLabel, foregroundStyle } = swiftUI.modifiers;
   const ink = colorScheme === 'dark' ? 'white' : 'black';
 
-  const action = (item: NativeMenuAction, key: string) => (
-    <Button
-      key={key}
-      label={item.title}
-      systemImage={item.checked ? 'checkmark' : item.systemImage}
-      role={item.destructive ? 'destructive' : 'default'}
-      onPress={item.onPress}
-      modifiers={item.disabled ? [disabled(true)] : undefined}
-    />
-  );
+  const action = (item: NativeMenuAction, key: string) => {
+    const icon = item.checked ? 'checkmark' : item.systemImage;
+    const role = item.destructive ? 'destructive' : 'default';
+    const modifiers = item.disabled ? [disabled(true)] : undefined;
+    if (!item.subtitle) {
+      return <Button key={key} label={item.title} systemImage={icon} role={role} onPress={item.onPress} modifiers={modifiers} />;
+    }
+    // Apple's menu pattern, `Button { Label(title, systemImage:); Text(subtitle) }`:
+    // the Label and the subtitle Text are siblings under the Button, and the
+    // menu draws the Text as the row's subtitle.
+    return (
+      <Button key={key} role={role} onPress={item.onPress} modifiers={modifiers}>
+        <Label title={item.title} systemImage={icon} />
+        <Text>{item.subtitle}</Text>
+      </Button>
+    );
+  };
+
+  const entry = (item: NativeMenuAction | NativeSubmenu, key: string) =>
+    item.type === 'submenu' ? (
+      <Menu
+        key={`m${key}`}
+        label={item.title}
+        systemImage={item.systemImage}
+        modifiers={item.disabled ? [disabled(true)] : undefined}>
+        {item.items.map((sub, j) => action(sub, `m${key}-${j}`))}
+      </Menu>
+    ) : (
+      action(item, `a${key}`)
+    );
 
   return (
     <View style={{ width: HEADER_BUTTON_PT, height: HEADER_BUTTON_PT }}>
@@ -107,16 +142,10 @@ export function NativeMenuButton({
             />
           }>
           {items.map((item, i) =>
-            item.type === 'submenu' ? (
-              <Menu
-                key={`m${i}`}
-                label={item.title}
-                systemImage={item.systemImage}
-                modifiers={item.disabled ? [disabled(true)] : undefined}>
-                {item.items.map((sub, j) => action(sub, `m${i}-${j}`))}
-              </Menu>
+            item.type === 'section' ? (
+              <Section key={`s${i}`}>{item.items.map((child, j) => entry(child, `s${i}-${j}`))}</Section>
             ) : (
-              action(item, `a${i}`)
+              entry(item, `${i}`)
             )
           )}
         </Menu>

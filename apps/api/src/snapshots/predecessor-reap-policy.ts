@@ -3,7 +3,7 @@
  * data-plane ownership check. `kpp2-` is intentionally absent. Its first key
  * identifies the owning data plane, but this reaper does not receive or prove
  * that identity. The ownership-aware per-project reaper handles scoped images;
- * Daytona quota GC provides the pressure backstop on that provider.
+ * the Platinum template quota GC provides the pressure backstop.
  *
  * `kortix-default-` is absent too. The platform default's name carries no
  * environment, project or region, so two deployments that share a provider

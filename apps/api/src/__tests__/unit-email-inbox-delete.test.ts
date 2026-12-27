@@ -9,12 +9,10 @@ import { config } from '../config';
  */
 
 let ownKey: string | null = null;
-let accounts: Array<{ connectionId: string; webhookId: string | null }> = [];
 const realInstallStore = await import('../channels/install-store');
 mock.module('../channels/install-store', () => ({
   ...realInstallStore,
   emailOwnKeyForAccount: async () => ownKey,
-  listEmailInboxAccounts: async () => accounts,
 }));
 const { deleteEmailInbox } = await import('../channels/email/inbox-delete');
 
@@ -27,7 +25,6 @@ afterAll(() => {
 });
 beforeEach(() => {
   ownKey = null;
-  accounts = [];
   calls = [];
   status = 200;
   (config as { RESEND_API_KEY: string | undefined }).RESEND_API_KEY = 're_managed';
@@ -69,24 +66,12 @@ describe('deleteEmailInbox', () => {
     expect(calls).toEqual([{ method: 'DELETE', path: '/inboxes/inb-1', auth: 'Bearer re_managed' }]);
   });
 
-  test('an own-key inbox Kortix created is deleted with that key, and its webhook when no other inbox uses it', async () => {
+  test('an own-key inbox Kortix created is deleted with that key, but even its last local webhook reference stays', async () => {
     ownKey = 're_own';
-    accounts = [{ connectionId: 'conn-1', webhookId: 'wh-1' }];
     await deleteEmailInbox(install());
     expect(calls).toEqual([
       { method: 'DELETE', path: '/inboxes/inb-1', auth: 'Bearer re_own' },
-      { method: 'DELETE', path: '/webhooks/wh-1', auth: 'Bearer re_own' },
     ]);
-  });
-
-  test('the own-key webhook stays while another inbox of the project still uses it', async () => {
-    ownKey = 're_own';
-    accounts = [
-      { connectionId: 'conn-1', webhookId: 'wh-1' },
-      { connectionId: 'conn-2', webhookId: 'wh-1' },
-    ];
-    await deleteEmailInbox(install());
-    expect(calls.map((c) => c.path)).toEqual(['/inboxes/inb-1']);
   });
 
   test('an inbox the person attached by id is only unlinked: nothing is deleted on Resend', async () => {

@@ -148,7 +148,7 @@ function Card({
       aria-label={t('title')}
       style={spot ? { left: spot.left, top: spot.top, right: 'auto', bottom: 'auto' } : undefined}
       className={cn(
-        'kx-fade-up bg-background border-border fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-xl border p-3 shadow-lg select-none touch-none',
+        'kx-fade-up bg-background border-border fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-2xl border p-3 shadow-md select-none touch-none',
         dragging ? 'cursor-grabbing' : 'cursor-grab',
       )}
     >
@@ -199,7 +199,7 @@ function Card({
         {ended ? (
           <>
             {state?.end !== 'unavailable' && controls && (
-              <Button variant="secondary" size="sm" onClick={controls.callAgain} className="cursor-default">
+              <Button variant="secondary" onClick={controls.callAgain} className="cursor-default">
                 <PhoneIcon weight="fill" className="size-3.5" />
                 {t('callAgain')}
               </Button>
@@ -231,7 +231,7 @@ function Card({
               <ChatCircleIcon className="size-4" />
             </CardButton>
             <span className="flex-1" />
-            <Hint side="top" sideOffset={4} delayDuration={300} label={t('end')}>
+            <Hint side="top" sideOffset={4} label={t('end')}>
               <Button size="icon" aria-label={t('end')} onClick={hangUp} className="bg-kortix-red hover:bg-kortix-red/90 rounded-full text-white cursor-default">
                 <PhoneDisconnectIcon weight="fill" className="size-4" />
               </Button>
@@ -245,7 +245,7 @@ function Card({
 
 function CardButton({ label, pressed, disabled, onClick, children }: { label: string; pressed?: boolean; disabled?: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <Hint side="top" sideOffset={4} delayDuration={300} label={label}>
+    <Hint side="top" sideOffset={4} label={label}>
       <Button
         variant="ghost"
         size="icon"

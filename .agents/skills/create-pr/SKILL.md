@@ -41,6 +41,12 @@ explain a non-visual video exception in one sentence.
 
 **English only**, every section. Keep the template headings unchanged.
 
+**The title and body stay public forever; the title becomes the commit on `dev`.** Say what the
+code change does and keep the context behind it vague: no security detail before the fix
+is in prod, no infrastructure identifiers, private links, business numbers, incident
+narrative, or names of who approved or asked (`AGENTS.md` → "Commit messages and PR text
+are public forever").
+
 **Style rules.** Each one saves the reviewer a question.
 
 - Describe behavior, not code. Name who (user, admin, agent, self-host operator), where
@@ -53,7 +59,7 @@ explain a non-visual video exception in one sentence.
   communicate** rules in `AGENTS.md` apply.
 - Say what is **not** affected when a reviewer would plausibly worry: migrations, IAM,
   billing, old OpenCode transcripts, self-host, mobile, desktop, prod data.
-- Separate what you proved from what you believe. "Tested on Platinum" and "Daytona takes
+- Separate what you proved from what you believe. "Tested on web" and "desktop takes
   the same path, not tested" are two different claims.
 - Explain a design choice only when the reviewer would otherwise ask "why not the obvious
   way?". One or two sentences.
@@ -92,14 +98,33 @@ reading the verification bullets. Record it with agent-browser on your worktree'
   a second flow, each with its own caption.
 - No user-visible surface (API, CLI, infra): record the terminal, or say in one sentence why
   a video adds nothing.
-- Add a screenshot only for a static state the video does not make obvious. For
-  before/after, use a two-column table:
+- Add a screenshot only for a static state the video does not make obvious.
+- Put every image in a markdown table, also a single image. Never stack images one under
+  another. The header row names each image (state, viewport or theme). Use at most 3
+  images per row; start a new row for more. A table keeps images side by side, so the
+  reviewer compares them at a glance.
+
+  One image:
+
+  ```markdown
+  | Settings, 1440×900, dark theme |
+  | --- |
+  | ![after](./output/pr/after.png) |
+  ```
+
+  Before/after, or several states:
 
   ```markdown
   | Before | After |
   | --- | --- |
   | ![before](./output/pr/before.png) | ![after](./output/pr/after.png) |
+
+  | Desktop | Phone | Dark theme |
+  | --- | --- | --- |
+  | ![desktop](./output/pr/desktop.png) | ![phone](./output/pr/phone.png) | ![dark](./output/pr/dark.png) |
   ```
+
+- The video rules above do not change. A video stays on its own line, outside any table.
 
 - Crop to the element (`agent-browser screenshot @eN "$PWD/output/pr/after.png"`) when the
   change is small on a big page, and say so in the caption.
@@ -153,3 +178,6 @@ When some uploads fail, `gh` still creates or updates the PR and exits non-zero.
 4. Check for customer names, people's names, emails, and real prod IDs. The commit hooks do
    not read PR titles, bodies, or attachments (`AGENTS.md` → "NEVER write customer data or
    PII"). Write the class instead: "a customer reported", `<session_id>`.
+5. Check for confidential context: exploit detail, infrastructure identifiers, private
+   links, business numbers, incident narrative, and who approved or asked (`AGENTS.md` →
+   "Commit messages and PR text are public forever"). When in doubt, leave it out.

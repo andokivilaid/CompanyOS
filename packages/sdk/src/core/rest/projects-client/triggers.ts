@@ -19,9 +19,12 @@ import { unwrap } from './shared';
  * `'change_request'` fires when a change request of the project merges; its
  * `filter.base` names the branch (any branch when absent).
  *
+ * `'log'` fires on an event of the workspace event log (`on: { event }`); its
+ * `log` field names the type globs.
+ *
  * @deprecated Use `WorkspaceTriggerType`. Kept permanently.
  */
-export type ProjectTriggerType = 'cron' | 'webhook' | 'monitor' | 'event' | 'app' | 'change_request';
+export type ProjectTriggerType = 'cron' | 'webhook' | 'monitor' | 'event' | 'app' | 'change_request' | 'log';
 
 /** The workspace name of {@link ProjectTriggerType}: the same type. */
 export type WorkspaceTriggerType = ProjectTriggerType;
@@ -159,8 +162,8 @@ export interface ProjectTrigger {
   /** @deprecated The monitor box was removed; always `null`. Removed in the next major. */
   interval_seconds: number | null;
   /**
-   * For type='app' only: the silence alert (`expect_event_within`), in whole
-   * seconds. Null on every other type and when unset.
+   * The silence alert (`expect_event_within`) of a trigger that hears one
+   * App, in whole seconds. Null when unset.
    */
   expect_event_within_seconds: number | null;
   /**
@@ -183,6 +186,8 @@ export interface ProjectTrigger {
   event: ProjectTriggerEvent | null;
   /** For type='app' only — the slug of the App whose emitted events fire this trigger. Null or absent otherwise. */
   app?: string | null;
+  /** For type=log only: the events of the workspace event log that fire it (globs, `*` matches any characters). */
+  log?: { types: string[]; source: string | null; subject: string | null } | null;
   /** A fire calls this App instead of running an agent. Null or absent: an agent run. */
   target?: ProjectTriggerTarget | null;
   /** For type='cron' with `every` — the fixed period in whole seconds. Null or absent otherwise. */
@@ -190,6 +195,8 @@ export interface ProjectTrigger {
   prompt_template: string;
   /** Session strategy — see {@link ProjectTriggerSessionMode}. */
   session_mode: ProjectTriggerSessionMode;
+  /** Enforce run caps on all fires, including manual fires. */
+  hard_run_caps?: boolean;
   /**
    * Runs the trigger may start in any 60 minutes. Null when unset: the
    * default, 60, applies. A fire past it starts nothing and is recorded as a
@@ -240,6 +247,8 @@ export interface ProjectTrigger {
   filter: Record<string, TriggerFilterValue> | null;
   /** Access policy applied to every session this trigger creates. */
   session_access: TriggerSessionAccess;
+  /** Additional read-only access for later sessions. */
+  session_readers?: { humans: 'none' | 'members'; agents: string[] };
   /**
    * The channel or DM (`ProjectSpace.space_id`) its runs post to as threads;
    * null = none, the run lands in `#general`. Present only while the project's
@@ -303,6 +312,12 @@ export interface ProjectTriggerListing {
    * included. Manual `fire` still works. Older servers omit it.
    */
   account_automations_paused?: boolean;
+  /**
+   * A new webhook trigger's address is `<webhook_base_url>/<slug>`, built from
+   * the server's public URL: a host shows it before the trigger exists. Older
+   * servers omit it.
+   */
+  webhook_base_url?: string;
 }
 
 /** The workspace name of {@link ProjectTriggerListing}: the same type. */
@@ -339,7 +354,10 @@ export interface CreateProjectTriggerInput {
   mode?: ProjectMonitorMode;
   /** @deprecated The monitor box was removed; the API refuses monitor triggers. Removed in the next major. */
   interval?: string;
-  /** @deprecated The monitor box was removed; the API refuses monitor triggers. Removed in the next major. */
+  /**
+   * The silence alert of a trigger that hears one App (events `app.<slug>.…`,
+   * or a type='app' trigger), such as `30m` (5m to 30d).
+   */
   expect_event_within?: string;
   /** Required for type='app'. Slug of the App whose events fire the trigger; the App must exist. */
   app?: string;
@@ -351,8 +369,16 @@ export interface CreateProjectTriggerInput {
   connector?: string;
   /** For type='event'. Label of one shared account of the connector; omit or null for the connector default. */
   event_account?: string | null;
-  /** For type='event'. Event source adapter id such as `composio`; omit for the connector's provider. */
+  /**
+   * For type='event': the event source adapter id such as `composio`; omit for
+   * the connector's provider. For type='log': a source glob the event must
+   * match (`app:shop`, `person:*`); omit for any source.
+   */
   event_source?: string | null;
+  /** Required for type='log'. The event types (globs, `*` matches any characters) of the workspace event log that fire it. */
+  events?: string[];
+  /** For type='log'. A subject glob the event must match; omit for any subject. */
+  event_subject?: string | null;
   /** Required for type='event'. The adapter's event type id from {@link listWorkspaceTriggerEventTypes}. */
   event?: string;
   /** For type='event'. Provider event config, shaped by the event type's `config_schema`. */
@@ -398,6 +424,12 @@ export type CreateWorkspaceTriggerInput = CreateProjectTriggerInput;
 
 /** @deprecated Use `UpdateWorkspaceTriggerInput`. Kept permanently. */
 export interface UpdateProjectTriggerInput {
+  /**
+   * A new type. The API drops the old type's own fields; send the new type's
+   * with it: `{ type: 'log', events: [...] }` turns a schedule, an App or a
+   * merge trigger into an Event trigger.
+   */
+  type?: ProjectTriggerType;
   name?: string;
   prompt_template?: string;
   agent?: string;
@@ -415,9 +447,12 @@ export interface UpdateProjectTriggerInput {
   mode?: ProjectMonitorMode;
   /** @deprecated The monitor box was removed; the API refuses monitor triggers. Removed in the next major. */
   interval?: string | null;
-  /** @deprecated The monitor box was removed; the API refuses monitor triggers. Removed in the next major. */
+  /**
+   * The silence alert of a trigger that hears one App (events `app.<slug>.…`,
+   * or a type='app' trigger), such as `30m` (5m to 30d); null removes it.
+   */
   expect_event_within?: string | null;
-  /** For type='app'. Slug of the App whose events fire the trigger. */
+  /** @deprecated For type='app' only. Prefer type='log' with `events: ['app.<slug>.*']`. */
   app?: string;
   /** Call an App instead of running an agent; null clears it. */
   target?: { app: string; path?: string; method?: 'POST' | 'GET'; payload?: Record<string, unknown> } | null;
@@ -427,8 +462,16 @@ export interface UpdateProjectTriggerInput {
   connector?: string;
   /** For type='event'. Label of one shared account of the connector; null clears it to the connector default. */
   event_account?: string | null;
-  /** For type='event'. Event source adapter id; null clears it to the connector's provider. Changing `connector` clears it unless sent. */
+  /**
+   * For type='event': the event source adapter id; null clears it to the
+   * connector's provider. Changing `connector` clears it unless sent. For
+   * type='log': the source glob; null clears it to any source.
+   */
   event_source?: string | null;
+  /** For type='log'. Replaces the event type globs. */
+  events?: string[];
+  /** For type='log'. The subject glob; null clears it to any subject. */
+  event_subject?: string | null;
   /** For type='event'. The adapter's event type id. */
   event?: string;
   /** For type='event'. Replaces the provider event config. */
@@ -509,7 +552,7 @@ export const deleteProjectTrigger = deleteWorkspaceTrigger;
 
 /**
  * The account's Pause all triggers: `paused` stops every automatic fire in
- * every project of the account — schedules, loops (reminders), webhooks, app events and
+ * every project of the account — schedules, session reminders, webhooks, app events and
  * monitors. A manual fire still runs.
  */
 export interface AccountAutomationsStatus {
@@ -563,6 +606,8 @@ export interface FireProjectTriggerResponse {
   deduped?: boolean;
   /** The run this fire wrote to the trigger's history; null when the write failed. */
   run_id?: string | null;
+  /** The workspace event recorded for this fire. */
+  event_id?: string | null;
   reason?: string | null;
   error?: string;
 }
@@ -609,7 +654,7 @@ export type WorkspaceTriggerDryRunResult = ProjectTriggerDryRunResult;
  *
  * @deprecated Use `WorkspaceTriggerRunSource`. Kept permanently.
  */
-export type ProjectTriggerRunSource = 'cron' | 'webhook' | 'manual' | 'monitor' | 'reminder' | 'event' | 'app' | 'change_request';
+export type ProjectTriggerRunSource = 'cron' | 'webhook' | 'manual' | 'monitor' | 'reminder' | 'event' | 'app' | 'change_request' | 'log';
 
 /** The workspace name of {@link ProjectTriggerRunSource}: the same type. */
 export type WorkspaceTriggerRunSource = ProjectTriggerRunSource;
@@ -643,6 +688,8 @@ export interface ProjectTriggerRun {
   run_error: string | null;
   session_id: string | null;
   command_id: string | null;
+  /** The workspace event this run reacted to, or null (a test fire). Absent from an older server. */
+  event_id?: string | null;
   /** The run this one replayed, or null. */
   replay_of: string | null;
   /** False for a webhook delivery refused before its signature verified. Replay then needs `confirmUnverified`. */
@@ -677,6 +724,8 @@ export interface ProjectTriggerRunList {
    * fewer than `limit` runs (or none) while `next_cursor` is set: follow it.
    */
   next_cursor: string | null;
+  /** Runs omitted from this page because the caller cannot open their sessions. */
+  hidden_count?: number;
 }
 
 /** The workspace name of {@link ProjectTriggerRunList}: the same type. */

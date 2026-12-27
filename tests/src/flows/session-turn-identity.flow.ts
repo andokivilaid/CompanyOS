@@ -37,7 +37,7 @@ flow(
     routes: [
       'PUT /v1/workspaces/:projectId/sessions/:sessionId/sharing',
       'POST /v1/workspaces/:projectId/sessions/:sessionId/prompts',
-      'GET /v1/workspaces/:projectId/sessions/:sessionId/transcript',
+      'GET /v1/workspaces/:projectId/sessions/:sessionId/log',
     ],
   },
   async (ctx) => {
@@ -152,6 +152,7 @@ flow(
       accountId: team.id,
       userId: ctx.P.OWNER.userId!,
       visibility: 'project',
+      agentName: AGENT,
     });
     ctx.track('session', sessionId, { projectId: project.id });
     await seedDatabaseRunningFirstPrompt(ctx.env, {
@@ -293,6 +294,7 @@ flow(
       accountId: team.id,
       userId: ctx.P.OWNER.userId!,
       visibility: 'project',
+      agentName: AGENT,
     });
     ctx.track('session', sessionId, { projectId: project.id });
     const params = { projectId: project.id, sessionId };

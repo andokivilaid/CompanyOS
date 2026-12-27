@@ -16,6 +16,8 @@ export interface CreateRepoInput {
   isPrivate?: boolean;
   description?: string;
   autoInit?: boolean;
+  /** Managed, empty repositories only; other creation callers remain single-attempt. */
+  retryTransientCreation?: boolean;
   owner?: string;
   auth?: GitHubAuthContext;
 }
@@ -225,10 +227,43 @@ export async function createRepo(input: CreateRepoInput): Promise<GitHubRepo> {
   }
 
   const path = target.isOrg ? `/orgs/${target.owner}/repos` : '/user/repos';
-  return ghFetch<GitHubRepo>(path, {
-    method: 'POST',
-    body: JSON.stringify(body),
-  }, input.auth);
+  const startedAt = Math.floor(Date.now() / 1000) * 1000;
+  const recoverable = input.retryTransientCreation === true && input.autoInit === false;
+  let ambiguous = false;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await ghFetch<GitHubRepo>(path, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }, input.auth);
+    } catch (error) {
+      if (!recoverable || !(error instanceof GitHubApiError)) throw error;
+      // 500 counts: GitHub answers 500 to an org create that still committed
+      // the repository (managed org, 2026-12-10); the read below adopts it.
+      const transient = [500, 502, 503, 504].includes(error.status);
+      const collision = ambiguous && error.status === 422 && [error.message, ...error.validationMessages].some(message => /already exists/i.test(message));
+      if (!transient && !collision) throw error;
+      ambiguous = true;
+      // A failed POST may have committed. Reconcile the exact coordinate before
+      // another write; an unreadable or occupied coordinate fails closed.
+      try {
+        const existing = await ghFetch<GitHubRepo & { size?: number; created_at?: string }>(
+          `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(input.name)}`,
+          { method: 'GET' },
+          input.auth,
+        );
+        const createdAt = Date.parse(existing.created_at ?? '');
+        if (existing.full_name.toLowerCase() === `${target.owner}/${input.name}`.toLowerCase()
+          && existing.private === body.private && existing.size === 0
+          && createdAt >= startedAt && createdAt <= Date.now() + 60_000) return existing;
+        throw error;
+      } catch (lookupError) {
+        if (!(lookupError instanceof GitHubApiError) || lookupError.status !== 404) throw error;
+      }
+      if (!transient || attempt >= 2) throw error;
+      await Bun.sleep(250 * (attempt + 1));
+    }
+  }
 }
 
 /** Delete a repo. Best-effort teardown for managed-repo rollback / removal. */
@@ -422,44 +457,7 @@ export async function commitFiles(opts: {
   }, opts.auth);
 }
 
-export async function commitFile(opts: {
-  owner: string;
-  repo: string;
-  path: string;
-  content: string;
-  message: string;
-  branch?: string;
-  existingSha?: string;
-  authorName?: string;
-  authorEmail?: string;
-  auth?: GitHubAuthContext;
-}): Promise<void> {
-  // Pin the commit identity explicitly. Without an `author`/`committer` the
-  // Contents API attributes the commit to whoever owns the token — which, on a
-  // server-side PAT, surfaces a personal GitHub user (e.g. "markokraemer
-  // committed") instead of Kortix. Defaulting here mirrors the identity used by
-  // every git-CLI commit path (branches.ts / merge.ts / seed.ts).
-  const ident = {
-    name: opts.authorName || 'Kortix',
-    email: opts.authorEmail || 'noreply@kortix.ai',
-  };
-  const body: Record<string, unknown> = {
-    message: opts.message,
-    content: Buffer.from(opts.content, 'utf8').toString('base64'),
-    author: ident,
-    committer: ident,
-  };
-  if (opts.branch) body.branch = opts.branch;
-  if (opts.existingSha) body.sha = opts.existingSha;
-
-  await ghFetch(`/repos/${opts.owner}/${opts.repo}/contents/${encodeURI(opts.path)}`, {
-    method: 'PUT',
-    body: JSON.stringify(body),
-  }, opts.auth);
-}
-
-/** GET an existing file's blob sha so `commitFile` can upsert. Returns null
- * if the file doesn't exist. */
+/** GET an existing file's blob sha. Returns null if the file doesn't exist. */
 export async function getFileSha(opts: {
   owner: string;
   repo: string;

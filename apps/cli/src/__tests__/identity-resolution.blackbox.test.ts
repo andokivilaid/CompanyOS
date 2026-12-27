@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 const dirs: string[] = [];
 const token = 'kortix_pat_identity_fixture';
@@ -84,7 +85,7 @@ async function cli(
     delete env[key];
   if (delegated) Object.assign(env, { KORTIX_TOKEN: token, KORTIX_API_URL: url });
   if (overrides?.env) Object.assign(env, overrides.env);
-  const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, '../index.ts'), ...args], {
+  const proc = Bun.spawn([...cliCommand, ...args], {
     cwd: dir,
     env,
     stdin: 'ignore',

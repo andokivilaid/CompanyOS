@@ -1,11 +1,13 @@
 /**
  * Integration test (real PostgreSQL, real routes): `GET .../prompts` `sent`, the prompts a
- * runtime accepted that the session log does not hold yet (`listSentPrompts`).
+ * runtime accepted that the session log does not hold yet, and `paired`, the id pairings of
+ * recent sends (`readSentPrompts`).
  *
  * A consumed inbox row left `prompts` at delivery, and the log holds a prompt only after the
  * box journals it; a client that missed the live frame drew the session without the user's
  * message until the turn ended. A session create's `initial_prompt` was in neither place.
  * `sent` lists both under the id the log will hold them, until the log holds that id.
+ * `paired` keeps a send's client id with its placed id for a grace after delivery, held or not.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { fromV1, type SessionLogJournalRequest, type V1Row } from '@kortix/api-contract/session-log';
@@ -34,7 +36,11 @@ const sent = async () => {
     headers: { Authorization: `Bearer ${token}` },
   });
   expect(res.status).toBe(200);
-  const body = (await res.json()) as { prompts: unknown[]; sent: Array<{ message_id: string; prompt_id: string | null; text: string; attachments: unknown[] }> };
+  const body = (await res.json()) as {
+    prompts: unknown[];
+    sent: Array<{ message_id: string; prompt_id: string | null; text: string; attachments: unknown[] }>;
+    paired: Array<{ client_message_id: string; message_id: string; wire_message_id: string | null }>;
+  };
   return body;
 };
 
@@ -93,6 +99,8 @@ describe('GET .../prompts sent', () => {
     const body = await sent();
     expect(body.prompts).toEqual([]);
     expect(body.sent.map((p) => [p.message_id, p.prompt_id, p.text])).toEqual([[INITIAL_ID, null, 'first words']]);
+    // The initial prompt has no client id: nothing to pair.
+    expect(body.paired).toEqual([]);
   });
 
   test('a consumed inbox row stays listed, with its files, until the log holds its id; then both leave', async () => {
@@ -143,11 +151,61 @@ describe('GET .../prompts sent', () => {
     expect((before.sent[1] as { wire_message_id?: string | null }).wire_message_id).toBe('msg_00000000000cClientMinted01');
     expect((before.sent[0] as { wire_message_id?: string | null }).wire_message_id).toBeNull();
 
+    // The client's id, so a client pairs its send with the placed message id.
+    expect((before.sent[1] as { client_message_id?: string | null }).client_message_id).toBe('client-1');
+    expect((before.sent[0] as { client_message_id?: string | null }).client_message_id).toBeNull();
+
+    // The pairing of the send's client id with its placed and wire ids.
+    expect(before.paired).toEqual([{ client_message_id: 'client-1', message_id: SENT_ID, wire_message_id: 'msg_00000000000cClientMinted01' }]);
+
     await journal([INITIAL_ID]);
     expect((await sent()).sent.map((p) => p.message_id)).toEqual([SENT_ID]);
 
+    // Held, it leaves `sent` at once: a client draws every `sent` row its log page lacks.
+    // The pairing stays for the grace after delivery.
+    await journal([INITIAL_ID, SENT_ID]);
+    const held = await sent();
+    expect(held.sent).toEqual([]);
+    expect(held.paired.map((p) => [p.client_message_id, p.message_id])).toEqual([['client-1', SENT_ID]]);
+
     // A tombstone counts as held: a prompt the user rewound away does not come back.
-    await journal([INITIAL_ID, SENT_ID], [SENT_ID]);
+    await journal([INITIAL_ID], [SENT_ID]);
     expect((await sent()).sent).toEqual([]);
+  });
+
+  test('a re-minted send the log holds is not in sent, is in paired for the grace after delivery, then leaves paired', async () => {
+    const PLACED = 'msg_00000000000eReMintedPlaced1';
+    await db.insert(sessionLifecycleCommands).values({
+      commandType: 'continue_session',
+      source: 'user',
+      status: 'succeeded',
+      projectId: project.project_id,
+      sessionId: session,
+      accountId: project.account_id,
+      actorUserId: OWNER,
+      idempotencyKey: `prompt:${session}:client-2`,
+      payload: {
+        clientMessageId: 'client-2',
+        wireMessageId: 'msg_00000000000fClientMinted02',
+        text: 'third words',
+        parts: [{ type: 'text', text: 'third words' }],
+      },
+      result: { status: 'delivered', forwarded_message_id: PLACED },
+    });
+    // The box journals it under the re-minted id before the client reads again.
+    await journal([INITIAL_ID, SENT_ID, PLACED]);
+    const held = await sent();
+    // Never drawn again: the log holds it.
+    expect(held.sent).toEqual([]);
+    const pair = () => held.paired.filter((p) => p.client_message_id === 'client-2');
+    expect(pair()).toEqual([{ client_message_id: 'client-2', message_id: PLACED, wire_message_id: 'msg_00000000000fClientMinted02' }]);
+    // Past the grace, the pairing leaves.
+    await db
+      .update(sessionLifecycleCommands)
+      .set({ updatedAt: new Date(Date.now() - 3 * 60 * 1000) })
+      .where(eq(sessionLifecycleCommands.idempotencyKey, `prompt:${session}:client-2`));
+    const after = await sent();
+    expect(after.sent).toEqual([]);
+    expect(after.paired.filter((p) => p.client_message_id === 'client-2')).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { createHmac, scrypt } from 'node:crypto';
 import { config } from '../config';
+import { masterKeysForReading } from './master-key';
 
 /**
  * Lookup hashes for a PRESENTED Kortix token, computed off the event loop and
@@ -101,8 +102,11 @@ function scryptHash(secretKey: string, secret: string): Promise<string> {
 }
 
 /**
- * `[scrypt hash, legacy HMAC digest]` for a presented token — the same pair
- * `candidateSecretKeyHashes` returns, without blocking the event loop.
+ * `[scrypt hash, legacy HMAC digest]` for a presented token — the same pairs
+ * `candidateSecretKeyHashes` returns, without blocking the event loop. During
+ * a master-key rotation the previous key's pair follows the current one
+ * (shared/master-key.ts), so a row hashed before the rotation still matches;
+ * `previousKeyHashes` names those so the caller can re-hash the row.
  */
 export async function candidateSecretKeyHashesAsync(secretKey: string): Promise<string[]> {
   const secret = pepper();
@@ -113,8 +117,16 @@ export async function candidateSecretKeyHashesAsync(secretKey: string): Promise<
 
   let pending = inflight.get(key);
   if (!pending) {
-    pending = scryptHash(secretKey, secret).then((hash) => {
-      const hashes = [hash, key] as const;
+    const previous = masterKeysForReading().slice(1);
+    pending = Promise.all([
+      scryptHash(secretKey, secret),
+      ...previous.map((old) => scryptHash(secretKey, old)),
+    ]).then(([hash, ...previousHashes]) => {
+      const hashes = [
+        hash!,
+        key,
+        ...previous.flatMap((old, i) => [previousHashes[i]!, legacyDigest(secretKey, old)]),
+      ] as const;
       negative.set(key, hashes, Date.now());
       return hashes;
     });
@@ -122,6 +134,22 @@ export async function candidateSecretKeyHashesAsync(secretKey: string): Promise<
     pending.finally(() => inflight.delete(key)).catch(() => {});
   }
   return [...(await pending)];
+}
+
+/**
+ * The candidates made with a previous master key (empty outside a rotation).
+ * A row that matched one of these should be re-hashed to `candidates[0]`.
+ */
+export function previousKeyHashes(candidates: readonly string[]): string[] {
+  return candidates.slice(2);
+}
+
+/**
+ * Every scrypt form a stored row may hold: the current master key's, then the
+ * previous key's during a rotation. For tables that store only that form.
+ */
+export async function scryptHashCandidatesAsync(secretKey: string): Promise<string[]> {
+  return (await candidateSecretKeyHashesAsync(secretKey)).filter((hash) => hash.startsWith('scrypt:v1:'));
 }
 
 /** The scrypt lookup hash alone, for tables that store only that form. */

@@ -1,7 +1,6 @@
 export {
   // ── CRUD & actions ──────────────────────────────────────────
   PlusIcon as IconAdd,
-  CpuIcon as IconAgent,
   WarningCircleIcon as IconAlert,
   AppWindowIcon as IconApp,
   ArrowUpRightIcon as IconArrowUpRight,
@@ -9,7 +8,6 @@ export {
   ArrowLeftIcon as IconBack,
   // ── Status / lifecycle ──────────────────────────────────────
   CircleDashedIcon as IconBacklog,
-  RobotIcon as IconBot,
   CalendarIcon as IconCalendar,
   XCircleIcon as IconCancelled,
   CheckIcon as IconCheck,
@@ -23,7 +21,6 @@ export {
   XIcon as IconClose,
   CodeSimpleIcon as IconCode,
   ChatCircleIcon as IconComment,
-  CopyIcon as IconCopy,
   TrashIcon as IconDelete,
   RocketIcon as IconDeploy,
   CheckCircleIcon as IconDone,
@@ -81,5 +78,8 @@ export {
   SpeakerHighIcon as IconVolume,
   WarningIcon as IconWarning,
 } from '@phosphor-icons/react';
+
+// Kortix's own glyphs (packages/ui/src/icons): the agent and copy icons are never Phosphor's.
+export { AgentIcon as IconAgent, AgentIcon as IconBot, Copy as IconCopy } from '../icons';
 
 export type { Icon } from '@phosphor-icons/react';

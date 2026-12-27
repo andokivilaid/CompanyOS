@@ -53,7 +53,7 @@ describe('prompt', () => {
       'Products, places, food, and parts the user will buy, visit, eat, or handle always show their photos.',
       'a ranked list of things with no photo (ideas, strategies) → RankedList. A product or place shortlist is Cards, never a RankedList',
       '2 to 8 options to choose between (routes, flights, products, cafés, hotels) → a Stack of Cards, each with its photo.',
-      'a spec-by-spec table or pros and cons of 2 to 4 named options → Compare',
+      '2 to 4 named options with no photo (A or B?, tools, plans, databases), a spec-by-spec table, or pros and cons → Compare',
       'One number across items → BarChart',
       'A value over time → LineChart',
       'Shares of a whole or survey answers → PieChart',
@@ -96,6 +96,13 @@ describe('prompt', () => {
   });
   test('answers "show me as cards" in the reply, not with the show tool or a built page', () => {
     expect(prompt).toContain('When the user asks to see an answer as cards, a list, a chart, a table, or a map, write the block in this reply');
+  });
+  test('teaches connect cards for every app the person asks to connect, never links', () => {
+    expect(prompt).toContain('ConnectApps(apps: ConnectApp[])');
+    expect(prompt).toContain('ConnectApp(app: string, name: string, note?: string, owner?: "me" | "workspace")');
+    expect(prompt).toContain('apps or accounts to connect, or a request for a connect link → ConnectApps, one ConnectApp per app');
+    expect(prompt).toContain('Never paste a sign-in link beside it');
+    expect(prompt).toContain('"claude" is their Claude plan and "chatgpt" their ChatGPT plan');
   });
   test('puts the closing fence on its own line', () => {
     expect(prompt).toContain('Put the closing ``` on its own line, never right after the last statement.');
@@ -210,7 +217,7 @@ describe('prompt', () => {
     }
   });
   test('size and version', () => {
-    expect(prompt.length).toBeLessThan(19000);
+    expect(prompt.length).toBeLessThan(23500);
     expect(GENUI_PROMPT_VERSION).toMatch(/^[0-9a-f]{8}$/);
   });
   test('GENUI_BLOCKS lists exactly the specs marked as blocks', () => {
@@ -219,5 +226,11 @@ describe('prompt', () => {
       .map((spec) => spec.name)
       .sort();
     expect([...GENUI_BLOCKS].sort() as string[]).toEqual(blocks);
+  });
+
+  test('every one-line form of a short answer renders as written: a wrong one is copied into every answer', () => {
+    const forms = [...buildGenuiPrompt().matchAll(/`(root = [A-Z][^`]+)`/g)].map((m) => m[1]!);
+    expect(forms.map((form) => /^root = (\w+)/.exec(form)![1])).toEqual(['StatRow', 'Table', 'Table', 'PieChart', 'Compare', 'RankedList']);
+    for (const form of forms) expect(parseGenui(form).issues).toEqual([]);
   });
 });

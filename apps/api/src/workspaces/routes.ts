@@ -19,12 +19,16 @@ import { createRoute, z } from '@hono/zod-openapi';
 import { supabaseAuth } from '../middleware/auth';
 import { auth, ErrorSchema, errors, json, lenientBody, makeOpenApiApp } from '../openapi';
 import {
+  DATA_BOUNDARY_FIELD,
+  WORKSPACE_REGION_FIELD,
   ProjectSchema,
   createWorkspace,
+  startTrialWorkspaceRoute,
   listCallerWorkspaces,
   patchWorkspace,
   readWorkspace,
 } from '../projects';
+import { HELD_CHANGE_RESPONSE } from '../projects/surface';
 import type { AppEnv } from '../types';
 
 export const WorkspaceRoleSchema = z
@@ -116,7 +120,25 @@ const CREATE_FIELDS = {
   default_branch: z.string().optional().openapi({ description: 'Default branch. Default main.' }),
   seed_starter: z.boolean().optional().openapi({ description: 'Set false when the client makes the first commit itself.' }),
   idempotency_key: z.string().optional().openapi({ description: 'Makes a retry safe: the same key answers the workspace it created.' }),
+  data_boundary: DATA_BOUNDARY_FIELD,
+  region: WORKSPACE_REGION_FIELD,
 };
+
+const TRIAL_FIELDS = {
+  name: z.string().openapi({ description: 'The workspace name, 1–255 characters. A reused account keeps its name.' }),
+  success_url: z.string().openapi({ description: 'Where the Checkout returns after the card; `{WORKSPACE_ID}` and `{ACCOUNT_ID}` are filled in.' }),
+  cancel_url: z.string().openapi({ description: 'Where the Checkout returns when it is left; same placeholders.' }),
+  locale: z.string().optional().openapi({ description: 'Checkout locale.' }),
+};
+
+const TrialWorkspaceSchema = z
+  .object({
+    status: z.enum(['checkout_created', 'unavailable']),
+    checkout_url: z.string().optional().openapi({ description: 'The trial Checkout (`checkout_created`).' }),
+    workspace_id: z.string().optional().openapi({ description: 'The new workspace; no repository until its trial pays and it is set up.' }),
+    account_id: z.string().optional(),
+  })
+  .openapi('TrialWorkspace');
 
 export const workspacesRootApp = makeOpenApiApp<AppEnv>();
 
@@ -128,6 +150,9 @@ export function registerWorkspaceRootRoutes(): void {
     createRoute({
       method: 'get',
       path: '/',
+      operationId: 'workspaces.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['workspaces'],
       summary: 'List workspaces',
       description:
@@ -143,10 +168,13 @@ export function registerWorkspaceRootRoutes(): void {
     createRoute({
       method: 'post',
       path: '/',
+      operationId: 'workspaces.create',
+      'x-kortix-action': 'project.create',
+      'x-kortix-exposure': 'agent',
       tags: ['workspaces'],
       summary: 'Create a workspace',
       description:
-        'Creates a new workspace with a new managed repository. Always a new workspace: an `account_id` answers 400. Send `Accept: text/event-stream` to stream the provision phases (`data: {type:"phase"}` frames, then one `done` frame with `project` and `workspace`, or one `error` frame). 403 `new_workspace_requires_person` for an API key, a service account or a workspace-bound key; 403 `account_creation_restricted` where the deployment restricts it; 403 `impersonation_invalid`; 409 `provision_in_flight`.',
+        'Creates a new workspace with a new managed repository. Always a new workspace: an `account_id` answers 400. Send `Accept: text/event-stream` to stream the provision phases (`data: {type:"phase"}` frames, then one `done` frame with `project` and `workspace`, or one `error` frame). 403 `new_workspace_requires_person` for an API key, a service account, a workspace-bound key, an OAuth token bound to one workspace or an App viewer token (an OAuth token whose consent chose All my workspaces may create one); 403 `account_creation_restricted` where the deployment restricts it; 403 `impersonation_invalid`; 409 `provision_in_flight`.',
       ...auth,
       middleware: [supabaseAuth] as const,
       request: { body: { content: { 'application/json': { schema: lenientBody(CREATE_FIELDS) } } } },
@@ -160,8 +188,33 @@ export function registerWorkspaceRootRoutes(): void {
 
   workspacesRootApp.openapi(
     createRoute({
+      method: 'post',
+      path: '/trial',
+      operationId: 'workspaces.trial.start',
+      'x-kortix-action': 'project.create',
+      'x-kortix-exposure': 'human',
+      tags: ['workspaces'],
+      summary: 'Start the first workspace on the signup trial',
+      description:
+        'A person\'s first workspace on the card-backed signup trial: creates the workspace\'s account only (no repository, hidden from the list while it does not pay) and returns the trial Checkout. Body: `name`, `success_url`, `cancel_url` (each may carry `{WORKSPACE_ID}` and `{ACCOUNT_ID}`, filled in), optional `locale`. A second call reuses the same account while it has no project and no payment. Once the trial starts, `POST /v1/workspaces/{workspaceId}/setup` provisions its repository. `{status: "unavailable"}` when the trial is off or the person\'s first workspace already has a project or pays: create with `POST /v1/workspaces`. 403 `new_workspace_requires_person` and `account_creation_restricted` as `POST /v1/workspaces`.',
+      ...auth,
+      middleware: [supabaseAuth] as const,
+      request: { body: { content: { 'application/json': { schema: lenientBody(TRIAL_FIELDS) } } } },
+      responses: {
+        200: json(TrialWorkspaceSchema, 'The trial Checkout, or unavailable'),
+        ...errors(400, 401, 403),
+      },
+    }),
+    ((c: AnyHandler) => startTrialWorkspaceRoute(c)) as AnyHandler,
+  );
+
+  workspacesRootApp.openapi(
+    createRoute({
       method: 'get',
       path: '/{workspaceId}',
+      operationId: 'workspaces.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['workspaces'],
       summary: 'Get a workspace',
       description:
@@ -178,6 +231,9 @@ export function registerWorkspaceRootRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}',
+      operationId: 'workspaces.update',
+      'x-kortix-action': 'project.settings.write',
+      'x-kortix-exposure': 'agent',
       tags: ['workspaces'],
       summary: 'Update a workspace',
       description:
@@ -193,8 +249,8 @@ export function registerWorkspaceRootRoutes(): void {
                 name: z.string().optional().openapi({ description: 'New workspace name.' }),
                 icon: z.string().optional().openapi({ description: 'Icon name. null clears it.' }),
                 icon_glyph: z.string().optional().openapi({ description: 'Icon glyph. null clears it.' }),
-                default_branch: z.string().optional().openapi({ description: 'New default branch.' }),
-                manifest_path: z.string().optional().openapi({ description: 'New manifest path.' }),
+                default_branch: z.string().optional().openapi({ description: 'New default branch: a branch name. A session branch, a commit id, HEAD or a full ref name (refs/, heads/, tags/, remotes/) answers 400 DEFAULT_BRANCH_INVALID. A manifest there that gives an agent a Kortix permission the caller does not hold answers 403 grant_exceeds_own_access; a branch that moves during the switch answers 409 served_root_moved.' }),
+                manifest_path: z.string().optional().openapi({ description: 'New manifest path. A path that starts with "/", holds "\\", a control character or "..", ends with "/", has an empty or "." segment, or is inside a config folder (agents/, skills/, …) answers 400 manifest_path_invalid. With path_access on, a path in any folder (one with "/") answers the same 400: the root manifest stays at the top of the repository, where Files shows it at /Config/<file>. Changing it needs every manifest write permission: the first one missing answers 403 with that action.' }),
                 secret_default_strategy: z.enum(['runtime', 'egress', 'broker', 'denied']).optional().openapi({
                   description: 'How a secret with no strategy of its own reaches a session.',
                 }),
@@ -203,7 +259,8 @@ export function registerWorkspaceRootRoutes(): void {
           },
         },
       },
-      responses: { 200: json(WorkspaceSchema, 'The updated workspace'), ...errors(400, 401, 403, 409), ...NotFound },
+      // 202: a rename on a workspace served from its config volume, by an agent whose change waits for a person.
+      responses: { 200: json(WorkspaceSchema, 'The updated workspace'), ...HELD_CHANGE_RESPONSE, ...errors(400, 401, 403, 409), ...NotFound },
     }),
     ((c: AnyHandler) => patchWorkspace(c)) as AnyHandler,
   );

@@ -37,7 +37,7 @@ import {
 } from '@kortix/api-contract/multi-agent';
 import type { SessionWorking } from '@kortix/api-contract';
 import { connectorCalls, sessionColleagueAccess, sessionPendingPermissions, sessionPendingQuestions, sessionTurns } from '@kortix/db';
-import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { approvalNotExpired } from '../../connectors/approval-expiry';
 import { pendingAskNotExpired } from './session-asks';
 import { db } from '../../shared/db';
@@ -144,7 +144,7 @@ function openAskRows(
   decided: typeof sessionPendingQuestions.answeredAt | typeof sessionPendingPermissions.decidedAt | typeof sessionColleagueAccess.decidedAt,
   sessionIds: string[],
 ) {
-  return db.select({ sessionId: table.sessionId, surfaceSessionId: table.surfaceSessionId })
+  return db.select({ sessionId: table.sessionId, surfaceSessionId: table.surfaceSessionId, question: sql<boolean>`${table === sessionPendingQuestions}::boolean` })
     .from(table)
     .where(and(
       or(inArray(table.sessionId, sessionIds), inArray(table.surfaceSessionId, sessionIds)),
@@ -162,42 +162,45 @@ function openAskRows(
 async function readAttention(sessionIds: string[]): Promise<Map<string, SessionAttention>> {
   const out = new Map<string, SessionAttention>();
   const uuids = sessionIds.filter(isUuid);
-  const [questions, permissions, approvals, colleagueAccess] = await Promise.all([
-    openAskRows(sessionPendingQuestions, sessionPendingQuestions.answeredAt, sessionIds),
-    openAskRows(sessionPendingPermissions, sessionPendingPermissions.decidedAt, sessionIds),
-    uuids.length === 0
-      ? Promise.resolve([] as { sessionId: string | null }[])
-      : db.selectDistinct({ sessionId: connectorCalls.sessionId })
-        .from(connectorCalls)
-        .where(and(
-          inArray(connectorCalls.sessionId, uuids),
-          eq(connectorCalls.status, 'pending_approval'),
-          isNull(connectorCalls.approvedBy),
-          isNull(connectorCalls.resolvedAt),
-          approvalNotExpired,
-        )),
-    openAskRows(sessionColleagueAccess, sessionColleagueAccess.decidedAt, sessionIds),
-  ]);
+  const asks = openAskRows(sessionPendingQuestions, sessionPendingQuestions.answeredAt, sessionIds)
+    .unionAll(openAskRows(sessionPendingPermissions, sessionPendingPermissions.decidedAt, sessionIds))
+    .unionAll(openAskRows(sessionColleagueAccess, sessionColleagueAccess.decidedAt, sessionIds));
+  if (uuids.length) {
+    asks.unionAll(db.selectDistinct({
+      sessionId: sql<string>`${connectorCalls.sessionId}::text`,
+      surfaceSessionId: sql<string | null>`null::text`,
+      question: sql<boolean>`false`,
+    }).from(connectorCalls).where(and(
+      inArray(connectorCalls.sessionId, uuids),
+      eq(connectorCalls.status, 'pending_approval'),
+      isNull(connectorCalls.approvedBy),
+      isNull(connectorCalls.resolvedAt),
+      approvalNotExpired,
+    )));
+  }
   const mark = (ids: Array<string | null>, kind: SessionAttention) => {
     for (const id of ids) if (id && (kind === 'question' || !out.has(id))) out.set(id, kind);
   };
-  for (const row of approvals) mark([row.sessionId ? String(row.sessionId) : null], 'approval');
-  for (const row of permissions) mark([row.sessionId, row.surfaceSessionId], 'approval');
-  for (const row of colleagueAccess) mark([row.sessionId, row.surfaceSessionId], 'approval');
-  for (const row of questions) mark([row.sessionId, row.surfaceSessionId], 'question');
+  for (const row of await asks) mark([row.sessionId, row.surfaceSessionId], row.question ? 'question' : 'approval');
   return out;
 }
 
 /** The newest ended turn of each session (`session_turns_session_idx`). */
 async function readLastEnded(sessionIds: string[]): Promise<Map<string, LastEnded>> {
-  const rows = await db.selectDistinctOn([sessionTurns.sessionId], {
+  const latest = db.select({
     sessionId: sessionTurns.sessionId,
     endReason: sessionTurns.endReason,
     endError: sessionTurns.endError,
     endedAt: sessionTurns.endedAt,
   }).from(sessionTurns)
-    .where(and(inArray(sessionTurns.sessionId, sessionIds), eq(sessionTurns.state, 'ended')))
-    .orderBy(sessionTurns.sessionId, desc(sessionTurns.startedAt));
+    .where(and(eq(sessionTurns.sessionId, sql`scope.session_id`), eq(sessionTurns.state, 'ended')))
+    .orderBy(sql`${sessionTurns.startedAt} desc nulls last`)
+    .limit(1).as('latest');
+  const rows = await db.select({
+    sessionId: latest.sessionId, endReason: latest.endReason,
+    endError: latest.endError, endedAt: latest.endedAt,
+  }).from(sql`unnest(array[${sql.join(sessionIds.map(id => sql`${id}`), sql`, `)}]::text[]) as scope(session_id)`)
+    .innerJoinLateral(latest, sql`true`);
   return new Map(rows.map((row) => [row.sessionId, {
     endReason: row.endReason,
     errorName: row.endError?.name ?? null,
@@ -211,14 +214,14 @@ async function readLastEnded(sessionIds: string[]): Promise<Map<string, LastEnde
  */
 export async function readSessionBoards(
   rows: readonly BoardRow[],
-  working: ReadonlyMap<string, SessionWorking>,
+  working: ReadonlyMap<string, SessionWorking> | Promise<ReadonlyMap<string, SessionWorking>>,
 ): Promise<Map<string, SessionBoardFields>> {
   if (rows.length === 0) return new Map();
   const ids = rows.map((row) => row.sessionId);
-  const [attention, lastEnded] = await Promise.all([readAttention(ids), readLastEnded(ids)]);
+  const [attention, lastEnded, states] = await Promise.all([readAttention(ids), readLastEnded(ids), working]);
   return new Map(rows.map((row) => [row.sessionId, deriveSessionBoard({
     row,
-    working: working.get(row.sessionId),
+    working: states.get(row.sessionId),
     attention: attention.get(row.sessionId) ?? null,
     lastEnded: lastEnded.get(row.sessionId),
   })]));

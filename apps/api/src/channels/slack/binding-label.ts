@@ -20,10 +20,6 @@ const MISS_TTL_MS = 10 * 60 * 1000;
 // ponytail: per-replica memory; move to a shared store if many replicas make the misses costly.
 const misses = new Map<string, { until: number; label: SlackConversationLabel }>();
 
-export function resetSlackLabelMissesForTest(): void {
-  misses.clear();
-}
-
 function rememberMiss(key: string, label: SlackConversationLabel): void {
   const now = Date.now();
   for (const [k, v] of misses) if (v.until <= now) misses.delete(k);

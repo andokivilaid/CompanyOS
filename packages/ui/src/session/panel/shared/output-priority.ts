@@ -37,7 +37,8 @@ const RANK_BY_EXT: Record<string, number> = {
 };
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'heic', 'bmp']);
-const MEDIA_EXT = new Set(['mp4', 'mov', 'webm', 'avi', 'mkv', 'mp3', 'wav', 'm4a', 'ogg']);
+const AUDIO_EXT = new Set(['mp3', 'wav', 'm4a', 'ogg']);
+const MEDIA_EXT = new Set(['mp4', 'mov', 'webm', 'avi', 'mkv', ...AUDIO_EXT]);
 
 const RANK_IMAGE = 6;
 const RANK_MEDIA = 7;
@@ -86,7 +87,7 @@ export function deliverableKindLabel(output: Pick<OutputItem, 'name' | 'kind'>):
   if (ext === 'docx' || ext === 'doc') return 'Document';
   if (ext === 'pptx' || ext === 'ppt' || ext === 'key') return 'Slides';
   if (ext === 'html' || ext === 'htm') return 'Web page';
-  if (MEDIA_EXT.has(ext)) return 'Video';
+  if (MEDIA_EXT.has(ext)) return AUDIO_EXT.has(ext) ? 'Audio' : 'Video';
   return 'File';
 }
 
@@ -103,6 +104,22 @@ export function sortOutputs(outputs: OutputItem[]): OutputItem[] {
 }
 
 /**
+ * A file opens by its path. A published artifact (a deck, a doc) opens by its link when the
+ * caller passes `artifactLinks` (the session panel always does).
+ */
+const isOpenable = (output: OutputItem, artifactLinks: boolean): boolean =>
+  Boolean(output.path) || (artifactLinks && output.kind === 'artifact' && Boolean(output.url));
+
+/** The top-ranked openable file; on a rank tie the published artifact wins (the deck, not its own .pptx). */
+function topOpenable(files: OutputItem[], artifactLinks: boolean): OutputItem | null {
+  const open = sortOutputs(files).filter((f) => isOpenable(f, artifactLinks));
+  const first = open[0];
+  if (!first) return null;
+  const rank = outputRank(first);
+  return open.find((f) => f.kind === 'artifact' && outputRank(f) === rank) ?? first;
+}
+
+/**
  * THE deliverable — the one thing worth presenting unprompted when a run
  * finishes (W2). The run that just finished owns the payoff: a fresh
  * deliverable always beats a higher-ranked stale one, or finishing a quick
@@ -116,9 +133,10 @@ export function sortOutputs(outputs: OutputItem[]): OutputItem[] {
 export function selectPrimaryDeliverable(
   apps: OutputItem[],
   files: OutputItem[],
+  { artifactLinks = false }: { artifactLinks?: boolean } = {},
 ): OutputItem | null {
   const pick = (as: OutputItem[], fs: OutputItem[]): OutputItem | null =>
-    as.find((a) => a.url) ?? sortOutputs(fs).find((f) => f.path) ?? null;
+    as.find((a) => a.url) ?? topOpenable(fs, artifactLinks);
   return (
     pick(
       apps.filter((a) => a.fresh),

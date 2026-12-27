@@ -26,7 +26,7 @@ import { useSettingsPanelStore } from '@kortix/ui/internal/stores/settings-panel
 import { useUserPreferencesStore } from '@kortix/ui/internal/stores/user-preferences-store';
 import { useTheme } from 'next-themes';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { cn } from '@kortix/ui';
 
@@ -55,11 +55,15 @@ export function DesktopChrome() {
     );
   }, [theme, lightTheme, darkTheme, themed]);
 
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
+  const routerRef = useRef(router);
+  routerRef.current = router;
+
   useEffect(() => {
     if (!isDesktop()) return;
 
-    // Reapply persisted zoom on mount. WKWebView resets to 1.0 each launch,
-    // so we always have to push the saved value back in.
+    // Reapply persisted zoom once on mount (never on every route change).
     void setDesktopZoom(getDesktopZoom());
 
     // Browser-style shortcuts. Cmd on macOS, Ctrl elsewhere.
@@ -90,10 +94,10 @@ export function DesktopChrome() {
       else if (command === 'zoom-out') void zoomOut();
       else if (command === 'zoom-reset') void zoomReset();
       else if (command === 'open-settings') {
-        if (projectIdFromPathname(pathname)) {
+        if (projectIdFromPathname(pathnameRef.current)) {
           useSettingsPanelStore.getState().openSettings('preferences');
         } else {
-          router.push('/settings');
+          routerRef.current.push('/settings');
         }
       }
     };
@@ -106,7 +110,7 @@ export function DesktopChrome() {
       window.removeEventListener('keydown', onKey, { capture: true } as EventListenerOptions);
       window.removeEventListener('kortix-desktop-command', onCommand);
     };
-  }, [pathname, router]);
+  }, []);
 
   return (
     <>

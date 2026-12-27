@@ -8,8 +8,8 @@ const {
   appPublicUnavailableResponse,
   appPublicResponseHeaders,
   appPublicStatusResponse,
+  kortixPageOnOwnDomain,
   appColdStartUpstreamResponse,
-  appProviderStoppedResponse,
   appRuntimeNeedsWake,
   appEdgeSignature,
   appUpstreamHeaders,
@@ -19,14 +19,15 @@ const {
   verifyAppEdgeRequest,
 } = await import('./public-proxy');
 const { createAppAccessToken } = await import('./access');
+const { appFrameAncestors } = await import('./public-proxy-status');
 const { config } = await import('../config');
+const { __setPasswordChangeLoaderForTests } = await import('../shared/password-change');
+
+// No database here. A test that needs a password change sets one and clears it.
+let passwordChangedAt: Date | null = null;
+__setPasswordChangeLoaderForTests(async () => passwordChangedAt);
 
 describe('Apps public edge', () => {
-  test('recognises a dead Daytona runtime by its 400 shape', () => {
-    expect(appProviderStoppedResponse('daytona', 400, 'no IP address found')).toBe(true);
-    expect(appProviderStoppedResponse('daytona', 502, 'port is not open')).toBe(false);
-  });
-
   const projectApp = {
     appId: '11111111-1111-4111-8111-111111111111',
     accountId: '99999999-9999-4999-8999-999999999999',
@@ -119,6 +120,31 @@ describe('Apps public edge', () => {
     expect(response).toBeNull();
   });
 
+  test('the access-link bounce only ever names a path on the App', async () => {
+    const app = {
+      appId: '11111111-1111-4111-8111-111111111111',
+      accountId: '99999999-9999-4999-8999-999999999999',
+      projectId: '22222222-2222-4222-8222-222222222222',
+      name: 'Private App',
+      accessMode: 'private',
+      accessPasswordHash: null,
+      accessRevision: 7,
+      createdBy: '33333333-3333-4333-8333-333333333333',
+      updatedAt: new Date('2026-08-07T19:00:00.000Z'),
+    };
+    const token = createAppAccessToken({
+      appId: app.appId,
+      kind: 'kortix',
+      userId: app.createdBy,
+      revision: app.accessRevision,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const url = new URL(`https://dev-private-aaaaaaaaaaaaaaaa.apps.kortix.com//evil.example/x?__kortix_access=${token}`);
+    const exchanged = await authorizeAppRequest(new Request(url), url, app, async () => true);
+    expect(exchanged?.status).toBe(303);
+    expect(exchanged?.headers.get('location')).toBe('/');
+  });
+
   test('requires Kortix access by default and exchanges a scoped link into a host-only cookie', async () => {
     const app = {
       appId: '11111111-1111-4111-8111-111111111111',
@@ -175,6 +201,44 @@ describe('Apps public edge', () => {
       async () => true,
     );
     expect(revoked?.status).toBe(401);
+  });
+
+  test('a cookie opened before the person changed their password is refused; one opened after it passes (CASA 2.2.2)', async () => {
+    const app = {
+      appId: '11111111-1111-4111-8111-111111111111',
+      accountId: '99999999-9999-4999-8999-999999999999',
+      projectId: '22222222-2222-4222-8222-222222222222',
+      name: 'Private App',
+      accessMode: 'private',
+      accessPasswordHash: null,
+      accessRevision: 7,
+      createdBy: '33333333-3333-4333-8333-333333333333',
+      updatedAt: new Date('2026-08-07T19:00:00.000Z'),
+    };
+    const host = 'https://dev-private-aaaaaaaaaaaaaaaa.apps.kortix.com';
+    const openedAt = Math.floor(Date.now() / 1000) - 600;
+    const cookieFor = (authTime: number) =>
+      `__Host-kortix_app_access=${createAppAccessToken({
+        appId: app.appId,
+        kind: 'kortix',
+        userId: '33333333-3333-4333-8333-333333333333',
+        authTime,
+        revision: app.accessRevision,
+        expiresAt: new Date(Date.now() + 3600_000),
+      })}`;
+    const asset = (cookie: string) =>
+      authorizeAppRequest(new Request(`${host}/assets/app.js`, { headers: { cookie } }), new URL(`${host}/assets/app.js`), app, async () => true);
+
+    expect(await asset(cookieFor(openedAt))).toBeNull();
+    try {
+      passwordChangedAt = new Date((openedAt + 60) * 1000);
+      __setPasswordChangeLoaderForTests(async () => passwordChangedAt);
+      expect((await asset(cookieFor(openedAt)))?.status).toBe(401);
+      expect(await asset(cookieFor(openedAt + 120))).toBeNull();
+    } finally {
+      passwordChangedAt = null;
+      __setPasswordChangeLoaderForTests(async () => passwordChangedAt);
+    }
   });
 
   test('exchanges local access links into an iframe-compatible partitioned cookie', async () => {
@@ -491,18 +555,6 @@ describe('Apps public edge', () => {
     expect(appColdStartUpstreamResponse(request, { name: 'Storefront' }, true, 404)).toBeNull();
   });
 
-  test('classifies only Daytona provider-stopped 400 responses as wake signals', () => {
-    expect(appProviderStoppedResponse(
-      'daytona',
-      400,
-      'bad request: failed to resolve container IP: no IP address found. Is the Sandbox started?',
-    )).toBe(true);
-    expect(appProviderStoppedResponse('daytona', 400, 'failed to get runner info')).toBe(true);
-    expect(appProviderStoppedResponse('daytona', 400, 'application validation failed')).toBe(false);
-    expect(appProviderStoppedResponse('platinum', 400, 'no IP address found')).toBe(false);
-    expect(appProviderStoppedResponse('daytona', 502, 'no IP address found')).toBe(false);
-  });
-
   test('allows Apps to render inside Kortix while preserving the rest of the upstream CSP', () => {
     const headers = new Headers({
       'x-frame-options': 'DENY',
@@ -513,10 +565,36 @@ describe('Apps public edge', () => {
     const result = appPublicResponseHeaders(headers);
 
     expect(result.get('x-frame-options')).toBeNull();
-    expect(result.get('content-security-policy')).toBe(
-      "default-src 'self'; script-src 'self'; frame-ancestors 'self' https://kortix.com https://*.kortix.com http://localhost:* http://127.0.0.1:*",
-    );
+    expect(result.get('content-security-policy')).toBe(`default-src 'self'; script-src 'self'; ${appFrameAncestors()}`);
     expect(result.get('content-security-policy-report-only')).toBe("img-src 'self'");
+  });
+
+  test("on the owner's own domain, the App's framing policy stands and Kortix adds no framer", () => {
+    const own = appPublicResponseHeaders(new Headers({
+      'x-frame-options': 'DENY',
+      'content-security-policy': "default-src 'self'; frame-ancestors 'none'",
+    }), { ownDomain: true });
+    expect(own.get('x-frame-options')).toBe('DENY');
+    expect(own.get('content-security-policy')).toBe("default-src 'self'; frame-ancestors 'none'");
+    expect(own.get('cloudflare-cdn-cache-control')).toBe('no-store');
+
+    // An App that says nothing about framing can be framed by its own origin only.
+    expect(appPublicResponseHeaders(new Headers({ 'content-security-policy': "img-src 'self'" }), { ownDomain: true })
+      .get('content-security-policy')).toBe("img-src 'self'; frame-ancestors 'self'");
+    expect(appPublicResponseHeaders(new Headers(), { ownDomain: true }).get('content-security-policy')).toBe("frame-ancestors 'self'");
+    // X-Frame-Options alone is a framing policy: it stands, and no CSP is added.
+    const xfo = appPublicResponseHeaders(new Headers({ 'x-frame-options': 'SAMEORIGIN' }), { ownDomain: true });
+    expect(xfo.get('x-frame-options')).toBe('SAMEORIGIN');
+    expect(xfo.get('content-security-policy')).toBeNull();
+  });
+
+  test("a Kortix page on the owner's own domain can be framed by that origin only", async () => {
+    const page = kortixPageOnOwnDomain(appPublicStatusResponse(
+      new Request('https://app.shop.example/', { headers: { accept: 'text/html', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } }),
+      { name: 'Shop' },
+      { status: 'starting' },
+    ));
+    expect(page.headers.get('content-security-policy')).toBe("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'");
   });
 
   test('strips frame-ancestors from every policy in a comma-separated CSP list', () => {
@@ -527,9 +605,7 @@ describe('Apps public edge', () => {
       'content-security-policy': ", frame-ancestors https://sandbox.example.test; img-src 'self'",
     }));
 
-    expect(result.get('content-security-policy')).toBe(
-      "img-src 'self'; frame-ancestors 'self' https://kortix.com https://*.kortix.com http://localhost:* http://127.0.0.1:*",
-    );
+    expect(result.get('content-security-policy')).toBe(`img-src 'self'; ${appFrameAncestors()}`);
   });
 
   test('an App cannot mark its own response shareable at the edge, and the API origin never caches it', () => {
@@ -551,10 +627,11 @@ describe('Apps public edge', () => {
         new Headers({ 'content-security-policy': "default-src 'self'; frame-ancestors 'none'" }),
       );
       const csp = result.get('content-security-policy') || '';
-      // The operator's own frontend origin — and a wildcard for its domain — must
-      // appear, or the dashboard preview iframe is blocked on self-host.
+      // The operator's own frontend origin must appear, or the dashboard
+      // preview iframe is blocked on self-host. Never a wildcard for its
+      // domain: the instance's Apps and previews are served under it.
       expect(csp).toContain('https://sampleco.kortix.cloud');
-      expect(csp).toContain('https://*.kortix.cloud');
+      expect(csp).not.toContain('https://*.kortix.cloud');
       // Managed cloud + localhost stay allowed too.
       expect(csp).toContain('https://kortix.com');
       expect(csp).toContain('http://localhost:*');
@@ -565,14 +642,21 @@ describe('Apps public edge', () => {
     }
   });
 
+  test('only exact Kortix web app origins may frame an App: no tenant App or preview host', () => {
+    const framers = appFrameAncestors();
+    expect(framers).toContain('https://kortix.com');
+    expect(framers).toContain('https://dev.kortix.com');
+    // The only wildcards are local ports.
+    expect(framers.split(' ').filter((source) => source.includes('*'))).toEqual(['http://localhost:*', 'http://127.0.0.1:*']);
+  });
+
   test('does not duplicate localhost when FRONTEND_URL is a dev origin', () => {
     const original = config.FRONTEND_URL;
     try {
       config.FRONTEND_URL = 'http://localhost:3000';
-      const result = appPublicResponseHeaders(new Headers());
-      expect(result.get('content-security-policy')).toBe(
-        "frame-ancestors 'self' https://kortix.com https://*.kortix.com http://localhost:* http://127.0.0.1:*",
-      );
+      const csp = appPublicResponseHeaders(new Headers()).get('content-security-policy') || '';
+      expect(csp.match(/localhost/g)).toHaveLength(1);
+      expect(csp).toContain('http://localhost:*');
     } finally {
       config.FRONTEND_URL = original;
     }
@@ -653,6 +737,30 @@ describe('Apps public edge', () => {
       code: 'app_deployment_checking',
       status: 'checking',
     });
+  });
+
+  test('a browser sub-resource or fetch() never gets a 2xx while the App starts', async () => {
+    for (const status of ['starting', 'checking', 'ready', 'building'] as const) {
+      for (const dest of ['script', 'style', 'empty', 'font']) {
+        const response = appPublicStatusResponse(
+          new Request('https://dev-store-aaaaaaaaaaaaaaaa.apps.kortix.com/assets/composite-x.js', {
+            headers: { accept: '*/*', 'sec-fetch-dest': dest, 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin' },
+          }),
+          { name: 'Storefront' },
+          { status },
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get('retry-after')).toBe('3');
+        expect(response.headers.get('content-type')).toContain('application/json');
+      }
+    }
+    // A navigation keeps the branded 202 page; a machine client keeps 202 JSON.
+    const page = appPublicUnavailableResponse(
+      new Request('https://dev-store-aaaaaaaaaaaaaaaa.apps.kortix.com/', { headers: { 'sec-fetch-dest': 'document', accept: 'text/html' } }),
+      { name: 'Storefront' },
+    );
+    expect(page.status).toBe(202);
+    expect(appPublicUnavailableResponse().status).toBe(202);
   });
 
   test('shows a stable failed state without auto-refreshing forever', async () => {

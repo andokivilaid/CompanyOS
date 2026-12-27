@@ -17,7 +17,7 @@
  */
 
 import { sessionSandboxes, sessionTurns } from '@kortix/db';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../shared/db';
 import { scheduleSessionTurnRecovery } from '../session-lifecycle/inbox-turn-recovery';
 import { RUNNING_SANDBOX_STATUSES, storedSandboxTurns } from '../session-turn-ledger';
@@ -161,20 +161,23 @@ export async function readSessionTurnStates(sessionIds: string[]): Promise<Map<s
     messageId: sessionTurns.messageId, runtimeSessionId: sessionTurns.runtimeSessionId,
     startedAt: sessionTurns.startedAt, acceptedAt: sessionTurns.acceptedAt,
   }).from(sessionTurns).where(and(inArray(sessionTurns.sessionId, sessionIds), inArray(sessionTurns.turnToken, tokens)));
-  // `ended_at` is nullable, so it cannot order this on its own. Measured
-  // for one session id with EXPLAIN ANALYZE on real Postgres at 20k rows over 200 sessions:
-  // `Bitmap Index Scan on session_turns_session_idx` for the session scope,
-  // then a top-N heapsort over that session's rows only — the index orders
-  // by started_at, not by ended_at, so the sort is expected and bounded by
-  // one session's history.
-  // An ended turn can overlap an older live turn. Its identity lets the
-  // client distinguish that idle frame from the turn still running.
-  const ended = await db.selectDistinctOn([sessionTurns.sessionId], {
+  // One bounded seek per visible ID, served by session_turns_ended_time_idx.
+  // Keep DESC's NULLS FIRST for nullable ended_at. Overlapping turns make this
+  // different from the board's newest-started ended turn.
+  const latest = db.select({
     sessionId: sessionTurns.sessionId, turnToken: sessionTurns.turnToken,
     messageId: sessionTurns.messageId, endReason: sessionTurns.endReason,
     endError: sessionTurns.endError, endedAt: sessionTurns.endedAt,
-  }).from(sessionTurns).where(and(inArray(sessionTurns.sessionId, sessionIds), eq(sessionTurns.state, 'ended')))
-    .orderBy(sessionTurns.sessionId, desc(sessionTurns.endedAt), desc(sessionTurns.startedAt));
+  }).from(sessionTurns).where(and(eq(sessionTurns.sessionId, sql`scope.session_id`), eq(sessionTurns.state, 'ended')))
+    .orderBy(desc(sessionTurns.endedAt), sql`${sessionTurns.startedAt} desc nulls last`)
+    .limit(1).as('latest');
+  const ended = await db.select({
+    sessionId: latest.sessionId, turnToken: latest.turnToken,
+    messageId: latest.messageId, endReason: latest.endReason,
+    endError: latest.endError, endedAt: latest.endedAt,
+  })
+    .from(sql`unnest(array[${sql.join(sessionIds.map(id => sql`${id}`), sql`, `)}]::text[]) as scope(session_id)`)
+    .innerJoinLateral(latest, sql`true`);
   const result = new Map<string, SessionTurnState>(sessionIds.map(id => [id, { turns: [] }]));
   for (const row of ended) result.set(row.sessionId, { turns: [], last_ended: {
     turn_token: row.turnToken, ...(row.messageId ? { message_id: row.messageId } : {}),

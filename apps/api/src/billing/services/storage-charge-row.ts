@@ -198,3 +198,11 @@ async function finalizeCharge(id: string, seq: number, gibHours: number, amountU
 async function markWaived(id: string, waived: boolean): Promise<void> {
   await db.update(storageCharges).set({ waived, updatedAt: new Date() }).where(eq(storageCharges.id, id));
 }
+export function tally(total: { unattributed: number; waived: number; charged: number; chargedUsd: number }, outcome: number | 'unattributed' | 'waived' | 'none'): void {
+  if (outcome === 'unattributed') total.unattributed += 1;
+  else if (outcome === 'waived') total.waived += 1;
+  else if (typeof outcome === 'number') {
+    total.charged += 1;
+    total.chargedUsd += outcome;
+  }
+}

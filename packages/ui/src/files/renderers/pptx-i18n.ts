@@ -22,7 +22,8 @@ export function getPptxI18n(): I18nType {
   if (instance) return instance;
   const i18n = createInstance();
   i18n.use(initReactI18next).init({
-    resources: { en: { translation: translationsEn } },
+    // The viewer is read-only: it states no save state and no proofing language.
+    resources: { en: { translation: { ...translationsEn, 'pptx.statusBar.allSaved': '', 'pptx.statusBar.language': '' } } },
     lng: 'en',
     fallbackLng: 'en',
     keySeparator: false,

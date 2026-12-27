@@ -1,21 +1,18 @@
 name: Mobile TestFlight
 
-# Explicitly requested automatic beta builds after mobile changes merge to dev.
-# Production API, isolated OTA channel, iOS TestFlight upload only.
+# One iOS build a day from dev, with the production API and the isolated OTA
+# channel; TestFlight upload only. A build per mobile merge cost about 90 EAS
+# iOS builds a month (2026-11-15..12-15). The daily run builds only when app
+# files changed since the last successful run. Dispatch for an urgent build.
 on:
-  push:
-    branches: [dev]
-    paths:
-      - 'apps/mobile/**'
-      - '.github/workflows/mobile-testflight.yml'
-      - '!**/*.md'
-      - '!**/*.test.ts'
-      - '!**/*.test.tsx'
+  schedule:
+    - cron: '23 4 * * *' # 04:23 UTC
   workflow_dispatch:
 
 permissions:
   contents: read
   id-token: write
+  actions: read # find the last successful run
 
 concurrency:
   group: mobile-testflight
@@ -37,7 +34,27 @@ jobs:
         with:
           node-version: 22
 
+      # A dispatch always builds. The daily run compares dev with the commit of
+      # the last successful run: no app change means no build, and an app
+      # change without a newer version fails before EAS.
+      - name: Find app changes since the last successful run
+        id: changes
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow mobile-testflight.yml --branch dev \
+            --status success --limit 1 --json headSha --jq '.[0].headSha // empty')"
+          if [ -z "$last" ]; then
+            echo "No successful run found: building."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$last"
+          node apps/mobile/scripts/check-testflight-version.mjs "$last"
+
       - name: Install dependencies and EAS CLI
+        if: github.event_name != 'schedule' || steps.changes.outputs.build == 'true'
         run: |
           corepack enable pnpm
           pnpm install --frozen-lockfile
@@ -50,9 +67,11 @@ jobs:
           npm_config_engine_strict: "false"
 
       - name: Read Expo credentials
+        if: github.event_name != 'schedule' || steps.changes.outputs.build == 'true'
         uses: ./.github/actions/aws-env
         with:
           keys: EXPO_TOKEN
 
       - name: Build iOS and upload to TestFlight
+        if: github.event_name != 'schedule' || steps.changes.outputs.build == 'true'
         run: node apps/mobile/scripts/testflight-publish.mjs

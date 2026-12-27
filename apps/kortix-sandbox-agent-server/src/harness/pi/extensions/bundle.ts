@@ -14,8 +14,6 @@
  */
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
 import * as tar from 'tar'
 import { logger } from '@/lib/log/logger'
 
@@ -53,7 +51,7 @@ export async function ensureProjectPackageBundle(input: ProjectBundleInput): Pro
     mkdirSync(staging, { recursive: true })
     const response = await (input.fetchImpl ?? fetch)(input.url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
     if (!response.ok || !response.body) throw new Error(`download answered ${response.status}`)
-    await pipeline(Readable.fromWeb(response.body as never), tar.x({ cwd: staging, strict: true }))
+    await tar.x({ input: response.body, cwd: staging, strict: true })
     const expected = kind === 'prebuilt' ? 'manifest.json' : 'node_modules'
     if (!existsSync(join(staging, expected))) throw new Error(`bundle has no ${expected}`)
     writeFileSync(join(staging, '.complete'), digest)

@@ -215,6 +215,8 @@ describe('project member — agents are deny-by-default', () => {
     // The 403 has to be actionable: name the agents that WOULD work.
     expect(body.code).toBe('agent_not_accessible');
     expect(body.accessible_agents).toEqual([AGENT]);
+    // A grant on the named agent fixes it, so the refusal carries the ask.
+    expect((body as Record<string, unknown>).request_access).toEqual({ resource_type: 'agent', resource_id: 'an-agent-nobody-granted-me', level: 'use' });
   });
 
   test('the granted agent still passes, so the gate is scoping and not a block', async () => {

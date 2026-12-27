@@ -14,6 +14,7 @@ import {
 import { authorizeSecretRelay } from '../../secrets/relay-authorize';
 import { recordAuditEvent } from '../../shared/audit';
 import { config } from '../../config';
+import { masterKeysForReading } from '../../shared/master-key';
 import { loadProjectForUser } from '../lib/access';
 import {
   requestEgressIp,
@@ -28,6 +29,9 @@ export function registerSecretBrokerRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/secrets/{identifier}/broker',
+      operationId: 'secrets.broker',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'internal',
       tags: ['secrets'],
       summary: 'Send one policy-bound HTTPS request without exposing the secret',
       ...auth,
@@ -123,6 +127,7 @@ export function registerSecretBrokerRoutes(): void {
         accountId: loaded.row.accountId,
         sessionId,
         agentGrantEnv: agentGrant.env ?? 'all',
+        agentName: agentGrant.agent,
         shape,
       });
 
@@ -195,7 +200,7 @@ export function registerSecretBrokerRoutes(): void {
             body: requestBody,
           }),
           spendable.facts,
-          config.API_KEY_SECRET,
+          masterKeysForReading(),
         );
         if (refusals.length > 0) {
           await recordAuditEvent({

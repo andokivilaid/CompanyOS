@@ -13,6 +13,7 @@ import {
   ArrowClockwiseIcon as GrRefresh,
 } from '@phosphor-icons/react';
 import { Home } from '../internal/icons/home';
+import { ADDRESS_PILL_CLASS } from '../internal/layout/panel-chrome';
 import {
   parseAddressInput,
   SandboxAddressBar,
@@ -165,6 +166,10 @@ describe('SandboxAddressBar — the shared toolbar', () => {
     expect(html.match(/disabled=""/g)?.length).toBe(4);
   });
 
+  test('the address sits in the shared pill the open App title bar also uses', () => {
+    expect(render(bar())).toContain(`<div class="${ADDRESS_PILL_CLASS}">`);
+  });
+
   test('Home is a labelled button, not a decorative globe', () => {
     const html = render(bar({ hasPreview: true }));
     expect(html).toContain('aria-label="Home"');
@@ -190,9 +195,10 @@ describe('SandboxAddressBar — the shared toolbar', () => {
     expect(html).not.toContain('pointer-events-none absolute inset-y-0');
   });
 
-  test('the loading state spins the reload glyph', () => {
-    expect(render(bar({ isLoading: true }))).toContain('animate-spinner-spin');
-    expect(render(bar({ isLoading: false }))).not.toContain('animate-spinner-spin');
+  test('the loading state swaps the reload glyph for the shared spinner', () => {
+    expect(render(bar({ isLoading: true }))).toContain('animate-spinner-orbit');
+    expect(render(bar({ isLoading: false }))).not.toContain('animate-spinner-orbit');
+    expect(render(bar({ isLoading: true }))).not.toContain('animate-spinner-spin');
   });
 
   test('an editable draft and Escape reset are wired into the input', () => {

@@ -19,23 +19,17 @@
  */
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { accountTokens, sessionSandboxes } from '@kortix/db';
+import { accountTokens } from '@kortix/db';
 
 let capturedWheres: unknown[] = [];
 let rows: Array<Record<string, unknown>> = [];
 /** Rows the SECOND (relaxed) lookup returns — the dead-credential naming read. */
 let deadRows: Array<Record<string, unknown>> = [];
-let leaseRows: Array<Record<string, unknown>> = [];
 
 mock.module('../shared/db', () => ({
   db: {
     select: () => ({
-      from: (table: unknown) => table === sessionSandboxes ? ({
-        where: (cond: unknown) => {
-          capturedWheres.push(cond);
-          return { limit: async () => leaseRows };
-        },
-      }) : ({
+      from: () => ({
         innerJoin: () => ({
           where: (cond: unknown) => {
             capturedWheres.push(cond);
@@ -84,7 +78,6 @@ beforeEach(() => {
   capturedWheres = [];
   rows = [];
   deadRows = [];
-  leaseRows = [];
 });
 
 describe('validateAccountToken revocation gate', () => {
@@ -158,9 +151,8 @@ describe('validateAccountToken revocation gate', () => {
       tokenId: 'tok-session', accountId: 'acct-1', userId: 'user-1',
       projectId: 'project-1', sessionId: 'session-1', status: 'active',
       expiresAt: null, lastUsedAt: new Date(), createdAt: new Date(),
-      agentGrant: null, patIdleRevokeDays: null,
+      agentGrant: null, patIdleRevokeDays: null, liveLease: false,
     }];
-    leaseRows = [];
 
     const result = await validateAccountToken(secretKey);
 
@@ -188,9 +180,8 @@ describe('validateAccountToken revocation gate', () => {
       tokenId: 'tok-session', accountId: 'acct-1', userId: 'user-1',
       projectId: 'project-1', sessionId: 'session-1', status: 'active',
       expiresAt: null, lastUsedAt: new Date(), createdAt: new Date(),
-      agentGrant: null, patIdleRevokeDays: null,
+      agentGrant: null, patIdleRevokeDays: null, liveLease: true,
     }];
-    leaseRows = [{ status: 'active' }];
 
     const result = await validateAccountToken(secretKey);
 

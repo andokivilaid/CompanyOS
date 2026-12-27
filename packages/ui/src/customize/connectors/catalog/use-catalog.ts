@@ -5,9 +5,7 @@ import {
   listConnectToolkits,
   listDiscoverConnectors,
   listDiscoverSections,
-  listPipedreamApps,
   type DiscoverConnectorKind,
-  type PipedreamCategory,
 } from '@kortix/sdk';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
@@ -69,7 +67,7 @@ export interface CatalogState {
 }
 
 /**
- * What this DEPLOYMENT knows about Easy Connect (Pipedream).
+ * What this DEPLOYMENT knows about Easy Connect (Composio).
  *
  * `absent` is the only actionable answer: it means the surface must not be
  * offered at all. `unknown` and `asking` both mean "carry on as before" — one
@@ -79,19 +77,16 @@ export type ConnectProviderState = 'asking' | 'configured' | 'absent' | 'unknown
 
 export interface ConnectProviderStatus {
   state: ConnectProviderState;
-  provider: 'composio' | 'pipedream' | null;
+  provider: 'composio' | null;
 }
 
 /**
- * Is Easy Connect (Pipedream) configured on this deployment?
+ * Is Easy Connect (Composio) configured on this deployment?
  *
- * `listPipedreamApps` / `listPipedreamSections` are wired into the API router
- * only when `pipedreamConfigured()` is true — three env vars, checked in
- * `apps/api/src/connectors/pipedream.ts`. Without them every call answers
- * `501 FEATURE_NOT_SUPPORTED`, and a self-host that never set them is the
- * entire population of that branch. The page used to spend a request per load
- * discovering that, then paint the generic "Server error … (501)" card over a
- * catalogue it could never have had.
+ * Without Composio credentials the hosted toolkit routes answer
+ * `501 FEATURE_NOT_SUPPORTED`. A self-host that never set them gets that
+ * answer on every call, so the surface asks once and hides itself instead of
+ * painting a "Server error … (501)" card over a catalogue it cannot have.
  *
  * **Deployment-wide, so it is keyed without the project** — `['connect-status']`
  * is the same entry `customize/sections/connectors-view.tsx` reads, so the two
@@ -117,16 +112,11 @@ export function useConnectProviderStatus(enabled: boolean): ConnectProviderStatu
   if (query.isSuccess) {
     if (!query.data.configured) return { state: 'absent', provider: null };
     const providers = query.data.providers ?? (query.data.provider ? [query.data.provider] : []);
-    // Composio is the automatic managed-provider path. Pipedream remains
-    // available only on deployments that have no Composio configuration at all.
-    const provider = providers.includes('composio')
-      ? 'composio'
-      : providers.includes('pipedream')
-        ? 'pipedream'
-        : null;
-    return provider ? { state: 'configured', provider } : { state: 'absent', provider: null };
+    return providers.includes('composio')
+      ? { state: 'configured', provider: 'composio' }
+      : { state: 'absent', provider: null };
   }
-  // A failed status probe must never silently fall back to Pipedream. Try the
+  // A failed status probe is not evidence that Composio is missing. Try the
   // Composio endpoint and surface its real error if the provider is unavailable.
   if (query.isError) return { state: 'unknown', provider: 'composio' };
   return { state: 'asking', provider: null };
@@ -134,8 +124,8 @@ export function useConnectProviderStatus(enabled: boolean): ConnectProviderStatu
 
 /** The query behind `connect-status`, shared with the Customize prefetch. */
 export const connectStatusQuery = {
-  // Version the key so tabs opened before the Composio cutover cannot keep an
-  // Infinity-stale `provider: "pipedream"` answer in memory after deployment.
+  // Versioned key: a tab opened before a provider change does not keep the
+  // old answer in memory.
   queryKey: ['connect-status', 'composio-first-v2'] as const,
   queryFn: getConnectStatus,
 };
@@ -166,9 +156,9 @@ export function catalogSectionsQuery(
   };
 }
 
+/** One page of the hosted Composio toolkit catalogue, as Easy Connect cards. */
 export async function listConnectCatalogPage(input: {
   projectId: string;
-  provider: 'composio' | 'pipedream';
   q?: string;
   cursor?: string;
   category?: string;
@@ -181,13 +171,9 @@ export async function listConnectCatalogPage(input: {
     ...(category ? { category } : {}),
     limit: input.limit,
   };
-  if (input.provider === 'pipedream') {
-    return listPipedreamApps(input.projectId, query);
-  }
   const page = await listConnectToolkits(input.projectId, query);
   return {
     apps: page.toolkits.map(connectToolkitApp),
-    categories: [] as PipedreamCategory[],
     total: page.total,
     nextCursor: page.nextCursor,
     hasMore: page.hasMore,

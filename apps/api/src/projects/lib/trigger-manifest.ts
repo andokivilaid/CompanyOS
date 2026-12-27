@@ -1,11 +1,22 @@
+import { ManifestWriteRefusedError } from '../manifest-io';
 import { configCommitMessage } from './config-commit-message';
 import { isAbsolute } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { DELIVERY_SAFE_TRIGGER_FIELDS } from '../events/capability-events';
 import { commitFileToBranch, invalidateProjectMirror } from '../git';
 import { commitMultipleFilesToBranch } from '../git/branches';
 import { isRemotePushPolicyRejection, isTransientGitMirrorError } from '../git/mirror';
-import { commitFile, getFileSha, type GitHubAuthContext } from '../github';
-import { MANIFEST_FILENAME, type GitTriggerSpec, type ParsedManifest, manifestWrites, readManifest, synthesizeBlankManifest, triggerSpecToOnRunEntry, triggerSpecToFlatEntry } from '../triggers';
-import { parseGitHubRepoUrl, resolveProjectGitAuth, withProjectGitAuth } from './git';
+import { MANIFEST_FILENAME, type GitTriggerSpec, type ParsedManifest, manifestWrites, synthesizeBlankManifest, triggerSpecToOnRunEntry, triggerSpecToFlatEntry } from '../triggers';
+import { configReaderAt, type ConfigRefReader } from '../config-source';
+import { ConfigVolumeNoManifestError } from '../config-source/volume';
+import { DriveStorageError } from '../../drives/volumes';
+import { withProjectGitAuth } from './git';
+import { isVolumeVersion, routeRefusalOf, saveConfigChange, type ConfigWriterRef } from './config-save';
+import { heldManifestFor } from '../held-changes';
+import { resolveFeatureFlag } from '../../feature-flags/registry';
+
+/** A manifest write that did not land: its status, and on a config volume refusal its code and response body. */
+export type ManifestCommitFailure = { error: string; status: number; code?: string; body?: Record<string, unknown> };
 import type { ProjectRow } from './serializers';
 
 /**
@@ -63,13 +74,75 @@ async function gitAuthOr502<T>(
  * 60 s, and a write refreshes only the replica that handled it, so an
  * unforced read on another replica serves the manifest from before the save.
  * Editor reads are not a hot path; one `git fetch` per read is the price of
- * showing what was committed.
+ * showing what was committed. A workspace served from its config volume reads
+ * the volume head (`configReaderAt`): never stale, and the manifest carries the
+ * version it was read at (`commit`, `vc_…`), which `commitManifest` saves on.
+ * `reader`: the caller's reader of the default branch, when it reads more
+ * files with it (one git-auth resolve for all of them).
+ * `rethrowReadErrors`: on git, a read that failed throws instead of answering
+ * the blank manifest.
+ *
+ * On the config volume the blank manifest is never the answer: its `worker`
+ * agent holds every grant, and a writer that saved it plus its edit would
+ * replace kortix.yaml. So the volume read is always strict:
+ * - a read that failed throws the store's error (an outage: its 503;
+ *   anything else: `manifestReadRefusal` gives its status and code);
+ * - a version with no manifest at `manifest_path` throws
+ *   `ConfigVolumeNoManifestError` (409 `config_volume_no_manifest`).
+ * Git keeps the blank manifest for a repository without kortix.yaml: its
+ * save sends `revision: null`, which the commit refuses when a file exists.
+ *
+ * `heldFor` (the config volume, Config Volume Plan P4.4): the writer of the
+ * edit. When it is an agent session whose open held config change holds a
+ * file the manifest reads, the manifest is that held copy over the head
+ * (`heldManifestFor`, `held` set), so the edit carries the held edits and its
+ * save joins the held change; `commit` stays the head.
+ *
+ * Known gap: an edit saves only the files it changed, with no guard on the
+ * files the manifest imports. `manifestWrites().alsoExpect` is not sent
+ * (`applyConfigChange` has no guard-paths option yet, and a volume read
+ * carries no blob revisions, so the list is empty there). A concurrent edit
+ * of an imported file that the merged result rejects answers 409
+ * `manifest_invalid`, which the retrying funnel does not retry; git answered
+ * a revision conflict and retried.
  */
-export async function loadManifestForEdit(project: ManifestProject): Promise<ParsedManifest> {
-  const gitProject = hasResolvedGitAuth(project) ? project : await withProjectGitAuth(project);
-  const existing = await readManifest(gitProject, { forceRefresh: true });
-  if (existing) return existing;
+export async function loadManifestForEdit(
+  project: ManifestProject,
+  reader?: ConfigRefReader,
+  opts?: { rethrowReadErrors?: boolean; heldFor?: ConfigWriterRef },
+): Promise<ParsedManifest> {
+  const at = reader ?? (await configReaderAt(project, project.defaultBranch, { gitAuth: 'eager' }));
+  // Drive-style access (flag `path_access`, config volume only): each agent a write adds goes to its own file.
+  const agentFiles = at.store === 'volume' && resolveFeatureFlag(project.metadata, 'path_access');
+  const withLayout = (manifest: ParsedManifest): ParsedManifest => (agentFiles ? { ...manifest, agentFiles: true } : manifest);
+  if (at.store === 'volume' && at.version && opts?.heldFor) {
+    const held = await heldManifestFor(project, at.version, opts.heldFor);
+    if (held) return withLayout(held);
+  }
+  const strict = opts?.rethrowReadErrors === true || at.store === 'volume';
+  const existing = await at.readServedManifest({ forceRefresh: true, ...(strict ? { rethrowReadErrors: true } : {}) });
+  if (existing) return withLayout(existing);
+  if (at.store === 'volume') throw new ConfigVolumeNoManifestError(project.projectId, at.version ?? '');
   return synthesizeBlankManifest({ name: project.name, manifestPath: project.manifestPath });
+}
+
+/** The body of the 409 a version with no kortix.yaml answers (as session create, session-create.ts). */
+export const CONFIG_VOLUME_NO_MANIFEST_BODY = { error: 'The workspace config has no kortix.yaml.', code: 'config_volume_no_manifest' } as const;
+
+/**
+ * The answer to a failed `loadManifestForEdit` on the config volume: a version
+ * with no manifest is 409 `config_volume_no_manifest`; a storage refusal of a
+ * read (400, 404, 409) keeps its own status and code. Null for any other
+ * error: the caller answers it as before. An outage (503, 429, 409
+ * `index_pending`, a gone volume) never reaches here: call
+ * `rethrowConfigVolumeUnavailable` first, so it answers its 503.
+ */
+export function manifestReadRefusal(error: unknown): { status: 400 | 404 | 409; body: { error: string; code: string } } | null {
+  if (error instanceof ConfigVolumeNoManifestError) return { status: 409, body: { ...CONFIG_VOLUME_NO_MANIFEST_BODY } };
+  if (error instanceof DriveStorageError && (error.status === 400 || error.status === 404 || error.status === 409)) {
+    return { status: error.status, body: { error: `The workspace config cannot be read: ${error.message}`, code: error.code ?? 'config_read_failed' } };
+  }
+  return null;
 }
 
 /** Insert or replace a trigger by slug inside the manifest's triggers array. */
@@ -84,15 +157,77 @@ export function upsertTriggerInManifest(
   const idx = current.findIndex(
     (entry) => typeof entry?.slug === 'string' && entry.slug === spec.slug,
   );
-  // A new trigger is written as `on:` / `run:`; an edit keeps the shape the entry has.
   const existing = idx >= 0 ? current[idx] : null;
-  // A change_request trigger has no `on:` form: it is written flat, `type: change_request` + `filter.base`.
-  const flat = spec.type === 'change_request' || (existing != null && existing.on === undefined);
-  const entry = flat ? triggerSpecToFlatEntry(spec) : triggerSpecToOnRunEntry(spec);
+  const entry = renderTriggerEntry(spec, existing);
   const next = current.slice();
   if (idx >= 0) next[idx] = entry;
   else next.push(entry);
   return { ...manifest, raw: { ...manifest.raw, triggers: next } };
+}
+
+/** The entry `spec` renders as: an edit keeps the shape `existing` has; a new trigger is `on:` / `run:`. */
+function renderTriggerEntry(spec: GitTriggerSpec, existing: Record<string, unknown> | null): Record<string, unknown> {
+  // A change_request trigger has no `on:` form: it is written flat, `type: change_request` + `filter.base`.
+  const flat = spec.type === 'change_request' || (existing != null && existing.on === undefined);
+  return flat ? triggerSpecToFlatEntry(spec) : triggerSpecToOnRunEntry(spec);
+}
+
+/**
+ * Change only the delivery-safe fields a PATCH sent, in the existing entry:
+ * every other key keeps its value, so the entry's source, prompt and wiring
+ * stay as written. The fields are the `DELIVERY_SAFE_TRIGGER_FIELDS` rows
+ * whose `patchKey` is in `patchKeys`: the table the route's
+ * `patchNeedsSourceCheck` and the merge gate's `deliverySafeEdit` read. The
+ * route calls this only for a PATCH that check passes without a source check.
+ *
+ * A field takes the value, and the place (top level, or `on:` for a cron
+ * `timezone`), that a full render of `next` gives it. A field the render
+ * leaves out (a default) is removed. A field whose render is the same for
+ * `current` and `next` is not touched, so a no-op keeps its bytes.
+ */
+export function editTriggerFieldsInManifest(
+  manifest: ParsedManifest,
+  current: GitTriggerSpec,
+  next: GitTriggerSpec,
+  patchKeys: Iterable<string>,
+): ParsedManifest {
+  const entries = Array.isArray(manifest.raw.triggers) ? (manifest.raw.triggers as Record<string, unknown>[]) : [];
+  const idx = entries.findIndex((entry) => typeof entry?.slug === 'string' && entry.slug === current.slug);
+  if (idx < 0) return upsertTriggerInManifest(manifest, next);
+  const existing = entries[idx]!;
+  const before = renderTriggerEntry(current, existing);
+  const after = renderTriggerEntry(next, existing);
+  const keys = new Set(patchKeys);
+  const entry: Record<string, unknown> = { ...existing };
+  for (const { patchKey, manifestField } of DELIVERY_SAFE_TRIGGER_FIELDS) {
+    if (!keys.has(patchKey)) continue;
+    const was = placed(before, manifestField);
+    const will = placed(after, manifestField);
+    if (isDeepStrictEqual(was, will)) continue;
+    const onMap = asMap(entry.on);
+    if (onMap && manifestField in onMap && will?.at !== 'on') {
+      const { [manifestField]: _dropped, ...rest } = onMap;
+      entry.on = rest;
+    }
+    if (manifestField in entry && will?.at !== 'top') delete entry[manifestField];
+    if (will?.at === 'top') entry[manifestField] = will.value;
+    if (will?.at === 'on') entry.on = { ...(asMap(entry.on) ?? {}), [manifestField]: will.value };
+  }
+  const nextEntries = entries.slice();
+  nextEntries[idx] = entry;
+  return { ...manifest, raw: { ...manifest.raw, triggers: nextEntries } };
+}
+
+/** A YAML map as an object, or null. */
+function asMap(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/** Where a render puts `field`, and its value: the top level first, then `on:`. Null when the render leaves it out. */
+function placed(render: Record<string, unknown>, field: string): { at: 'top' | 'on'; value: unknown } | null {
+  if (field in render) return { at: 'top', value: render[field] };
+  const onMap = asMap(render.on);
+  return onMap && field in onMap ? { at: 'on', value: onMap[field] } : null;
 }
 
 /** Remove a trigger by slug from the manifest's triggers array. */
@@ -132,65 +267,7 @@ export async function commitRepoFile(
   },
 ): Promise<{ ok: true } | { error: string; status: number }> {
   message = configCommitMessage(message);
-  const repo = parseGitHubRepoUrl(project.repoUrl);
-  if (repo && expectedFileRevision === undefined && !extra) {
-    return commitGitHubRepoFile(project, repo, path, content, message);
-  }
   return commitGitCliRepoFile(project, path, content, message, expectedFileRevision, expectedCandidatePaths, extra);
-}
-
-async function commitGitHubRepoFile(
-  project: ManifestProject,
-  repo: NonNullable<ReturnType<typeof parseGitHubRepoUrl>>,
-  path: string,
-  content: string,
-  message: string,
-): Promise<{ ok: true } | { error: string; status: number }> {
-  const branch = project.defaultBranch;
-  // A pre-resolved row passes its token straight through (an anonymous read
-  // when it has none); anything else resolves here.
-  const preResolved: GitHubAuthContext | null | undefined = hasResolvedGitAuth(project)
-    ? project.gitAuthToken
-      ? { token: project.gitAuthToken, source: 'project_credential' }
-      : undefined
-    : null;
-  const auth = await gitAuthOr502(
-    preResolved,
-    async () => (await resolveProjectGitAuth(project)).auth ?? undefined,
-    'GitHub',
-  );
-  if (!auth.ok) return auth;
-  try {
-    const existingSha = await getFileSha({
-      owner: repo.owner,
-      repo: repo.repo,
-      path,
-      branch,
-      auth: auth.value,
-    });
-    await commitFile({
-      owner: repo.owner,
-      repo: repo.repo,
-      path,
-      content,
-      message,
-      branch,
-      existingSha: existingSha ?? undefined,
-      auth: auth.value,
-    });
-  } catch (err) {
-    return {
-      error: `Failed to commit ${path}: ${(err as Error).message || String(err)}`,
-      status: 502,
-    };
-  }
-  invalidateProjectMirror(project.projectId);
-  // The base branch moved through the Contents API. The git-CLI path below
-  // notifies from `commitMultipleFilesToBranch`.
-  void import('./config-convergence-triggers')
-    .then((triggers) => triggers.notifyBaseBranchMoved(project.projectId, branch, 'manifest-write'))
-    .catch(() => {});
-  return { ok: true };
 }
 
 async function commitGitCliRepoFile(
@@ -203,7 +280,7 @@ async function commitGitCliRepoFile(
   extra?: Parameters<typeof commitRepoFile>[6],
 ): Promise<{ ok: true } | { error: string; status: number }> {
   const branch = project.defaultBranch;
-  // Any other host (GitLab, generic HTTPS remote): commit via the git CLI.
+  // Every host uses the same candidate-tree policy and compare-and-swap boundary.
   // The old code bailed here with "Project repo URL is
   // not a GitHub URL", which broke every connector and trigger manifest edit
   // on managed/self-hosted projects.
@@ -249,6 +326,7 @@ async function commitGitCliRepoFile(
       });
     }
   } catch (err) {
+    if (err instanceof ManifestWriteRefusedError) throw err;
     if (err instanceof Error && err.name === 'GitFileRevisionConflictError') {
       return { error: err.message, status: 409 };
     }
@@ -281,7 +359,16 @@ export async function commitManifest(
   project: ManifestProject,
   manifest: ParsedManifest,
   message: string,
-): Promise<{ ok: true } | { error: string; status: number }> {
+  /**
+   * Who writes. A manifest read from the config volume (`manifest.commit` is
+   * a version id) is saved there, as this writer, with that version as base
+   * (projects/lib/config-save.ts). Without one, the write goes to git, which
+   * refuses a served workspace (409 `served_from_config_volume`).
+   */
+  writer?: ConfigWriterRef,
+  /** Filled with the id of the version a config volume save made (nothing for a held change or a git commit). */
+  savedVersion?: { id?: string },
+): Promise<{ ok: true } | ManifestCommitFailure> {
   // Write back to the SAME file we read (kortix.yaml, kortix.yml, or a custom
   // path) — never a hardcoded name, or the edit would land in a second file
   // the runtime doesn't read.
@@ -292,7 +379,22 @@ export async function commitManifest(
   const manifestFile = manifest.path || project.manifestPath || MANIFEST_FILENAME;
   const writes = manifestWrites(manifest, manifestFile);
   const [first, ...rest] = writes.files;
-  if (!first) return { ok: true };
+  // A writer a route check refused (`heldOnDenial`) gets that 403 where its change cannot be held: no file, or git.
+  const refused = routeRefusalOf(writer);
+  if (!first) {
+    if (refused) throw refused;
+    return { ok: true };
+  }
+  if (writer && isVolumeVersion(manifest.commit)) {
+    // `writes.alsoExpect` is not sent: no guard-paths option yet (the known gap in `loadManifestForEdit`).
+    const saved = await saveConfigChange(writer, project, { files: writes.files, removes: writes.deletes, base: manifest.commit, message, heldRead: manifest.held ?? null }, manifestFile);
+    if (saved.ok) {
+      if (savedVersion) savedVersion.id = saved.version.id;
+      return { ok: true };
+    }
+    return saved.conflict ? { error: saved.error, status: saved.status } : { error: saved.error, status: saved.status, code: saved.code, body: saved.body };
+  }
+  if (refused) throw refused;
   return commitRepoFile(
     project,
     first.path,

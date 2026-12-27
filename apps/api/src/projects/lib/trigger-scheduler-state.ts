@@ -1,6 +1,9 @@
+import { eq } from 'drizzle-orm';
 import { config } from '../../config';
+import { db, withDbTransaction } from '../../shared/db';
 import { isPlainObject } from '../../shared/json';
-import { ACCOUNT_AUTOMATIONS_PAUSED_REASON, readAccountAutomationPause } from '../../accounts/automation-pause';
+import { ACCOUNT_AUTOMATIONS_PAUSED_REASON, clearTriggerPauseExemptions, readAccountAutomationPause } from '../../accounts/automation-pause';
+import { metadataMerge, projectsView, updateProjectRowsReturning, type ProjectRow } from '../../workspaces/rows';
 
 // In-memory heartbeat for the trigger scheduler, surfaced at /health so an
 // operator can tell at a glance whether the leader's sweep is alive and what
@@ -187,12 +190,44 @@ export function triggersPausedForProject(metadata: unknown): boolean {
 export const PROJECT_TRIGGERS_PAUSED_REASON = 'project triggers are paused';
 
 /**
+ * Turn the project's pause on or off; returns the project row after, or
+ * undefined for an unknown project. A SQL-side merge of ONLY `triggers_paused`
+ * (FIX-J), so the write cannot revert a routing pin written concurrently.
+ * Turning the pause on clears every exemption of the project ("Run just this
+ * one") in the same transaction: an exemption never outlives its pause.
+ * Pausing a project that is already paused keeps them.
+ */
+export async function setProjectTriggersPaused(projectId: string, paused: boolean): Promise<ProjectRow | undefined> {
+  return withDbTransaction(async () => {
+    const byId = eq(projectsView.projectId, projectId);
+    const [before] = await db.select({ metadata: projectsView.metadata }).from(projectsView).where(byId).for('update');
+    const [row] = await updateProjectRowsReturning(byId, {
+      metadata: paused ? metadataMerge({ triggers_paused: true }) : metadataMerge({}, ['triggers_paused']),
+      updatedAt: new Date(),
+    });
+    if (paused && row && before && !triggersPausedForProject(before.metadata)) await clearTriggerPauseExemptions({ projectId });
+    return row;
+  });
+}
+
+/**
  * Why no automatic fire of this project may run now: its own pause, then its
  * account's Pause all triggers (KRTX-1721, `accounts/automation-pause.ts`).
  * Null while they run. A manual fire never asks.
+ *
+ * `exempt` reads whether the firing trigger runs while paused
+ * (`project_trigger_runtime.pause_exempt_at`, "Run just this one"). It is
+ * asked only while a pause is on: a running project pays no extra read.
  */
-export async function automaticFirePauseReason(project: { accountId: string; metadata: unknown }): Promise<string | null> {
-  if (triggersPausedForProject(project.metadata)) return PROJECT_TRIGGERS_PAUSED_REASON;
-  if (await readAccountAutomationPause(project.accountId)) return ACCOUNT_AUTOMATIONS_PAUSED_REASON;
-  return null;
+export async function automaticFirePauseReason(
+  project: { accountId: string; metadata: unknown },
+  options: { exempt?: () => Promise<boolean> } = {},
+): Promise<string | null> {
+  const reason = triggersPausedForProject(project.metadata)
+    ? PROJECT_TRIGGERS_PAUSED_REASON
+    : (await readAccountAutomationPause(project.accountId))
+      ? ACCOUNT_AUTOMATIONS_PAUSED_REASON
+      : null;
+  if (reason && options.exempt && (await options.exempt())) return null;
+  return reason;
 }

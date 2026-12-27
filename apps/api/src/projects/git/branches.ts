@@ -4,6 +4,7 @@
 // resolving.
 
 import { rm } from 'node:fs/promises';
+import { recordConfigGitRead } from '../../lib/config-git-reads';
 import { mapWithConcurrency } from '../../shared/map-with-concurrency';
 import { validateRef } from '../git-ref';
 import { isUuid } from '../../shared/validate';
@@ -209,6 +210,8 @@ export async function listBranches(
   } = {},
 ): Promise<GitBranchInfo[]> {
   const readUpstream = async () => {
+    // No store directory to name the project: count it here (config-git-reads.ts).
+    recordConfigGitRead({ op: 'ls-remote', projectId: project.projectId });
     const result = await runGit(
       ['ls-remote', '--heads', project.repoUrl],
       undefined,
@@ -264,6 +267,7 @@ export async function resolveRemoteBranchTip(
   branch: string,
 ): Promise<string | null> {
   const ref = validateRef(branch);
+  recordConfigGitRead({ op: 'ls-remote', projectId: project.projectId });
   const result = await runGit(
     ['ls-remote', '--heads', project.repoUrl, `refs/heads/${ref}`],
     undefined,

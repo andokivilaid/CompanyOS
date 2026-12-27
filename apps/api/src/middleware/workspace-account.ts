@@ -36,6 +36,7 @@ import { PROJECT_ACTIONS, authorize, workspaceRoleFor } from '../iam';
 import { actorOf } from './actor';
 import { WORKSPACE_ACCOUNT_ID_VAR } from '../shared/route-params';
 import { isUuid } from '../shared/validate';
+import { startProjectRow } from '../workspaces/rows';
 import { accountIsPaying, getWorkspace, resolveWorkspace, WorkspaceAmbiguousError } from '../workspaces/surface';
 
 /** Set when the path id is a workspace id (`project_id`). */
@@ -228,13 +229,15 @@ function outsiderAllowed(method: string, tail: string): boolean {
  * `/v1/connectors/workspaces/:workspaceId/…`. Mount AFTER the auth
  * middleware. A non-uuid segment (`current`, a static route) passes
  * untouched. Every sub-path except the record, `restore` and `setup` is
- * project-backed.
+ * project-backed. `readsProject`: the routes behind this mount load the
+ * project row first, so a GET starts that read next to the gate's own.
  */
-export function canonicalWorkspaceGate(): MiddlewareHandler {
+export function canonicalWorkspaceGate(mount: { readsProject?: boolean } = {}): MiddlewareHandler {
   return async (c, next) => {
     const raw = canonicalWorkspacePathId(c.req.path);
     if (raw && isUuid(raw)) {
       const tail = canonicalTail(c.req.path);
+      if (mount.readsProject && c.req.method === 'GET') startProjectRow(c, raw.toLowerCase());
       const refused = await canonicalWorkspaceDecision(c, raw, {
         projectBacked: !NOT_PROJECT_BACKED.has(tail),
         outsiderAllowed: outsiderAllowed(c.req.method, tail),

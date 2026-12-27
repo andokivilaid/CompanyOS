@@ -4,14 +4,13 @@ import { isBorrowedSessionPrincipal } from '../../iam/agent-scope';
 import { auth, errors, json } from '../../openapi';
 import { inferAuditSource, runAuditedTransaction } from '../../shared/audit';
 import { db } from '../../shared/db';
-import { isValidIdentifier } from '../secrets';
+import { decryptProjectSecret, isValidIdentifier } from '../secrets';
+import { secretIsEnvDelivered, secretValueWriteRefusalFor } from '../lib/secret-env-budget';
 import { propagateProjectSecretsToActiveSandboxes } from '../lib/sandbox-env-sync';
 import { isGatewayManagedEnv } from '../../llm-gateway/sandbox-credentials';
 import { createRoute, z } from '@hono/zod-openapi';
 import { UpdateSecretStrategyInputSchema } from '@kortix/api-contract';
 import { parseEgressPolicy, secretStrategyLockHolds } from '../../secrets/strategy';
-import { featureDisabledBody } from '../../feature-flags/gate';
-import { resolveFeatureFlag } from '../../feature-flags/registry';
 import { networkBoundaryPolicyError } from '../../secrets/network-boundary';
 import { projectSecrets, projectSessionSecretHandles } from '@kortix/db';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -38,6 +37,9 @@ export function registerSecretDeliveryRoutes(): void {
     createRoute({
       method: 'put',
       path: '/{workspaceId}/secrets/{identifier}/strategy',
+      operationId: 'secrets.strategy.set',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SECRET_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['secrets'],
       summary: 'Set how a secret is delivered to sandboxes',
       ...auth,
@@ -50,7 +52,7 @@ export function registerSecretDeliveryRoutes(): void {
         ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const identifier = c.req.param('identifier')?.trim();
       const parsed = UpdateSecretStrategyInputSchema.safeParse(await readJsonObject(c));
@@ -172,6 +174,7 @@ export function registerSecretDeliveryRoutes(): void {
           strategyLocked: projectSecrets.strategyLocked,
           egressPolicy: projectSecrets.egressPolicy,
           handlePrefix: projectSecrets.handlePrefix,
+          valueEnc: projectSecrets.valueEnc,
         })
         .from(projectSecrets)
         .where(
@@ -183,6 +186,19 @@ export function registerSecretDeliveryRoutes(): void {
         )
         .limit(1);
       if (!existing) return c.json({ error: 'Not found' }, 404);
+      // A website login is typed only by the sandbox browser
+      // (projects/lib/browser-logins.ts). Any other delivery would hand its
+      // `{ username, password }` to the env, a handle or a server.
+      if (existing.strategyLocked && existing.consumer === 'connector' && existing.strategy === 'runtime') return c.json({ error: 'App-only credential delivery is locked', code: 'secret_strategy_locked' }, 409);
+      if (existing.consumer === 'browser') {
+        return c.json(
+          {
+            error: `${identifier} is a website login. Only the sandbox browser uses it; its delivery cannot change.`,
+            code: 'browser_login_delivery',
+          },
+          409,
+        );
+      }
       // Provider keys live in one store, the named accounts of Models →
       // Providers (secrets/llm-credential-move.ts). A secret is never moved
       // into the legacy gateway delivery.
@@ -191,17 +207,6 @@ export function registerSecretDeliveryRoutes(): void {
           error: 'An LLM provider key is added in Models → Providers (or with `kortix providers set`), not by moving a secret to the gateway.',
           code: 'provider_key_store',
         }, 409);
-      }
-      // Network-Enforced Secrets (`secrets_egress`) is experimental and off by
-      // default. Moving a secret INTO egress delivery needs the flag; a secret
-      // already on egress can still be edited or moved OFF it, so turning the
-      // flag off never strands one.
-      if (
-        parsed.data.strategy === 'egress' &&
-        existing.strategy !== 'egress' &&
-        !resolveFeatureFlag(loaded.row.metadata, 'secrets_egress')
-      ) {
-        return c.json(featureDisabledBody('secrets_egress'), 403);
       }
       if (secretStrategyLockHolds(existing) && existing.strategy !== parsed.data.strategy) {
         return c.json(
@@ -234,6 +239,26 @@ export function registerSecretDeliveryRoutes(): void {
             409,
           );
         }
+      }
+
+      // A value stored for a server consumer may be larger than an env var
+      // carries. Moving it into the environment would make every spawn in the
+      // workspace's sandboxes fail; refuse with its size instead.
+      if (
+        secretIsEnvDelivered(parsed.data.strategy, nextConsumer) &&
+        !secretIsEnvDelivered(existing.strategy, existing.consumer)
+      ) {
+        let value: string | null = null;
+        try {
+          value = decryptProjectSecret(projectId, existing.valueEnc);
+        } catch {
+          // Undecryptable: nothing reaches a sandbox, so nothing to refuse.
+        }
+        const refusal =
+          value === null
+            ? null
+            : await secretValueWriteRefusalFor({ projectId, label: identifier, name: existing.name, value, envDelivered: true });
+        if (refusal) return c.json(refusal, 400);
       }
 
       // Last gate before the write: the destination has to be free. Checked here,

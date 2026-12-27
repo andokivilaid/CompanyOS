@@ -189,7 +189,7 @@ export async function deleteAccountModelPreference(params: {
  * (`projectDefaultAgent`) so callers can resolve the non-binding `'default'`
  * sentinel to the project's actually-declared default agent — see
  * `chooseEffectiveAgent` (llm-gateway/resolution/effective.ts) and its use in
- * default-model.ts's `cachedSessionAgent`. A session's `agent_name` column
+ * default-model.ts's `agentNameOfSession`. A session's `agent_name` column
  * lands on the `'default'` sentinel whenever session creation didn't resolve a
  * concrete name (see `createProjectSession` in projects/lib/sessions.ts), most
  * commonly because `project.metadata.default_agent` wasn't populated even

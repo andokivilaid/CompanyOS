@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Window } from 'happy-dom';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FilePreviewModal } from './file-preview-modal';
@@ -83,5 +84,52 @@ describe('file preview modal header', () => {
     expect(html).toContain('skills / xlsx / scripts /');
     expect(html).not.toContain('data-breadcrumbs');
     expect(html.match(/aria-label="Download"/g) ?? []).toHaveLength(1);
+  });
+});
+
+describe('file preview modal at "Can list" (AD82)', () => {
+  const render = (listed: FileSource['useListedRefusal'], path = '/Config/kortix.yaml') =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <FilePreviewModal
+          selectedFilePath={path}
+          panelMode="viewer"
+          filePathList={[path]}
+          currentFileIndex={0}
+          onClose={() => {}}
+          onNext={() => {}}
+          onPrev={() => {}}
+          source={{ ...source, ...(listed ? { useListedRefusal: listed } : {}) }}
+          HistoryContent={() => null}
+          historyLabel="Version history"
+          renderFileIcon={() => null}
+          embedded
+        />
+      </QueryClientProvider>,
+    );
+
+  test('a file seen by name only shows Request access in place of the file, and no Download or Version history', () => {
+    const html = render(() => ({ workspaceId: 'synthetic-workspace', request: { resourceType: 'folder', resourceId: 'synthetic-drive:/Config', level: 'read' } }));
+    expect(html).toContain('data-testid="listed-file"');
+    expect(html).toContain('Request access to kortix.yaml');
+    expect(html).toContain('data-testid="request-access"');
+    expect(html).not.toContain('Failed to load file');
+    expect(html).not.toContain('aria-label="Download"');
+    expect(html).not.toContain('aria-label="Version history"');
+  });
+
+  test('a Markdown file seen by name only offers no source toggle: there is no content to show', () => {
+    const refusal = () => ({ workspaceId: 'synthetic-workspace', request: { resourceType: 'folder' as const, resourceId: 'synthetic-drive:/Handbook/notes.md', level: 'read' as const } });
+    const html = render(refusal, '/Handbook/notes.md');
+    expect(html).toContain('Request access to notes.md');
+    expect(html).not.toContain('aria-label="View source"');
+    expect(html).not.toContain('aria-label="Preview"');
+  });
+
+  test('any other file keeps its content, Download and Version history', () => {
+    const html = render(() => null);
+    expect(html).not.toContain('data-testid="listed-file"');
+    expect(html).toContain('aria-label="Download"');
+    expect(html).toContain('aria-label="Version history"');
   });
 });

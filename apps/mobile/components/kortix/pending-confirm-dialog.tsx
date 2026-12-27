@@ -1,10 +1,21 @@
 /**
- * A confirm dialog that stays open while its action is in flight: the cancel
- * button and the system dismiss are disabled until `pending` clears, and the
- * caller decides the title / description (which is where an error message
- * replaces the question). Shared by the destructive dialogs that drive a
- * mutation (archive project, cancel a scheduled plan change).
+ * A confirm for an action that runs a mutation (archive a workspace, revert a
+ * change request). The caller decides the title / description, which is where
+ * an error message replaces the question.
+ *
+ * iOS: the native alert (`showNativeConfirm`, owner request 2026-12-08, native
+ * iOS confirms). A native alert closes on any tap, so it cannot stay up while
+ * the action runs. Instead: `open` shows it; the action runs with no overlay;
+ * a failure (`descriptionError` set while still open) shows the alert again
+ * with the error as its message, so the user can retry or cancel. A success
+ * clears `open` and the caller toasts.
+ *
+ * Android: an `AlertDialog` that stays open while `pending`: Cancel and the
+ * system dismiss are disabled until the mutation settles.
  */
+import * as React from 'react';
+
+import { showNativeConfirm, usesNativeConfirm } from '@/components/kortix/confirm-dialog';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -20,11 +31,13 @@ import { Text } from '@/components/ui/text';
 interface PendingConfirmDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** An in-flight action keeps the dialog up and both buttons disabled. */
+  /** An in-flight action keeps the dialog up and both buttons disabled (Android). */
   pending: boolean;
-  title: React.ReactNode;
-  description: React.ReactNode;
-  /** Renders the description in the destructive color (an error message). */
+  /** A string on iOS: the native alert shows text only. */
+  title: string;
+  /** One short line, or none. An error message replaces it. */
+  description?: string;
+  /** The description is an error message: destructive color, and iOS shows the alert again. */
   descriptionError?: boolean;
   confirmLabel: string;
   /** Overrides the default 'Cancel' (callers pass their translated label). */
@@ -33,7 +46,61 @@ interface PendingConfirmDialogProps {
   onConfirm: () => void;
 }
 
-export function PendingConfirmDialog({
+export function PendingConfirmDialog(props: PendingConfirmDialogProps) {
+  return usesNativeConfirm() ? <NativePendingConfirm {...props} /> : <PendingAlertDialog {...props} />;
+}
+
+function NativePendingConfirm({
+  open,
+  onOpenChange,
+  pending,
+  title,
+  description,
+  descriptionError,
+  confirmLabel,
+  cancelLabel,
+  confirmVariant,
+  onConfirm,
+}: PendingConfirmDialogProps) {
+  // 'idle': nothing shown. 'shown': the alert is up. 'running': the user
+  // tapped the action and the alert closed; only a failure shows it again.
+  const phase = React.useRef<'idle' | 'shown' | 'running'>('idle');
+  // The latest props, for the alert's button handlers.
+  const latest = React.useRef({ onOpenChange, onConfirm });
+  React.useEffect(() => {
+    latest.current = { onOpenChange, onConfirm };
+  });
+
+  React.useEffect(() => {
+    if (!open) {
+      phase.current = 'idle';
+      return;
+    }
+    const firstShow = phase.current === 'idle';
+    const failed = phase.current === 'running' && !pending && !!descriptionError;
+    if (!firstShow && !failed) return;
+    phase.current = 'shown';
+    showNativeConfirm({
+      title,
+      description,
+      confirmLabel,
+      cancelLabel,
+      destructive: confirmVariant === 'destructive',
+      onCancel: () => {
+        phase.current = 'idle';
+        latest.current.onOpenChange(false);
+      },
+      onConfirm: () => {
+        phase.current = 'running';
+        latest.current.onConfirm();
+      },
+    });
+  }, [open, pending, descriptionError, title, description, confirmLabel, cancelLabel, confirmVariant]);
+
+  return null;
+}
+
+function PendingAlertDialog({
   open,
   onOpenChange,
   pending,
@@ -56,9 +123,11 @@ export function PendingConfirmDialog({
       <AlertDialogContent className="rounded-3xl">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription className={descriptionError ? 'text-destructive' : undefined}>
-            {description}
-          </AlertDialogDescription>
+          {description ? (
+            <AlertDialogDescription className={descriptionError ? 'text-destructive' : undefined}>
+              {description}
+            </AlertDialogDescription>
+          ) : null}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel asChild disabled={pending}>

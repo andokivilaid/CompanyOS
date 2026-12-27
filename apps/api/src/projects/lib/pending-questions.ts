@@ -149,6 +149,7 @@ export async function getPendingQuestion(
   id: string,
 ): Promise<{
   sessionId: string;
+  surfaceSessionId: string | null;
   requestId: string;
   questions: RuntimeQuestion[];
   answeredAt: string | null;
@@ -158,6 +159,7 @@ export async function getPendingQuestion(
   const [row] = await db
     .select({
       sessionId: sessionPendingQuestions.sessionId,
+      surfaceSessionId: sessionPendingQuestions.surfaceSessionId,
       requestId: sessionPendingQuestions.requestId,
       questions: sessionPendingQuestions.questions,
       answeredAt: sessionPendingQuestions.answeredAt,

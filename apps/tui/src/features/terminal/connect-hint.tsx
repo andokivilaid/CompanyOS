@@ -21,14 +21,14 @@ export function connectCommand(sessionId: string): string {
 
 export interface ConnectHintProps {
   sessionId: string;
-  /** Printed after the two lines, e.g. `Alt+Y copy`. */
+  /** The key row printed after the two lines (`TERMINAL_PANEL_HINT`). */
   hint?: string;
 }
 
 export function ConnectHint({ sessionId, hint }: ConnectHintProps) {
   return (
     <box flexDirection="column" flexShrink={0}>
-      <text fg={theme.dim}>Connect from your machine</text>
+      <text fg={theme.dim}>Connect from your machine · Alt+Y copy</text>
       <text fg={theme.faint}>{`$ ${CLI_INSTALL_COMMAND}`}</text>
       <text fg={theme.fg}>{`$ ${connectCommand(sessionId)}`}</text>
       {hint ? <text fg={theme.faint}>{hint}</text> : null}

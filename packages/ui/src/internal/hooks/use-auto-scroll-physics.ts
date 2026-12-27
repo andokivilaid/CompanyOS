@@ -1,23 +1,52 @@
-/** Distance (px) between the newest turn's top and the viewport's top once
- *  the viewport is at the end and the room is not at its floor. */
-export const TURN_TOP_OFFSET = 24;
-/** The room's floor (px): the gap left under a turn taller than the
- *  viewport, so streaming text never sits flush against the composer. It is
- *  the transcript's ONLY bottom gap — `session-chat.tsx` adds no bottom
- *  padding under the last turn. */
+/** The gap (px) under the last turn, so streaming text never sits flush against the composer.
+ *  It is the transcript's ONLY bottom gap — `session-chat.tsx` adds no bottom padding under
+ *  the last turn. */
 export const BOTTOM_GAP_PX = 24;
+/** The space (px) above a sent message once it sits at the top of the viewport. */
+export const SENT_TOP_PX = 16;
 /** Within this many px of the end the reader counts as AT the end (scrollbar
  *  drags and wheel ticks rarely land on the exact pixel). */
 export const AT_END_PX = 4;
-/** How far from the end (in px of CONTENT, the room excluded) the chevron
+/** How far from the end (in px of CONTENT, the bottom gap excluded) the chevron
  *  appears once the reader has left the end. */
 export const CHEVRON_PX = 120;
 /** How long after one of our own `scrollTop` writes a `scroll` event still
  *  counts as ours — one frame's slack, since the event lands later. */
 export const OWN_SCROLL_MS = 80;
-/** A turn-sized move shorter than this is a cut, not a glide — gliding a few
- *  lines reads as lag. */
-export const GLIDE_MIN_PX = 80;
+
+/**
+ * Pure: the room under the content, so the sent message can sit at the top of the viewport.
+ *
+ * `tail` is the height from the sent message's top to the end of the content. The room fills
+ * the rest of one viewport and never goes below the bottom gap: as the reply grows, the room
+ * shrinks by the same amount, so the content's total height, and every line on screen, stays
+ * put until the reply fills the viewport. With no sent message, the room is the bottom gap.
+ */
+export function roomUnderSent(input: { viewport: number; tail: number | null }): number {
+  if (input.tail === null || input.viewport <= 0) return BOTTOM_GAP_PX;
+  // Not rounded: the room absorbs the reply's growth to the sub-pixel, so a line never steps by 1 px.
+  return Math.max(BOTTOM_GAP_PX, input.viewport - SENT_TOP_PX - input.tail);
+}
+
+/**
+ * Pure: the room for a view with `blank` px under the last line, never less than its own size.
+ * Rounded up: a browser rounds `scrollHeight`, and a room a fraction short moves the view 1 px.
+ */
+export function roomFor(blank: number, baseRoom: number): number {
+  return blank - baseRoom < 0.5 ? baseRoom : Math.ceil(blank);
+}
+
+/**
+ * Pure: does the view stay where it is when the live turn gets shorter by itself? At most half a
+ * page of blank space: past that the reader would look at an empty screen, and the end of the
+ * content is the better place to be. A viewport that changed size (the composer shrank, a panel
+ * closed) took no content away: it opens no blank space. (A row the reader toggles is on screen,
+ * so it always holds.) One pixel of slack: a browser rounds `scrollHeight`, so a sent message lands
+ * up to half a pixel past its place, and that is not blank space the turn opened.
+ */
+export function holdsLiveTurn(input: { blank: number; viewport: number; baseRoom: number; resized: boolean }): boolean {
+  return input.blank - 1 <= (input.resized ? input.baseRoom : Math.max(input.baseRoom, input.viewport / 2));
+}
 
 /** Pure: is the reader at the end? */
 export function isAtEnd(distanceFromEnd: number): boolean {
@@ -138,82 +167,6 @@ export function keyScrollIntentFor(event: {
     return null;
   }
   return intent;
-}
-
-/** Pure: the room under the anchor turn, given the height from that turn's
- *  top to the end of the content (queued bubbles under it included). */
-export function roomUnderNewestTurn(viewportH: number, anchorSpanH: number | null): number {
-  if (anchorSpanH === null) return viewportH;
-  return Math.max(BOTTOM_GAP_PX, viewportH - anchorSpanH - TURN_TOP_OFFSET);
-}
-
-/**
- * Pure: which turn (by DOM order) the room is measured from.
- *
- * The newest turn the agent has reached — a turn marked `data-turn-pending` is
- * not one — else the last turn. `previous` is the anchor the last settle used,
- * with its index looked up again in the CURRENT transcript (-1 once it left
- * it), and whether it was chosen as a reached turn.
- *
- * A reached anchor never falls back to an OLDER turn. Reaching is one-way — the
- * agent does not un-reach a prompt — so a pending mark on the current anchor is
- * a projection that has not caught up (the fresh send's own echo lands before
- * its answer and read as "still queued" for a frame), not a reason to move a
- * whole turn back and forth. A FALLBACK anchor (everything was queued) yields
- * the moment a turn above it is reached, and an anchor that left the transcript
- * (rewind, failed send, session switch) holds nothing.
- */
-export function pickAnchorIndex(
-  count: number,
-  isPending: (index: number) => boolean,
-  previous: { index: number; reached: boolean } | null,
-): number {
-  if (count === 0) return -1;
-  let candidate = count - 1;
-  for (let i = count - 1; i >= 0; i--) {
-    if (!isPending(i)) {
-      candidate = i;
-      break;
-    }
-  }
-  if (previous?.reached && previous.index > candidate && previous.index < count) {
-    return previous.index;
-  }
-  return candidate;
-}
-
-export type SettleMotion = 'none' | 'instant' | 'glide' | 'wait';
-
-/**
- * Pure: how a FOLLOWING viewport gets to the end after a layout change.
- *
- * - in flight (`glideTarget` set): re-aim at a moved end, else let it land.
- *   Never an instant write — that is the cut at the end of a glide.
- * - a whole-turn move (a new anchor, or a send's armed glide) longer than
- *   GLIDE_MIN_PX: glide. A cut there read as "the transcript got wiped".
- * - everything else (text streaming under the anchor): instant — that is the
- *   follow, and a glide there would lag the text.
- */
-export function settleMotion(input: {
-  distance: number;
-  end: number;
-  anchorChanged: boolean;
-  glideArmed: boolean;
-  glideTarget: number | null;
-  reduceMotion: boolean;
-}): SettleMotion {
-  if (input.glideTarget !== null) {
-    return Math.abs(input.end - input.glideTarget) > 1 ? 'glide' : 'wait';
-  }
-  if (input.distance <= 0.5) return 'none';
-  if (
-    (input.anchorChanged || input.glideArmed) &&
-    input.distance > GLIDE_MIN_PX &&
-    !input.reduceMotion
-  ) {
-    return 'glide';
-  }
-  return 'instant';
 }
 
 // The OS setting or the "Reduce motion" switch (`use-reduced-motion.ts`).

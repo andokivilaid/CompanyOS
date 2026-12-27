@@ -123,15 +123,20 @@ const rosterCache = new BoundedMap<string, CacheEntry>(5_000);
  * `read` is injected so the delivery path can hand in its own authenticated
  * fetch and the tests need no sandbox. A THROWN read is cached as `null` for
  * the same TTL: a runtime that cannot answer must not be re-probed once per
- * prompt in a burst.
+ * prompt in a burst. A cached roster without `wanted` is read again: the box may
+ * have loaded that agent since (an agent switch), and dropping it would run
+ * the prompt on the agent the box had before.
  */
 export async function runtimeAgentRoster(
   cacheKey: string,
+  wanted: string,
   read: () => Promise<string[] | null>,
   nowMs: number = Date.now(),
 ): Promise<RuntimeAgentRoster> {
   const cached = rosterCache.get(cacheKey);
-  if (cached && nowMs - cached.atMs < RUNTIME_AGENT_ROSTER_TTL_MS) {
+  // `default` names no agent: no roster has it.
+  const lacksWanted = wanted !== 'default' && !!cached?.names && !cached.names.includes(wanted);
+  if (cached && !lacksWanted && nowMs - cached.atMs < RUNTIME_AGENT_ROSTER_TTL_MS) {
     return { names: cached.names };
   }
   let names: string[] | null = null;

@@ -16,6 +16,8 @@ import * as React from 'react';
 export interface UiSessionIds {
   projectId?: string;
   sessionId?: string;
+  /** This view renders a session without binding it as the app's active runtime. */
+  embedded?: boolean;
 }
 
 const NO_IDS: UiSessionIds = {};
@@ -24,9 +26,10 @@ const SessionIdsContext = React.createContext<UiSessionIds>(NO_IDS);
 export function SessionIdsProvider({
   projectId,
   sessionId,
+  embedded,
   children,
 }: UiSessionIds & { children: React.ReactNode }) {
-  const value = React.useMemo(() => ({ projectId, sessionId }), [projectId, sessionId]);
+  const value = React.useMemo(() => ({ projectId, sessionId, embedded }), [projectId, sessionId, embedded]);
   return <SessionIdsContext.Provider value={value}>{children}</SessionIdsContext.Provider>;
 }
 

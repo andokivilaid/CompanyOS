@@ -29,9 +29,11 @@ a PR into `dev` versus the release PR — and point here for the rest.
 It takes the `dev` HEAD, merges it into `staging` itself (a PR that runs
 nothing), waits until staging serves that SHA, and opens the release PR into
 `prod`. That PR runs the **release suite** once: the contract lanes on the
-release tree, the deployed smoke and the browser journeys against staging,
-CI, CodeQL and the scanners. Its check `full suite + quality gates` requires
-every one of them green, and it is the only check that blocks anything
+release tree, CI, CodeQL and the scanners. The staging-credential jobs (the
+deployed smoke, the browser journeys against staging and the test-account
+sweeps) run only on the trusted `workflow_dispatch` path and never on a pull
+request. Its check `full suite + quality gates` requires every job of that
+run green, and it is the only check that blocks anything
 (testing reset, 2026-10-16). Never `git push …:prod`, never open a manual PR
 into `prod`, never cherry-pick onto `prod`.
 
@@ -88,6 +90,17 @@ It takes about 2.5 min. It names each red check, and you fix each one on
 each) for failures this script finds in minutes (the learnings ledger,
 2026-11-14).
 
+The script runs no DB suite and only a few package tests. When the last
+nightly is red, or `dev` moved since it ran, also run the contract lanes on
+the `dev` SHA you promote (about 15 min) and fix every red lane first:
+
+```bash
+gh workflow run tests.yml --repo kortix-ai/CompanyOS --ref dev
+```
+
+v0.16.5 found 6 reds this way that the script missed (the learnings ledger,
+2026-11-24).
+
 ### Step 3 — one dispatch: Promote to Production
 
 Write the title and notes (Step 7 shows how), then:
@@ -115,16 +128,20 @@ Promote then:
    the held runs on it, so the release suite starts.
 
 `-f dry_run=true` prints every decision (SHA, conflict, PR, version) and
-changes nothing. `-f ref=staging` skips the dev leg: the hotfix path for a
-commit already on `staging`.
+changes nothing. `-f ref=<sha>` with a SHA on `staging` skips the dev leg:
+the hotfix path for a commit already on `staging`. Give the full SHA that
+staging serves, never `ref=staging`: the plan job reads `ref` when it starts,
+which can be minutes after the dispatch, and this path runs no `/health`
+proof (the learnings ledger, 2026-12-04).
 
 **A failed promote resumes.** When the run fails after the staging merge
-(build, deploy or the `/health` proof), fix the cause and re-run the run (or
-dispatch again with the same `ref`). The plan step finds the merged
+(build, deploy or the `/health` proof), fix the cause and re-run the run. A
+re-run promotes the `dev` commit of its dispatch, even when `dev` moved since. A
+new dispatch with `ref=dev` reads `dev` again and promotes its new HEAD. The plan step finds the merged
 `promote/dev-<sha10>` PR; while its merge is still the staging tip it skips the
 merge, skips the build when the three staging manifests already passed, and
 always repeats the 8-read `/health` proof. When staging moved on after that
-merge, use `-f ref=staging`. A re-promote cancels the gate run of the release
+merge, use `-f ref=<staging sha>`. A re-promote cancels the gate run of the release
 PR's older head itself.
 
 ### Step 4 — the release suite is the gate; fix forward
@@ -150,8 +167,9 @@ until it's green"). Per fix:
    2026-11-02). Push, `gh pr create --base staging`, `gh pr merge <n> --merge`.
    The push to `staging` starts Build Staging and Deploy Staging.
 3. When `/health` on the three staging surfaces serves the new staging SHA,
-   dispatch `promote.yml -f ref=staging` (no `dev` leg). It updates the
-   release branch, and the suite runs once on the new tree.
+   dispatch `promote.yml -f ref=<that full SHA>` (no `dev` leg). It updates
+   the release branch, and the suite runs once on the new tree. Merge no other
+   PR into `staging` until the promote's plan step has run.
 
 The next normal Promote from `dev` merges cleanly: `dev` already holds every
 fix that `staging` got.
@@ -216,6 +234,13 @@ git log "$PREV..origin/dev" --no-merges --pretty='- %s (%h)'
   Follow **kortix-voice**: plain language, no hype, "open source" never a
   license name. Every notable commit in the log maps to a line in the notes;
   nothing invented, nothing dropped — the notes are the public `/changelog`.
+  Use the headings `### New`, `### Improved`, `### Fixed`, most important
+  item first in each. Open every bullet with a sentence that stands alone:
+  the #releases Slack post shows only the first sentence of the first 5 New
+  and 3 Improved and 3 Fixed bullets, and puts the full notes in its thread
+  (`scripts/ci/slack-release-announce.mjs`). Preview both payloads before the
+  dispatch: `TAG=v<next> TITLE="<title>" NOTES="$(cat notes.md)" node
+  scripts/ci/slack-release-announce.mjs --dry-run`.
 
 Then run:
 

@@ -50,7 +50,7 @@ export function DeviceActionsMenu({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button size="icon-base" variant="ghost" aria-label={t('actionsFor', { name })}>
+          <Button size="icon" variant="ghost" aria-label={t('actionsFor', { name })}>
             <DotsThreeIcon className="size-4 shrink-0" />
           </Button>
         </DropdownMenuTrigger>

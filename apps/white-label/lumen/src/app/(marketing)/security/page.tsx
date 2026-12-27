@@ -51,7 +51,7 @@ export default function SecurityPage() {
             {SECURITY_PRINCIPLES.map((p) => {
               const Icon = ICONS[p.icon];
               return (
-                <div key={p.title} className="flex flex-col items-center gap-5 rounded-[4px] bg-white/[0.04] px-5 py-9 text-center">
+                <div key={p.title} className="flex flex-col items-center gap-5 rounded-sm bg-white/[0.04] px-5 py-9 text-center">
                   <Icon className="size-12 text-white/55" weight="thin" />
                   <p className="text-[15px] text-white/85">{p.title}</p>
                 </div>

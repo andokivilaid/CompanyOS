@@ -12,7 +12,7 @@ import { jobQueue } from '@kortix/db';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../shared/db';
 import { emitIntegrationEvent, INTEGRATION_EVENTS_QUEUE, registerEventConsumer } from '../integrations/event-inbox';
-import { claimJobs, completeJob, enqueueJob, failJob, pruneFinishedJobs, registerJobHandler, runJobBatch } from '../shared/job-queue';
+import { claimJobs, completeJob, enqueueJob, failJob, JobDeferred, pruneFinishedJobs, registerJobHandler, REPLICA_JOB_SLOTS, resumeImmediateClaims, runJobBatch, runQueueNow, stopImmediateClaims } from '../shared/job-queue';
 
 const queue = () => `test-${crypto.randomUUID()}`;
 
@@ -95,6 +95,18 @@ test('a failure backs off, and the last attempt marks the job dead', async () =>
   r = await row(q, 'k');
   expect(r.status).toBe('dead');
   expect(await claimJobs([q], 1, 60_000)).toEqual([]);
+});
+
+test('a job its handler defers goes back with no attempt counted, due after the delay', async () => {
+  const q = queue();
+  registerJobHandler(q, async () => {
+    throw new JobDeferred(60_000);
+  });
+  await enqueueJob(q, 'k', {}, { maxAttempts: 1 });
+  await runJobBatch(4);
+  const job = await row(q, 'k');
+  expect([job.status, job.attempts, job.lockedUntil]).toEqual(['queued', 0, null]);
+  expect(job.runAt.getTime()).toBeGreaterThan(Date.now() + 30_000);
 });
 
 test('a done job is never re-run by a re-enqueue, and pruning drops old finished rows only', async () => {
@@ -244,4 +256,77 @@ test('an earlier job holds its key through its first retry, not after its second
   expect(second.map((j) => j.jobKey)).toEqual(['a2']);
   await db.update(jobQueue).set({ status: 'dead' }).where(eq(jobQueue.jobId, second[0]!.jobId));
   expect((await claimJobs([q], 10, 60_000)).map((j) => j.jobKey)).toEqual(['a3']);
+});
+
+test('runQueueNow claims beside a running job of its queue, and drains what is left when a job settles, with no loop', async () => {
+  const q = queue();
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  const ran: string[] = [];
+  let third!: () => void;
+  const thirdRan = new Promise<void>((resolve) => (third = resolve));
+  registerJobHandler(
+    q,
+    async (job) => {
+      ran.push(job.jobKey);
+      if (ran.length === 3) third();
+      if (job.jobKey !== 'a3') await opened;
+    },
+    60_000,
+    4,
+  );
+  await enqueueJob(q, 'a1');
+  expect(await runQueueNow(q)).toBe(1);
+  // A second post while the first job still runs is claimed at once, not left for the loop.
+  await enqueueJob(q, 'a2');
+  expect(await runQueueNow(q)).toBe(1);
+  // A job no post claimed (its claim found no free slot) runs once a running job settles.
+  await enqueueJob(q, 'a3');
+  open();
+  await thirdRan;
+  expect(ran.sort()).toEqual(['a1', 'a2', 'a3']);
+});
+
+test('runQueueNow leaves a slot for the other queues: it never fills the replica, whatever its batch', async () => {
+  const q = queue();
+  const gate = gated();
+  registerJobHandler(q, gate.run, 60_000, 8);
+  for (let i = 0; i < REPLICA_JOB_SLOTS + 2; i++) await enqueueJob(q, `s${i}`);
+  let started = 0;
+  for (let i = 0; i < REPLICA_JOB_SLOTS + 2; i++) started += await runQueueNow(q);
+  expect(started).toBe(REPLICA_JOB_SLOTS - 1);
+  // The loop still has its one slot for another queue.
+  const other = queue();
+  let otherRuns = 0;
+  registerJobHandler(other, async () => { otherRuns++; }, 60_000);
+  await enqueueJob(other, 'o1');
+  const settled = settles();
+  expect(await runJobBatch(REPLICA_JOB_SLOTS, { wait: false, onSlotFree: settled.onSlotFree })).toBe(1);
+  await settled.reached(1);
+  expect(otherRuns).toBe(1);
+  gate.open();
+});
+
+test('after a stop, a settling job claims nothing more (a draining replica takes no new work)', async () => {
+  const q = queue();
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  let runs = 0;
+  let firstDone!: () => void;
+  const done = new Promise<void>((resolve) => (firstDone = resolve));
+  registerJobHandler(q, async () => { runs++; await opened; firstDone(); }, 60_000, 4);
+  await enqueueJob(q, 'k1');
+  expect(await runQueueNow(q)).toBe(1);
+  await enqueueJob(q, 'k2');
+  stopImmediateClaims();
+  try {
+    open();
+    await done;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(runs).toBe(1);
+    expect(await runQueueNow(q)).toBe(0);
+    expect(await statuses(q)).toEqual(['done/1', 'queued/0']);
+  } finally {
+    resumeImmediateClaims();
+  }
 });

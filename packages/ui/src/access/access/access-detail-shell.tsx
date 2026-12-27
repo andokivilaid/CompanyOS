@@ -87,7 +87,7 @@ export function AccessDetailShell({
         {/* Centred: the avatar sits on the middle of the title and meta
             block, not on its top edge. */}
         <div className="flex min-w-0 items-center gap-3.5">
-          {loading ? <Skeleton className="size-10 rounded-md" /> : avatar}
+          {loading ? <Skeleton className="size-10 rounded-lg" /> : avatar}
           <div className="min-w-0 flex-1 space-y-0.5">
             {loading ? (
               <Skeleton className="h-6 w-44" />

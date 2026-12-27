@@ -20,7 +20,7 @@ const alert = (over: Partial<ImmediateEmailInput> = {}): ImmediateEmailInput => 
   kind: 'automation_failed',
   title: 'Nightly report',
   body: 'Insufficient credits',
-  url: '/projects/p1/admin/triggers?notification=n1',
+  url: '/projects/p1/settings/triggers?notification=n1',
   ...over,
 });
 
@@ -51,7 +51,7 @@ describe('the immediate trigger alert email', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ to: [email], category: IMMEDIATE_EMAIL_CATEGORY, subject: 'Trigger failing: Nightly report' });
     expect(sent[0]!.text).toContain('Error: Insufficient credits');
-    expect(sent[0]!.text).toContain(`Open triggers: ${absoluteAppUrl('/projects/p1/admin/triggers?notification=n1')}`);
+    expect(sent[0]!.text).toContain(`Open triggers: ${absoluteAppUrl('/projects/p1/settings/triggers?notification=n1')}`);
   });
 
   test('a recovery says the trigger works again', async () => {

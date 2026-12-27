@@ -25,7 +25,7 @@ export function ModeBadge({ wrapperMode }: { wrapperMode: boolean }) {
   return (
     <span
       title={detail}
-      className="inline-flex items-center gap-1.5 rounded-full border border-border bg-popover px-2.5 py-1 text-xs text-muted-foreground"
+      className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground"
       data-mode={wrapperMode ? 'backend' : 'direct'}
     >
       {wrapperMode ? (

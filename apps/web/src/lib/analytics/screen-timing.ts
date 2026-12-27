@@ -17,12 +17,22 @@
  * that redirects before it is ready (workspace home → its channel) stays a
  * `load` on the screen it lands on. A hidden tab ends the measurement without
  * an event: background tabs run timers late.
+ *
+ * `screen_stalled`: a screen whose requests never settle (still in flight at
+ * `MAX_MS`, or when it is left after `STALLED_MS`). A separate event, so the
+ * `screen_ready` charts only ever hold screens that showed their data. It adds
+ * `in_flight`, the requests still running, and `token_wait_ms`: how long the
+ * auth token read every API request waits on had been pending. A long token
+ * wait means the requests never left the browser; none means they were sent,
+ * and the API logs hold their time.
  */
 
 import { isPrivatePath, routeTemplate } from './posthog-config';
 
 export const QUIET_MS = 500;
 export const MAX_MS = 60_000;
+/** A screen left this long after it opened, still loading, sends `screen_stalled`. */
+export const STALLED_MS = 10_000;
 /** Route templates that report through `markScreenReady`, never the request settle. */
 export const MARKED_SCREENS: ReadonlySet<string> = new Set(['/workspaces/:id/sessions/:id']);
 
@@ -33,6 +43,14 @@ export type ScreenReady = {
   navigation: 'load' | 'route';
   /** React Query fetches during the measurement. */
   fetches: number;
+};
+
+/** A screen that never showed its data: `duration_ms` is when it was given up. */
+export type ScreenStalled = ScreenReady & { in_flight: number; token_wait_ms: number };
+
+type ScreenEmit = {
+  ready(event: ScreenReady): void;
+  stalled(event: ScreenStalled): void;
 };
 
 export type ScreenClock = {
@@ -48,11 +66,17 @@ type Measurement = {
   fetches: number;
   inFlight: number;
   quietTimer: unknown;
+  limitTimer: unknown;
 };
 
 export type ScreenTimer = ReturnType<typeof createScreenTimer>;
 
-export function createScreenTimer(clock: ScreenClock, emit: (event: ScreenReady) => void) {
+export function createScreenTimer(
+  clock: ScreenClock,
+  emit: ScreenEmit,
+  /** How long the pending auth token read has waited, in ms; 0 when none is pending. */
+  tokenWaitMs: () => number = () => 0,
+) {
   let current: Measurement | null = null;
   let lastPath: string | null = null;
   let loadOpen = true;
@@ -62,15 +86,40 @@ export function createScreenTimer(clock: ScreenClock, emit: (event: ScreenReady)
     if (current) current.quietTimer = null;
   };
 
-  const finish = (at: number) => {
+  /** Drops the current measurement and its timers; returns it. */
+  const clear = () => {
     const done = current;
     stopQuiet();
+    if (done?.limitTimer != null) clock.clearTimeout(done.limitTimer);
     current = null;
+    return done;
+  };
+
+  const finish = (at: number) => {
+    const done = clear();
     if (!done) return;
     if (done.navigation === 'load') loadOpen = false;
     const duration = Math.round(at - done.start);
     if (duration < 0 || duration > MAX_MS) return;
-    emit({ screen: done.screen, duration_ms: duration, navigation: done.navigation, fetches: done.fetches });
+    emit.ready({ screen: done.screen, duration_ms: duration, navigation: done.navigation, fetches: done.fetches });
+  };
+
+  /** Requests still in flight at `at`, STALLED_MS or more after the screen opened. The session screen polls on purpose. */
+  const stalls = (at: number) =>
+    !!current && current.inFlight > 0 && !MARKED_SCREENS.has(current.screen) && at - current.start >= STALLED_MS;
+
+  const stall = (at: number) => {
+    const done = clear();
+    if (!done) return;
+    if (done.navigation === 'load') loadOpen = false;
+    emit.stalled({
+      screen: done.screen,
+      duration_ms: Math.round(at - done.start),
+      navigation: done.navigation,
+      fetches: done.fetches,
+      in_flight: done.inFlight,
+      token_wait_ms: Math.round(tokenWaitMs()),
+    });
   };
 
   const settle = () => {
@@ -85,21 +134,28 @@ export function createScreenTimer(clock: ScreenClock, emit: (event: ScreenReady)
     navigate(pathname: string, inFlight: number) {
       if (pathname === lastPath) return;
       lastPath = pathname;
-      stopQuiet();
+      const now = clock.now();
+      if (stalls(now)) stall(now);
+      else clear();
       if (!isPrivatePath(pathname)) {
-        current = null;
         loadOpen = false;
         return;
       }
       const navigation = loadOpen ? 'load' : 'route';
-      current = {
+      const measurement: Measurement = {
         screen: routeTemplate(pathname),
-        start: navigation === 'load' ? 0 : clock.now(),
+        start: navigation === 'load' ? 0 : now,
         navigation,
         fetches: inFlight,
         inFlight,
         quietTimer: null,
+        limitTimer: null,
       };
+      const limit = measurement.start + MAX_MS;
+      measurement.limitTimer = clock.setTimeout(() => {
+        if (current === measurement && stalls(limit)) stall(limit);
+      }, Math.max(0, limit - now));
+      current = measurement;
       settle();
     },
     /** Every React Query cache change: `started` when a fetch began, `inFlight` after it. */
@@ -117,10 +173,9 @@ export function createScreenTimer(clock: ScreenClock, emit: (event: ScreenReady)
     },
     /** The tab went to the background: drop the measurement, send nothing. */
     abandon() {
-      stopQuiet();
+      clear();
       // A tab that was hidden has no honest load time left to report.
       loadOpen = false;
-      current = null;
     },
   };
 }
@@ -130,8 +185,9 @@ let readInFlight: () => number = () => 0;
 
 /** The page's one timer. `inFlight` reads React Query's fetch count (`ScreenTimingHost`). */
 export function screenTimer(
-  emit: (event: ScreenReady) => void,
+  emit: ScreenEmit,
   inFlight?: () => number,
+  tokenWaitMs?: () => number,
 ): ScreenTimer {
   if (inFlight) readInFlight = inFlight;
   shared ??= createScreenTimer(
@@ -141,6 +197,7 @@ export function screenTimer(
       clearTimeout: (id) => window.clearTimeout(id as number),
     },
     emit,
+    tokenWaitMs,
   );
   return shared;
 }

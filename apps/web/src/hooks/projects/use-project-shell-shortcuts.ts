@@ -24,8 +24,8 @@ function hrefForTab(projectId: string, id: string) {
  * session-tab shortcuts are the web's, and step aside on the desktop shell.
  */
 function desktopStripOwnsTabs(): boolean {
-  // Mounted also while it draws nothing (a fresh start). Off (the project's
-  // `desktop_tabs` flag, or a strip that failed), these shortcuts are back.
+  // Mounted also while it draws nothing (a fresh start). Off (the person's
+  // Tabs preference, or a strip that failed), these shortcuts are back.
   return desktopTabsMounted();
 }
 

@@ -5,12 +5,12 @@
  * wallet / BYOK provider / total as three separate labelled numbers per session
  * and in total, reports hidden and truncated subtrees, and fails cleanly.
  */
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT = '00000000-0000-4000-a000-000000000301';
 const ACCOUNT = '00000000-0000-4000-a000-000000000101';
 const ROOT = '00000000-0000-4000-a000-000000000601';
@@ -42,7 +42,7 @@ function sessionRow() {
     project_id: PROJECT,
     branch_name: ROOT,
     base_ref: 'main',
-    sandbox_provider: 'daytona',
+    sandbox_provider: 'platinum',
     name: 'root',
     agent_name: 'engineering',
     status: 'stopped',
@@ -114,7 +114,7 @@ async function runCli(args: string[], configFile: string) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdin: 'ignore',

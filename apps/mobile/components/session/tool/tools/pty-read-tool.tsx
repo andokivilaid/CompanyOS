@@ -14,6 +14,7 @@
 import { useMemo } from 'react';
 import { View } from 'react-native';
 import { isErrorOutput } from '@kortix/sdk';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { TerminalWindowIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
@@ -60,17 +61,15 @@ export function PtyReadTool({ call, defaultOpen, forceOpen, locked }: ToolProps)
               label={earlierLinesLabel(parsed.buffer.earlierCount)}
               style={{ paddingHorizontal: webSpace(2), paddingTop: webSpace(1.5) }}
             >
-              <Text
-                variant="muted"
+              <MarkdownText
                 selectable
                 style={[TURN_TYPE.xsRelaxed, { fontFamily: monoFont, color: palette.muted70 }]}
               >
                 {parsed.buffer.earlier}
-              </Text>
+              </MarkdownText>
             </FoldedSection>
           ) : null}
-          <Text
-            variant="muted"
+          <MarkdownText
             selectable
             style={[
               TURN_TYPE.xsRelaxed,
@@ -83,7 +82,7 @@ export function PtyReadTool({ call, defaultOpen, forceOpen, locked }: ToolProps)
             ]}
           >
             {parsed.buffer.tail}
-          </Text>
+          </MarkdownText>
           {parsed.bufferInfo ? (
             <View style={{ paddingHorizontal: webSpace(2), paddingBottom: webSpace(1.5) }}>
               <Text variant="muted" style={[TURN_TYPE.xs, { color: palette.muted50 }]}>

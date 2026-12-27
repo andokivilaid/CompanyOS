@@ -196,6 +196,15 @@ describe('a gated call records what it was going to do', () => {
     const res = await handleCall(deps, { ...input({ draft_id: 'r-1' }), sessionId: 'sess-1' });
 
     expect(res).toMatchObject({ status: 'pending_approval', executionId: 'exec-1' });
+    // The session's own approval card still holds the call: the agent gets no link to repost.
+    expect((res as { approvalUrl?: string }).approvalUrl).toBeUndefined();
+    expect((res as { approvalInstructions?: string }).approvalInstructions).toContain('approval card in this session');
+  });
+
+  test('a gated call with no session gets the link to share', async () => {
+    const { deps } = makeDeps();
+    const res = await handleCall(deps, input({ draft_id: 'r-1' }));
+    expect((res as { approvalUrl?: string }).approvalUrl).toBe('https://app.example.com/approve/ksl_proj-1_exec-1');
     expect((res as { approvalInstructions?: string }).approvalInstructions).toContain('Share approval_url');
   });
 

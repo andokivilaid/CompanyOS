@@ -8,7 +8,6 @@ import {
   normalizeHttp,
   normalizeMcp,
   normalizeOpenApi,
-  normalizePipedream,
   normalizePostmanCollection,
 } from '../connectors/normalize';
 
@@ -323,6 +322,18 @@ describe('normalizeGraphql', () => {
 });
 
 describe('normalizeMcp', () => {
+  test('keeps registered Kortix operation IDs exact in dotted catalogs', () => {
+    const names = ['sessions.chatMessages.create', 'sessions.chatMessages.list', 'session_groups.memory.update'];
+    const actions = normalizeMcp(names.map(name => ({ name })), { dotted: true });
+    expect(actions.map(action => action.path)).toEqual(names);
+    expect(actions.map(action => action.binding)).toEqual(names.map(tool => ({ kind: 'mcp', tool })));
+  });
+
+  test('other MCP catalogs keep lowercase, single-segment paths', () => {
+    expect(normalizeMcp([{ name: 'sessions.chatMessages.list' }, { name: 'Do-Thing' }])
+      .map(action => action.path)).toEqual(['sessions_chatmessages_list', 'do_thing']);
+  });
+
   test('honors readOnlyHint / destructiveHint, default write', () => {
     const actions = normalizeMcp([
       { name: 'search', annotations: { readOnlyHint: true } },
@@ -351,36 +362,6 @@ describe('normalizeHttp', () => {
 });
 
 describe('dispatch', () => {
-  test('the account-selector prop (type "app", named after the slug) is stripped from the schema', () => {
-    // Pipedream returns the connection prop named after the app slug, not "app".
-    const pd = normalizePipedream([{
-        key: 'gmail-find-email',
-        name: 'Find Email',
-        params: [
-          { name: 'gmail', type: 'app', required: true },          // the account selector — must NOT surface
-          { name: 'q', type: 'string', required: false },
-          { name: 'withTextPayload', type: 'boolean', required: true },
-        ],
-      }], 'gmail');
-    const find = pd.find((a) => a.path === 'find_email')!;
-    const props = (find.inputSchema as any).properties;
-    expect(props.gmail).toBeUndefined();                          // selector gone
-    expect(props.q).toBeDefined();
-    expect(props.withTextPayload).toBeDefined();
-    expect((find.inputSchema as any).required).toEqual(['withTextPayload']); // gmail not required either
-  });
-
-  test('every pipedream connector gets a generic `request` (Connect Proxy) tool', () => {
-    const pd = normalizePipedream([{ key: 'github-create-issue', name: 'Create Issue' }], 'github');
-    const request = pd.find((a) => a.path === 'request');
-    expect(request).toBeDefined();
-    expect(request!.binding).toEqual({ kind: 'pipedream_proxy', app: 'github' });
-    expect(request!.inputSchema).toMatchObject({ required: ['method', 'url'] });
-    // present even when the app exposes no curated actions at all
-    const empty = normalizePipedream([], 'github');
-    expect(empty.some((a) => a.path === 'request')).toBe(true);
-  });
-
   test('duplicate relative paths get de-duped', () => {
     const actions = normalizeMcp([{ name: 'do-thing' }, { name: 'do_thing' }]);
     expect(new Set(actions.map((a) => a.path)).size).toBe(2);

@@ -46,6 +46,7 @@ import { createAccountToken } from '../../repositories/account-tokens';
 import { config } from '../../config';
 import { emitIntegrationEvent, INTEGRATION_EVENTS_QUEUE } from '../../integrations/event-inbox';
 import { connectorConnectionIsConnected } from '../../projects/lib/session-connector-bindings';
+import * as connectorSync from '../../connectors/sync';
 import { db } from '../../shared/db';
 import { logger } from '../../lib/logger';
 import { config as appConfig } from '../../config';
@@ -1344,15 +1345,15 @@ describe('POST /turn-question for a Telegram session — migrated PostgreSQL', (
 
     const member = await request({ userId: OWNER, authType: 'jwt' }, body('que_member'));
     expect(member.status).toBe(200);
-    expect(await member.json()).toEqual({ ok: true, persisted: true, answers: [], channel_error: 'not_relayed', live_wait_ms: ASK_LIVE_WAIT_MS });
+    expect(await member.json()).toEqual({ ok: true, persisted: true, answers: [], channel_error: 'not_relayed', live_wait_ms: ASK_LIVE_WAIT_MS, review_url: expect.stringContaining('/review?id=question%3A') });
     // No runtime request id: the shared `q-<session>` row names no single question.
     const unnamed = await request(sandbox, body(), tokens.get(sessionId));
-    expect(await unnamed.json()).toEqual({ ok: true, persisted: true, answers: [], channel_error: 'not_relayed', live_wait_ms: ASK_LIVE_WAIT_MS });
+    expect(await unnamed.json()).toEqual({ ok: true, persisted: true, answers: [], channel_error: 'not_relayed', live_wait_ms: ASK_LIVE_WAIT_MS, review_url: expect.stringContaining('/review?id=question%3A') });
     expect(calls).toEqual([]);
 
     const posted = await request(sandbox, body('que_sandbox'), tokens.get(sessionId));
     expect(posted.status).toBe(200);
-    expect(await posted.json()).toEqual({ ok: true, persisted: true, answers: POSTED, live_wait_ms: ASK_LIVE_WAIT_MS });
+    expect(await posted.json()).toEqual({ ok: true, persisted: true, answers: POSTED, live_wait_ms: ASK_LIVE_WAIT_MS, review_url: expect.stringContaining('/review?id=question%3A') });
     const stored = await db
       .select({ id: sessionPendingQuestions.id, requestId: sessionPendingQuestions.requestId })
       .from(sessionPendingQuestions)
@@ -1997,15 +1998,16 @@ describe('Telegram files — migrated PostgreSQL', () => {
     await bindChat(6004);
     const pdf = new TextEncoder().encode('%PDF-1.4 synthetic');
     stored.set('voice-1', { bytes: new Uint8Array([0x4f, 0x67, 0x67, 0x53]) });
-    const documents: Array<[string, string | undefined]> = [
-      ['$(id) rapport.pdf', 'application/pdf'],
-      ['отчёт.pdf', 'application/pdf'],
-      ['notes.TXT', 'text/plain'],
-      ['scan.backup-2026', 'application/pdf'],
-      ['README', undefined],
+    const note = new TextEncoder().encode('synthetic note');
+    const documents: Array<[string, string | undefined, Uint8Array<ArrayBuffer>]> = [
+      ['$(id) rapport.pdf', 'application/pdf', pdf],
+      ['отчёт.pdf', 'application/pdf', pdf],
+      ['notes.TXT', 'text/plain', note],
+      ['scan.backup-2026', 'application/pdf', pdf],
+      ['README', undefined, note],
     ];
-    for (const [i, [name, mime]] of documents.entries()) {
-      stored.set(`doc-${i}`, { bytes: pdf });
+    for (const [i, [name, mime, bytes]] of documents.entries()) {
+      stored.set(`doc-${i}`, { bytes });
       await handleTelegramEvent(mediaUpdate({ document: { file_id: `doc-${i}`, file_name: name, ...(mime ? { mime_type: mime } : {}) } }, { chat: 6004 }));
     }
     await handleTelegramEvent(mediaUpdate({ voice: { file_id: 'voice-1', mime_type: 'audio/ogg; codecs=opus', duration: 7 } }, { chat: 6004 }));
@@ -2150,7 +2152,9 @@ describe('Telegram files — migrated PostgreSQL', () => {
   test('a text message is delivered exactly as before', async () => {
     await bindChat(6009);
     await handleTelegramEvent(update('plain words', ALLOWED, 6009));
-    expect(Object.keys(delivered[0]!).sort()).toEqual(['idempotencyKey', 'projectId', 'sessionId', 'source', 'text']);
+    // `senderTrust`: a Telegram sender is never a verified principal.
+    expect(Object.keys(delivered[0]!).sort()).toEqual(['idempotencyKey', 'projectId', 'senderTrust', 'sessionId', 'source', 'text']);
+    expect(delivered[0]!.senderTrust).toBe('untrusted');
     await handleTelegramEvent(update('a new chat', ALLOWED, 6010));
     expect(Object.keys(created[0]!.postCreate[1]).sort()).toEqual(['source', 'text', 'type', 'userId']);
     expect(imageTurns).toEqual([]);
@@ -2588,7 +2592,7 @@ describe('Telegram commands — migrated PostgreSQL', () => {
     const spies: Array<{ mockRestore(): void }> = [
       spyOn(selection, 'listProjectAgents').mockResolvedValue(agents),
       spyOn(selection, 'loadProjectAgentGovernance').mockResolvedValue({ agents, declared: true }),
-      spyOn(iam, 'unscopedResourceIds').mockResolvedValue(['reviewer']),
+      spyOn(iam, 'filterUnreservedObjects').mockResolvedValue(['reviewer']),
     ];
     try {
       await handleTelegramEvent(update('/agents', ALLOWED, 7040));
@@ -2604,7 +2608,7 @@ describe('Telegram commands — migrated PostgreSQL', () => {
       }
       expect(await settingsRow('7041')).toBeUndefined();
 
-      spies.push(spyOn(iam, 'unscopedResourceIds').mockRejectedValue(new Error('synthetic grant read failure')));
+      spies.push(spyOn(iam, 'filterUnreservedObjects').mockRejectedValue(new Error('synthetic grant read failure')));
       await handleTelegramEvent(update('/agent reviewer', ALLOWED, 7042));
       expect(replies().at(-1)).toBe('Kortix could not run /agent just now. Send it again in a minute.');
       expect(await settingsRow('7042')).toBeUndefined();
@@ -2619,7 +2623,7 @@ describe('Telegram commands — migrated PostgreSQL', () => {
     const spies: Array<{ mockRestore(): void }> = [
       spyOn(selection, 'listProjectAgents').mockResolvedValue([{ name: 'reviewer', description: 'Reviews changes', mode: null }]),
       spyOn(selection, 'loadProjectAgentGovernance').mockResolvedValue({ agents: [{ name: 'reviewer', description: 'Reviews changes', mode: null }], declared: true }),
-      spyOn(iam, 'unscopedResourceIds').mockResolvedValue(['reviewer']),
+      spyOn(iam, 'filterUnreservedObjects').mockResolvedValue(['reviewer']),
     ];
     try {
       await handleTelegramEvent(update('/agent reviewer', ALLOWED, 7049));
@@ -2669,7 +2673,7 @@ describe('Telegram commands — migrated PostgreSQL', () => {
     const spies: Array<{ mockRestore(): void }> = [
       spyOn(selection, 'listProjectAgents').mockResolvedValue([{ name: 'reviewer', description: 'Reviews changes', mode: null }]),
       spyOn(selection, 'loadProjectAgentGovernance').mockResolvedValue({ agents: [{ name: 'reviewer', description: 'Reviews changes', mode: null }], declared: true }),
-      spyOn(iam, 'unscopedResourceIds').mockResolvedValue(['reviewer']),
+      spyOn(iam, 'filterUnreservedObjects').mockResolvedValue(['reviewer']),
     ];
     try {
       await handleTelegramEvent(update('/status', ALLOWED, 7054));
@@ -2705,7 +2709,7 @@ describe('Telegram commands — migrated PostgreSQL', () => {
       spies = [
         spyOn(selection, 'listProjectAgents').mockResolvedValue([{ name: 'reviewer', description: 'Reviews changes', mode: null }]),
         spyOn(selection, 'loadProjectAgentGovernance').mockResolvedValue({ agents: [{ name: 'reviewer', description: 'Reviews changes', mode: null }], declared: true }),
-        spyOn(iam, 'unscopedResourceIds').mockResolvedValue(['reviewer']),
+        spyOn(iam, 'filterUnreservedObjects').mockResolvedValue(['reviewer']),
         spyOn(defaultModel, 'isModelServableForAccount').mockResolvedValue(true),
       ];
     });
@@ -2989,7 +2993,7 @@ describe('Telegram commands — migrated PostgreSQL', () => {
       const spies = [
         spyOn(selection, 'listProjectAgents').mockResolvedValue(AGENTS),
         spyOn(selection, 'loadProjectAgentGovernance').mockResolvedValue({ agents: AGENTS, declared: true }),
-        spyOn(iam, 'unscopedResourceIds').mockResolvedValue(['reviewer']),
+        spyOn(iam, 'filterUnreservedObjects').mockResolvedValue(['reviewer']),
       ];
       try {
         await handleTelegramEvent(update('/agents', ALLOWED, 7111));
@@ -3275,7 +3279,19 @@ describe('Telegram allowed users and access requests — migrated PostgreSQL', (
   });
   // Earlier describes message the bot as strangers, which stores requests: start each test from a clean list.
   beforeEach(allowSender);
-  afterEach(allowSender);
+  let reconcile: ReturnType<typeof spyOn<typeof connectorSync, 'reconcileChannelConnectors'>>;
+  beforeEach(() => {
+    reconcile = spyOn(connectorSync, 'reconcileChannelConnectors');
+  });
+  afterEach(async () => {
+    try {
+      // Connect/disconnect return before reconciliation finishes. Drain the real writes before resetting or deleting the fixture.
+      await Promise.all(reconcile.mock.results.map((result) => result.type === 'return' ? result.value : undefined));
+      await allowSender();
+    } finally {
+      reconcile.mockRestore();
+    }
+  });
 
   test('a not-allowed sender in a private chat is recorded once, with the id and names only; a repeat within the hour writes nothing', async () => {
     const from = { id: 4001, is_bot: false, username: 'synthetic_requester', first_name: 'Synthetic', last_name: 'Requester', language_code: 'en' };

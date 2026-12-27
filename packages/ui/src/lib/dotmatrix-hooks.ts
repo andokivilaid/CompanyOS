@@ -73,6 +73,8 @@ function tick(now: number) {
 }
 
 function subscribeFrame(listener: FrameListener) {
+  // No window (server render, a test renderer): nothing to animate.
+  if (typeof window === 'undefined') return () => {};
   listeners.add(listener);
   if (rafId === null) {
     rafId = window.requestAnimationFrame(tick);

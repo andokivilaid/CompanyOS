@@ -8,13 +8,14 @@
  * Rendered in two places: the Rules tab of the Connectors page
  * (`capabilities/connectors/connectors-page.tsx`), and the Connectors section
  * of the customize panel. Both are narrow columns, so
- * the layout is a single stack of `Label` + `bg-popover rounded-md border`
+ * the layout is a single stack of `Label` + `bg-popover rounded-lg border`
  * panels — the `settings-view.tsx` dialect. No `SectionCard`, no `List`.
  *
- * Plain-language framing (the UI never says the wire value):
- *   • "Ask first" = require_approval
- *   • "Allow"     = always_run
- *   • "Block"     = block (also hidden from agent tool search)
+ * Plain-language framing (the UI never says the wire value), on the one
+ * Allow / Ask / Block control (AD94, `customize/shared/allow-ask-block-control.tsx`):
+ *   • "Ask"   = require_approval
+ *   • "Allow" = always_run
+ *   • "Block" = block (also hidden from agent tool search)
  *   • Default behavior: "Ask before risky actions" (risk) vs "Run everything"
  *     (allow_all, legacy).
  */
@@ -39,6 +40,7 @@ import {
 import { Skeleton } from '../../primitives/skeleton';
 import { errorToast, successToast } from '../../primitives/toast';
 import { EmptyState } from '../../primitives/empty-state';
+import { AllowAskBlockControl } from '../../customize/shared/allow-ask-block-control';
 import { cn } from '../../internal/lib/utils';
 import {
   type PolicyAction,
@@ -73,25 +75,14 @@ interface DraftCondition extends PolicyArgCondition {
 }
 
 /**
- * Label + description are separate so the trigger can show the label alone.
- * Putting the description in the trigger is what previously forced a
- * `min-w-[16rem]` select and squeezed the pattern input beside it.
+ * What each decision does, under the rule: the control shows only Allow, Ask
+ * and Block, and Block also hides the tool from an agent's tool search.
  */
-const ACTION_META: Record<PolicyAction, { label: string; description: string; tint: string }> = {
-  always_run: { label: 'Allow', description: 'Runs without asking', tint: 'text-foreground' },
-  require_approval: {
-    label: 'Ask first',
-    description: 'Waits for your approval',
-    tint: 'text-kortix-orange',
-  },
-  block: {
-    label: 'Block',
-    description: 'Never runs, and agents cannot see it',
-    tint: 'text-kortix-red',
-  },
+const ACTION_DESCRIPTION: Record<PolicyAction, string> = {
+  always_run: 'Runs without asking',
+  require_approval: 'Waits for your approval',
+  block: 'Never runs, and agents cannot see it',
 };
-
-const ACTION_ORDER: PolicyAction[] = ['always_run', 'require_approval', 'block'];
 
 const DEFAULT_OPTIONS: Array<{ value: PolicyDefaultMode; label: string; description: string }> = [
   {
@@ -287,8 +278,8 @@ export function PoliciesPanel({ projectId }: { projectId: string }) {
 
         {query.isLoading ? (
           <div className="grid gap-2 sm:grid-cols-2">
-            <Skeleton className="h-18 rounded-md" />
-            <Skeleton className="h-18 rounded-md" />
+            <Skeleton className="h-18 rounded-lg" />
+            <Skeleton className="h-18 rounded-lg" />
           </div>
         ) : (
           <div className="grid gap-2 sm:grid-cols-2">
@@ -301,7 +292,7 @@ export function PoliciesPanel({ projectId }: { projectId: string }) {
                   onClick={() => setDefaultMode(opt.value)}
                   aria-pressed={selected}
                   className={cn(
-                    'flex cursor-pointer flex-col items-start gap-1 rounded-md border px-4 py-3 text-left',
+                    'flex cursor-pointer flex-col items-start gap-1 rounded-lg border px-4 py-3 text-left',
                     // Never `transition-all` — `scale` is listed so the press
                     // feedback below actually eases instead of snapping.
                     'transition-[background-color,border-color,scale] duration-normal ease-out',
@@ -338,7 +329,6 @@ export function PoliciesPanel({ projectId }: { projectId: string }) {
               two "Add rule" buttons are never on screen together. */}
           {draft.length > 0 && (
             <Button
-              size="sm"
               variant="secondary"
               className="shrink-0 gap-1.5 self-start sm:self-auto"
               onClick={addRule}
@@ -367,11 +357,11 @@ export function PoliciesPanel({ projectId }: { projectId: string }) {
         {query.isLoading ? (
           <div className="space-y-2">
             {[0, 1].map((i) => (
-              <Skeleton key={i} className="h-28 rounded-md" />
+              <Skeleton key={i} className="h-28 rounded-lg" />
             ))}
           </div>
         ) : draft.length === 0 ? (
-          <div className="bg-popover rounded-md border">
+          <div className="bg-popover rounded-lg border">
             <EmptyState
               icon={ShieldCheckIcon}
               size="sm"
@@ -383,7 +373,7 @@ export function PoliciesPanel({ projectId }: { projectId: string }) {
                 'autoComponentsProjectsPoliciesPanelJsxAttrDescriptionRequireApprovalFor7e7b9477',
               )}
               action={
-                <Button size="sm" variant="outline" className="gap-1.5" onClick={addRule}>
+                <Button variant="outline" className="gap-1.5" onClick={addRule}>
                   <PlusIcon className="size-4 shrink-0" />
                   {tI18nHardcoded.raw('i18nComplete.texta27cff51a2e0')}
                 </Button>
@@ -410,19 +400,19 @@ export function PoliciesPanel({ projectId }: { projectId: string }) {
 
       {/* ── Save bar (only while there is something to save) ────────────────── */}
       {dirty && (
-        <div className="bg-popover z-10 mt-auto flex flex-wrap items-center justify-between gap-3 rounded-md border px-4 py-3">
+        <div className="bg-popover z-10 mt-auto flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3">
           <p className="text-muted-foreground min-w-0 text-xs text-pretty">
             {tI18nHardcoded.raw('i18nComplete.text53121d4517f7')}{' '}
-            <code className="bg-muted text-foreground rounded-sm px-1 py-0.5 font-mono text-xs">
+            <code className="bg-muted text-foreground rounded-md px-1 py-0.5 font-mono text-xs">
               kortix.yaml
             </code>
             .
           </p>
           <div className="flex shrink-0 items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={revert} disabled={save.isPending}>
+            <Button variant="ghost" onClick={revert} disabled={save.isPending}>
               {tI18nHardcoded.raw('i18nComplete.text0026c5053478')}
             </Button>
-            <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending}>
+            <Button onClick={() => save.mutate()} disabled={save.isPending}>
               {save.isPending ? <Loading className="size-4 shrink-0" /> : null}
               {tI18nHardcoded.raw('i18nComplete.textdd0ae7a5cbcf')}
             </Button>
@@ -458,18 +448,18 @@ function RuleRow({
   onRemoveCondition: (index: number) => void;
 }) {
   const tI18nHardcoded = useTranslations('hardcodedUi');
-  const actionMeta = useLocalizedUiCatalog(ACTION_META);
+  const actionDescription = useLocalizedUiCatalog(ACTION_DESCRIPTION);
   const position = index + 1;
 
   return (
-    <li className="bg-popover space-y-3 rounded-md border px-4 py-3">
+    <li className="bg-popover space-y-3 rounded-lg border px-4 py-3">
       <div className="flex items-start gap-3">
         <span className="text-muted-foreground flex h-9 w-4 shrink-0 items-center justify-end font-mono text-xs tabular-nums">
           {position}
         </span>
 
         <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <Input
               value={rule.match}
               onChange={(e) => onChange({ match: e.target.value })}
@@ -481,39 +471,23 @@ function RuleRow({
               spellCheck={false}
               aria-label={tI18nHardcoded('i18nComplete.textb5af740a6585', { value0: position })}
             />
-            {/* `SelectItem description` renders in the menu only, never in the
-                trigger — so the closed control is just "Ask first" and the row
-                keeps its width for the tool pattern beside it. */}
-            <Select
+            {/* A rule always decides: the control has no Default and Reset slot. */}
+            <AllowAskBlockControl
+              label={tI18nHardcoded('i18nComplete.text5b2ba171f55f', { value0: position })}
               value={rule.action}
-              onValueChange={(v) => onChange({ action: v as PolicyAction })}
-            >
-              <SelectTrigger
-                variant="outline"
-                className="w-full shrink-0 sm:w-40"
-                aria-label={tI18nHardcoded('i18nComplete.text5b2ba171f55f', {
-                  value0: position,
-                })}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {ACTION_ORDER.map((a) => (
-                  <SelectItem key={a} value={a} description={actionMeta[a].description}>
-                    <span className={cn('text-sm font-medium', actionMeta[a].tint)}>
-                      {actionMeta[a].label}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onChange={(next) => {
+                if (next !== 'default') onChange({ action: next });
+              }}
+            />
           </div>
 
-          <p className="text-muted-foreground text-xs text-pretty">{matchHint(rule.match)}</p>
+          <p className="text-muted-foreground text-xs text-pretty">
+            {matchHint(rule.match)} {actionDescription[rule.action]}.
+          </p>
         </div>
 
         <Button
-          size="icon-md"
+          size="icon"
           variant="ghost"
           className="text-muted-foreground hover:text-foreground shrink-0"
           aria-label={tI18nHardcoded('i18nComplete.texte2cbd4618228', { value0: position })}
@@ -582,7 +556,7 @@ function RuleRow({
                 })}
               />
               <Button
-                size="icon-md"
+                size="icon"
                 variant="ghost"
                 className="text-muted-foreground hover:text-foreground shrink-0 self-end sm:self-auto"
                 aria-label={tI18nHardcoded('i18nComplete.text7abf95c1092d', {
@@ -602,12 +576,11 @@ function RuleRow({
         </div>
       )}
 
-      {/* `-ml-2.5` cancels the button's own `px-2.5`, so the label starts flush
-          with the row's content edge instead of floating 10px inside it. */}
+      {/* `-ml-3` cancels the button's own `px-3`, so the label starts flush
+          with the row's content edge instead of floating 12px inside it. */}
       <Button
         variant="ghost"
-        size="sm"
-        className="text-muted-foreground hover:text-foreground -ml-2.5 gap-1.5"
+        className="text-muted-foreground hover:text-foreground -ml-3 gap-1.5"
         onClick={onAddCondition}
       >
         <PlusIcon className="size-3.5 shrink-0" />

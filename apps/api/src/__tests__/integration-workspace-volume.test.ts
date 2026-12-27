@@ -1,17 +1,19 @@
 /**
- * Integration test (real Postgres, Platinum stubbed at `fetch`): the
- * `workspace_volume` flag puts a session's /workspace on a Platinum volume and
- * makes its box disposable.
+ * Integration test (real Postgres, Platinum stubbed at `fetch`): stateless
+ * sandboxes put a new Platinum session's /workspace on a Platinum volume and
+ * make its box disposable.
  *
- * - The flag is operator-only: a project admin's PATCH answers 403.
- * - The flag is read once, at create; the session record alone decides later.
+ * - On by default since 2026-11-23 (`workspace_volume` graduated): a stored
+ *   project override is inert, PATCH answers 400, and only
+ *   KORTIX_WORKSPACE_VOLUMES=off stops new volumes.
+ * - The decision is made once, at create; the session record alone decides later.
  * - Every volume call goes to the control plane of the volume's region.
  * - A volume that does not open fails the boot with a storage message.
  * - A box stopped past the idle window is retired and removed; an open removes
  *   a retired box whose removal failed before it boots a new one.
  * - The volume outlives the trash window and goes with the purge.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 
 const { eq, sql } = await import('drizzle-orm');
 const { accountMembers, projectMembers, projectSessions, sessionSandboxes } = await import('@kortix/db');
@@ -28,7 +30,8 @@ const { __resetPlatinumSandboxOriginsForTests } = await import('../shared/platin
 const { classifySandboxProvisioningFailure } = await import('../platform/services/sandbox-provisioning-error');
 const { isRetiredSandboxRow } = await import('../platform/services/retired-sandbox-row');
 const { idleRetiredBoxRemoved, retireIdleVolumeBoxes } = await import('../projects/reaping/idle-volume-retire');
-const { applyWorkspaceVolume, resolveWorkspaceVolume, startWorkspaceVolume } = await import(
+const { settleStaleTunnelBox } = await import('../projects/session-lifecycle/stale-tunnel-box');
+const { applyWorkspaceVolume, deleteSessionWorkspaceVolume, forkWorkspaceVolume, resolveWorkspaceVolume, startWorkspaceVolume, workspaceVolumeHoldReason } = await import(
   '../platform/services/workspace-volume'
 );
 
@@ -37,8 +40,8 @@ type CreateSandboxOpts = import('../platform/providers/contract').CreateSandboxO
 const OWNER = crypto.randomUUID();
 const PT = 'https://api.platinum.test';
 const PT_US = 'https://us-east.api.platinum.test';
-const FLAG_ON = { experimental: { workspace_volume: true } };
 const HOUR = 3_600_000;
+const NS_PROJECT = '00000000-0000-4000-8000-000000000042';
 
 const original = {
   PLATINUM_API_URL: config.PLATINUM_API_URL,
@@ -128,61 +131,133 @@ afterAll(async () => {
 });
 
 describe('workspace_volume', () => {
-  test('is operator-only: a project admin cannot turn it on', async () => {
-    const res = await app.request(`/v1/projects/${project.project_id}/features`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${ownerSecret}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ feature: 'workspace_volume', enabled: true }),
-    });
-    expect(res.status).toBe(403);
-    expect(((await res.json()) as { code: string }).code).toBe('feature_operator_only');
+  test('graduated: PATCH answers 400 unknown flag, nothing is stored, and the project reports it on without a catalog row', async () => {
+    for (const enabled of [true, false, null]) {
+      const res = await app.request(`/v1/projects/${project.project_id}/features`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${ownerSecret}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ feature: 'workspace_volume', enabled }),
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("Unknown feature flag 'workspace_volume'");
+    }
+    const read = async () => {
+      const res = await app.request(`/v1/projects/${project.project_id}`, { headers: { Authorization: `Bearer ${ownerSecret}` } });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { experimental: Record<string, boolean>; experimental_features: Array<{ key: string }> };
+    };
+    const on = await read();
+    expect(on.experimental.workspace_volume).toBe(true);
+    expect(on.experimental_features.map((f) => f.key)).not.toContain('workspace_volume');
+    // The kill switch: older clients read that new sessions get no volume.
+    config.KORTIX_WORKSPACE_VOLUMES = 'off';
+    expect((await read()).experimental.workspace_volume).toBe(false);
   });
 
   test('create opens a us-east volume at the us-east control plane once; provisioning reuses that open', async () => {
     const sessionId = crypto.randomUUID();
-    const volume = startWorkspaceVolume({ sessionId, projectMetadata: FLAG_ON, location: 'us-east' });
+    const volume = startWorkspaceVolume({ sessionId, location: 'us-east' });
     expect(volume).toEqual({ name: `kws-${sessionId}`, location: 'us-east' });
     await newSessionWithId(sessionId, volume);
     expect(await resolveWorkspaceVolume(sessionId)).toEqual(volume);
-    expect(calls).toEqual([{ method: 'PUT', url: `${PT_US}/v1/volumes/kws-${sessionId}`, body: '{"sync_mode":"git"}' }]);
+    expect(calls).toEqual([{ method: 'PUT', url: `${PT_US}/v1/volumes/kws-${sessionId}`, body: '{"type":"block"}' }]);
 
-    // A later box: the flag is off and the kill switch is on. The record decides.
+    // A later box: the kill switch is on. The record decides.
     calls = [];
     config.KORTIX_WORKSPACE_VOLUMES = 'off';
     expect(await resolveWorkspaceVolume(sessionId)).toEqual(volume);
     expect(callLines()).toEqual([`PUT ${PT_US}/v1/volumes/kws-${sessionId}`]);
   });
 
-  test('KORTIX_WORKSPACE_VOLUMES=on: a project without its own choice is on (listed read-only) and gets a volume; one that chose off gets none', async () => {
-    config.KORTIX_WORKSPACE_VOLUMES = 'on';
-    const res = await app.request(`/v1/projects/${project.project_id}`, { headers: { Authorization: `Bearer ${ownerSecret}` } });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { experimental: Record<string, boolean>; experimental_features: Array<{ key: string }> };
-    expect(body.experimental.workspace_volume).toBe(true);
-    expect(body.experimental_features.find((f) => f.key === 'workspace_volume')).toMatchObject({
-      enabled: true,
-      overridden: false,
-      operator_only: true,
-    });
-
+  test('a fork follows one commit and recovers its verified copy after a lost response', async () => {
+    const source = { name: 'kws-source-session', location: 'us-east', cache: { namespace: `proj:${NS_PROJECT}:ws` } };
     const sessionId = crypto.randomUUID();
-    const volume = startWorkspaceVolume({ sessionId, projectMetadata: {}, location: undefined });
-    expect(volume).toEqual({ name: `kws-${sessionId}`, location: null });
+    const name = `kws-${sessionId}`;
+    let polls = 0;
+    answer = (url) => {
+      if (url.pathname.endsWith(source.name)) return Response.json({ name: source.name, id: 'vol_source', type: 'block', region: 'us-east' });
+      if (url.pathname.endsWith('/commit')) return polls++ === 0
+        ? Response.json({ state: 'running', command_ids: ['cmd_1'] }, { status: 202 })
+        : Response.json({ commit_id: 'c_42', head_commit_id: 'later' });
+      if (url.pathname.endsWith('/fork')) throw new TypeError('lost reply');
+      return Response.json({ name, id: 'vol_copy', type: 'block', region: 'us-east', forked_from: { volume_id: 'vol_source', commit_id: 'c_42' } });
+    };
+    const volume = await forkWorkspaceVolume(sessionId, source);
+    expect(volume).toEqual({ name, location: 'us-east', cache: source.cache, copyId: 'vol_copy' });
+    expect(calls.map(({ url }) => new URL(url).origin)).toEqual(Array(5).fill(PT_US));
+    expect(calls.slice(1, 4)).toEqual([
+      { method: 'POST', url: `${PT_US}/v1/volumes/vol_source/commit`, body: '{}' },
+      { method: 'POST', url: `${PT_US}/v1/volumes/vol_source/commit`, body: JSON.stringify({ command_ids: ['cmd_1'] }) },
+      { method: 'POST', url: `${PT_US}/v1/volumes/vol_source/fork`, body: JSON.stringify({ name, at: 'c_42' }) },
+    ]);
     await newSessionWithId(sessionId, volume);
     expect(await resolveWorkspaceVolume(sessionId)).toEqual(volume);
-    expect(callLines()).toEqual([`PUT ${PT}/v1/volumes/kws-${sessionId}`]);
-
+    const box = {} as CreateSandboxOpts;
+    applyWorkspaceVolume(box, volume);
+    expect(box.volumes?.['/workspace']).toEqual({ volume: 'vol_copy', share: 'private' });
+    const metadata = { workspace_volume: volume };
     calls = [];
-    const optedOut = { experimental: { workspace_volume: false } };
-    expect(startWorkspaceVolume({ sessionId: crypto.randomUUID(), projectMetadata: optedOut, location: undefined })).toBeNull();
-    expect(calls).toEqual([]);
+    answer = (url) => url.pathname.endsWith('/health')
+      ? Response.json({ status: 'ok' })
+      : Response.json({ name, id: 'vol_copy' });
+    expect(await workspaceVolumeHoldReason(sessionId, metadata)).toBeNull();
+    await deleteSessionWorkspaceVolume(sessionId, metadata);
+    expect(callLines()).toEqual([
+      `GET ${PT_US}/v1/volumes/vol_copy/health?probe=false`,
+      `GET ${PT_US}/v1/volumes/vol_copy`,
+      `DELETE ${PT_US}/v1/volumes/vol_copy?missing_ok=true`,
+    ]);
+    calls = [];
+    answer = () => Response.json({ name, id: 'vol_replacement' });
+    await expect(resolveWorkspaceVolume(sessionId)).rejects.toThrow();
+    await expect(deleteSessionWorkspaceVolume(sessionId, metadata)).rejects.toThrow();
+    expect(callLines()).toEqual(Array(2).fill(`GET ${PT_US}/v1/volumes/vol_copy`));
   });
 
-  test('flag off, kill switch on, no record or a forged record: no volume, no Platinum call', async () => {
+  test('a refused or mismatched fork never creates an empty workspace', async () => {
+    const source = { name: 'kws-source', location: null };
+    for (const refusal of [true, false]) {
+      const id = crypto.randomUUID();
+      answer = (url) => {
+        if (url.pathname.endsWith(source.name)) return Response.json({ name: source.name, id: 'vol_source', type: 'block', region: 'eu-west' });
+        if (url.pathname.endsWith('/commit')) return Response.json({ commit_id: 'c_42' });
+        if (refusal) return Response.json({ code: 'volume_quota' }, { status: 409 });
+        return Response.json({ name: `kws-${id}`, type: 'block', region: 'eu-west', id: 'vol_copy', forked_from: { volume_id: 'vol_source', commit_id: 'wrong' } });
+      };
+      await expect(forkWorkspaceVolume(id, source)).rejects.toThrow();
+      expect(calls.some(({ method }) => method === 'PUT')).toBe(false);
+    }
+  });
+
+  test('on by default (unset or `on`): a new session gets a home-region volume, whatever its project stored', async () => {
+    for (const value of ['', 'on']) {
+      config.KORTIX_WORKSPACE_VOLUMES = value;
+      calls = [];
+      const sessionId = crypto.randomUUID();
+      const volume = startWorkspaceVolume({ sessionId, location: undefined });
+      expect(volume).toEqual({ name: `kws-${sessionId}`, location: null });
+      await newSessionWithId(sessionId, volume);
+      expect(await resolveWorkspaceVolume(sessionId)).toEqual(volume);
+      expect(callLines()).toEqual([`PUT ${PT}/v1/volumes/kws-${sessionId}`]);
+    }
+    // A project that stored `false` before the graduation: inert.
+    await db.execute(
+      sql`update kortix.projects set metadata = coalesce(metadata, '{}'::jsonb) || '{"experimental":{"workspace_volume":false}}'::jsonb where project_id = ${project.project_id}`,
+    );
+    const res = await app.request(`/v1/projects/${project.project_id}`, { headers: { Authorization: `Bearer ${ownerSecret}` } });
+    expect(((await res.json()) as { experimental: Record<string, boolean> }).experimental.workspace_volume).toBe(true);
+    expect(startWorkspaceVolume({ sessionId: crypto.randomUUID(), location: undefined })).not.toBeNull();
+    await db.execute(sql`update kortix.projects set metadata = metadata - 'experimental' where project_id = ${project.project_id}`);
+  });
+
+  test('kill switch on, no Platinum, no record or a forged record: no volume, no Platinum call', async () => {
     const id = crypto.randomUUID();
-    expect(startWorkspaceVolume({ sessionId: id, projectMetadata: {}, location: undefined })).toBeNull();
     config.KORTIX_WORKSPACE_VOLUMES = 'off';
-    expect(startWorkspaceVolume({ sessionId: id, projectMetadata: FLAG_ON, location: undefined })).toBeNull();
+    expect(startWorkspaceVolume({ sessionId: id, location: undefined })).toBeNull();
+    config.KORTIX_WORKSPACE_VOLUMES = '';
+    config.PLATINUM_API_KEY = '';
+    expect(startWorkspaceVolume({ sessionId: id, location: undefined })).toBeNull();
+    config.PLATINUM_API_KEY = 'pt_synthetic_workspace_volume';
     expect(await resolveWorkspaceVolume(await newSession('none'))).toBeNull();
     expect(await resolveWorkspaceVolume(await newSession('forged'))).toBeNull();
     expect(calls).toEqual([]);
@@ -311,6 +386,66 @@ describe('workspace_volume', () => {
     expect(isRetiredSandboxRow(await boxRow(unsaved))).toBe(true);
     expect((await boxRow(unreachable)).externalId).toBe('sbx-unreachable');
     expect((await boxRow(forged)).externalId).toBe('sbx-forged');
+  });
+
+  describe('a box an earlier run of a local stack made, under a tunnel that is gone', () => {
+    const OLD = 'https://old-run-it.trycloudflare.com';
+    const urlBefore = config.KORTIX_URL;
+    let oldTunnel: () => Response = () => new Response('tunnel error', { status: 530 });
+    let fetchBefore: typeof fetch;
+
+    beforeEach(() => {
+      (config as Record<string, unknown>).KORTIX_URL = 'https://this-run-it.trycloudflare.com';
+      oldTunnel = () => new Response('tunnel error', { status: 530 });
+      fetchBefore = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).startsWith(OLD) ? oldTunnel() : fetchBefore(input, init)) as typeof fetch;
+    });
+    afterEach(() => {
+      globalThis.fetch = fetchBefore;
+      (config as Record<string, unknown>).KORTIX_URL = urlBefore;
+    });
+
+    async function oldRunBox(record: 'own' | 'none', externalId: string) {
+      const sessionId = await newSession(record);
+      await stoppedBox(sessionId, externalId, {});
+      await db.update(sessionSandboxes).set({ config: { devTunnelUrl: OLD } }).where(eq(sessionSandboxes.sandboxId, sessionId));
+      return sessionId;
+    }
+
+    test('its saved session gets a new computer: the old box is retired and removed', async () => {
+      answer = (_url, method) => (method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ status: 'ok', reason: null }));
+      const sessionId = await oldRunBox('own', 'sbx-old-run');
+      expect(await settleStaleTunnelBox(sessionId)).toBe('replaced');
+      const row = await boxRow(sessionId);
+      expect(isRetiredSandboxRow(row)).toBe(true);
+      expect(row.metadata).toMatchObject({ ephemeralRetiredExternalId: 'sbx-old-run', providerRemovedAt: expect.any(String) });
+      // The next message finds no old box: the open it runs boots the new one.
+      expect(await settleStaleTunnelBox(sessionId)).toBe('fresh');
+    });
+
+    test('it stays while its files may not be saved, and the message waits', async () => {
+      answer = () => Response.json({ status: 'degraded', reason: 'not on the head yet' });
+      const sessionId = await oldRunBox('own', 'sbx-old-unsaved');
+      expect(await settleStaleTunnelBox(sessionId, { saveWaitMs: 0 })).toBe('waiting');
+      expect((await boxRow(sessionId)).externalId).toBe('sbx-old-unsaved');
+    });
+
+    test('it stays when that run still answers: the box is another stack\'s', async () => {
+      oldTunnel = () => Response.json({ status: 'ok' });
+      const sessionId = await oldRunBox('own', 'sbx-other-stack');
+      expect(await settleStaleTunnelBox(sessionId)).toBe('stale');
+      oldTunnel = () => new Response('restarting', { status: 502 });
+      expect(await settleStaleTunnelBox(sessionId)).toBe('stale');
+      expect(callLines()).toEqual([]);
+      expect((await boxRow(sessionId)).externalId).toBe('sbx-other-stack');
+    });
+
+    test('it stays when its files live only on the box', async () => {
+      const sessionId = await oldRunBox('none', 'sbx-old-disk');
+      expect(await settleStaleTunnelBox(sessionId)).toBe('stale');
+      expect(callLines()).toEqual([]);
+    });
   });
 
   test('an open removes a retired box whose removal failed before it boots a new one', async () => {

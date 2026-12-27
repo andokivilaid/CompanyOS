@@ -1,4 +1,5 @@
 import { ApiError, isRuntimeStartingError, toDaemonPath } from '@kortix/sdk';
+import { FilesScopeChangedError } from './session-drive-files';
 
 export const UPLOADED_FILE_READ_RETRY_DELAY_MS = 2_000;
 export const UPLOADED_FILE_READ_RETRY_WINDOW_MS = 60_000;
@@ -17,8 +18,23 @@ export function isUploadedWorkspacePath(filePath: string | null | undefined): bo
   );
 }
 
+/**
+ * A file in a session drive mount (`/drives/<mount>/…`, a Bot's `/drives/bot`). The
+ * agent writes it in its box, and the box syncs it to the Drive every ~5 s (plus a 2 s
+ * settle), so a file it shows the moment it writes it is not in the Drive yet.
+ */
+function isDriveMountPath(filePath: string | null | undefined): boolean {
+  const normalized = (filePath ?? '').replace(/^\/+/, '');
+  return normalized.startsWith('drives/');
+}
+
+/** A path whose first reads may miss a file that is on its way: a fresh upload, or a drive mount's file before the box syncs it. */
+function waitsForFile(filePath: string | null | undefined): boolean {
+  return isUploadedWorkspacePath(filePath) || isDriveMountPath(filePath);
+}
+
 export function fileReadRetryDelayMs(attempt: number, filePath?: string | null): number {
-  if (isUploadedWorkspacePath(filePath)) return UPLOADED_FILE_READ_RETRY_DELAY_MS;
+  if (waitsForFile(filePath)) return UPLOADED_FILE_READ_RETRY_DELAY_MS;
   return Math.min(1000 * Math.pow(2, attempt), 5000);
 }
 
@@ -26,7 +42,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message.toLowerCase() : String(error ?? '').toLowerCase();
 }
 
+/** The session's computer stops or starts and still saves its last writes: the same read works in a moment. */
+const SYNC_PENDING_CODE = 'workspace_volume_sync_pending';
+
 function isPermanentFileReadFailure(error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === SYNC_PENDING_CODE) return false;
   // Prefer a numeric HTTP status when the thrown error carries one: any 4xx
   // except 408/429 is a client error that won't fix itself on retry.
   const status = (error as { status?: unknown } | null)?.status;
@@ -247,8 +267,10 @@ export function shouldRetryFileRead(
   // query-level poll (SANDBOX_WAKING_REFETCH_INTERVAL_MS) re-reads until the
   // sandbox is back.
   if (isRuntimeStartingError(error)) return false;
+  // The page shows another session now: a retry reads nothing else.
+  if (error instanceof FilesScopeChangedError) return false;
 
-  if (isUploadedWorkspacePath(filePath)) {
+  if (waitsForFile(filePath)) {
     if (isPermanentFileReadFailure(error) && !isMissingFileReadFailure(error)) return false;
     return failureCount < UPLOADED_FILE_READ_MAX_RETRIES;
   }

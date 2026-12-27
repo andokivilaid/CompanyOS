@@ -44,6 +44,11 @@ const SEPARATOR_LINE = /^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
 // below tests fence-free runs only (`hasReferenceDefinitionOutsideFences`).
 const REFERENCE_DEFINITION =
   /^[ \t]*(?:(?:>|[*+-]|\d{1,9}[.)])[ \t]*)*\[(?:[^\]\\]|\\[\s\S]){1,999}\]:/m;
+// Mirrors the two guards in `hasReferenceDefinitionOutsideFences` so we track
+// reference-definition eligibility incrementally in `ScanState` and skip full
+// rescans on every 48 ms streaming tick unless a newly scanned line can flip it.
+const HTML_TAG_HINT = /<[!/?A-Za-z]/;
+const CONTAINER_LINE = /^ {0,3}(?:>|[*+-](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/;
 
 interface LinePrefix {
   /** Blockquote markers before the content. */
@@ -210,15 +215,7 @@ export function splitMarkdownBlocks(text: string): string[] {
  * from the start. Either way the result is the same.
  */
 export function splitMarkdown(text: string, cache: PrefixCache<ScanState> | null = SCAN_STATES): MarkdownBlocks {
-  const scanned = scanBlocks(text, cache);
-  // Intentional: a message with a reference definition is one block, so it
-  // also renders its rule lines with the markdown hr style, not as separators.
-  // A definition inside a fence or display math is code the message shows, not
-  // a target, so it does not keep the text whole.
-  if (hasReferenceDefinitionOutsideFences(text, REFERENCE_DEFINITION)) {
-    return { blocks: [text], endsInOpenFence: scanned.endsInOpenFence };
-  }
-  return scanned;
+  return scanBlocks(text, cache);
 }
 
 export interface ScanState {
@@ -229,6 +226,14 @@ export interface ScanState {
   blockHasQuote: boolean;
   blankSinceContent: boolean;
   fence: OpenFence | null;
+  /** Whether any line in the cached prefix contained `]:` (required for any reference definition). */
+  hasBracketColon: boolean;
+  /** Whether any line in the cached prefix matched `HTML_TAG_HINT`. */
+  hasHtml: boolean;
+  /** Whether any line in the cached prefix matched `CONTAINER_LINE`. */
+  hasContainer: boolean;
+  /** Exact result of `hasReferenceDefinitionOutsideFences(prefix, REFERENCE_DEFINITION)`. */
+  hasRefDef: boolean;
 }
 
 /**
@@ -250,6 +255,15 @@ function scanBlocks(text: string, cache: PrefixCache<ScanState> | null): Markdow
   let blockHasQuote = resume?.value.blockHasQuote ?? false;
   let blankSinceContent = resume?.value.blankSinceContent ?? false;
   let fence: OpenFence | null = resume?.value.fence ?? null;
+  let hasBracketColon = resume?.value.hasBracketColon ?? false;
+  let hasHtml = resume?.value.hasHtml ?? false;
+  let hasContainer = resume?.value.hasContainer ?? false;
+  let hasRefDef = resume?.value.hasRefDef ?? false;
+  // Set whenever a newly scanned line after `resume` could flip `hasRefDef`
+  // from false to true: a new `]:`, or HTML/container appearing after an
+  // earlier `]:`. In the common case (no `]:` in the tail), we never rescan
+  // from char 0.
+  let refCheckNeeded = false;
 
   const flush = () => {
     if (blockStart >= 0) blocks.push(text.slice(blockStart, blockEnd));
@@ -265,6 +279,10 @@ function scanBlocks(text: string, cache: PrefixCache<ScanState> | null): Markdow
   const saveAt = lastLineStart > lineStart ? lastLineStart : -1;
   while (lineStart <= text.length) {
     if (cache && lineStart === saveAt) {
+      if (!hasRefDef && refCheckNeeded) {
+        hasRefDef = hasReferenceDefinitionOutsideFences(text.slice(0, lineStart), REFERENCE_DEFINITION);
+        refCheckNeeded = false;
+      }
       cache.set(text.slice(0, lineStart), {
         blocks: blocks.slice(),
         blockStart,
@@ -273,6 +291,10 @@ function scanBlocks(text: string, cache: PrefixCache<ScanState> | null): Markdow
         blockHasQuote,
         blankSinceContent,
         fence,
+        hasBracketColon,
+        hasHtml,
+        hasContainer,
+        hasRefDef,
       });
     }
     const newline = text.indexOf('\n', lineStart);
@@ -280,6 +302,21 @@ function scanBlocks(text: string, cache: PrefixCache<ScanState> | null): Markdow
     let lineEnd = newline === -1 ? text.length : newline;
     if (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1;
     const line = text.slice(lineStart, lineEnd);
+
+    if (!hasRefDef) {
+      if (line.includes(']:')) {
+        hasBracketColon = true;
+        refCheckNeeded = true;
+      }
+      if (!hasHtml && HTML_TAG_HINT.test(line)) {
+        hasHtml = true;
+        if (hasBracketColon) refCheckNeeded = true;
+      }
+      if (!hasContainer && CONTAINER_LINE.test(line)) {
+        hasContainer = true;
+        if (hasBracketColon) refCheckNeeded = true;
+      }
+    }
 
     if (fence) {
       const kind = classifyFenceLine(line, fence);
@@ -318,5 +355,16 @@ function scanBlocks(text: string, cache: PrefixCache<ScanState> | null): Markdow
   }
 
   flush();
-  return { blocks, endsInOpenFence: fence !== null && fence.marker !== '$' };
+  const endsInOpenFence = fence !== null && fence.marker !== '$';
+  // Intentional: a message with a reference definition is one block, so it
+  // also renders its rule lines with the markdown hr style, not as separators.
+  // A definition inside a fence or display math is code the message shows, not
+  // a target, so it does not keep the text whole.
+  if (!hasRefDef && refCheckNeeded) {
+    hasRefDef = hasReferenceDefinitionOutsideFences(text, REFERENCE_DEFINITION);
+  }
+  if (hasRefDef) {
+    return { blocks: [text], endsInOpenFence };
+  }
+  return { blocks, endsInOpenFence };
 }

@@ -15,22 +15,33 @@
  * its kind, and the limit (only these, for this one task). Two choices: Deny
  * and Allow. One ask at a time with a `1 / 2` pager, the same chrome as
  * `SessionApprovalNotice`. Review's ask deck renders the same notice.
+ *
+ * Standing access an agent or a person asked for (kind `grant`) is decided
+ * here too, with Review's own card (`SessionGrantNotice`), after any
+ * colleague ask.
  */
 
 import type { SessionAsk } from '@kortix/sdk';
-import { useAnswerSessionAsk } from '@kortix/sdk/react';
+import { listConnectors, listDiscoverConnectors } from '@kortix/sdk';
+import { contract, qk, useAnswerSessionAsk } from '@kortix/sdk/react';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import {
-  CaretDownIcon,
   CaretLeftIcon,
   CaretRightIcon,
   KeyIcon,
-  PlugsConnectedIcon,
-  ShieldWarningIcon,
 } from '@phosphor-icons/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ConnectorLogo } from '../../internal/connector-logo/connector-logo';
+import {
+  discoverLogoSource,
+  installedConnectorLogoSource,
+  resolveConnectorLogo,
+  type ConnectorLogoSource,
+} from '../../internal/connector-logo/connector-logo-source';
+import { NEEDS_INPUT_PRIMARY_BUTTON, NeedsInputStatus } from './needs-input-status';
 import { useTranslations } from '../../i18n';
-import { cn } from '../../lib/utils';
 import { Button } from '../../primitives/button';
+import { Kbd } from '../../primitives/kbd';
 import Loading from '../../primitives/loading';
 import { errorToast, successToast } from '../../primitives/toast';
 
@@ -43,13 +54,13 @@ export interface AccessDeciding {
 }
 
 /**
- * The asks on screen: the open `access` asks, plus the one being decided.
+ * The asks on screen: the open `access` and `grant` asks, plus the one being decided.
  * `useAnswerSessionAsk` drops a decided ask from the cached list at once; the
  * card keeps it in place until the request settles, so its disabled buttons
  * stay in view. Oldest first. Pure; exported for tests.
  */
 export function accessAsksOnScreen(asks: readonly SessionAsk[], deciding: SessionAsk | null): SessionAsk[] {
-  const open = asks.filter((ask) => ask.kind === 'access' && ask.access);
+  const open = asks.filter((ask) => (ask.kind === 'access' && ask.access) || (ask.kind === 'grant' && ask.grant));
   if (!deciding || open.some((ask) => ask.id === deciding.id)) return open;
   return [...open, deciding].sort((a, b) => (a.asked_at < b.asked_at ? -1 : a.asked_at > b.asked_at ? 1 : 0));
 }
@@ -66,12 +77,13 @@ export function SessionAccessPrompt({
   onDockedChange,
 }: {
   projectId: string;
-  /** The session's open asks (`useSessionNeedsYou`); only `access` asks render. */
+  /** The session's open asks (`useSessionNeedsYou`); only `access` and `grant` asks render. */
   asks: readonly SessionAsk[];
   /** True while an access ask is on screen: the composer docks onto the card. */
   onDockedChange?: (docked: boolean) => void;
 }) {
   const t = useTranslations('hardcodedUi.colleagueAccess');
+  const tDeck = useTranslations('hardcodedUi.askDeck');
   const answer = useAnswerSessionAsk(projectId);
   const [current, setCurrent] = useState<string | null>(null);
   const [deciding, setDeciding] = useState<{ ask: SessionAsk; decision: AccessDecision } | null>(null);
@@ -93,9 +105,11 @@ export function SessionAccessPrompt({
       { askId: ask.id, answer: { decision } },
       {
         onSuccess: () =>
-          successToast(decision === 'allow' ? t('allowed') : t('denied'), {
-            description: decision === 'allow' ? t('allowedDescription') : t('deniedDescription'),
-          }),
+          ask.kind === 'grant'
+            ? successToast(decision === 'allow' ? tDeck('approved') : tDeck('denied'))
+            : successToast(decision === 'allow' ? t('allowed') : t('denied'), {
+                description: decision === 'allow' ? t('allowedDescription') : t('deniedDescription'),
+              }),
         onError: (cause: unknown) =>
           errorToast(cause instanceof Error && cause.message ? cause.message : t('failed')),
         onSettled: () => {
@@ -106,19 +120,85 @@ export function SessionAccessPrompt({
     );
   };
 
+  // The project's installed connectors give each requested one its own logo.
+  const connectorsQuery = useQuery({
+    queryKey: qk.project.connectors(projectId),
+    queryFn: () => listConnectors(projectId, { includeSchemas: false }),
+    enabled: docked && projectId.length > 0,
+    ...contract('config'),
+  });
+  const installedLogos = useMemo(
+    () =>
+      Object.fromEntries(
+        (connectorsQuery.data?.connectors ?? []).map((connector) => [
+          connector.slug,
+          installedConnectorLogoSource(connector),
+        ]),
+      ),
+    [connectorsQuery.data],
+  );
+  // A requested connector the project has no logo for (not installed yet, or
+  // installed without an icon) takes the app's logo from the catalogue.
+  const requested = [...new Set(shown.flatMap((ask) => ask.access?.connectors ?? []))];
+  const unresolved = connectorsQuery.isSuccess
+    ? requested.filter(
+        (name) => resolveConnectorLogo(installedLogos[name] ?? { slug: name, nativeApp: name }).kind === 'none',
+      )
+    : [];
+  const catalogueLogos = useQueries({
+    queries: unresolved.map((name) => ({
+      queryKey: ['discover-connectors', projectId, name, 'access-logo'],
+      queryFn: () => listDiscoverConnectors(projectId, { q: name, limit: 5 }),
+      staleTime: 5 * 60_000,
+      select: (page: Awaited<ReturnType<typeof listDiscoverConnectors>>) => catalogueMatch(page.items, name),
+    })),
+  });
+  const connectorLogos: Record<string, ConnectorLogoSource> = { ...installedLogos };
+  unresolved.forEach((name, i) => {
+    const found = catalogueLogos[i]?.data;
+    if (found) connectorLogos[name] = found;
+  });
+
+  if (!docked) return null;
+  // One card at a time: the one being decided, else colleague access, else standing access.
+  const grant = deciding ? (deciding.ask.kind === 'grant' ? deciding.ask : null) : shown.some((ask) => ask.kind === 'access') ? null : shown[0]!;
+  if (grant) {
+    return (
+      <>
+        <NeedsInputStatus ask="grant" />
+        <SessionGrantNotice key={grant.id} ask={grant} deciding={deciding?.decision ?? null} onDecide={(decision) => decide(grant, decision)} />
+      </>
+    );
+  }
   return (
-    <SessionAccessNotice
-      asks={shown}
-      current={deciding?.ask.id ?? current}
-      deciding={deciding ? { askId: deciding.ask.id, decision: deciding.decision } : null}
-      onSelect={setCurrent}
-      onDecide={decide}
-    />
+    <>
+      <NeedsInputStatus ask="access" />
+      <div className="bg-background w-full overflow-hidden rounded-xl border">
+        <SessionAccessNotice
+          asks={shown}
+          current={deciding?.ask.id ?? current}
+          deciding={deciding ? { askId: deciding.ask.id, decision: deciding.decision } : null}
+          connectorLogos={connectorLogos}
+          onSelect={setCurrent}
+          onDecide={decide}
+        />
+      </div>
+    </>
   );
 }
 
+/** The catalogue entry a requested connector names: its slug, or the id after the source prefix. */
+function catalogueMatch(
+  items: readonly { id: string; slug: string; icon: string | null; domain: string; kortix?: { app?: string | null } | null }[],
+  name: string,
+): ConnectorLogoSource | null {
+  const key = name.toLowerCase();
+  const hit = items.find((item) => item.slug.toLowerCase() === key || item.id.toLowerCase().endsWith(`:${key}`));
+  return hit ? discoverLogoSource(hit) : null;
+}
+
 const ICON_BUTTON_CLASS =
-  'text-muted-foreground hover:text-foreground hover:bg-muted hit-area-2 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-30';
+  'text-muted-foreground hover:text-foreground hover:bg-muted hit-area-2 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors disabled:pointer-events-none disabled:opacity-30';
 
 interface SessionAccessNoticeProps {
   /** Open `access` asks, oldest first. Empty: nothing renders. */
@@ -127,20 +207,27 @@ interface SessionAccessNoticeProps {
   current: string | null;
   /** The ask whose decision is in flight: every button is off. */
   deciding: AccessDeciding | null;
+  /** Logo sources by connector slug; a slug not listed gets a logo from its name. */
+  connectorLogos?: Readonly<Record<string, ConnectorLogoSource>>;
   onSelect: (askId: string) => void;
   onDecide: (ask: SessionAsk, decision: AccessDecision) => void;
 }
 
 /**
  * The card itself: no data fetching, no mutation, so every state renders in a
- * test. A quiet `1 / 2 · headline` line collapses the body; the body names
- * the task, lists each connector and secret, states the limit, then Deny and
- * Allow.
+ * test. The headline and the task, each connector and secret on a row, then
+ * the limit beside Deny and Allow.
  */
-export function SessionAccessNotice({ asks, current, deciding, onSelect, onDecide }: SessionAccessNoticeProps) {
+export function SessionAccessNotice({
+  asks,
+  current,
+  deciding,
+  connectorLogos,
+  onSelect,
+  onDecide,
+}: SessionAccessNoticeProps) {
   const t = useTranslations('hardcodedUi.colleagueAccess');
   const tCommon = useTranslations('common');
-  const [collapsed, setCollapsed] = useState(false);
   const open = asks.filter((ask) => ask.kind === 'access' && ask.access);
   if (open.length === 0) return null;
 
@@ -151,7 +238,6 @@ export function SessionAccessNotice({ asks, current, deciding, onSelect, onDecid
   const ask = open[index];
   const access = ask.access!;
   const total = open.length;
-  const panelId = `${ask.id}-access-panel`;
   const busy = deciding !== null;
   const items = [
     ...access.connectors.map((name) => ({ name, kind: 'connector' as const })),
@@ -159,40 +245,17 @@ export function SessionAccessNotice({ asks, current, deciding, onSelect, onDecid
   ];
 
   return (
-    // `w-full`, or the composer's `items-center` strip shrinks this to its
-    // content width (composer.tsx). Same reason `SessionApprovalNotice` carries it.
-    <div className="relative isolate z-10 w-full">
-      <div className="flex w-full items-center gap-2 px-3 py-1 pr-1.5">
-        <button
-          type="button"
-          onClick={() => setCollapsed((c) => !c)}
-          aria-expanded={!collapsed}
-          aria-controls={panelId}
-          className="text-muted-foreground hover:text-foreground flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-xs transition-colors"
-        >
-          <ShieldWarningIcon className="text-kortix-orange size-3.5 shrink-0" />
-          {total > 1 && (
-            <span className="shrink-0 tabular-nums">
-              {index + 1} / {total}
-            </span>
-          )}
-          <span className={cn('min-w-0 truncate', collapsed && 'text-foreground')}>
-            {total > 1 && (
-              <span aria-hidden="true" className="text-muted-foreground">
-                ·{' '}
-              </span>
-            )}
-            {collapsed ? access.colleague : t('headline')}
-          </span>
-          <CaretDownIcon
-            className={cn(
-              'duration-normal size-3 shrink-0 transition-transform ease-out motion-reduce:transition-none',
-              collapsed && '-rotate-90',
-            )}
-          />
-        </button>
-        {total > 1 && !collapsed && (
-          <div className="flex shrink-0 items-center">
+    // `w-full`: a host's flex column would otherwise size the card to its content.
+    <div className="w-full wrap-anywhere">
+      <div className="bg-muted/50 flex items-start gap-3 py-2.5 pr-2 pl-4">
+        <div className="min-w-0 flex-1">
+          <p className="text-foreground text-sm font-medium">{t('headline')}</p>
+          <p className="text-muted-foreground text-xs">
+            {t('task')} <span className="text-foreground">{access.colleague}</span>
+          </p>
+        </div>
+        {total > 1 && (
+          <div className="text-muted-foreground flex shrink-0 items-center text-xs tabular-nums">
             <button
               type="button"
               onClick={() => onSelect(open[index - 1].id)}
@@ -202,6 +265,9 @@ export function SessionAccessNotice({ asks, current, deciding, onSelect, onDecid
             >
               <CaretLeftIcon className="size-3.5" />
             </button>
+            <span className="px-0.5">
+              {index + 1} / {total}
+            </span>
             <button
               type="button"
               onClick={() => onSelect(open[index + 1].id)}
@@ -215,62 +281,99 @@ export function SessionAccessNotice({ asks, current, deciding, onSelect, onDecid
         )}
       </div>
 
-      {/* The 0fr/1fr grid row animates the collapse without measuring height. */}
-      <div
-        className={cn(
-          'duration-normal grid transition-[grid-template-rows] ease-out motion-reduce:transition-none',
-          collapsed ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]',
-        )}
-      >
-        <div
-          id={panelId}
-          inert={collapsed}
-          className={cn(
-            'duration-normal min-h-0 overflow-y-auto transition-opacity ease-out motion-reduce:transition-none',
-            collapsed ? 'opacity-0' : 'max-h-[420px]',
-          )}
-        >
-          <div key={ask.id} className="flex flex-col gap-2 px-3 pt-0.5 pb-2.5">
-            <p className="min-w-0 text-sm">
-              <span className="text-muted-foreground">{t('task')} </span>
-              <span className="text-foreground font-medium wrap-anywhere">{access.colleague}</span>
-            </p>
-            {items.length > 0 ? (
-              <ul className="border-border divide-border divide-y overflow-hidden rounded-sm border">
-                {items.map((item) => (
-                  <li key={`${item.kind}:${item.name}`} className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
-                    {item.kind === 'connector' ? (
-                      <PlugsConnectedIcon className="text-muted-foreground size-3.5 shrink-0" />
-                    ) : (
-                      <KeyIcon className="text-muted-foreground size-3.5 shrink-0" />
-                    )}
-                    <code className="text-foreground min-w-0 flex-1 truncate font-mono" title={item.name}>
-                      {item.name}
-                    </code>
-                    <span className="text-muted-foreground shrink-0">
-                      {item.kind === 'connector' ? t('connector') : t('secret')}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+      {items.length > 0 ? (
+        <ul key={ask.id} className="divide-border border-border max-h-[min(50vh,22rem)] divide-y overflow-y-auto border-t">
+          {items.map((item) => (
+            <li key={`${item.kind}:${item.name}`} className="flex min-w-0 items-center gap-3 px-4 py-2 text-sm">
+              {item.kind === 'connector' ? (
+                <ConnectorLogo
+                  source={connectorLogos?.[item.name] ?? { slug: item.name, nativeApp: item.name }}
+                  size="xs"
+                  bare
+                  className="size-4"
+                />
+              ) : (
+                <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">
+                  <KeyIcon className="text-muted-foreground size-4" />
+                </span>
+              )}
+              <code className="text-foreground min-w-0 flex-1 truncate font-mono text-xs" title={item.name}>
+                {item.name}
+              </code>
+              <span className="text-muted-foreground shrink-0 text-xs">
+                {item.kind === 'connector' ? t('connector') : t('secret')}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      <div className="border-border flex flex-wrap items-center gap-2 border-t py-2 pr-2 pl-4">
+        <p className="text-muted-foreground min-w-0 flex-1 text-xs text-pretty">{t('onlyThis')}</p>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button type="button" variant="outline" disabled={busy} onClick={() => onDecide(ask, 'deny')}>
+            {deciding?.askId === ask.id && deciding.decision === 'deny' ? (
+              <Loading className="size-4 shrink-0" />
             ) : null}
-            <p className="text-muted-foreground text-xs text-pretty">{t('onlyThis')}</p>
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onDecide(ask, 'deny')}>
-                {deciding?.askId === ask.id && deciding.decision === 'deny' ? (
-                  <Loading className="size-4 shrink-0" />
-                ) : null}
-                {t('deny')}
-              </Button>
-              <Button type="button" size="sm" disabled={busy} onClick={() => onDecide(ask, 'allow')}>
-                {deciding?.askId === ask.id && deciding.decision === 'allow' ? (
-                  <Loading className="size-4 shrink-0" />
-                ) : null}
-                {t('allow')}
-              </Button>
-            </div>
-          </div>
+            {t('deny')}
+          </Button>
+          <Button
+            type="button"
+            className={NEEDS_INPUT_PRIMARY_BUTTON}
+            disabled={busy}
+            onClick={() => onDecide(ask, 'allow')}
+          >
+            {deciding?.askId === ask.id && deciding.decision === 'allow' ? (
+              <Loading className="size-4 shrink-0" />
+            ) : null}
+            {t('allow')}
+          </Button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Standing access an agent or a person asked for: what it opens, why, and
+ * Deny or Approve. Approve grants it with your own authority. Review's ask
+ * deck, the session and the Agent's chat draw this one card. No data
+ * fetching, no mutation.
+ */
+export function SessionGrantNotice({
+  ask,
+  deciding = null,
+  shortcuts = false,
+  onDecide,
+}: {
+  ask: SessionAsk;
+  /** The decision in flight: both buttons are off. */
+  deciding?: AccessDecision | null;
+  /** The host answers the N and Y keys (Review's deck). */
+  shortcuts?: boolean;
+  onDecide: (decision: AccessDecision) => void;
+}) {
+  const t = useTranslations('hardcodedUi.askDeck');
+  return (
+    <div className="bg-background border-border flex w-full flex-col gap-3 rounded-xl border p-4 wrap-anywhere">
+      <div className="flex items-start gap-2">
+        <KeyIcon className="text-muted-foreground mt-0.5 size-4 shrink-0" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="text-foreground text-sm font-medium">{ask.title}</p>
+          {ask.grant?.reason ? <p className="text-muted-foreground text-sm">{ask.grant.reason}</p> : null}
+        </div>
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" disabled={deciding !== null} onClick={() => onDecide('deny')}>
+          {deciding === 'deny' ? <Loading className="size-4 shrink-0" /> : null}
+          {t('deny')}
+          {shortcuts ? <Kbd className="ml-1">N</Kbd> : null}
+        </Button>
+        <Button type="button" className={NEEDS_INPUT_PRIMARY_BUTTON} disabled={deciding !== null} onClick={() => onDecide('allow')}>
+          {deciding === 'allow' ? <Loading className="size-4 shrink-0" /> : null}
+          {t('approve')}
+          {shortcuts ? <Kbd className="ml-1">Y</Kbd> : null}
+        </Button>
       </div>
     </div>
   );

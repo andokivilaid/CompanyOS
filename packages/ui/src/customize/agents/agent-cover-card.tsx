@@ -3,7 +3,7 @@
 import { useId, type ReactNode } from 'react';
 
 import { UiLink as Link } from '../../providers/ui-provider';
-import { AgentMarkGlyph, agentMarkVars } from '../../internal/components/agent-mark';
+import { AgentMark, useAgentMarkVars } from '../../internal/components/agent-mark';
 import { plainTextFromMarkdown, shortSummary } from '../../markdown/inline-code-text';
 import { cn } from '../../internal/lib/utils';
 
@@ -39,6 +39,7 @@ export function AgentCoverCard({
   // The link's name is the title alone; the summary is its description, not
   // part of the name (same rule as `CatalogCard`).
   const id = useId();
+  const markVars = useAgentMarkVars(slug, true);
   const titleId = `${id}-title`;
   const descriptionId = `${id}-description`;
   const summary = description ? plainTextFromMarkdown(description) : '';
@@ -51,17 +52,17 @@ export function AgentCoverCard({
         onFocus={onIntent}
         aria-labelledby={titleId}
         aria-describedby={summary ? descriptionId : undefined}
-        style={agentMarkVars(slug)}
+        style={markVars}
         className={cn(
-          'group bg-card flex-1 border-border/60 flex flex-col overflow-hidden rounded-md border text-left',
+          'group bg-card flex-1 border-border flex flex-col overflow-hidden rounded-lg border text-left',
           'hover:border-border transition-[border-color] duration-(--duration-normal) ease-out',
           'focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none',
         )}
       >
         <span className="relative flex h-31 items-center justify-center bg-(--mark-tile)">
-          <AgentMarkGlyph slug={slug} size={56} />
+          <AgentMark slug={slug} size={42} tile={56} hint={false} />
           {coverLabel ? (
-            <span className="bg-background/20 absolute top-2.5 left-2.5 rounded-sm px-2 py-0.5 text-xs font-medium text-(--mark-ink) backdrop-blur-sm">
+            <span className="bg-background/25 absolute top-2.5 left-2.5 rounded-md px-2 py-0.5 text-foreground text-xs font-medium">
               {coverLabel}
             </span>
           ) : null}

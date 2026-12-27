@@ -52,6 +52,8 @@ export interface FileRefLike {
   path: string;
   /** Display name — defaults to path. */
   name?: string;
+  /** The file or folder is this Kortix artifact. */
+  artifactId?: string;
 }
 
 export interface AgentRefLike {
@@ -67,7 +69,7 @@ export interface SessionRefLike {
 
 export function buildFileRef(f: FileRefLike): string {
   const name = f.name ?? f.path;
-  return `<file_ref path="${escapeXmlAttr(f.path)}" name="${escapeXmlAttr(name)}" />`;
+  return `<file_ref path="${escapeXmlAttr(f.path)}" name="${escapeXmlAttr(name)}"${f.artifactId ? ` artifact="${escapeXmlAttr(f.artifactId)}"` : ''} />`;
 }
 
 export function buildAgentRef(a: AgentRefLike): string {
@@ -97,7 +99,11 @@ export function buildSessionRef(s: SessionRefLike): string {
 export function buildFileRefsBlock(files: ReadonlyArray<FileRefLike>): string {
   if (!files.length) return '';
   const refs = files.map(buildFileRef).join('\n');
-  return `Referenced files (the user has explicitly @-mentioned these — read them if relevant; a path that is not on this computer is a workspace repo file: read it with \`kortix files cat <path>\`):\n${refs}`;
+  // No `)` in it: the header ends at the first one (`referenceHeaders`).
+  const artifact = files.some((f) => f.artifactId)
+    ? '; one with an artifact id is a Kortix artifact: read it with `kortix artifacts cat <id>`, and use that id to post it or to add it as a tab'
+    : '';
+  return `Referenced files (the user has explicitly @-mentioned these — read them if relevant; a path that is not on this computer is a workspace repo file: read it with \`kortix files cat <path>\`${artifact}):\n${refs}`;
 }
 
 export function buildAgentRefsBlock(agents: ReadonlyArray<AgentRefLike>): string {
@@ -155,8 +161,9 @@ export function keptDriveRefs(
   refs: ReadonlyArray<{ path: string; name: string; file?: string }>,
   keptFiles: ReadonlyArray<string>,
 ): DriveRefLike[] {
+  const keptFileSet = new Set(keptFiles);
   return refs.flatMap((ref) =>
-    ref.file && keptFiles.includes(ref.file) && text.includes(`@${ref.name}`) ? [{ path: ref.path, name: ref.name, file: ref.file }] : [],
+    ref.file && keptFileSet.has(ref.file) && text.includes(`@${ref.name}`) ? [{ path: ref.path, name: ref.name, file: ref.file }] : [],
   );
 }
 
@@ -192,6 +199,14 @@ export interface MentionRefLike {
   label: string;
   /** A session mention's session id; a Drive mention's Drive path. */
   value?: string;
+  /** A `file` mention that is an artifact. */
+  artifact?: { id: string; title: string };
+}
+
+/** A `file` mention as its ref: an artifact by its title and id, any other file by its path. */
+export function mentionFileRef(mention: MentionRefLike): FileRefLike {
+  const { label, artifact } = mention;
+  return artifact ? { path: label, name: artifact.title, artifactId: artifact.id } : { path: label, name: label };
 }
 
 /**
@@ -214,7 +229,7 @@ export function appendMentionRefs(
     .map((mention) => ({ id: mention.value!, title: mention.label }));
   const workspaceFiles = labelled
     .filter((mention) => mention.kind === 'file')
-    .map((mention) => ({ path: mention.label, name: mention.label }));
+    .map(mentionFileRef);
   const agents = labelled
     .filter((mention) => mention.kind === 'agent')
     .map((mention) => ({ name: mention.label }));

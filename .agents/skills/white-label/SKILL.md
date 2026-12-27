@@ -9,7 +9,7 @@ The license is `WHITE-LABEL-LICENSE.md` at the repository root. Read its summary
 first. The agreement there is the binding text. Do not paraphrase it as legal
 advice.
 
-The one requirement: the partner uses Platinum as its exclusive compute provider,
+The core requirement: the partner uses Platinum as its exclusive compute provider,
 for every service Platinum offers (sandboxes today; volumes, runners, AI compute,
 and inference when Platinum offers them and Kortix uses them).
 
@@ -113,8 +113,8 @@ id map.
 
 ## 4. Stay compliant
 
-- Never configure Daytona (the legacy fallback) or any other sandbox provider
-  for a white-label instance. Platinum is the only one.
+- Never configure a sandbox provider other than Platinum for a white-label
+  instance. Platinum is the only one.
 - When Kortix gives notice of a new Platinum service that the instance uses, move
   that work to Platinum within 90 days.
 - Keep every copyright and license notice in the source code. The UI does not

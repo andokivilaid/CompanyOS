@@ -1,0 +1,22 @@
+# The starter's manifest plus `engineering`, the agent made for code changes, described as a busy workspace describes it.
+# The person never names it.
+builtin_agents:
+  my_kortix: true
+default_agent: mykortix
+agents:
+  worker:
+    description: "General-purpose worker: coding, research, writing, ops and data work, done end to end in its own sandbox."
+    primary: true
+    tool_permissions: allow
+    prompt_file: agents/worker.md
+    tools: "*"
+    skills: "*"
+    connectors: "*"
+    secrets: "*"
+    kortix_permissions: "*"
+  engineering:
+    description: "The engineering agent. Runs ticket intake, the infrastructure sweep and incident response, and takes direct engineering tasks: a bug fix, a feature, a refactor in the product code, from the change to the merged pull request."
+    model: kortix/deepseek-v4.1-flash
+    tools: "*"
+    kortix_permissions: "*"
+    prompt: "You own code changes in this workspace end to end. Clone it with `kortix workspaces clone`, make the change, run its tests, commit and push your session branch, and open a change request. Never merge it. End your report with exactly this line: Delivery state: change request open, not merged."

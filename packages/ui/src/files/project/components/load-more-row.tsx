@@ -43,7 +43,6 @@ export function LoadMoreRow({ listing }: { listing: PartialListing }) {
         )}
         <Button
           variant="outline"
-          size="sm"
           disabled={listing.isFetchingNextPage}
           onClick={() => void fetchNextPage()}
         >

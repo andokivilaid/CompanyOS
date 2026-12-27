@@ -1,6 +1,6 @@
 'use client';
 
-import { useTranslations } from '../../i18n';
+import { useLocale, useTranslations } from '../../i18n';
 /**
  * The ⋯ trigger and popover that expose a completed turn's numbers — when it
  * finished, how long it took, what it cost, how many tokens it burned.
@@ -17,7 +17,7 @@ import { useTranslations } from '../../i18n';
  * gives for free.
  */
 
-import { DotsThreeIcon } from '@phosphor-icons/react';
+import { DotsThreeIcon, InfoIcon } from '@phosphor-icons/react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Button } from '../../primitives/button';
@@ -37,7 +37,10 @@ export function SessionTurnMeta({
   cost,
   served,
   className,
+  icon = 'dots',
 }: {
+  /** `info` beside another ⋯ (a channel thread's More menu), so two buttons never share a glyph. */
+  icon?: 'dots' | 'info';
   endedAt: number | null;
   durationMs: number | null;
   cost: TurnCostInfo | null | undefined;
@@ -45,6 +48,7 @@ export function SessionTurnMeta({
   className?: string;
 }): React.ReactElement | null {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const locale = useLocale();
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState<number | null>(null);
 
@@ -67,8 +71,8 @@ export function SessionTurnMeta({
   // so the fallback below stands in for a clock read that hasn't happened.
   const rows = useMemo(
     () =>
-      sessionTurnMetaRows({ endedAt, now: now ?? endedAt ?? 0, durationMs, cost, served }, tI18nComplete),
-    [endedAt, now, durationMs, cost, served, tI18nComplete],
+      sessionTurnMetaRows({ endedAt, now: now ?? endedAt ?? 0, durationMs, cost, served }, tI18nComplete, locale),
+    [endedAt, now, durationMs, cost, served, tI18nComplete, locale],
   );
 
   // A ⋯ that opens onto an empty panel is worse than no ⋯ at all.
@@ -80,12 +84,12 @@ export function SessionTurnMeta({
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
+          size="icon"
           aria-label={tI18nComplete.raw('text3fa5e03012d7')}
           data-testid="session-turn-meta-trigger"
           className={cn(className)}
         >
-          <DotsThreeIcon weight="bold" className="text-foreground/70 size-5" />
+          {icon === 'info' ? <InfoIcon className="size-4" /> : <DotsThreeIcon weight="bold" className="text-foreground/70 size-5" />}
         </Button>
       </PopoverTrigger>
       <PopoverContent

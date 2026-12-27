@@ -10,7 +10,14 @@ const record = (fn: string) => (...args: unknown[]) => {
   slackCalls.push({ fn, args });
 };
 
+// conversations.replies: the thread as Slack returns it.
+let threadReply: unknown = [];
+
 mock.module('../channels/slack-api', () => ({
+  threadMessages: async (...a: unknown[]) => {
+    record('threadMessages')(...a);
+    return threadReply;
+  },
   addReaction: async (...a: unknown[]) => record('addReaction')(...a),
   appendStream: async (...a: unknown[]) => {
     record('appendStream')(...a);
@@ -24,6 +31,11 @@ mock.module('../channels/slack-api', () => ({
   postBlocks: async (...a: unknown[]) => {
     record('postBlocks')(...a);
     return '99.99';
+  },
+  // The answer ladder's writes, recorded under the write's name.
+  postBlocksResult: async (...a: unknown[]) => {
+    record('postBlocks')(...a);
+    return { ok: true, ts: '99.99' };
   },
   postMessage: async (...a: unknown[]) => {
     record('postMessage')(...a);
@@ -39,6 +51,10 @@ mock.module('../channels/slack-api', () => ({
   updateBlocks: async (...a: unknown[]) => {
     record('updateBlocks')(...a);
     return true; // chat.update succeeded (real updateBlocks returns a boolean)
+  },
+  updateBlocksResult: async (...a: unknown[]) => {
+    record('updateBlocks')(...a);
+    return { ok: true, ts: a[2] };
   },
   updateMessage: async (...a: unknown[]) => record('updateMessage')(...a),
 }));
@@ -81,7 +97,7 @@ let dbWrites: Array<{ op: string; payload?: unknown }> = [];
 
 function makeChain(op: string): any {
   const chain: any = {};
-  for (const m of ['from', 'where', 'limit', 'onConflictDoUpdate', 'onConflictDoNothing', 'returning']) {
+  for (const m of ['from', 'where', 'orderBy', 'limit', 'onConflictDoUpdate', 'onConflictDoNothing', 'returning']) {
     chain[m] = () => chain;
   }
   chain.values = (payload: unknown) => {
@@ -112,8 +128,13 @@ mock.module('../shared/db', () => ({
   hasDatabase: () => true,
 }));
 
+mock.module('../projects/surface', () => ({ turnMatchesFollowUp: async () => dbResults.shift()?.length === 1 }));
+
 const {
   answerFooter,
+  claimAnswerRescue,
+  closeTurnAnsweredInThread,
+  openTurnFooter,
   finalizeTurn,
   repaintLivePlan,
   relayTurnAnswerDetailed,
@@ -170,6 +191,7 @@ function streamRow(overrides: Record<string, unknown> = {}) {
 const calls = (fn: string) => slackCalls.filter((c) => c.fn === fn);
 
 beforeEach(() => {
+  threadReply = [];
   slackCalls = [];
   dbResults = [];
   dbWrites = [];
@@ -195,18 +217,18 @@ describe('finalizeTurn (chat.update only — no streaming)', () => {
     expect(calls('addReaction').length).toBe(0); // ✅ reserved for a real answer
   });
 
-  test('answer close renders plan + answer section via chat.update and adds ✅', async () => {
+  test('answer close renders plan + the answer as rich text via chat.update and adds ✅', async () => {
     const handle = liveHandle();
     await finalizeTurn(handle, { answer: 'All done.' });
 
     expect(calls('stopStream').length).toBe(0);
     const updates = calls('updateBlocks');
     expect(updates.length).toBe(1);
-    expect(updates[0]!.args[3]).toBe('Task complete');
+    expect(updates[0]!.args[3]).toBe('All done.') // the answer is the message text; the plan keeps its title;
     const blocks = updates[0]!.args[4] as Array<{ type: string; tasks?: Array<{ status: string }> }>;
     expect(blocks[0]!.type).toBe('plan');
     expect(blocks[0]!.tasks![0]!.status).toBe('complete');
-    expect(blocks.map((b) => b.type)).toEqual(['plan', 'section', 'actions']);
+    expect(blocks.map((b) => b.type)).toEqual(['plan', 'rich_text', 'actions']);
     expect(calls('addReaction').length).toBe(1);
   });
 
@@ -233,7 +255,7 @@ describe('finalizeTurn (chat.update only — no streaming)', () => {
     expect(String(post!.args[2])).toBe('Quick reply.');
     // The answer, then the footer that opens the session.
     const blocks = post!.args[3] as Array<{ type: string; elements?: Array<{ url?: string }> }>;
-    expect(blocks.map((b) => b.type)).toEqual(['section', 'actions']);
+    expect(blocks.map((b) => b.type)).toEqual(['rich_text', 'actions']);
     expect(blocks[1]!.elements![0]!.url).toContain('sess-1');
     expect(calls('addReaction').length).toBe(1);
   });
@@ -307,7 +329,7 @@ describe('a turn row past expires_at is still live', () => {
     const ok = await relayTurnAnswer('sess-1', 'Late answer.');
     expect(ok).toBe(true);
     const [update] = calls('updateBlocks');
-    expect(update?.args[3]).toBe('Task complete');
+    expect(update?.args[3]).toBe('Late answer.');
     expect(calls('addReaction').length).toBe(1); // ✅ on a real answer
     expect(calls('removeReaction').length).toBe(1); // ⏳ cleared
   });
@@ -344,7 +366,29 @@ describe('answer rescue when the GC already deleted the row', () => {
     expect(post?.args[1]).toBe('C1'); // channel
     expect(post?.args[4]).toBe('10.10'); // posted in-thread, not top-level
     const blocks = post?.args[3] as Array<{ type: string }>;
-    expect(blocks.map((b) => b.type)).toEqual(['section', 'actions']);
+    expect(blocks.map((b) => b.type)).toEqual(['rich_text', 'actions']);
+  });
+
+  test('renders the rescued Markdown answer as Block Kit, with its mrkdwn as the text', async () => {
+    dbResults = [
+      [], // loadTurn — row gone
+      sessionRow({ slack: { channel: 'C1', thread_ts: '10.10' } }),
+      [{ eventId: 'slack:answerrescue:sess-1' }], // claimAnswerRescue wins
+    ];
+
+    expect(await relayTurnAnswer('sess-1', '## Fixed\n\n- **api** redeployed\n- web unchanged')).toBe(true);
+    const [post] = calls('postBlocks');
+    expect(post?.args[2]).toBe('*Fixed*\n\n• *api* redeployed\n• web unchanged');
+    expect((post?.args[3] as Array<{ type: string }>).map((b) => b.type)).toEqual(['header', 'rich_text', 'actions']);
+  });
+
+  test('two blocks-only answers with the same text claim different rescue keys', async () => {
+    dbResults = [[{ eventId: 'a' }], [{ eventId: 'b' }]];
+    await claimAnswerRescue('sess-1', 'Done.', [{ type: 'section', text: { type: 'mrkdwn', text: 'one' } }]);
+    await claimAnswerRescue('sess-1', 'Done.', [{ type: 'section', text: { type: 'mrkdwn', text: 'two' } }]);
+    const keys = dbWrites.filter((w) => w.op === 'insert.values').map((w) => (w.payload as { eventId: string }).eventId);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
   });
 
   test('stays silent for a session that did not come from Slack', async () => {
@@ -416,29 +460,28 @@ describe('relayTurnEnd', () => {
     expect(calls('removeReaction').length).toBe(1);
   });
 
-  test('idle with the final text posts it when the agent sent no reply, and marks the message ✅', async () => {
+  test('matching idle on a fresh Slack follow-up clears the working reaction without posting', async () => {
     dbResults = [
-      [streamRow({ messageTs: null, steps: [] })], // loadTurn
+      [streamRow({
+        messageTs: null, steps: [], expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+        originatingEvent: { type: 'app_mention', channel: 'C1', ts: '10.10', user: 'U1', promptKey: 'slack:T1:C1:10.10' },
+      })],
+      [{ id: 'prompt-1' }], // matched queue prompt
       [{ sessionId: 'sess-1' }], // claimFinalize
       [], // deleteTurn
     ];
 
-    const ok = await relayTurnEnd('sess-1', 'idle', undefined, { finalText: 'The **deploy** is green.' });
-    expect(ok).toBe(true);
-    expect(calls('postBlocks').map((c) => c.args[2])).toEqual(['The *deploy* is green.']);
-    expect(calls('addReaction').map((c) => c.args[3])).toEqual(['white_check_mark']);
-    expect(calls('removeReaction').length).toBe(1);
+    expect(await relayTurnEnd('sess-1', 'idle', undefined, { messageId: 'msg_1' })).toBe(true);
+    expect(calls('postBlocks')).toEqual([]);
+    expect(calls('postMessage')).toEqual([]);
+    expect(calls('addReaction')).toEqual([]);
+    expect(calls('removeReaction')).toHaveLength(1);
+    expect(dbWrites).toContainEqual({ op: 'delete' });
   });
 
-  test('idle with the final text on a fresh turn posts at once, not after the replay window', async () => {
-    dbResults = [
-      [streamRow({ messageTs: null, steps: [], expiresAt: new Date(Date.now() + 15 * 60 * 1000) })], // loadTurn: active now
-      [{ sessionId: 'sess-1' }], // claimFinalize
-      [], // deleteTurn
-    ];
-
-    expect(await relayTurnEnd('sess-1', 'idle', undefined, { finalText: 'hi' })).toBe(true);
-    expect(calls('postBlocks').map((c) => c.args[2])).toEqual(['hi']);
+  test('a background end with no live Slack turn does not talk to Slack', async () => {
+    expect(await relayTurnEnd('sess-1', 'idle', undefined, { messageId: 'msg_1' })).toBe(false);
+    expect(slackCalls).toEqual([]);
   });
 
   test('error close on a turn with no plan message posts failure copy + session footer', async () => {
@@ -615,5 +658,84 @@ describe('answerFooter', () => {
   test('without an agent author there is nothing to switch: only Open in Kortix', () => {
     const blocks = answerFooter(turn, null) as any[];
     expect(blocks[0].elements.map((e: any) => e.action_id)).toEqual(['session_open']);
+  });
+});
+
+// Dev 2026-12-04: the follow-up prompt names `slack send --channel C --thread T`.
+// That reply is a connector post, so the turn stayed open and its end posted
+// the same answer again, 3 s later.
+describe('a reply into the open turn\'s own thread answers the turn', () => {
+  const threadRow = () => streamRow({ triggerTs: '10.20', originatingEvent: { type: 'message', channel: 'C1', ts: '10.20', thread_ts: '10.10', user: 'U1' } });
+
+  test('closes the turn: plan closed without buttons, ✅ on the message, row deleted, nothing posted', async () => {
+    dbResults = [
+      [threadRow()], // loadTurn
+      [{ sessionId: 'sess-1' }], // claimFinalize
+      [], // deleteTurn
+    ];
+    expect(await closeTurnAnsweredInThread({ sessionId: 'sess-1', channel: 'C1', threadTs: '10.10' })).toBe(true);
+    expect(calls('postBlocks')).toEqual([]);
+    expect(calls('postMessage')).toEqual([]);
+    expect(calls('updateBlocks').map((c) => c.args[2])).toEqual(['11.11']);
+    expect(JSON.stringify(calls('updateBlocks')[0]!.args[4])).not.toContain('_controls');
+    expect(calls('addReaction').map((c) => [c.args[2], c.args[3]])).toEqual([['10.20', 'white_check_mark']]);
+    expect(dbWrites.some((w) => w.op === 'delete')).toBe(true);
+  });
+
+  test('the reply keeps the buttons; an older answer loses them', async () => {
+    dbResults = [[threadRow()], [{ sessionId: 'sess-1' }], [], [], []];
+    const body = { type: 'rich_text', elements: [] };
+    const controls = { type: 'actions', block_id: 'answer_controls', elements: [] };
+    threadReply = [
+      { ts: '10.10', text: 'root', blocks: [] },
+      { ts: '10.15', text: 'one', blocks: [body, controls] },
+      { ts: '10.30', text: 'two', blocks: [body, controls] },
+    ];
+    expect(await closeTurnAnsweredInThread({ sessionId: 'sess-1', channel: 'C1', threadTs: '10.10', postedTs: '10.30' })).toBe(true);
+    expect(calls('updateBlocks').map((c) => [c.args[2], c.args[4]])).toEqual([
+      ['11.11', expect.anything()],
+      ['10.15', [body]],
+    ]);
+  });
+
+  test("the buttons for a reply: only into the open turn's own thread", async () => {
+    dbResults = [[threadRow()], [], [threadRow()]];
+    const footer = await openTurnFooter({ sessionId: 'sess-1', channel: 'C1', threadTs: '10.10' });
+    expect(footer?.map((b) => b.block_id)).toEqual(['answer_controls']);
+    expect(await openTurnFooter({ sessionId: 'sess-1', channel: 'C1', threadTs: '99.99' })).toBeNull();
+  });
+
+  test('a reply into another thread leaves the turn open', async () => {
+    dbResults = [[threadRow()]];
+    expect(await closeTurnAnsweredInThread({ sessionId: 'sess-1', channel: 'C1', threadTs: '99.99' })).toBe(false);
+    expect(await closeTurnAnsweredInThread({ sessionId: 'sess-1', channel: 'C2', threadTs: '10.10' })).toBe(false);
+    expect(slackCalls).toEqual([]);
+    expect(dbWrites).toEqual([]);
+  });
+
+  test('no open turn: nothing happens', async () => {
+    dbResults = [[]];
+    expect(await closeTurnAnsweredInThread({ sessionId: 'sess-1', channel: 'C1', threadTs: '10.10' })).toBe(false);
+    expect(slackCalls).toEqual([]);
+  });
+});
+
+describe('a repeated `slack send` of a delivered answer posts once', () => {
+  test('the second send finds the answer already posted', async () => {
+    dbResults = [
+      [streamRow()], // loadTurn
+      [{ sessionId: 'sess-1' }], // claimFinalize
+      [], // finalizeTurn: the agent persona read
+      [], // deleteTurn
+      [{ eventId: 'slack:answerrescue:sess-1' }], // the answer takes the rescue claim
+      [], // repeat: loadTurn finds no row
+      [{ projectId: 'proj-1', metadata: { slack: { channel: 'C1', thread_ts: '10.10' } } }], // sessionSlackThread
+      [], // claimAnswerRescue: already held
+    ];
+    expect(await relayTurnAnswerDetailed('sess-1', 'one')).toEqual({ ok: true });
+    expect(dbResults).toHaveLength(3); // the first send used exactly its five reads and writes
+    const writes = slackCalls.filter((c) => c.fn === 'postBlocks' || c.fn === 'updateBlocks' || c.fn === 'postMessage').length;
+    expect(await relayTurnAnswerDetailed('sess-1', 'one')).toEqual({ ok: false, reason: 'answer_already_posted' });
+    expect(slackCalls.filter((c) => c.fn === 'postBlocks' || c.fn === 'updateBlocks' || c.fn === 'postMessage')).toHaveLength(writes);
   });
 });

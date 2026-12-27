@@ -30,6 +30,7 @@ let auditSearch: string[] = [];
 let approvalPosts: Array<{ path: string; body: unknown }> = [];
 let approvalStatus = 200;
 let attachmentStatus = 200;
+let logSearch: string[] = [];
 let stdoutChunks: string[] = [];
 let stderrChunks: string[] = [];
 const savedEnv: Record<string, string | undefined> = {};
@@ -45,7 +46,7 @@ function sessionRow() {
     account_id: ACCOUNT_ID,
     project_id: PROJECT_ID,
     branch_name: SESSION_ID,
-    sandbox_provider: 'daytona',
+    sandbox_provider: 'platinum',
     sandbox_id: 'sandbox-row-id',
     sandbox_url: `http://127.0.0.1/v1/p/${PROXY_ID}/8000`,
     runtime_session_id: 'ses_oc',
@@ -101,6 +102,7 @@ describe('sessions approvals / answer / attachments — characterization', () =>
     approvalPosts = [];
     approvalStatus = 200;
     attachmentStatus = 200;
+    logSearch = [];
     stdoutChunks = [];
     stderrChunks = [];
 
@@ -123,7 +125,10 @@ describe('sessions approvals / answer / attachments — characterization', () =>
           auditSearch.push(url.search);
           return Response.json({ actions: auditActions });
         }
-        if (req.method === 'GET' && url.pathname === `${session}/log`) return Response.json(logPage);
+        if (req.method === 'GET' && url.pathname === `${session}/log`) {
+          logSearch.push(url.searchParams.get('projection') ?? '');
+          return Response.json(logPage); // Older API ignores unknown query parameters.
+        }
         if (req.method === 'GET' && url.pathname === `${session}/attachments/${ATTACHMENT_ID}`) {
           return attachmentStatus === 200 ? new Response('bytes') : Response.json({ error: 'gone' }, { status: attachmentStatus });
         }
@@ -310,6 +315,12 @@ describe('sessions approvals / answer / attachments — characterization', () =>
   });
 
   describe('attachments', () => {
+    test('opts in on the existing page request and accepts the full page from an older host', async () => {
+      expect(await runSessions(['attachments', SESSION_ID, '--json', '--project', PROJECT_ID])).toBe(0);
+      expect(JSON.parse(out())).toMatchObject({ source: 'log', attachments: [{ attachment_id: ATTACHMENT_ID }] });
+      expect(logSearch).toEqual(['attachments']);
+    });
+
     test('a file the store cannot serve fails the download: exit 1, nothing written', async () => {
       attachmentStatus = 404;
       const outDir = join(dir, 'downloads');

@@ -1597,7 +1597,7 @@ function multipart(metadata: Json, file: FileInput): { contentType: string; data
 const uploadDriveFile: GoogleTool = {
   name: 'upload_drive_file',
   title: 'Upload file to Drive',
-  description: 'Upload a file of up to 5 MiB to Drive. Pass the file as base64 `content` (or a Kortix attachment reference) or a public https `url`.',
+  description: 'Upload a file of up to 25 MiB to Drive. Pass the file as base64 `content` (or a Kortix attachment reference) or a public https `url`.',
   inputSchema: schema(
     {
       file: { ...FILE_ITEM_SCHEMA, description: 'The file: {filename, content (base64) | url, content_type}.' },
@@ -1613,10 +1613,19 @@ const uploadDriveFile: GoogleTool = {
   annotations: WRITE,
   async run(args, ctx) {
     const file = await resolveFile(args.file, 'file');
-    if (file.data.byteLength > SIMPLE_UPLOAD_MAX_BYTES) throw new ToolInputError(`file is ${file.data.byteLength} bytes; this tool uploads at most ${SIMPLE_UPLOAD_MAX_BYTES}`);
     const mimeType = optStr(args, 'mime_type') ?? file.mimeType;
     const parent = optStr(args, 'parent_folder_id');
     const metadata: Json = { name: optStr(args, 'name') ?? file.filename, mimeType, ...(optStr(args, 'description') ? { description: optStr(args, 'description') } : {}), ...(parent ? { parents: [parent] } : {}) };
+    if (file.data.byteLength > SIMPLE_UPLOAD_MAX_BYTES) {
+      return ctx.google.upload({
+        method: 'POST', url: DRIVE_UPLOAD,
+        query: {
+          fields: optStr(args, 'fields') ?? 'id,name,mimeType,description,parents,size,createdTime,modifiedTime,webViewLink',
+          supportsAllDrives: optBool(args, 'supports_all_drives', true),
+        },
+        body: metadata,
+      }, { contentType: mimeType, data: file.data });
+    }
     const body = multipart(metadata, { ...file, mimeType });
     return ctx.google.json({
       method: 'POST',

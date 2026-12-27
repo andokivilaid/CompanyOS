@@ -214,7 +214,11 @@ const gemini: ImageAdapter = async (descriptor, input, ctx) => {
   const model = encodeURIComponent(descriptor.resolvedModel ?? '');
   const response = await ctx.fetchImpl(`${base}/models/${model}:generateContent`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-goog-api-key': descriptor.apiKey },
+    // A Google AI Ultra plan login (a refreshable credential) is an OAuth access token: a bearer, not an API key.
+    headers: {
+      'content-type': 'application/json',
+      ...(descriptor.refreshableCredential ? { authorization: `Bearer ${descriptor.apiKey}` } : { 'x-goog-api-key': descriptor.apiKey }),
+    },
     body: JSON.stringify({
       contents: [{ role: 'user', parts }],
       generationConfig: { responseModalities: ['IMAGE'], ...(aspectRatio ? { imageConfig: { aspectRatio } } : {}) },

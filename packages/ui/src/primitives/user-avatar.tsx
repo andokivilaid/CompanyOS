@@ -81,7 +81,7 @@ export function UserAvatar({
     <Avatar
       className={cn(
         sizes.box,
-        'shrink-0 overflow-hidden rounded-sm p-0 font-medium',
+        'shrink-0 overflow-hidden rounded-md p-0 font-medium',
         ring && 'ring-background ring-2',
         // No ring over a photo: avatar tiles draw no border anywhere.
         variant === 'primary' && 'bg-primary text-primary-foreground',
@@ -90,7 +90,7 @@ export function UserAvatar({
     >
       {avatarUrl ? <AvatarImage src={avatarUrl} alt={name || email} /> : null}
       <AvatarFallback
-        className={cn('rounded-sm font-medium', sizes.text)}
+        className={cn('rounded-md font-medium', sizes.text)}
         style={{ backgroundColor: fill, color: AVATAR_INK }}
       >
         {initials || '?'}

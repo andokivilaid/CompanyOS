@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 test.each([false, true])('workspaces create (json=%s) creates a whole workspace on the named host and prints only safe metadata', async (json) => {
   const cwd = mkdtempSync(join(tmpdir(), 'projects-create-'));
@@ -16,7 +17,7 @@ test.each([false, true])('workspaces create (json=%s) creates a whole workspace 
   const config = join(cwd, 'config.json');
   writeFileSync(config, JSON.stringify({ active: 'other', hosts: { other: { url: 'http://127.0.0.1:9', token: 'wrong-token', account_id: 'wrong-account' }, local: { url: `http://127.0.0.1:${server.port}`, token: 'synthetic-token', account_id: 'synthetic-account' } } }));
   try {
-    const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, '../index.ts'), 'workspaces', 'create', 'Synthetic', '--host', 'local', ...(json ? ['--json'] : [])], {
+    const proc = Bun.spawn([...cliCommand, 'workspaces', 'create', 'Synthetic', '--host', 'local', ...(json ? ['--json'] : [])], {
       cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1', NO_COLOR: '1' }, stdout: 'pipe', stderr: 'pipe',
     });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
@@ -26,7 +27,7 @@ test.each([false, true])('workspaces create (json=%s) creates a whole workspace 
     else expect(stdout).toBe('synthetic-project\n');
     expect(stderr).not.toContain('must-not-print');
     expect(stdout).not.toContain('must-not-print');
-    const select = Bun.spawn([process.execPath, resolve(import.meta.dir, '../index.ts'), 'projects', 'use', json ? JSON.parse(stdout).workspace_id : stdout.trim(), '--host', 'local'], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe' });
+    const select = Bun.spawn([...cliCommand, 'projects', 'use', json ? JSON.parse(stdout).workspace_id : stdout.trim(), '--host', 'local'], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe' });
     expect(await select.exited).toBe(0);
     expect(JSON.parse(readFileSync(config, 'utf8')).hosts.local.default_project.project_id).toBe('synthetic-project');
     // No account: the API reuses the caller's empty account or creates one.
@@ -44,7 +45,7 @@ test('projects create --account <id> (deprecated) adds a project to that account
   const config = join(cwd, 'config.json');
   writeFileSync(config, JSON.stringify({ active: 'local', hosts: { local: { url: `http://127.0.0.1:${server.port}`, token: 'synthetic-token' } } }));
   try {
-    const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, '../index.ts'), 'projects', 'create', 'Synthetic', '--account', 'synthetic-account'], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe' });
+    const proc = Bun.spawn([...cliCommand, 'projects', 'create', 'Synthetic', '--account', 'synthetic-account'], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe' });
     expect(await proc.exited).toBe(0);
     expect(bodies).toEqual([{ name: 'Synthetic', account_id: 'synthetic-account' }]);
   } finally { server.stop(true); rmSync(cwd, { recursive: true, force: true }); }
@@ -58,7 +59,7 @@ test('a 409 no_workspace prints the create-or-join line and exits 1', async () =
   const config = join(cwd, 'config.json');
   writeFileSync(config, JSON.stringify({ active: 'local', hosts: { local: { url: `http://127.0.0.1:${server.port}`, token: 'synthetic-token' } } }));
   try {
-    const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, '../index.ts'), 'workspaces', 'create', 'Synthetic'], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1', NO_COLOR: '1' }, stdout: 'pipe', stderr: 'pipe' });
+    const proc = Bun.spawn([...cliCommand, 'workspaces', 'create', 'Synthetic'], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1', NO_COLOR: '1' }, stdout: 'pipe', stderr: 'pipe' });
     const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
     expect(code).toBe(1);
     expect(stderr).toContain('No workspace yet. Create one with kortix workspaces create <name>, or accept an invite.');
@@ -72,7 +73,7 @@ test.each([[], [''], ['One', 'Two'], ['One', '--host='], ['One', '--account='], 
   const config = join(cwd, 'config.json');
   writeFileSync(config, JSON.stringify({ active: 'local', hosts: { local: { url: `http://127.0.0.1:${server.port}`, token: 'synthetic-token' } } }));
   try {
-    const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, '../index.ts'), 'projects', 'create', ...args], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe' });
+    const proc = Bun.spawn([...cliCommand, 'projects', 'create', ...args], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe' });
     expect(await proc.exited).not.toBe(0);
     expect(requests).toBe(0);
   } finally { server.stop(true); rmSync(cwd, { recursive: true, force: true }); }
@@ -84,10 +85,34 @@ test.each([200, 403])('projects create reports invalid or refused provisioning (
   const config = join(cwd, 'config.json');
   writeFileSync(config, JSON.stringify({ active: 'local', hosts: { local: { url: `http://127.0.0.1:${server.port}`, token: 'synthetic-token' } } }));
   try {
-    const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, '../index.ts'), 'projects', 'create', 'Synthetic', '--host', 'local', '--json'], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe' });
+    const proc = Bun.spawn([...cliCommand, 'projects', 'create', 'Synthetic', '--host', 'local', '--json'], { cwd, env: { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe' });
     const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect(code).toBe(1);
     expect(stdout).toBe('');
     expect(stderr).toContain('Provision unavailable');
+  } finally { server.stop(true); rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test('workspaces create --eu-data-boundary starts the new workspace inside the EU data boundary; with --account it is refused (exit 2)', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'projects-create-eu-'));
+  const bodies: unknown[] = [];
+  const server = Bun.serve({ port: 0, async fetch(req) {
+    bodies.push(await req.json());
+    return Response.json({ project_id: 'synthetic-project', name: 'Synthetic', account_id: 'synthetic-account' });
+  }});
+  const config = join(cwd, 'config.json');
+  writeFileSync(config, JSON.stringify({ active: 'local', hosts: { local: { url: `http://127.0.0.1:${server.port}`, token: 'synthetic-token' } } }));
+  const env = { ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_NO_UPDATE_CHECK: '1', NO_COLOR: '1' };
+  const cli = (...args: string[]) => Bun.spawn([...cliCommand, ...args], { cwd, env, stdout: 'pipe', stderr: 'pipe' });
+  try {
+    const created = cli('workspaces', 'create', 'Synthetic', '--eu-data-boundary');
+    expect(await created.exited).toBe(0);
+    expect(bodies).toEqual([{ name: 'Synthetic', new_workspace: true, data_boundary: 'eu' }]);
+
+    const refused = cli('workspaces', 'create', 'Synthetic', '--account', 'synthetic-account', '--eu-data-boundary');
+    const [code, stderr] = await Promise.all([refused.exited, new Response(refused.stderr).text()]);
+    expect(code).toBe(2);
+    expect(stderr).toContain('--eu-data-boundary');
+    expect(bodies).toHaveLength(1);
   } finally { server.stop(true); rmSync(cwd, { recursive: true, force: true }); }
 });

@@ -28,10 +28,13 @@ import { compareInboxSendOrder } from './inbox-order';
 import type { QueuedCreateSessionPayload } from './types';
 import { executeQueuedContinue } from './queued-continue';
 import {
+  createCommandCancelled,
   executeQueuedCreate,
   finalizeCreatedSession,
   isRetryableCreateError,
 } from './create-session';
+import { deleteSession } from './actions';
+import { resolveProjectAutomationActor } from './actor';
 
 /** How far out a released foreign command is re-queued; the owner's drain ticks every 1s. */
 const INSTANCE_RELEASE_DELAY_MS = 2_000;
@@ -158,6 +161,25 @@ async function drainSessionLifecycleQueueTick(
   const runRow = (row: SessionLifecycleCommandRow): Promise<void> =>
     withCommandLeaseHeartbeat(row, () => runClaimedRow(row)).finally(() => forgetClaim(row));
 
+  async function discardCancelledQueuedCreate(
+    row: SessionLifecycleCommandRow,
+    sessionId: string,
+  ): Promise<void> {
+    const userId = row.actorUserId ?? (await resolveProjectAutomationActor(row.accountId).catch(() => null));
+    if (!userId) return;
+    await deleteSession({
+      projectId: row.projectId,
+      sessionId,
+      accountId: row.accountId,
+      userId,
+    }).catch((err) =>
+      logger.warn('[session-lifecycle] failed to delete a cancelled queued create session', {
+        commandId: row.commandId,
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+  }
+
   async function runClaimedRow(row: SessionLifecycleCommandRow): Promise<void> {
     if (row.commandType === 'continue_session') {
       // Contained per row. Every row in this batch is CLAIMED (`running`), and
@@ -210,6 +232,11 @@ async function drainSessionLifecycleQueueTick(
       return;
     }
     if (result.status === 'created' && result.sessionId) {
+      if (await createCommandCancelled(row.commandId)) {
+        await discardCancelledQueuedCreate(row, result.sessionId);
+        out.failed += 1;
+        return;
+      }
       const payload = row.payload as unknown as QueuedCreateSessionPayload;
       const postCreate = await finalizeCreatedSession({
         row,
@@ -221,6 +248,14 @@ async function drainSessionLifecycleQueueTick(
       });
       if (!postCreate.ok) {
         out.queued += 1;
+        return;
+      }
+      // A cancel that landed during post-create actions clears the row's lease,
+      // so markCommandSucceeded no-ops (`applied: false`): delete the session
+      // it committed rather than counting a cancelled create as succeeded.
+      if (!postCreate.applied && (await createCommandCancelled(row.commandId))) {
+        await discardCancelledQueuedCreate(row, result.sessionId);
+        out.failed += 1;
         return;
       }
       // A queued trigger create reached its session: that ends a fire failure

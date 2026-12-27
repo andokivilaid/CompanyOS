@@ -41,19 +41,23 @@ export async function sessionLogFromRestore(answer: SessionLogRestore, readText:
   const log = structuredClone(answer.log) as SessionLog
   const budget = AbortSignal.timeout(budgetMs)
   const listed = new Map(answer.blobs.map((b) => [`${b.message_id}\0${b.ref}`, b]))
+  const verified = new Map<string, { text: string; sha256: string }>()
   const truncated: TruncatedText[] = []
   for (const message of log.threads.flatMap((t) => t.messages)) {
     for (const block of message.blocks as Block[]) {
       for (const t of textsOf(block)) {
         if (t.ref === undefined) continue
         const blob = listed.get(`${message.message_id}\0${t.ref}`)
-        const full = blob && !budget.aborted ? await readText(t.ref, budget).catch(() => null) : null
-        const reason = !blob ? 'not_listed' : full === null ? 'unreadable' : createHash('sha256').update(full).digest('hex') !== blob.sha256 ? 'sha256_mismatch' : null
-        if (reason) {
+        const prior = verified.get(t.ref)
+        const cached = blob && !budget.aborted && prior?.sha256 === blob.sha256 ? prior : undefined
+        const full = cached?.text ?? (blob && !budget.aborted ? await readText(t.ref, budget).catch(() => null) : null)
+        if (!blob || full === null || (!cached && createHash('sha256').update(full).digest('hex') !== blob.sha256)) {
+          const reason = !blob ? 'not_listed' : full === null ? 'unreadable' : 'sha256_mismatch'
           truncated.push({ message_id: message.message_id, block_id: block.id, ref: t.ref, reason })
           continue
         }
-        t.text = full!
+        if (!cached) verified.set(t.ref, { text: full, sha256: blob.sha256 })
+        t.text = full
         delete t.ref
         delete t.bytes
       }

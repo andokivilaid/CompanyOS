@@ -19,7 +19,7 @@ describe('denialReasonMessage', () => {
   test('agent_scope_insufficient names the agent grant, not the role', () => {
     const message = denialReasonMessage('project.session.start', 'agent_scope_insufficient');
     expect(message).toBe(
-      'This agent session is not granted "workspace.session.start". Add it to the agent\'s kortix_permissions in kortix.yaml and merge the change.',
+      'This agent session is not granted "workspace.session.start". Ask for it: kortix access ask permission project.session.start --reason "<why>"',
     );
     // The bug being fixed: this must NEVER read as a role problem.
     expect(message).not.toContain('role');
@@ -105,9 +105,23 @@ describe('buildDenialError uses the reason message', () => {
   test('agent_scope_insufficient 403 body carries the agent-grant remedy', async () => {
     const err = buildDenialError('project.session.read', 'agent_scope_insufficient');
     expect(err.status).toBe(403);
-    const text = await err.getResponse().text();
-    expect(text).toContain('kortix_permissions');
-    expect(text).toContain('project.session.read');
+    const body = (await err.getResponse().json()) as Record<string, unknown>;
+    expect(body.request_access).toEqual({ resource_type: 'permission', resource_id: 'project.session.read', level: 'use' });
+    expect(body.ask).toBe('kortix access ask permission project.session.read --reason "<why>"');
+    expect(String(body.message)).toContain(body.ask as string);
+  });
+
+  test('resource_scope_insufficient on a known agent carries the ask for that agent', async () => {
+    const err = buildDenialError('project.agent.read', 'resource_scope_insufficient', undefined, { resource: { type: 'agent', id: 'finance' } });
+    const body = (await err.getResponse().json()) as Record<string, unknown>;
+    expect(body.code).toBe('resource_scope_insufficient');
+    expect(body.request_access).toEqual({ resource_type: 'agent', resource_id: 'finance', level: 'use' });
+    expect(String(body.message)).toContain('kortix access ask agent finance');
+  });
+
+  test('resource_scope_insufficient with no known resource carries no ask', async () => {
+    const body = (await buildDenialError('project.agent.read', 'resource_scope_insufficient').getResponse().json()) as Record<string, unknown>;
+    expect(body.request_access).toBeUndefined();
   });
 
   test('a role denial still falls back to the humanized action phrase', async () => {
@@ -117,5 +131,13 @@ describe('buildDenialError uses the reason message', () => {
     const body = JSON.parse(text) as { action: string; workspace_action: string };
     expect(body.action).toBe('project.write');
     expect(body.workspace_action).toBe('workspace.write');
+  });
+
+  test('a Member refused agent creation reads what is missing and who grants it (KRTX-5776)', async () => {
+    const body = (await buildDenialError('project.agent.write', 'project_role_insufficient').getResponse().json()) as Record<string, unknown>;
+    expect(body.message).toBe(
+      'You don\'t have permission to create or change agents. A workspace owner or admin grants "workspace.agent.write" in Settings → People.',
+    );
+    expect(body.workspace_action).toBe('workspace.agent.write');
   });
 });

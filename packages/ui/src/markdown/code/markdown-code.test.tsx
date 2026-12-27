@@ -51,6 +51,9 @@ const DIAGRAM = 'Rendering Mermaid diagram...';
 beforeAll(async () => {
   render({ className: 'language-mermaid', children: 'graph TD;\n  A-->B;' });
   await import('../../primitives/mermaid-renderer');
+  // KaTeXBlock is a lazy() chunk too: resolve it once so math tests assert the rendered block.
+  render({ className: 'language-latex', children: 'E = mc^2' });
+  await import('../katex-block');
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 

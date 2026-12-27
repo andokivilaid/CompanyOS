@@ -1,6 +1,6 @@
 // Session reminders — scheduled prompts into one session.
 //
-// The product calls a reminder a loop (the Loops page, `kortix loop`). The
+// The product calls a reminder a trigger (the Triggers page, `kortix triggers`). The
 // SDK names, the HTTP routes and the ids keep the wire name, reminder.
 //
 // A reminder wakes its session on a schedule with the same prompt ("did the email
@@ -10,6 +10,7 @@
 // failed session pauses the reminder.
 
 import { backendApi } from '../../http/api-client';
+import type { SchedulingState } from './scheduling';
 import { unwrap } from './shared';
 
 /** `active` = scheduled; `paused` = off; `done` = a one-shot reminder that fired. */
@@ -19,7 +20,7 @@ export interface SessionReminder {
   /** `reminder.<hex>` — pass it to update/remove. */
   id: string;
   session_id: string | null;
-  /** What fires it: `schedule` (a loop) or another trigger source. Absent on an older API. */
+  /** What fires it: `schedule` or another trigger source. Absent on an older API. */
   source_type?: 'schedule' | 'webhook' | 'event' | 'app' | 'change_request';
   name: string | null;
   prompt: string;
@@ -39,6 +40,14 @@ export interface SessionReminder {
   /** User id of the creator. */
   created_by: string | null;
   created_at: string | null;
+  /** Fires while the workspace pauses its triggers ("Run just this one"). Absent on an older API. */
+  pause_exempt?: boolean;
+  /** The row itself is on. Absent on an older API. */
+  enabled?: boolean;
+  /** A failure or a run cap paused it. Absent on an older API. */
+  auto_paused?: boolean;
+  /** Whether it fires on its own now, and what the caller may do. Create, single read and update only. */
+  scheduling?: SchedulingState;
 }
 
 /**

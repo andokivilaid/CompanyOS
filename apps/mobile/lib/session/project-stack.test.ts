@@ -6,6 +6,7 @@ import {
   PROJECT_FILES_ROUTE,
   PROJECT_HOME_ROUTE,
   PROJECT_INBOX_ROUTE,
+  PROJECT_NEEDS_YOU_ROUTE,
   PROJECT_PAGE_ROUTE,
   PROJECT_SESSIONS_ROUTE,
   PROJECT_VIEW_ROUTE,
@@ -40,16 +41,18 @@ const COVERING = [
   PROJECT_SESSIONS_ROUTE,
   PROJECT_FILES_ROUTE,
   PROJECT_ARTIFACTS_ROUTE,
-  PROJECT_ACCOUNT_ROUTE,
   PROJECT_INBOX_ROUTE,
+  PROJECT_NEEDS_YOU_ROUTE,
 ] as const;
+/** The drawer routes that replace one another (the Settings sheet pushes instead). */
 const DRAWER_ROUTES = [
   PROJECT_SESSIONS_ROUTE,
   PROJECT_FILES_ROUTE,
   PROJECT_ARTIFACTS_ROUTE,
-  PROJECT_ACCOUNT_ROUTE,
   PROJECT_INBOX_ROUTE,
+  PROJECT_NEEDS_YOU_ROUTE,
 ] as const;
+const SHEET = PROJECT_ACCOUNT_ROUTE;
 const HOME = PROJECT_HOME_ROUTE;
 const PAGE = PROJECT_PAGE_ROUTE;
 
@@ -63,14 +66,18 @@ describe('route names', () => {
       PROJECT_ARTIFACTS_ROUTE,
       PROJECT_ACCOUNT_ROUTE,
       PROJECT_INBOX_ROUTE,
+      PROJECT_NEEDS_YOU_ROUTE,
       PROJECT_PAGE_ROUTE,
-    ]).toEqual(['index', 'view', 'sessions', 'files', 'artifacts', 'account', 'inbox', 'page']);
+    ]).toEqual(['index', 'view', 'sessions', 'files', 'artifacts', 'account', 'inbox', 'needs-you', 'page']);
   });
 
   test('each has its screen file', () => {
     for (const route of [HOME, ...COVERING, PAGE]) {
       expect(existsSync(`${import.meta.dir}/../../app/projects/[id]/${route}.tsx`)).toBe(true);
     }
+    // The Settings sheet is a folder: its own stack.
+    expect(existsSync(`${import.meta.dir}/../../app/projects/[id]/${SHEET}/_layout.tsx`)).toBe(true);
+    expect(existsSync(`${import.meta.dir}/../../app/projects/[id]/${SHEET}/index.tsx`)).toBe(true);
   });
 });
 
@@ -100,21 +107,34 @@ describe('drawerRouteMove', () => {
     expect(drawerRouteMove(null, PROJECT_FILES_ROUTE)).toBe('push');
   });
 
-  test('sub-pages over the same route: pop back to it (Settings with Schedules pushed, avatar tapped)', () => {
-    expect(drawerRouteMove([HOME, PROJECT_ACCOUNT_ROUTE, PAGE], PROJECT_ACCOUNT_ROUTE)).toBe('pop-to');
-    expect(drawerRouteMove([HOME, PROJECT_ACCOUNT_ROUTE, PAGE, PAGE], PROJECT_ACCOUNT_ROUTE)).toBe('pop-to');
+  test('sub-pages over the same route: pop back to it', () => {
+    expect(drawerRouteMove([HOME, PROJECT_FILES_ROUTE, PAGE], PROJECT_FILES_ROUTE)).toBe('pop-to');
+    expect(drawerRouteMove([HOME, PROJECT_FILES_ROUTE, PAGE, PAGE], PROJECT_FILES_ROUTE)).toBe('pop-to');
   });
 
   test('sub-pages over another route: reset to [home, route], never deeper', () => {
-    expect(drawerRouteMove([HOME, PROJECT_ACCOUNT_ROUTE, PAGE], PROJECT_FILES_ROUTE)).toBe('reset');
+    expect(drawerRouteMove([HOME, PROJECT_FILES_ROUTE, PAGE], PROJECT_SESSIONS_ROUTE)).toBe('reset');
     expect(drawerRouteMove([HOME, PROJECT_VIEW_ROUTE, PAGE, PAGE], PROJECT_SESSIONS_ROUTE)).toBe('reset');
   });
 
   test('a stack that does not start on home (deep link): same rules over the first route', () => {
-    expect(drawerRouteMove([PROJECT_ACCOUNT_ROUTE], PROJECT_ACCOUNT_ROUTE)).toBe('none');
-    expect(drawerRouteMove([PROJECT_ACCOUNT_ROUTE], PROJECT_FILES_ROUTE)).toBe('replace');
-    expect(drawerRouteMove([PROJECT_ACCOUNT_ROUTE, PAGE], PROJECT_ACCOUNT_ROUTE)).toBe('pop-to');
-    expect(drawerRouteMove([PROJECT_ACCOUNT_ROUTE, PAGE], PROJECT_FILES_ROUTE)).toBe('reset');
+    expect(drawerRouteMove([PROJECT_FILES_ROUTE], PROJECT_FILES_ROUTE)).toBe('none');
+    expect(drawerRouteMove([PROJECT_FILES_ROUTE], PROJECT_SESSIONS_ROUTE)).toBe('replace');
+    expect(drawerRouteMove([PROJECT_FILES_ROUTE, PAGE], PROJECT_FILES_ROUTE)).toBe('pop-to');
+    expect(drawerRouteMove([PROJECT_FILES_ROUTE, PAGE], PROJECT_SESSIONS_ROUTE)).toBe('reset');
+  });
+
+  test('the Settings sheet pushes over whatever is on top, so the page under it stays', () => {
+    expect(drawerRouteMove(null, SHEET)).toBe('push');
+    expect(drawerRouteMove([HOME], SHEET)).toBe('push');
+    expect(drawerRouteMove([HOME, PROJECT_VIEW_ROUTE], SHEET)).toBe('push');
+    expect(drawerRouteMove([HOME, PROJECT_SESSIONS_ROUTE], SHEET)).toBe('push');
+    expect(drawerRouteMove([HOME, PROJECT_VIEW_ROUTE, PAGE], SHEET)).toBe('push');
+  });
+
+  test('the Settings sheet already on top (a second avatar tap): nothing', () => {
+    expect(drawerRouteMove([HOME, SHEET], SHEET)).toBe('none');
+    expect(drawerRouteMove([HOME, PROJECT_VIEW_ROUTE, SHEET], SHEET)).toBe('none');
   });
 });
 
@@ -156,16 +176,22 @@ describe('androidBackMove', () => {
   test('an open drawer still closes first over a sub-page', () => {
     expect(androidBackMove(PAGE, true)).toBe('close-drawer');
   });
+
+  test('the Settings sheet on top: back acts in the sheet, before the drawer under it', () => {
+    expect(androidBackMove(SHEET, false)).toBe('sheet-back');
+    expect(androidBackMove(SHEET, true)).toBe('sheet-back');
+  });
 });
 
 describe('sub-pages', () => {
-  test('project Settings, Schedules, Secrets, Members and Files are the pages that open as sub-pages', () => {
+  test('project Settings, Schedules, Secrets, Members, Files and Versions are the pages that open as sub-pages', () => {
     expect([...SUB_PAGE_IDS]).toEqual([
       'page:settings',
       'page:schedules',
       'page:secrets-nav',
       'page:members',
       'page:files-nav',
+      'page:versions',
     ]);
     for (const id of SUB_PAGE_IDS) expect(isSubPageId(id)).toBe(true);
   });
@@ -273,6 +299,10 @@ describe('projectEdgeGesture', () => {
 
   test('on a pushed sub-page the left edge goes back (iOS swipe-back), not the drawer', () => {
     expect(projectEdgeGesture(PAGE)).toBe('back');
+  });
+
+  test('under the Settings sheet the left edge never opens the drawer', () => {
+    expect(projectEdgeGesture(SHEET)).toBe('back');
   });
 });
 

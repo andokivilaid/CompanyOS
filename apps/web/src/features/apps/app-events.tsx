@@ -166,19 +166,19 @@ export function AppEventsSection({
             {t.raw('textc235cb1df45b')}
           </p>
         </div>
-        <Button size="sm" variant="secondary" className="shrink-0 gap-1.5" onClick={() => setTestOpen(true)}>
+        <Button variant="secondary" className="shrink-0 gap-1.5" onClick={() => setTestOpen(true)}>
           <PaperPlaneTiltIcon className="size-4 shrink-0" />
           {t.raw('textbcd7586101a4')}
         </Button>
       </div>
 
       {events.isPending ? (
-        <ul className="divide-border divide-y overflow-hidden rounded-md border" aria-busy>
+        <ul className="divide-border divide-y overflow-hidden rounded-lg border" aria-busy>
           {[0, 1, 2].map((key) => (
             <li key={key} className="flex h-10 items-center gap-3 px-3">
-              <Skeleton className="size-2 rounded-full" />
-              <Skeleton className="h-3 w-24" />
-              <Skeleton className="ml-auto h-3 w-12" />
+              <Skeleton className="size-2 rounded-full py-0" />
+              <Skeleton className="h-3 w-24 py-0" />
+              <Skeleton className="ml-auto h-3 w-12 py-0" />
             </li>
           ))}
         </ul>
@@ -188,7 +188,7 @@ export function AppEventsSection({
           size="sm"
           title={t.raw('textb31f231088c9')}
           action={
-            <Button variant="outline" size="sm" onClick={() => void events.refetch()}>
+            <Button variant="outline" onClick={() => void events.refetch()}>
               {t.raw('textd8b8392e2c54')}
             </Button>
           }
@@ -199,14 +199,14 @@ export function AppEventsSection({
             <p className="text-muted-foreground min-w-0 truncate text-xs">
               {t('text8521b7841a0c', { value0: focus })}
             </p>
-            <Button variant="ghost" size="xs" className="text-muted-foreground shrink-0 text-xs" onClick={() => setFocus(null)}>
+            <Button variant="ghost" className="text-muted-foreground shrink-0 text-xs" onClick={() => setFocus(null)}>
               {t.raw('textbede9e3c96af')}
             </Button>
           </div>
           {rows.length === 0 ? (
             <p className="text-muted-foreground text-xs">{t.raw('text216e5ffc0e54')}</p>
           ) : (
-            <ul className="divide-border divide-y overflow-hidden rounded-md border">
+            <ul className="divide-border divide-y overflow-hidden rounded-lg border">
               {rows.map((row) => (
                 <EventRow key={row.log_id} projectId={projectId} row={row} locale={locale} t={t} initialOpen />
               ))}
@@ -227,7 +227,7 @@ export function AppEventsSection({
               value1: String(started),
             })}
           </p>
-          <ul className="divide-border divide-y overflow-hidden rounded-md border">
+          <ul className="divide-border divide-y overflow-hidden rounded-lg border">
             {rows.slice(0, SHOWN).map((row) => (
               <EventRow key={row.log_id} projectId={projectId} row={row} locale={locale} t={t} />
             ))}
@@ -307,11 +307,11 @@ function EventRow({
               <span className="wrap-anywhere">{reason}</span>
             </Detail>
           ) : null}
-          <pre className="bg-popover text-foreground overflow-auto rounded-md border px-3 py-2.5 font-mono text-xs whitespace-pre">
+          <pre className="bg-popover text-foreground overflow-auto rounded-lg border px-3 py-2.5 font-mono text-xs whitespace-pre">
             {row.truncated ? row.raw : JSON.stringify(row.data ?? {}, null, 2)}
           </pre>
           {row.session_id ? (
-            <Button variant="ghost" size="xs" className="text-muted-foreground -ml-2 flex w-fit gap-1.5 text-xs" asChild>
+            <Button variant="ghost" className="text-muted-foreground -ml-2 flex w-fit gap-1.5 text-xs" asChild>
               <Link href={`/workspaces/${projectId}/sessions/${row.session_id}`}>
                 <ArrowSquareOutIcon className="size-3 shrink-0" />
                 {t.raw('textb205bb47f81a')}
@@ -418,7 +418,7 @@ function SendTestEventModal({
             </Field>
           </ModalBody>
           <ModalFooter className="sm:justify-between">
-            <Button type="button" variant="outline-ghost" onClick={() => onOpenChange(false)} disabled={send.isPending}>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={send.isPending}>
               {t.raw('text19766ed6ccb2')}
             </Button>
             <Button type="submit" disabled={send.isPending || !name.trim()} aria-busy={send.isPending || undefined}>

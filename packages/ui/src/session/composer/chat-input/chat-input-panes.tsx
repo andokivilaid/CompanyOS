@@ -1,11 +1,11 @@
 'use client';
 
+import { PROVIDER_LABELS } from '@kortix/llm-catalog/lite';
 import { CheckIcon } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
 
 import { useTranslations } from '../../../i18n';
 import { needsReconnection } from '../../../internal/lib/account-secret-access';
-import { LLM_PROVIDER_BY_ID } from '../../../internal/lib/llm-providers';
 import { uiRoutes } from '../../../lib/routes';
 import { cn } from '../../../lib/utils';
 import { Button } from '../../../primitives/button';
@@ -13,9 +13,11 @@ import Loading from '../../../primitives/loading';
 import { useUiLink } from '../../../providers/ui-provider';
 import { useProviderKeyChoices } from '../../overrides/provider-secret-pool-editor';
 import {
+  FromYouGroup,
   setAllSessionSecrets,
   setSessionConnectorConnection,
   toggleSessionSecret,
+  type SessionSecretsLayers,
 } from '../../scope/session-scope-control';
 import { resetSessionConnectorBindings } from '../../scope/session-scope-model';
 import type { ChatInputOverrides } from './chat-input-overrides';
@@ -61,7 +63,7 @@ export function ChoiceRow({
       {...{ [OPTION_ATTR]: '' }}
       onClick={onSelect}
       className={cn(
-        'focus-visible:ring-ring flex w-full min-w-0 shrink-0 items-center gap-2.5 rounded-md px-2 text-left outline-none focus-visible:ring-2 disabled:pointer-events-none',
+        'focus-visible:ring-ring flex w-full min-w-0 shrink-0 items-center gap-2.5 rounded-lg px-2 text-left outline-none focus-visible:ring-2 disabled:pointer-events-none',
         description ? 'py-1.5' : 'min-h-8 py-1',
         checked ? 'bg-active' : 'hover:bg-hover',
       )}
@@ -79,7 +81,7 @@ export function ChoiceRow({
         className={cn(
           'flex size-4 shrink-0 items-center justify-center',
           // A square box (4px corners) so a set reads apart from a one-of-many radio.
-          kind === 'checkbox' && 'border-border rounded-[calc(var(--radius)-6px)] border',
+          kind === 'checkbox' && 'border-border rounded-sm border',
           kind === 'checkbox' && checked && 'bg-foreground text-background border-foreground',
         )}
       >
@@ -114,7 +116,8 @@ type Scope = NonNullable<ChatInputOverrides['scope']>;
 export function secretsInEffect(scope: Scope): number | null {
   if (scope.catalog.secrets.status !== 'ready') return null;
   if (scope.draft.secrets === null || scope.draft.secrets === undefined) {
-    return scope.catalog.secrets.items.length;
+    // The agent's grant: the viewer's own secrets are never in the default (AD97).
+    return scope.catalog.secrets.items.filter((secret) => !secret.own).length;
   }
   return scope.draft.secrets.length;
 }
@@ -125,8 +128,9 @@ export function secretsInEffect(scope: Scope): number | null {
  * the default every secret is marked, because every one is sent; unmarking
  * one turns the axis into an explicit list.
  */
-export function SecretsPane({ scope }: { scope: Scope }) {
+export function SecretsPane({ scope, layers }: { scope: Scope; layers?: SessionSecretsLayers }) {
   const t = useTranslations('threads');
+  const tScope = useTranslations('sessionScope');
   const { draft, catalog, loading, disabled, onChange } = scope;
   if (loading) return <PaneNote loading>{t('chatInputLoading')}</PaneNote>;
   if (catalog.secrets.status !== 'ready')
@@ -134,45 +138,84 @@ export function SecretsPane({ scope }: { scope: Scope }) {
   const items = catalog.secrets.items;
   const inherited = draft.secrets === null || draft.secrets === undefined;
   const chosen = new Set(draft.secrets ?? []);
+  const agentItems = items.filter((secret) => !secret.own);
+  const ownItems = items.filter((secret) => secret.own);
+  const useDefault = (
+    <div role="radiogroup" aria-label={t('chatInputSecrets')}>
+      <ChoiceRow
+        checked={inherited}
+        disabled={disabled}
+        onSelect={() => onChange(setAllSessionSecrets(draft, true))}
+        label={t('chatInputAgentDefault')}
+        description={t('chatInputSecretsAll', { count: agentItems.length })}
+      />
+    </div>
+  );
+  const secretRow = (secret: (typeof items)[number], showYours: boolean) => {
+    // The default sends the agent's grant, never the viewer's own (AD97).
+    const checked = inherited ? !secret.own : chosen.has(secret.identifier);
+    return (
+      <ChoiceRow
+        key={secret.identifier}
+        kind="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onSelect={() => onChange(toggleSessionSecret(draft, catalog, secret.identifier, !checked))}
+        label={secret.name}
+        description={
+          secret.name !== secret.identifier ? <code className="font-mono">{secret.identifier}</code> : undefined
+        }
+        trailing={
+          showYours && secret.own ? (
+            <span className="text-muted-foreground shrink-0 text-xs">{tScope('secrets.yours')}</span>
+          ) : null
+        }
+      />
+    );
+  };
+
+  // Flag `kortix_v2_ux`: what the Agent reaches on its own, then what the
+  // person adds for this chat (`SessionSecretsEditor`'s layers). The same
+  // rows write the same draft; only the grouping differs.
+  if (layers) {
+    // "It can reach everything you can" is true only while the secrets are not narrowed.
+    const myKortixNote = layers.myKortix && inherited;
+    return (
+      <div className="flex flex-col gap-3">
+        {/* No Agent group to hold it: the default stays on top, also with an empty catalog. */}
+        {agentItems.length === 0 ? useDefault : null}
+        {agentItems.length > 0 ? (
+          <section className="flex flex-col gap-px">
+            <h4 className="text-muted-foreground px-2 pb-1 text-xs">{tScope('layers.fromAgent')}</h4>
+            {useDefault}
+            <div role="group" aria-label={tScope('layers.fromAgent')} className="mt-1.5 flex flex-col gap-px">
+              {agentItems.map((secret) => secretRow(secret, false))}
+            </div>
+          </section>
+        ) : null}
+        {myKortixNote ? (
+          <p className="text-muted-foreground px-2 text-xs text-pretty">{tScope('layers.myKortix')}</p>
+        ) : null}
+        {ownItems.length > 0 ? (
+          <FromYouGroup defaultOpen={ownItems.some((secret) => chosen.has(secret.identifier))}>
+            <div role="group" aria-label={tScope('layers.fromYou')} className="flex flex-col gap-px">
+              {ownItems.map((secret) => secretRow(secret, false))}
+            </div>
+          </FromYouGroup>
+        ) : null}
+        {items.length === 0 && !myKortixNote ? <PaneNote>{t('chatInputSecretsEmpty')}</PaneNote> : null}
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-px">
-      <div role="radiogroup" aria-label={t('chatInputSecrets')}>
-        <ChoiceRow
-          checked={inherited}
-          disabled={disabled}
-          onSelect={() => onChange(setAllSessionSecrets(draft, true))}
-          label={t('chatInputAgentDefault')}
-          description={t('chatInputSecretsAll', { count: items.length })}
-        />
-      </div>
+      {useDefault}
       {items.length === 0 ? (
         <PaneNote>{t('chatInputSecretsEmpty')}</PaneNote>
       ) : (
-        <div
-          role="group"
-          aria-label={t('chatInputSecrets')}
-          className="mt-1.5 flex flex-col gap-px"
-        >
-          {items.map((secret) => {
-            const checked = inherited || chosen.has(secret.identifier);
-            return (
-              <ChoiceRow
-                key={secret.identifier}
-                kind="checkbox"
-                checked={checked}
-                disabled={disabled}
-                onSelect={() =>
-                  onChange(toggleSessionSecret(draft, catalog, secret.identifier, !checked))
-                }
-                label={secret.name}
-                description={
-                  secret.name !== secret.identifier ? (
-                    <code className="font-mono">{secret.identifier}</code>
-                  ) : undefined
-                }
-              />
-            );
-          })}
+        <div role="group" aria-label={t('chatInputSecrets')} className="mt-1.5 flex flex-col gap-px">
+          {items.map((secret) => secretRow(secret, true))}
         </div>
       )}
     </div>
@@ -266,7 +309,7 @@ export function providerKeysInEffect(providerKeys: ProviderKeys): number {
 function providerLabel(providerId: string): string {
   return providerId === 'codex'
     ? 'ChatGPT'
-    : (LLM_PROVIDER_BY_ID.get(providerId)?.label ?? providerId);
+    : (PROVIDER_LABELS[providerId] ?? providerId);
 }
 
 /**
@@ -309,6 +352,7 @@ export function ProviderKeysPane({ providerKeys }: { providerKeys: ProviderKeys 
       ) : (
         providers.map((providerId) => {
           const chosen = selection[providerId] ?? [];
+          const chosenSet = new Set(chosen);
           const providerKeyList = keys.filter((key) => key.provider_id === providerId);
           return (
             <div
@@ -319,7 +363,7 @@ export function ProviderKeysPane({ providerKeys }: { providerKeys: ProviderKeys 
             >
               <GroupLabel>{providerLabel(providerId)}</GroupLabel>
               {providerKeyList.map((key) => {
-                const checked = chosen.includes(key.secret_id);
+                const checked = chosenSet.has(key.secret_id);
                 const atLimit = !checked && chosen.length >= MAX_KEYS_PER_PROVIDER;
                 return (
                   <ChoiceRow
@@ -348,7 +392,6 @@ export function ProviderKeysPane({ providerKeys }: { providerKeys: ProviderKeys 
       )}
       {manageHref ? (
         <Button
-          size="xs"
           variant="ghost"
           asChild
           className="text-muted-foreground hover:text-foreground mt-1.5 self-start"

@@ -168,7 +168,7 @@ export default function AdminOverviewPage() {
             and the delay would be billed to the operator on every one. */}
         <nav
           aria-label={tI18nComplete.raw('text99c62879ad37')}
-          className="border-border/60 border-y"
+          className="border-border border-y"
         >
           {destinations.map((item, index) => (
             <Link
@@ -176,12 +176,12 @@ export default function AdminOverviewPage() {
               href={item.href}
               prefetch
               className={cn(
-                'group hover:bg-hover focus-visible:ring-ring relative -mx-3 flex items-center gap-4 rounded-md px-3 py-4',
+                'group hover:bg-hover focus-visible:ring-ring relative -mx-3 flex items-center gap-4 rounded-lg px-3 py-4',
                 'duration-fast transition-colors ease-out outline-none focus-visible:ring-2',
-                index > 0 && 'border-border/60 border-t',
+                index > 0 && 'border-border border-t',
               )}
             >
-              <span className="bg-muted flex size-9 shrink-0 items-center justify-center rounded-sm">
+              <span className="bg-muted flex size-9 shrink-0 items-center justify-center rounded-md">
                 <item.icon className="text-foreground size-5 shrink-0" />
               </span>
               <span className="min-w-0 flex-1 space-y-1">

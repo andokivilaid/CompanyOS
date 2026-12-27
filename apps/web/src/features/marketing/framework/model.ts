@@ -9,7 +9,7 @@ import { MANIFEST } from './content';
  * Localized. Every line was checked on 2026-10-28 against the source named
  * above its block. Standing rules (kortix-brand `claims.md`, D24):
  *  - This surface may name pi. Name no license. Never name kortixd in copy.
- *  - Approval rules are off until you set them: an omitted `permission` is
+ *  - Approval rules are off until you set them: an omitted `tool_permissions` is
  *    `allow`, and `policy.default_mode` defaults to `allow_all`.
  *  - Kortix does not filter a computer's outbound traffic
  *    (`network_egress` validates and is not enforced). Never claim it.
@@ -308,12 +308,12 @@ export const extensionsYaml = [
 
 export const extensionPath = 'extensions/triage-policy.ts';
 
-/* developers.mdx "Permission rules" (the bash globs) and the MANIFEST
+/* developers.mdx "Tool permissions" (the bash globs) and the MANIFEST
    linkedin rule. An excerpt, not a whole file. */
 export const rulesYaml = [
   'agents:',
   '  eng-triage:',
-  '    permission:',
+  '    tool_permissions:',
   '      bash:',
   '        "*": allow',
   '        "git push *": ask',

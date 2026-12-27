@@ -16,9 +16,9 @@ import { ProjectPendingScreen } from '@/components/projects/project-pending-scre
  * route shows (`ProjectPendingScreen`), sized to the content pane. A skeleton
  * used to stand here: a greeting bar, a composer block and three chips. It
  * flashed on every sidebar click into an existing session, because
- * `sessions/[sessionId]/loading.tsx` falls back to this boundary when there is
- * no first-prompt preview, so grey ProjectHome-shaped bars stood in front of
- * a transcript.
+ * `sessions/[sessionId]/loading.tsx` fell back to this boundary, so grey
+ * ProjectHome-shaped bars stood in front of a transcript. That boundary now
+ * draws nothing; the session list falls back to this mark.
  *
  * Deliberately imports no ProjectHome (composer + SessionWelcome + billing):
  * the prefetched payload must stay small. project-loading-contract.test.ts

@@ -17,7 +17,7 @@ import { Terminal, Window } from '@/features/marketing/kit/window';
  */
 
 const caption = 'text-muted-foreground font-mono text-xs tracking-wide uppercase';
-const card = 'bg-background flex flex-col divide-y rounded-lg border';
+const card = 'bg-background flex flex-col divide-y rounded-xl border';
 
 /** Mono name on the left, plain note on the right; stacks below sm. */
 function Row({ k, v }: { k: string; v: string }) {
@@ -116,7 +116,7 @@ function EnterprisePanel() {
       </ul>
       <Link
         href="/enterprise"
-        className="text-foreground outline-ring flex w-fit items-center gap-1.5 rounded-sm text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+        className="text-foreground outline-ring flex w-fit items-center gap-1.5 rounded-md text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
       >
         {tMarketing('textd562671b412d')}
         <ArrowRightIcon className="size-4" aria-hidden />

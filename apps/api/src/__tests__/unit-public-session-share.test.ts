@@ -63,7 +63,6 @@ mock.module('../sandbox-proxy/backend', () => ({
     status: 'active',
     serviceKey: 'service-key',
   }),
-  markSandboxErrored: async () => {},
   markSandboxUsed: async () => {},
   resolveSandboxIngress: async () => {
     ingressResolves += 1;
@@ -117,7 +116,20 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
+// The shared list of opened ports (a database table): record what the route notes.
+const notes: Array<{ sandboxLabel: string; externalId: string; port: number; opener: string }> = [];
+mock.module('../sandbox-proxy/preview-ports-in-use', () => ({
+  NEW_PREVIEW_PORTS_PER_WEEK: 8,
+  listOpenedPreviewPorts: async () => [],
+  notePreviewPortInUse: async (open: { sandboxLabel: string; externalId: string; port: number; opener: string }) => {
+    notes.push(open);
+    return true;
+  },
+}));
+
 const { publicShareApp } = await import('../sandbox-proxy/routes/public-share');
+const { config } = await import('../config');
+const { sandboxHostLabel } = await import('../sandbox-proxy/preview-hosts');
 
 function app() {
   const hono = new Hono();
@@ -126,6 +138,21 @@ function app() {
 }
 
 describe('public session preview shares', () => {
+  test("a share link that resolves to the preview's own host marks its port in use, so its certificate may be issued", async () => {
+    const before = config.KORTIX_PREVIEW_BASE_DOMAIN;
+    (config as { KORTIX_PREVIEW_BASE_DOMAIN?: string }).KORTIX_PREVIEW_BASE_DOMAIN = 'p.acme.com';
+    try {
+      shareRow.port = 3456;
+      notes.length = 0;
+      const res = await app().request(`/v1/p/public-share/${SHARE_TOKEN}`);
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as any).share.public_url).toContain('-p3456-');
+      expect(notes).toEqual([{ sandboxLabel: sandboxHostLabel(EXTERNAL_ID), externalId: EXTERNAL_ID, port: 3456, opener: `account:${ACCOUNT_ID}` }]);
+    } finally {
+      (config as { KORTIX_PREVIEW_BASE_DOMAIN?: string }).KORTIX_PREVIEW_BASE_DOMAIN = before;
+    }
+  });
+
   test('returns public metadata without authenticated preview auth', async () => {
     const res = await app().request(new Request(`http://localhost:8008/v1/p/public-share/${SHARE_TOKEN}`));
     expect(res.status).toBe(200);
@@ -327,19 +354,21 @@ describe('path-form public shares delegate to the shared sandbox forwarder', () 
     expect(ingressResolves).toBe(2);
   });
 
-  test('a dead-signal 400 wakes the sandbox and re-resolves the ingress', async () => {
+  // Every upstream 400 is the box's own answer. This body was a provider's
+  // sandbox-down signal (Daytona, since removed); it no longer wakes the box.
+  test('an upstream 400 passes through with no wake and no re-resolve', async () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
-      return calls === 1
-        ? new Response('no IP address found', { status: 400 })
-        : new Response('ok', { status: 200 });
+      return new Response('no IP address found', { status: 400 });
     }) as unknown as typeof fetch;
 
     const res = await app().request(`/v1/p/public-share/${SHARE_TOKEN}/3000/`);
-    expect(res.status).toBe(200);
-    expect(wakes).toBe(1);
-    expect(ingressResolves).toBe(2);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toBe('no IP address found');
+    expect(calls).toBe(1);
+    expect(wakes).toBe(0);
+    expect(ingressResolves).toBe(1);
   });
 });
 

@@ -42,7 +42,6 @@ mock.module('../sandbox-proxy/backend', () => ({
   buildSandboxUpstreamHeaders: async ({ providerHeaders }: any) => providerHeaders,
   invalidatePreviewLink: () => {},
   loadSandbox: async () => ({ externalId: EXTERNAL_ID, status: 'active', serviceKey: 'service-key' }),
-  markSandboxErrored: async () => {},
   markSandboxUsed: async () => {},
   resolveSandboxIngress: async () => ({
     url: 'https://preview.test',

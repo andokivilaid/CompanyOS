@@ -3,12 +3,12 @@
 /**
  * Global TOTP step-up machinery, three pieces sharing one challenge dialog:
  *
- * - `MfaStepUpProvider` — mounted once in the root layout. The SDK's api-client
- *   dispatches `kortix:mfa-required` whenever ANY backend call is denied with
- *   the coded 403 `account_mfa_required` (account-wide "Require MFA" is on and
- *   this session is aal1). This provider catches that event and walks the user
- *   through a TOTP challenge, upgrading the Supabase session to aal2 so the
- *   retried action passes the IAM gate.
+ * - `MfaStepUpPrompt` — the SDK's api-client dispatches `kortix:mfa-required`
+ *   whenever ANY backend call is denied with the coded 403
+ *   `account_mfa_required` (account-wide "Require MFA" is on and this session is
+ *   aal1). The first event loads and mounts this prompt (`SecurityPromptHosts`
+ *   in the root layout). It walks the user through a TOTP challenge, upgrading
+ *   the Supabase session to aal2 so the retried action passes the IAM gate.
  * - `MfaGate` — mounted in the `(app)` shell (KRTX-1386). An aal1 session with
  *   a verified TOTP factor gets the challenge INSTEAD of the app: an enrolled
  *   second factor that no sign-in ever asks for protects nothing. Nothing under
@@ -31,6 +31,13 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
 import { Button } from '@kortix/ui/button';
+import {
+  InputOTP,
+  InputOTPGroup,
+  InputOTPSeparator,
+  InputOTPSlot,
+  REGEXP_ONLY_DIGITS,
+} from '@kortix/ui/input-otp';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@kortix/ui/dialog';
 import { SessionDotMatrix } from '@kortix/ui/dot-matrix/session-dot-matrix';
 import { KortixLogo } from '@kortix/ui/kortix-logo';
@@ -39,7 +46,7 @@ import { successToast } from '@kortix/ui/toast';
 import { performSignOut } from '@/lib/auth/perform-sign-out';
 import { invalidateTokenCache } from '@/lib/auth-token';
 import { type AALResponse, mfaChallengeRequired, supabaseMFAService } from '@/lib/supabase/mfa';
-import { cn } from '@kortix/ui';
+import { ProjectPendingScreen } from '@/components/projects/project-pending-screen';
 import { useAuth } from '@/features/providers/auth-provider';
 import { MFA_AAL_QUERY_KEY, MFA_FACTORS_QUERY_KEY } from '@/hooks/account/use-mfa';
 import { useTranslations } from '@/i18n/use-translations';
@@ -129,6 +136,9 @@ export function MfaChallengeDialog({ open, dismissible, onDismiss, onVerified }:
       onVerified?.();
       window.dispatchEvent(new CustomEvent(MFA_VERIFIED_EVENT));
     },
+    // The inline alert under the code shows a wrong code. Without this no-op the
+    // QueryClient's default mutation `onError` adds a second, raw toast.
+    onError: () => {},
   });
   const canVerify = code.length === 6 && !verify.isPending;
   const noFactor = !factorsQuery.isLoading && !factor;
@@ -182,7 +192,7 @@ export function MfaChallengeDialog({ open, dismissible, onDismiss, onVerified }:
                 }}
               />
               {verify.isError ? (
-                <p role="alert" className="text-destructive mt-2 text-sm">
+                <p id="mfa-code-error" role="alert" className="text-destructive mt-2 text-sm">
                   {t('invalidCode')}
                 </p>
               ) : null}
@@ -238,13 +248,7 @@ export function MfaChallengeDialog({ open, dismissible, onDismiss, onVerified }:
   );
 }
 
-const CELLS = [0, 1, 2, 3, 4, 5] as const;
-
-/**
- * Six digit cells in two groups of three. One real input sits on top of them,
- * transparent, so typing, paste, and the OS one-time-code autofill all behave
- * like a plain text field; the cells only draw its value.
- */
+/** The six-digit code: InputOTP, two groups of three. */
 function CodeCells({
   code,
   invalid,
@@ -254,54 +258,37 @@ function CodeCells({
   invalid: boolean;
   onChange: (code: string) => void;
 }) {
-  const [focused, setFocused] = useState(false);
-  const active = focused ? Math.min(code.length, 5) : -1;
-  const group = (cells: readonly number[]) => (
-    <div
-      className={cn(
-        'flex overflow-hidden rounded-lg border transition-colors',
-        invalid
-          ? 'border-destructive'
-          : cells.includes(active)
-            ? 'border-ring  ring-ring/15  ring-3'
-            : 'border-ring',
-      )}
-    >
-      {cells.map((i) => (
-        <span
-          key={i}
-          className="border-border flex h-15 w-13 items-center justify-center border-r font-mono text-2xl last:border-r-0"
-        >
-          {code[i] ?? (i === active ? <span className="bg-foreground h-6 w-px animate-pulse motion-reduce:animate-none" /> : null)}
-        </span>
-      ))}
-    </div>
-  );
-
   return (
-    <div className="relative mt-2 flex items-center gap-3 self-start">
-      {group(CELLS.slice(0, 3))}
-      <span aria-hidden className="bg-muted-foreground/60 h-px w-2.5" />
-      {group(CELLS.slice(3))}
-      <input
-        id="mfa-code"
-        value={code}
-        onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 6))}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        inputMode="numeric"
-        autoComplete="one-time-code"
-        maxLength={6}
-        autoFocus
-        aria-invalid={invalid || undefined}
-        className="absolute inset-0 cursor-text opacity-0"
-      />
-    </div>
+    <InputOTP
+      id="mfa-code"
+      maxLength={6}
+      pattern={REGEXP_ONLY_DIGITS}
+      pasteTransformer={(pasted) => pasted.replace(/[\s-]/g, '')}
+      value={code}
+      onChange={onChange}
+      aria-invalid={invalid || undefined}
+      aria-describedby={invalid ? 'mfa-code-error' : undefined}
+      autoFocus
+      containerClassName="mt-2 gap-2 self-start"
+    >
+      <InputOTPGroup>
+        {[0, 1, 2].map((i) => (
+          <InputOTPSlot key={i} index={i} aria-invalid={invalid || undefined} />
+        ))}
+      </InputOTPGroup>
+      <InputOTPSeparator />
+      <InputOTPGroup>
+        {[3, 4, 5].map((i) => (
+          <InputOTPSlot key={i} index={i} aria-invalid={invalid || undefined} />
+        ))}
+      </InputOTPGroup>
+    </InputOTP>
   );
 }
 
-export function MfaStepUpProvider({ children }: { children?: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
+/** Opens as it mounts, for the event that loaded it, and again on each later event. */
+export function MfaStepUpPrompt() {
+  const [open, setOpen] = useState(true);
 
   useEffect(() => {
     const onRequired = () => setOpen(true);
@@ -310,18 +297,15 @@ export function MfaStepUpProvider({ children }: { children?: React.ReactNode }) 
   }, []);
 
   return (
-    <>
-      {children}
-      <MfaChallengeDialog
-        open={open}
-        dismissible
-        onDismiss={() => {
-          clearPendingMfaAction();
-          setOpen(false);
-        }}
-        onVerified={() => setOpen(false)}
-      />
-    </>
+    <MfaChallengeDialog
+      open={open}
+      dismissible
+      onDismiss={() => {
+        clearPendingMfaAction();
+        setOpen(false);
+      }}
+      onVerified={() => setOpen(false)}
+    />
   );
 }
 
@@ -341,7 +325,7 @@ export function MfaStepUpProvider({ children }: { children?: React.ReactNode }) 
  * ends in the provider's bootstrapError path, same as before this gate.
  */
 export function MfaGate({ children }: { children?: React.ReactNode }) {
-  const { session, isLoading } = useAuth();
+  const { session, isLoading, bootstrapError } = useAuth();
   const aalQuery = useQuery({
     queryKey: MFA_AAL_QUERY_KEY,
     queryFn: () => supabaseMFAService.getAAL(),
@@ -353,6 +337,8 @@ export function MfaGate({ children }: { children?: React.ReactNode }) {
   // the signed-out document.
   const enforced = !!session && !isLoading && mfaChallengeRequired(aalQuery.data);
   const deciding = isLoading || (!!session && aalQuery.isPending);
+
+  if (bootstrapError) return <ProjectPendingScreen />;
 
   return (
     <>

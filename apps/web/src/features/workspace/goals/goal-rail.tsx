@@ -16,7 +16,7 @@ import {
 } from '@kortix/ui/workspace';
 import { useLocale, useTranslations } from '@/i18n/use-translations';
 import type { ProjectGoal } from '@kortix/sdk';
-import { useProjectSession } from '@kortix/sdk/react';
+import { useCachedWorkspaceSessions, useProjectSession } from '@kortix/sdk/react';
 import {
   ChatCircleIcon,
   ClockCounterClockwiseIcon,
@@ -29,7 +29,7 @@ import {
 } from '@phosphor-icons/react';
 import { useAuth } from '@/features/providers/auth-provider';
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 
 import { RobotlessIcon, SectionTitle, text } from './goal-parts';
 
@@ -48,6 +48,8 @@ function GoalRail({ projectId, goal, onShare }: { projectId: string; goal: Proje
   const now = useGoalClock();
   const personOf = useGoalPerson(projectId);
   const record = goal.record;
+  const sessionIds = useMemo(() => record.sessions.map((s) => s.id), [record.sessions]);
+  const cachedSessions = useCachedWorkspaceSessions(projectId, sessionIds);
   const paused = goalPaused(goal);
   const open = goal.health.state !== 'closed';
   const waiting = open && !paused && record.state === 'waiting_on_user';
@@ -107,7 +109,7 @@ function GoalRail({ projectId, goal, onShare }: { projectId: string; goal: Proje
             <button
               type="button"
               onClick={onShare}
-              className="hover:bg-hover text-foreground focus-visible:ring-ring -mx-2 flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:ring-2"
+              className="hover:bg-hover text-foreground focus-visible:ring-ring -mx-2 flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-left outline-none focus-visible:ring-2"
               aria-haspopup="dialog"
               aria-label={t('shareVisibility', { scope: t(`scope.${goal.scope}`) })}
               data-testid="goal-visibility"
@@ -131,11 +133,15 @@ function GoalRail({ projectId, goal, onShare }: { projectId: string; goal: Proje
               <li key={`${s.role}:${s.id}`}>
                 <Link
                   href={uiRoutes().session(projectId, s.id)}
-                  className="hover:bg-hover focus-visible:ring-ring -mx-2 flex h-8 min-w-0 items-center gap-2 rounded-md px-2 outline-none focus-visible:ring-2"
+                  className="hover:bg-hover focus-visible:ring-ring -mx-2 flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 outline-none focus-visible:ring-2"
                 >
                   <ChatCircleIcon className="text-muted-foreground size-4 shrink-0" aria-hidden />
                   <span className="text-foreground min-w-0 truncate">
-                    <SessionName projectId={projectId} sessionId={s.id} />
+                    <SessionName
+                      projectId={projectId}
+                      sessionId={s.id}
+                      cachedName={cachedSessions.get(s.id)?.name}
+                    />
                   </span>
                   <span className="text-muted-foreground ml-auto shrink-0 text-xs">{t(`role.${s.role}`)}</span>
                 </Link>
@@ -148,7 +154,7 @@ function GoalRail({ projectId, goal, onShare }: { projectId: string; goal: Proje
       {folderHref ? (
         <div className="flex flex-col gap-1">
           <SectionTitle>{t('filesLabel')}</SectionTitle>
-          <Link href={folderHref} className="hover:bg-hover text-foreground focus-visible:ring-ring -mx-2 flex h-8 items-center gap-2 rounded-md px-2 text-sm outline-none focus-visible:ring-2">
+          <Link href={folderHref} className="hover:bg-hover text-foreground focus-visible:ring-ring -mx-2 flex h-8 items-center gap-2 rounded-lg px-2 text-sm outline-none focus-visible:ring-2">
             <FolderOpenIcon className="text-muted-foreground size-4 shrink-0" aria-hidden />
             {t('openFolder')}
           </Link>
@@ -169,9 +175,17 @@ function Property({ icon, children, muted }: { icon: ReactNode; children: ReactN
 }
 
 /** A session's display name, or its id until the row loads (or when it is gone). */
-function SessionName({ projectId, sessionId }: { projectId: string; sessionId: string }) {
-  const session = useProjectSession(projectId, sessionId);
-  return <>{session.data?.name || sessionId}</>;
+function SessionName({
+  projectId,
+  sessionId,
+  cachedName,
+}: {
+  projectId: string;
+  sessionId: string;
+  cachedName?: string | null;
+}) {
+  const session = useProjectSession(projectId, sessionId, { enabled: !cachedName });
+  return <>{cachedName || session.data?.name || sessionId}</>;
 }
 
 export { GoalRail };

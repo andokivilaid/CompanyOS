@@ -146,7 +146,7 @@ describe('a Claude account, connected like a ChatGPT account', () => {
     expect(starts).toEqual([['p1', { resourceLabel: 'Work Max', sharing: { mode: 'project' } }]]);
     // The tab opens inside the click, then moves to the sign-in link.
     expect(opened).toEqual(['about:blank', 'https://claude.com/cai/oauth/authorize?x=1']);
-    const code = document.querySelector('input[aria-label="Code from claude.com"], [data-provider-claude-code] input') as HTMLInputElement;
+    const code = document.querySelector('[data-provider-claude-code] input') as HTMLInputElement;
     expect(code).toBeTruthy();
     type(code, 'abc#def');
     act(() => (document.querySelector('[data-provider-claude-code] form') as HTMLFormElement).requestSubmit());
@@ -162,6 +162,31 @@ describe('a Claude account, connected like a ChatGPT account', () => {
     act(() => button('Connect account')!.click());
     await settle(10);
     expect(starts).toEqual([['p1', { resourceLabel: 'Work Max', sharing: { mode: 'private', ownerId: ME } }]]);
+  });
+
+  test('the code field is a labeled destination below the instructions, and an empty code cannot connect', async () => {
+    await startSignIn();
+    const step = document.querySelector('[data-provider-claude-code]')!;
+    const code = step.querySelector('input')!;
+    // A visible label names the field; the placeholder and the focus ring are not its only cue.
+    const label = step.querySelector(`label[for="${code.id}"]`);
+    expect(code.id).not.toBe('');
+    expect(label?.textContent).toBe('Code from claude.com');
+    // The field sits outside the muted list of setup steps, after them.
+    const instructions = step.querySelector('ol')!;
+    expect(instructions.contains(code)).toBe(false);
+    expect(instructions.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Empty (or blank) code: Connect Claude stays off and a submit sends nothing.
+    const connect = button('Connect Claude')!;
+    expect(connect.disabled).toBe(true);
+    type(code, '   ');
+    expect(connect.disabled).toBe(true);
+    act(() => step.querySelector('form')!.requestSubmit());
+    await settle(10);
+    expect(completes).toEqual([]);
+    expect(document.body.textContent).not.toContain('Claude account connected');
+    // The paste instruction stays on screen beside the field.
+    expect(step.textContent).toContain('Claude connects only after you paste the code.');
   });
 
   test('a refused code shows the reason and offers the sign-in again', async () => {

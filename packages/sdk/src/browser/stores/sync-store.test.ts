@@ -4653,3 +4653,27 @@ test("reset releases every per-session mark", () => {
 	useSyncStore.getState().reset();
 	expectFreshLifetime("ses_release");
 });
+
+for (const lateAlias of [false, true]) {
+ test(`echo retirement publishes one complete state and preserves server parts (late alias: ${lateAlias})`, () => {
+  const store = useSyncStore.getState();
+  store.optimisticAdd("ses_1", userMessage("msg_boundary_opt"), [textPart("prt_local", "msg_boundary_opt", "local")]);
+  store.markOptimisticDispatched("ses_1", "msg_boundary_opt");
+  if (lateAlias) {
+   store.markOptimisticInboxBacked("ses_1", "msg_boundary_opt");
+   store.applyEvent({ id: "evt_boundary", type: "message.updated", properties: { sessionID: "ses_1", info: userMessage("msg_boundary_real") } });
+  }
+  store.upsertPart("msg_boundary_real", textPart("prt_server", "msg_boundary_real", "server"));
+  const observations: string[][] = [];
+  const unsubscribe = useSyncStore.subscribe((state) => {
+   observations.push((state.messages["ses_1"] ?? []).map((message) => message.id));
+   expect(state.parts["msg_boundary_opt"]).toBeUndefined();
+   expect(state.parts["msg_boundary_real"]?.[0]).toMatchObject({ text: "server" });
+  });
+  try {
+   if (lateAlias) store.registerOptimisticEcho("ses_1", "msg_boundary_opt", "msg_boundary_real");
+   else store.applyEvent({ id: "evt_boundary", type: "message.updated", properties: { sessionID: "ses_1", info: userMessage("msg_boundary_real") } });
+  } finally { unsubscribe(); }
+  expect(observations).toEqual([["msg_boundary_real"]]);
+ });
+}

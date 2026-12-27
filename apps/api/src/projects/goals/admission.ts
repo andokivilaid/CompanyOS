@@ -198,7 +198,7 @@ export async function goalForSession(sessionId: string): Promise<GoalRow | null>
 export async function goalHeartbeatEditRefusal(projectId: string, reminderId: string, sessionCaller: boolean): Promise<string | null> {
   if (!sessionCaller) return null;
   const goal = await goalByHeartbeat(projectId, reminderId);
-  return goal ? `This loop is the heartbeat of goal ${goal.goalId}. Only the Kortix API changes it; a person pauses or stops the goal.` : null;
+  return goal ? `This trigger is the heartbeat of goal ${goal.goalId}. Only the Kortix API changes it; a person pauses or stops the goal.` : null;
 }
 
 /**

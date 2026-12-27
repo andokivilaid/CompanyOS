@@ -7,13 +7,13 @@ import { SETTINGS_PANEL, settingsUrl, settingsWhere } from '../settings-path.ts'
 describe('settingsUrl', () => {
   test('an origin ending in / loses the slash; the section path is appended once', () => {
     expect(settingsUrl('https://kortix.com/', 'ws_123', 'feature-flags')).toBe(
-      'https://kortix.com/workspaces/ws_123/admin/feature-flags',
+      'https://kortix.com/workspaces/ws_123/settings/feature-flags',
     );
   });
 
   test('a clean origin is used verbatim', () => {
     expect(settingsUrl('https://kortix.com', 'ws_123', 'general')).toBe(
-      'https://kortix.com/workspaces/ws_123/admin/general',
+      'https://kortix.com/workspaces/ws_123/settings/general',
     );
   });
 });

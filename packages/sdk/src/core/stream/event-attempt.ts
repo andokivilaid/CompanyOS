@@ -488,15 +488,28 @@ export async function connectAttempt(deps: {
     onConnected();
 
     // Heartbeat timeout — if no events arrive within the idle budget
-    // (default 60s, see HEARTBEAT_MS for why), abort and reconnect. This
-    // is the ONLY recovery mechanism we need on an established stream —
-    // replaces the stall watchdog, reconciler, and visibility handler.
-    const resetHeartbeat = () => {
-      t.clearTimeout(heartbeatTimer);
+    // (default 60s, see HEARTBEAT_MS for why), abort and reconnect. Lazy
+    // watchdog: record last activity timestamp instead of churning
+    // clearTimeout/setTimeout on every streamed token, and reschedule for the
+    // remaining budget when the single timer fires.
+    let lastActivityAt = t.now();
+    const scheduleHeartbeat = (delayMs: number) => {
       heartbeatTimer = t.setTimeout(() => {
+        heartbeatTimer = undefined;
+        const now = t.now();
+        const remaining = heartbeatTimeoutMs - (now - lastActivityAt);
+        if (remaining > 0) {
+          if (remaining > heartbeatTimeoutMs) lastActivityAt = now;
+          scheduleHeartbeat(Math.min(heartbeatTimeoutMs, remaining));
+          return;
+        }
         logger.warn('SSE heartbeat timeout, forcing reconnect');
         attemptAbort.abort();
-      }, heartbeatTimeoutMs);
+      }, delayMs);
+    };
+    const resetHeartbeat = () => {
+      lastActivityAt = t.now();
+      if (heartbeatTimer === undefined) scheduleHeartbeat(heartbeatTimeoutMs);
     };
     resetHeartbeat();
 

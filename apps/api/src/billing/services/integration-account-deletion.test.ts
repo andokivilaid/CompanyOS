@@ -152,7 +152,9 @@ describe('scheduled deletion', () => {
 
   test('an account whose session box has an established identity is deleted', async () => {
     // kortix.guard_session_sandbox_identity() refuses to delete a session_sandboxes
-    // row that has an external_id unless its session is soft-deleted.
+    // row that has an external_id unless its session is soft-deleted. The parked
+    // box is on the removed Daytona: no provider client can remove it, so the
+    // erasure logs it and goes on without a provider call.
     const { accountId, requestId } = await seed();
     const [project] = await db.select().from(projects).where(eq(projects.accountId, accountId));
     const sessionId = crypto.randomUUID();

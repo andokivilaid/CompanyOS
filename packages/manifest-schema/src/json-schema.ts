@@ -40,6 +40,17 @@
  */
 
 import { HUMAN_ONLY, toWorkspaceAction } from '@kortix/shared/workspace-actions';
+import {
+  PIXEL_BOT_DISPLAY_MODES,
+  PIXEL_BOT_EYE_STYLES,
+  PIXEL_BOT_FINISHES,
+  PIXEL_BOT_GRID_SIZES,
+  PIXEL_BOT_ICON_NAME_RE,
+  PIXEL_BOT_LED_PRESETS,
+  PIXEL_BOT_SHAPE_IDS,
+  PIXEL_BOT_WORK_STYLES,
+} from '@kortix/shared/pixel-bot-avatar';
+import { NETWORK_ALLOW_MAX, NETWORK_DENY_MAX } from '@kortix/shared/sandbox';
 import { IMPORT_PATH_PATTERN } from './imports';
 import { AGENT_FILE_PATTERN, TOOL_FILE_PATTERN } from './layout';
 import {
@@ -55,11 +66,10 @@ import {
   DEPRECATED_KORTIX_PERMISSION_ALIASES,
   GRANTABLE_KORTIX_PERMISSIONS,
   GRANTABLE_KORTIX_WORKSPACE_PERMISSIONS,
+  KORTIX_PERMISSION_GROUPS,
   RETIRED_KORTIX_PERMISSIONS,
   HEX_COLOR_RE_V2,
-  PI_PACKAGE_NAME_RE,
   PI_PACKAGE_NPM_RE,
-  PI_PACKAGE_PATH_RE,
   LEGACY_SANDBOX_KEYS,
   PERMISSION_ACTION_ONLY_KEYS_V2,
   PERMISSION_ACTIONS_V2,
@@ -70,6 +80,7 @@ import {
   SANDBOX_CPU_BOUNDS,
   SANDBOX_DISK_BOUNDS,
   SANDBOX_MEMORY_BOUNDS,
+  RESERVED_AGENT_NAMES,
   SLUG_RE,
   SPACE_HEADER_ITEMS,
   SPACE_SLUG_RE,
@@ -78,6 +89,8 @@ import {
   KORTIX_TOOL_PREFIX,
   TOOL_NAME_RE,
   TRIGGER_TYPES,
+  LOG_TRIGGER_GLOB_RE,
+  LOG_TRIGGER_MAX_PATTERNS,
   CODEMODE_VALUES,
   CONTEXT_VALUES,
   HARNESS_TOOL_NAMES,
@@ -93,7 +106,17 @@ import {
   CONNECTOR_HEADER_VALUE_MAX_LENGTH,
   CONNECTOR_HEADERS_MAX_COUNT,
 } from './connector-headers';
-import { MAX_POLICY_SETS_PER_CONNECTOR, MAX_RULES_PER_POLICY_SET, POLICY_SET_NAME_RE, RESERVED_POLICY_SET_NAME } from './policy-sets';
+import {
+  ACCOUNT_OWNER_ID_RE,
+  AGENT_ACCOUNT_LABEL_MAX,
+  MAX_AGENT_ACCOUNTS_PER_CONNECTOR,
+  MAX_POLICY_SETS_PER_CONNECTOR,
+  MAX_RULES_PER_POLICY_SET,
+  OWN_POLICY_SET_REF,
+  POLICY_SET_NAME_RE,
+  RESERVED_POLICY_SET_NAME,
+} from './policy-sets';
+import { BUILT_IN_CONNECTOR_SLUGS } from '@kortix/shared/built-in-connectors';
 
 /** A JSON Schema fragment — plain data, no `$id`/`$schema` (those belong on
  *  the top-level documents only). Kept loose (not the full 2020-12 meta-type)
@@ -187,8 +210,10 @@ function kortixPermissionsEnum(): readonly string[] {
   // The retired actions are in it for the same reason: `kortix validate` only warns on them.
   // The workspace names are accepted everywhere the legacy names are.
   return [
+    'session.list',
     ...GRANTABLE_KORTIX_PERMISSIONS,
     ...GRANTABLE_KORTIX_WORKSPACE_PERMISSIONS,
+    ...KORTIX_PERMISSION_GROUPS,
     ...Object.keys(DEPRECATED_KORTIX_PERMISSION_ALIASES),
     ...RETIRED_KORTIX_PERMISSIONS,
     // HUMAN_ONLY validates with a warning (it grants nothing), so it is accepted here too.
@@ -280,8 +305,8 @@ function agentMdFrontmatterSchema(): JsonSchemaFragment {
       mode: {
         type: 'string',
         enum: [...AGENT_MODES_V2],
-        default: 'all',
-        description: '`primary`: people and triggers run it; no agent starts it. `subagent`: only another agent starts it; agent pickers hide it. `all`: both.',
+        deprecated: true,
+        description: 'Replaced by `primary: true`. `mode: primary` reads as `primary: true`; `all` and `subagent` change nothing. `kortix validate --fix` rewrites it.',
       },
       variant: {
         type: 'string',
@@ -301,7 +326,29 @@ function agentMdFrontmatterSchema(): JsonSchemaFragment {
           { type: 'string', enum: [...AGENT_THEME_COLORS_V2] },
         ],
       },
-      hidden: { type: 'boolean', default: false, description: '`true`: agent pickers do not list the agent.' },
+      avatar: {
+        type: 'object',
+        description: 'Sculptured Pixel Bot avatar customization (shape, 2D/3D finish, pixel density, eyes, working animation, LED color, or icon mode).',
+        additionalProperties: false,
+        properties: {
+          kind: { type: 'string', enum: ['pixel-bot'] },
+          shape: { type: 'string', enum: [...PIXEL_BOT_SHAPE_IDS] },
+          color: { type: 'string', pattern: '^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$' },
+          finish: { type: 'string', enum: [...PIXEL_BOT_FINISHES] },
+          grid_size: { type: 'integer', enum: [...PIXEL_BOT_GRID_SIZES] },
+          led_color: {
+            oneOf: [
+              { type: 'string', enum: [...PIXEL_BOT_LED_PRESETS] },
+              { type: 'string', pattern: '^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$' },
+            ],
+          },
+          display_mode: { type: 'string', enum: [...PIXEL_BOT_DISPLAY_MODES] },
+          eye_style: { type: 'string', enum: [...PIXEL_BOT_EYE_STYLES] },
+          work_style: { type: 'string', enum: [...PIXEL_BOT_WORK_STYLES] },
+          icon_name: { type: 'string', pattern: PIXEL_BOT_ICON_NAME_RE.source },
+        },
+      },
+      hidden: { type: 'boolean', deprecated: true, description: 'Changes nothing: an agent without `primary: true` is not shown up front. `kortix validate --fix` deletes it.' },
       disable: { type: 'boolean' },
       options: { type: 'object', description: 'Accepted. Sessions do not use it.' },
       permission: permissionConfigSchema(),
@@ -450,22 +497,111 @@ function sandboxTemplateSchema(): JsonSchemaFragment {
       memory: { type: 'integer', minimum: SANDBOX_MEMORY_BOUNDS.min, description: clamped('GiB of memory', SANDBOX_MEMORY_BOUNDS.max) },
       disk: { type: 'integer', minimum: SANDBOX_DISK_BOUNDS.min, description: clamped('GiB of disk', SANDBOX_DISK_BOUNDS.max) },
       container_runtime: { type: 'boolean', default: false, description: '`true`: Docker runs inside the sandbox.' },
-      residential_proxy: {
-        description:
-          "`true`, or `{ country: us }`: the sandbox's web traffic leaves through a residential IP address, billed per GB from credits. Kortix hosts and package registries connect directly. Sessions start only where the deployment offers it. Not part of the image.",
-        oneOf: [
-          { type: 'boolean' },
-          {
-            type: 'object',
-            properties: {
-              country: { type: 'string', pattern: '^[A-Za-z]{2}$', description: 'ISO 3166-1 alpha-2 country code of the IP address.' },
-            },
-          },
-        ],
-      },
+      residential_proxy: residentialProxySchema(),
     },
     // At most one non-blank image/dockerfile (`validateSandboxTemplates`); neither is the platform base image.
     not: { required: ['image', 'dockerfile'], properties: { image: NON_BLANK_STRING, dockerfile: NON_BLANK_STRING } },
+  };
+}
+
+/** `environments.<name>.repos`: explicit clones on the session branch. */
+function reposSchema(): JsonSchemaFragment {
+  return {
+    type: 'array',
+    description: 'Explicit clones of the workspace repository, on the session branch. Needs `workspace.gitops.read` in the agent\'s Kortix permissions (`kortix_permissions`, or an Allow rule in `policy_sets.kortix`). None by default.',
+    items: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', pattern: '^/workspace(/.*)?$', description: 'Where the clone goes: `/workspace` or a folder under it. Default `/workspace`.' },
+        sparse: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, description: 'Monorepo subset: the repository folders a cone sparse-checkout keeps.' },
+      },
+      additionalProperties: false,
+    },
+  };
+}
+
+/** `environments.<name>.setup`: steps after the clones. */
+function setupSchema(): JsonSchemaFragment {
+  return {
+    type: 'array',
+    description: "Steps run in order after the clones, each in its own login shell with the agent's secrets, in the first clone's folder (or `/workspace`). A `cd` does not carry to the next step. A failure stops the rest; the session keeps running.",
+    items: {
+      anyOf: [
+        { type: 'string', minLength: 1 },
+        {
+          type: 'object',
+          required: ['run'],
+          properties: {
+            run: { type: 'string', minLength: 1, description: 'The shell command.' },
+            cwd: { type: 'string', minLength: 1, description: "Where it runs: relative to the first clone's folder, or absolute under `/workspace`." },
+          },
+          additionalProperties: false,
+        },
+      ],
+    },
+  };
+}
+
+/** `residential_proxy`: on an environment's `network` (and on a deprecated template). */
+function residentialProxySchema(): JsonSchemaFragment {
+  return {
+    description:
+      "`true`, or `{ country: us }`: the sandbox's web traffic leaves through a residential IP address, billed per GB from credits. Kortix hosts and package registries connect directly. Sessions start only where the deployment offers it. Not part of the image.",
+    oneOf: [
+      { type: 'boolean' },
+      {
+        type: 'object',
+        properties: {
+          country: { type: 'string', pattern: '^[A-Za-z]{2}$', description: 'ISO 3166-1 alpha-2 country code of the IP address.' },
+        },
+      },
+    ],
+  };
+}
+
+/** `environments.<name>.network` (`@kortix/shared/sandbox` network.ts is the authority for entries). */
+function networkSchema(): JsonSchemaFragment {
+  const entry = 'A domain (`api.example.com`), a wildcard for its subdomains (`*.example.com`), an IPv4 address or an IPv4 CIDR range. A domain covers ports 80 and 443; other ports need an address or range. No scheme, path, port or IPv6.';
+  return {
+    type: 'object',
+    description:
+      "The sandbox's outbound network, enforced outside the sandbox. Omitted: open internet. `allow`: only these destinations (`[]` = no internet). `deny`: open internet except these IPv4 ranges. Kortix's own hosts stay reachable either way.",
+    properties: {
+      allow: { type: 'array', maxItems: NETWORK_ALLOW_MAX, items: { type: 'string', minLength: 1, description: entry }, description: `Only these destinations, at most ${NETWORK_ALLOW_MAX}. \`[]\`: no internet.` },
+      deny: { type: 'array', maxItems: NETWORK_DENY_MAX, items: { type: 'string', pattern: '^\\d{1,3}(\\.\\d{1,3}){3}(/\\d{1,2})?$' }, description: 'Open internet except these IPv4 addresses and CIDR ranges (each /8 or narrower).' },
+      residential_proxy: residentialProxySchema(),
+    },
+    additionalProperties: false,
+    not: { required: ['allow', 'deny'] },
+  };
+}
+
+/** One `environments.<name>` block. */
+function environmentSchema(): JsonSchemaFragment {
+  const clamped = (what: string, max: number) => `${what}. Above ${max} is a warning, and Kortix uses ${max}. Default: the platform default.`;
+  return {
+    description: 'One machine agents work on. Image or machine keys build an image; `network`, `repos` and `setup` apply per session. Empty: the Kortix image with open internet.',
+    anyOf: [
+      { type: 'null' },
+      {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'The label in the dashboard. Default: the key.' },
+          image: { type: 'string', description: 'An image with a tag or a digest. No tag is an error. `:latest` is a warning. At most one of `image`, `dockerfile`, `dockerfile_inline`. None: the Kortix image.' },
+          dockerfile: { ...relativePathSchema(), description: 'A repository path to a Dockerfile. `kortix validate` lints it: no `COPY` from the repository, no `RUN` heredoc, a Debian-family base image.' },
+          dockerfile_inline: { type: 'string', pattern: '\\S', description: 'The Dockerfile itself, as a block (`dockerfile_inline: |`). It starts with `FROM`; `kortix validate` lints it like `dockerfile`.' },
+          entrypoint: { type: 'string', description: "Overrides the container entrypoint. Default: the image's." },
+          cpu: { type: 'integer', minimum: SANDBOX_CPU_BOUNDS.min, description: clamped('vCPU cores', SANDBOX_CPU_BOUNDS.max) },
+          memory: { type: 'integer', minimum: SANDBOX_MEMORY_BOUNDS.min, description: clamped('GiB of memory', SANDBOX_MEMORY_BOUNDS.max) },
+          disk: { type: 'integer', minimum: SANDBOX_DISK_BOUNDS.min, description: clamped('GiB of disk', SANDBOX_DISK_BOUNDS.max) },
+          container_runtime: { type: 'boolean', default: false, description: '`true`: Docker runs inside the sandbox.' },
+          network: networkSchema(),
+          repos: reposSchema(),
+          setup: setupSchema(),
+        },
+        additionalProperties: false,
+      },
+    ],
   };
 }
 
@@ -565,7 +701,7 @@ function onRunTriggerSchema(): JsonSchemaFragment {
       max_lateness: { ...durationSchema, description: 'Schedules only, `60s` or more. A missed fire later than this does not run.' },
       expect_event_within: {
         ...durationSchema,
-        description: 'App events only, `5m` or more. No event for this long tells the trigger\'s watchers once; the next event clears it.',
+        description: 'On one App\'s events (`on: { event: app.<slug>.… }`), `5m` or more. No event for this long tells the trigger\'s watchers once; the next event clears it.',
       },
       overlap: {
         type: 'string',
@@ -574,7 +710,7 @@ function onRunTriggerSchema(): JsonSchemaFragment {
           '`skip` holds a fire while the previous run is active. With `run.session: reuse`, `pinned` or `keyed`: while the previous prompt still waits in that session. Default: `skip` for a schedule, `allow` for others.',
       },
       on: {
-        description: 'What fires the trigger: a schedule (`cron`, `every` or `at`), a webhook, or an App event.',
+        description: 'What fires the trigger: a schedule (`cron`, `every` or `at`), a webhook, a connector event, an App event, or any event of the workspace event log (`event` alone).',
         oneOf: [
           source(['cron'], {
             cron: {
@@ -600,8 +736,20 @@ function onRunTriggerSchema(): JsonSchemaFragment {
             event: NON_BLANK_STRING, connector: NON_BLANK_STRING, account: NON_BLANK_STRING, source: NON_BLANK_STRING, config: { type: 'object' },
           }),
           source(['event', 'app'], {
-            event: { ...NON_BLANK_STRING, description: 'With `on.app`: the App event name, or `"*"` for every event.' },
-            app: { ...appSlug, description: "The App's slug. The trigger fires on that App's events." },
+            event: { ...NON_BLANK_STRING, description: 'Older form, still accepted: with `on.app`, the App event name or `"*"`. Write `on: { event: app.<slug>.<name> }` instead.' },
+            app: { ...appSlug, description: "Older form, still accepted: the App's slug. Write `on: { event: app.<slug>.* }` instead." },
+          }),
+          source(['event'], {
+            event: {
+              description:
+                'Without `connector` or `app`: an event type of the workspace event log, or a glob (`*` matches any characters), or a list of them. Examples: `"email.message.received"`, `"slack.*"`, `"*.message.received"`, `"sales.lead.qualified"`.',
+              anyOf: [
+                { type: 'string', pattern: LOG_TRIGGER_GLOB_RE.source },
+                { type: 'array', minItems: 1, maxItems: LOG_TRIGGER_MAX_PATTERNS, items: { type: 'string', pattern: LOG_TRIGGER_GLOB_RE.source } },
+              ],
+            },
+            source: { ...{ type: 'string', pattern: LOG_TRIGGER_GLOB_RE.source }, description: 'Only events from this source, or a glob: `"slack:*"`, `"app:shop"`, `"session:*"`.' },
+            subject: { ...{ type: 'string', pattern: LOG_TRIGGER_GLOB_RE.source }, description: 'Only events about this subject (a thread, a session, a goal), or a glob.' },
           }),
         ],
       },
@@ -620,8 +768,9 @@ function onRunTriggerSchema(): JsonSchemaFragment {
             ...normalizedEnumSchema(['fresh', 'reuse', 'pinned', 'keyed']),
             default: 'fresh',
             description:
-              '`fresh`: a new session for each fire. `reuse`: the last session this trigger created, or a new one when none can continue. `pinned`: the session `run.session_id`. `keyed`: one session for each value of `run.session_key`.',
+              '`fresh`: a new session for each fire. `reuse`: the last session this trigger created, or a new one when none can continue. `pinned`: the session `run.session_id` only; when it failed or was deleted the run fails and no other session gets the prompt. `keyed`: one session for each value of `run.session_key`.',
           },
+          capacity_fallback_models: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 2, description: 'Optional exhaustion-only fallback for an explicit `claude-agent/opus` or `claude-agent/sonnet` model: `["claude-agent/sonnet", "codex/gpt-6.1-sol"]` or `["codex/gpt-6.1-sol"]`. Each fire checks fresh project-shared Claude capacity; only confirmed exhaustion selects an available fallback. Unknown or stale capacity holds the fire. The configured model stays unchanged and is re-evaluated on every fire, restoring Claude after reset. Not a network or authentication error retry chain.' },
           session_key: {
             ...NON_BLANK_STRING,
             description: 'With `keyed`: a template over the payload, such as `"{{ body.chat_id }}"`. A key that renders empty runs `fresh`.',
@@ -659,6 +808,7 @@ function triggerSchema(): JsonSchemaFragment {
       agent_name: { type: 'string' },
       enabled: enabledValueSchema(),
       session_mode: { ...normalizedEnumSchema(['fresh', 'reuse', 'pinned', 'keyed']), description: 'Flat form of `run.session`.' },
+      capacity_fallback_models: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 2, description: 'Flat form of `run.capacity_fallback_models`: the same explicit Claude exhaustion-only fallback policy.' },
       session_key: { type: 'string', description: 'Flat form of `run.session_key`.' },
       sessionKey: { type: 'string' },
       filter: triggerFilterSchema(),
@@ -696,8 +846,12 @@ function triggerSchema(): JsonSchemaFragment {
       source: NON_BLANK_STRING,
       event: NON_BLANK_STRING,
       config: { type: 'object' },
+      // `type: log` only — the type globs, and the source and subject globs, of the workspace event log.
+      events: { type: 'array', minItems: 1, maxItems: LOG_TRIGGER_MAX_PATTERNS, items: { type: 'string', pattern: LOG_TRIGGER_GLOB_RE.source }, description: 'Flat form of `on.event` without a connector or App, with `type: log`.' },
+      event_source: { type: 'string', pattern: LOG_TRIGGER_GLOB_RE.source, description: 'Flat form of `on.source`, with `type: log`.' },
+      event_subject: { type: 'string', pattern: LOG_TRIGGER_GLOB_RE.source, description: 'Flat form of `on.subject`, with `type: log`.' },
       // `type: app` only — the slug of the App whose events fire the trigger.
-      app: { type: 'string', pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$', description: 'Flat form of `on.app`, with `type: app`.' },
+      app: { type: 'string', pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$', description: 'Older form of an Event trigger on an App\'s events, with `type: app`. Write `on: { event: app.<slug>.<name> }` instead; it still runs.' },
       // A fire calls this App instead of running an agent.
       target: {
         description: 'Flat form of `run.app`, `run.path`, `run.method` and `run.payload`: `{ app, path, method, payload }`.',
@@ -776,22 +930,29 @@ function triggerSchema(): JsonSchemaFragment {
       },
       {
         // `app` exists only on an app trigger.
-        if: { properties: { type: { enum: ['cron', 'webhook', 'event'] } }, required: ['type'] },
+        if: { properties: { type: { enum: ['cron', 'webhook', 'event', 'log'] } }, required: ['type'] },
         then: { properties: { app: false } },
       },
       {
         // The event fields exist only on an event trigger.
-        if: { properties: { type: { enum: ['cron', 'webhook', 'app'] } }, required: ['type'] },
+        if: { properties: { type: { enum: ['cron', 'webhook', 'app', 'log'] } }, required: ['type'] },
         then: { properties: { connector: false, account: false, source: false, event: false, config: false } },
       },
       {
-        // The silence alert exists only on an app trigger.
+        // The event-log fields exist only on a log trigger, which names its types.
+        if: { properties: { type: { const: 'log' } }, required: ['type'] },
+        then: { required: ['events'], properties: Object.fromEntries(EVENT_FORBIDDEN_KEYS.map((k) => [k, false])) },
+        else: { properties: { events: false, event_source: false, event_subject: false } },
+      },
+      {
+        // The silence alert exists only on a trigger that hears one App (an app trigger, or a log one on app.<slug>.…:
+        // the imperative validator checks the one App).
         if: { properties: { type: { enum: ['cron', 'webhook', 'event'] } }, required: ['type'] },
         then: { properties: { expect_event_within: false } },
       },
       {
         // The misfire bound and `every` exist only on a cron trigger.
-        if: { properties: { type: { enum: ['webhook', 'event', 'app'] } }, required: ['type'] },
+        if: { properties: { type: { enum: ['webhook', 'event', 'app', 'log'] } }, required: ['type'] },
         then: { properties: { max_lateness: false, every: false } },
       },
     ],
@@ -850,10 +1011,17 @@ function connectorSchema(): JsonSchemaFragment {
       enabled: { default: true, description: '`false`: the connector is off.' },
       // `computer` is deliberately excluded — synth-only, never hand-authored.
       provider: {
-        ...normalizedEnumSchema(CONNECTOR_PROVIDERS),
+        anyOf: [
+          normalizedEnumSchema(CONNECTOR_PROVIDERS),
+          {
+            ...normalizedEnumSchema(['pipedream']),
+            deprecated: true,
+            description: 'Removed: Kortix ignores a Pipedream connector. `kortix validate --fix` deletes the entry.',
+          },
+        ],
         description: 'How Kortix reaches the app or API. Kortix writes the `channel` entry when you connect a channel.',
       },
-      app: { type: 'string', description: '`composio` and `pipedream`: the app. Required for them.' },
+      app: { type: 'string', description: '`composio`: the app. Required. `app`: the slug of the workspace App that serves the connector (GET /kortix/connector). Required.' },
       url: { type: 'string', description: '`mcp`: the server URL. Required.' },
       endpoint: { type: 'string', description: '`graphql`: the endpoint. Required.' },
       base_url: { type: 'string', description: '`http`: the base URL. Required.' },
@@ -865,7 +1033,8 @@ function connectorSchema(): JsonSchemaFragment {
       authorization_strategy: {
         ...normalizedEnumSchema(CONNECTOR_AUTHORIZATION_STRATEGIES),
         default: 'project',
-        description: "`project`: the connector's accounts belong to the project. `user`: each person connects their own account.",
+        description:
+          'Deprecated: Kortix ignores this key. Each account has its own owner: `kortix connectors connect <slug> --owner me` connects a private account, `--owner workspace` a shared one. `kortix connectors ls` reports `user` only when every account of the connector is private.',
       },
       sensitive: { default: false, description: '`true`: a call that no rule matches needs approval, reads included.' },
       agent_scope: agentScopeSchema,
@@ -925,7 +1094,8 @@ function connectorSchema(): JsonSchemaFragment {
     additionalProperties: true,
     allOf: [
       ...RESERVED_SLUG_CONST_CHECKS,
-      { if: { properties: { provider: normalizedEnumSchema(['pipedream']) } }, then: { required: ['app'] } },
+      { if: { properties: { provider: normalizedEnumSchema(['composio']) } }, then: { required: ['app'] } },
+      { if: { properties: { provider: normalizedEnumSchema(['app']) } }, then: { required: ['app'] } },
       { if: { properties: { provider: normalizedEnumSchema(['mcp']) } }, then: { required: ['url'] } },
       { if: { properties: { provider: normalizedEnumSchema(['graphql']) } }, then: { required: ['endpoint'] } },
       {
@@ -948,135 +1118,6 @@ function connectorSchema(): JsonSchemaFragment {
 /** `tools: "*"` (alias `all`, any case) or `none`. */
 function toolsWordSchema(): JsonSchemaFragment {
   return { type: 'string', anyOf: [{ enum: ['*', 'all', 'none'] }, everyWordSchema()] };
-}
-
-/** `agents.<name>.tools` — which tools the agent may use (`AgentToolsV2`). */
-function agentToolsSchema(): JsonSchemaFragment {
-  const names = { type: 'array', items: NON_BLANK_STRING };
-  return {
-    description:
-      'Which tools this agent may use: harness tools (bash, read, edit, …), Kortix tools (web_search, memory, show, …) and project tools (top-level `tools`). ' +
-      '`"*"` (default; every tool; `all` is its alias) or `none`; a list allows only those; `{ exclude: [...] }` allows every tool but those. A map of tool name → boolean is the earlier form.',
-    oneOf: [
-      toolsWordSchema(),
-      names,
-      { type: 'object', required: ['exclude'], properties: { exclude: names }, additionalProperties: false },
-      { type: 'object', not: { required: ['exclude'] }, additionalProperties: { type: 'boolean' } },
-    ],
-  };
-}
-
-/** `agents.<name>` (v2) — GOVERNANCE ONLY (spec §2.2). Every OpenCode
- *  behavioral field is a hard validation error here — modeled by simply
- *  never listing them in `properties` + `additionalProperties: false`, so
- *  any of them (or a stray `env`, the v1 name) fails as "not allowed". */
-function agentBlockV2Schema(): JsonSchemaFragment {
-  return {
-    type: 'object',
-    properties: {
-      file: {
-        type: 'string',
-        pattern: AGENT_FILE_PATTERN,
-        description: "Repo-relative path of this agent's .md (frontmatter + prompt). Defaults to agents/<name>.md.",
-      },
-      enabled: { type: 'boolean' },
-      tools: agentToolsSchema(),
-      sandbox: SLUG_SCHEMA,
-      // Declaration only; no provider network boundary enforces this yet.
-      network_egress: {
-        type: 'object',
-        required: ['version', 'default', 'rules'],
-        properties: { version: { const: 1 }, default: { const: 'deny' }, rules: { type: 'array', maxItems: 0 } },
-        additionalProperties: false,
-        description: 'Non-enforcing declaration. Outbound network access remains unrestricted until provider gateway isolation ships.',
-      },
-      connectors: grantSetSchema(),
-      connectors_required: {
-        type: 'array',
-        items: NON_BLANK_STRING,
-        description: 'Connector slugs that must resolve before the session starts.',
-      },
-      connectors_personal: {
-        type: 'array',
-        items: NON_BLANK_STRING,
-        deprecated: true,
-        description: 'Deprecated input alias for connectors_required.',
-      },
-      policy_sets: {
-        type: 'object',
-        description: 'Connector slug → the policy set (connectors[].policy_sets) this agent gets on it. Absent: the base rules.',
-        additionalProperties: { type: 'string', pattern: POLICY_SET_NAME_RE.source },
-      },
-      secrets: grantSetSchema(),
-      skills: excludableGrantSchema('Skills this agent may load.'),
-      apps: {
-        ...grantSetSchema({ type: 'string', pattern: APP_GRANT_ENTRY_PATTERN }),
-        description:
-          'Kortix Apps (by App slug) this agent may open when the App is restricted or private. Deny by default.',
-      },
-      kortix_permissions: kortixPermissionsGrantSetSchema(),
-      kortix_cli: deprecatedKortixCliGrantSetSchema(),
-      repository_access: { type: 'boolean', deprecated: true, description: 'Ignored: a session never checks out the project repository at boot.' },
-      workspace: { deprecated: true, description: 'Ignored: a session never checks out the project repository at boot.' },
-      // This agent's pi packages, on top of the top-level list; `exclude` drops top-level ones.
-      harnesses: harnessesSchema('agent'),
-    },
-    additionalProperties: false,
-  };
-}
-
-/** `harnesses:` — top level (every agent) or on one agent (adds `exclude`). */
-function harnessesSchema(scope: 'project' | 'agent'): JsonSchemaFragment {
-  const source = { type: 'string', anyOf: [{ pattern: PI_PACKAGE_NPM_RE.source }, { pattern: PI_PACKAGE_PATH_RE.source }] };
-  return {
-    type: 'object',
-    properties: {
-      opencode: {
-        type: 'object',
-        properties: {
-          plugins: { type: 'array', items: { type: 'string', pattern: '^[a-zA-Z0-9_-]+\\.[cm]?[jt]s$' } },
-          ...(scope === 'agent' ? { exclude: { type: 'array', items: { type: 'string', pattern: '^[a-zA-Z0-9_-]+\\.[cm]?[jt]s$' } } } : {}),
-        },
-        additionalProperties: false,
-      },
-      pi: {
-        type: 'object',
-        properties: {
-          packages: {
-            type: 'array',
-            maxItems: 20,
-            items: {
-              oneOf: [
-                source,
-                {
-                  type: 'object',
-                  required: ['source'],
-                  properties: {
-                    source,
-                    extensions: { type: 'array', items: { type: 'string' } },
-                    skills: { type: 'array', items: { type: 'string' } },
-                    prompts: { type: 'array', items: { type: 'string' } },
-                    themes: { type: 'array', items: { type: 'string' } },
-                  },
-                  additionalProperties: false,
-                },
-              ],
-            },
-          },
-          codemode: {
-            type: 'string',
-            enum: ['off', 'on', 'only'],
-            description: "pi's codemode tool: the model writes a script that calls the other tools. on (default) keeps the other tools declared, only gives the model codemode alone, off removes it. An agent's value replaces the top-level one.",
-          },
-          ...(scope === 'agent'
-            ? { exclude: { type: 'array', items: { type: 'string', anyOf: [{ pattern: PI_PACKAGE_NAME_RE.source }, { pattern: PI_PACKAGE_PATH_RE.source }] } } }
-            : {}),
-        },
-        additionalProperties: false,
-      },
-    },
-    additionalProperties: false,
-  };
 }
 
 function appStringMapSchema(): JsonSchemaFragment {
@@ -1196,7 +1237,14 @@ function sharedSectionProperties(): JsonSchemaFragment {
     trigger_session_readers: { ...triggerReadersSchema(), description: 'Shared additive reader default for newly created trigger sessions. Existing sharing and IAM are unchanged. No implicit backfill.' },
     project: projectSchema(),
     env: envSchema(),
-    sandbox: sandboxSchema(),
+    sandbox: { ...sandboxSchema(), deprecated: true, description: 'Deprecated: use `environments` and `default_environment`. `kortix validate --fix` rewrites it.' },
+    environments: {
+      type: 'object',
+      description: 'The machines agents work on: name → image, size, network, repos, setup. An agent picks one with `environment`.',
+      propertyNames: { allOf: [{ pattern: SLUG_RE.source, maxLength: 64 }, { not: { const: RESERVED_SANDBOX_SLUG } }] },
+      additionalProperties: environmentSchema(),
+    },
+    default_environment: { ...NON_BLANK_STRING, description: `The environment of every agent that names none. Omitted or \`${RESERVED_SANDBOX_SLUG}\`: the Kortix image, open internet. My Kortix keeps its own image but runs at this environment's \`cpu\`, \`memory\` and \`disk\`.` },
     // The flat shape (`type: …`) or the `on:` / `run:` shape; `type` is required by one and forbidden by the other.
     triggers: {
       type: 'array',
@@ -1259,9 +1307,10 @@ function piSourceV3Schema(): JsonSchemaFragment {
 
 /** `agents.<name>` (v3): behavior and grants in one block. */
 function agentBlockV3Schema(): JsonSchemaFragment {
-  const v2 = agentBlockV2Schema();
   const behavior = agentMdFrontmatterSchema().properties;
   delete behavior.disable;
+  // A `.md` frontmatter calls the tool rules `permission`; an agent block calls them `tool_permissions` (AD93).
+  delete behavior.permission;
   const permission = permissionConfigSchema();
   permission.oneOf[1].properties = { ...permission.oneOf[1].properties, skill: false, task: false };
   const names = { type: 'array', items: NON_BLANK_STRING };
@@ -1274,11 +1323,16 @@ function agentBlockV3Schema(): JsonSchemaFragment {
         maxLength: AGENT_TITLE_MAX_LENGTH,
         description: 'The agent\'s name as people read it, e.g. "GitHub PR reviewer". The key under `agents` stays its id: sessions, triggers and @-mentions use the key. Default: the key in sentence case.',
       },
+      primary: {
+        type: 'boolean',
+        default: false,
+        description: "Show this agent up front: in the sidebar and the composer's agent list. Add it only for agents people talk to directly. Nothing else differs: every agent can be started by people, triggers, channels, Apps and other agents. `kortix validate` warns past 7 enabled primary agents.",
+      },
       ...behavior,
-      permission: {
+      tool_permissions: {
         ...permission,
         default: 'allow',
-        description: 'Which tool calls run, ask a person, or never run: `allow`, `ask` or `deny` (`"*"` and `all` also mean `allow`). `skill` and `task` belong to `skills` and `subagents`.',
+        description: 'Which tool calls run, ask a person, or never run: `allow`, `ask` or `deny` (`"*"` and `all` also mean `allow`), for every tool or per tool, with glob patterns per tool. `skill` belongs to `skills`; `task` is an error: which agents an agent calls is a rule on its Kortix page.',
       },
       prompt: { ...NON_BLANK_STRING, description: 'The system prompt. Set `prompt` or `prompt_file`, not both. Not with `run`.' },
       prompt_file: { type: 'string', pattern: AGENT_FILE_PATTERN, description: 'A repository path to a `.md` file. The file is the system prompt. A leading `---` frontmatter block is dropped, so an agent file another tool reads (`.claude/agents/<name>.md`) works as is.' },
@@ -1286,7 +1340,7 @@ function agentBlockV3Schema(): JsonSchemaFragment {
         ...NON_BLANK_STRING,
         maxLength: 4096,
         description:
-          "A program agent: the shell command (`bash -c`) each turn runs instead of a model, once, in the session's sandbox. It runs in the first `workspace.repos` path (else `/workspace`), after `workspace.setup` is done, with the agent's secrets, `KORTIX_TOKEN` and `KORTIX_API_URL` (pass them to `createKortix` from `@kortix/sdk` to act as the agent). Input: the message on stdin, and `{ version, session_id, agent, prompt }` as JSON in the file `$KORTIX_EVENT_PATH`. A trigger that omits `prompt` sends its whole payload as JSON, with its `run.payload` merged in. Reply: stdout, rendered as Markdown (first 256 KiB). A non-zero exit fails the turn with the end of stderr, and the run is not retried. A run past `timeout` (default `30m`) is stopped. Stop ends the command's process group. Excludes `model`, `prompt` and `prompt_file`; model keys have no effect. Needs the `program_agents` feature.",
+          "A program agent: the shell command (`bash -c`) each turn runs instead of a model, once, in the session's sandbox. It runs in the first `repos` path of the agent's environment (else `/workspace`), after its `setup` is done, with the agent's secrets, `KORTIX_TOKEN` and `KORTIX_API_URL` (pass them to `createKortix` from `@kortix/sdk` to act as the agent). Input: the message on stdin, and `{ version, session_id, agent, prompt }` as JSON in the file `$KORTIX_EVENT_PATH`. A trigger that omits `prompt` sends its whole payload as JSON, with its `run.payload` merged in. Reply: stdout, rendered as Markdown (first 256 KiB). A non-zero exit fails the turn with the end of stderr, and the run is not retried. A run past `timeout` (default `30m`) is stopped. Stop ends the command's process group. Excludes `model`, `prompt` and `prompt_file`; model keys have no effect. Needs the `program_agents` feature.",
       },
       timeout: {
         type: 'string',
@@ -1300,7 +1354,7 @@ function agentBlockV3Schema(): JsonSchemaFragment {
         enum: [...CODEMODE_VALUES],
         default: 'on',
         description:
-          "`on`: the model gets every tool plus `codemode`, which runs one JavaScript script that calls the other tools. `only`: `codemode` alone. `off`: no `codemode`. A script's calls follow the agent's `permission`.",
+          "`on`: the model gets every tool plus `codemode`, which runs one JavaScript script that calls the other tools. `only`: `codemode` alone. `off`: no `codemode`. A script's calls follow the agent's `tool_permissions`.",
       },
       context: {
         type: 'string',
@@ -1320,77 +1374,98 @@ function agentBlockV3Schema(): JsonSchemaFragment {
         ],
       },
       skills: excludableGrantSchema('Registered skills and Kortix skills the agent may load. `{ exclude: [...] }` grants every one but those.'),
-      subagents: namedGrantSchema(
-        'Agents this agent may start with the `agent` tool (alias `task`): declared, enabled, `mode` `subagent` or `all`, and not itself. A subagent cannot start another subagent.',
-      ),
       commands: namedGrantSchema('Registered commands the agent runs.'),
       extensions: excludableGrantSchema('Registered extensions that a session of the agent loads. `{ exclude: [...] }` grants every one but those.'),
-      connectors: namedGrantSchema('Connector slugs the agent may call.', v2.properties.connectors),
-      connectors_required: { ...v2.properties.connectors_required, description: 'Connector slugs, a subset of `connectors`. Sessions do not check it.' },
+      connectors: namedGrantSchema('Connector slugs the agent may call.', grantSetSchema()),
+      connectors_required: { type: 'array', items: NON_BLANK_STRING, description: 'Connector slugs, a subset of `connectors`. Sessions do not check it.' },
       policy_sets: {
-        ...v2.properties.policy_sets,
-        description: 'Connector slug → the name of a policy set on that connector. Default: the base rules.',
+        type: 'object',
+        description: `Connector slug → the name of a policy set on that connector, or this agent's own set inline: \`{ description, policies }\`, at most ${MAX_RULES_PER_POLICY_SET} rules. A built-in connector (\`kortix\`, \`kortix_toolbox\`) takes an inline set with no declaration. On \`kortix\`, a rule whose \`match\` starts with \`workspace.\` names Kortix permissions (\`workspace.session.start\`, \`workspace.*\`): Allow grants them, the first matching rule decides, and no rule is Block. The agent's role caps them; \`kortix validate --scopes\` prints every name. Default: the base rules.`,
+        additionalProperties: {
+          oneOf: [
+            { type: 'string', pattern: POLICY_SET_NAME_RE.source },
+            {
+              type: 'object',
+              required: ['policies'],
+              properties: {
+                description: { type: 'string' },
+                policies: { ...CONNECTOR_POLICY_LIST_SCHEMA, maxItems: MAX_RULES_PER_POLICY_SET },
+              },
+              additionalProperties: false,
+            },
+          ],
+        },
       },
-      secrets: namedGrantSchema("Secret names the agent's sandbox receives.", v2.properties.secrets),
-      apps: namedGrantSchema("App slugs the agent may open when the App's access is restricted or private.", v2.properties.apps),
+      accounts: {
+        type: 'object',
+        description: `Connector slug → the accounts the agent runs as on that connector, 1 to ${MAX_AGENT_ACCOUNTS_PER_CONNECTOR}, each \`{ account, owner, policy_set, default }\`. \`account\` is the account's label. \`owner\` is the user id of a private account's owner; leave it out for a shared account. \`policy_set\` is a set the connector declares, or \`${OWN_POLICY_SET_REF}\` for this agent's inline set; leave it out for the base rules. \`default: true\` marks at most one. Not on the built-in connectors. With \`path_access\` on, it is what the agent runs as: turning it on writes each agent's accounts here, and every change applies. Only a private account's owner can add it, change its \`policy_set\` or make it the default; anyone who may edit the file can remove it. With it off, Kortix checks and keeps it, and the accounts an agent runs as are set on its Connectors page.`,
+        propertyNames: { not: { enum: [...BUILT_IN_CONNECTOR_SLUGS] } },
+        additionalProperties: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_AGENT_ACCOUNTS_PER_CONNECTOR,
+          items: {
+            type: 'object',
+            required: ['account'],
+            properties: {
+              account: { ...NON_BLANK_STRING, maxLength: AGENT_ACCOUNT_LABEL_MAX },
+              owner: { type: 'string', pattern: ACCOUNT_OWNER_ID_RE.source },
+              policy_set: { type: 'string', pattern: POLICY_SET_NAME_RE.source, not: { const: RESERVED_POLICY_SET_NAME } },
+              default: { type: 'boolean' },
+            },
+            additionalProperties: false,
+          },
+          contains: { type: 'object', required: ['default'], properties: { default: { const: true } } },
+          minContains: 0,
+          maxContains: 1,
+        },
+      },
+      secrets: namedGrantSchema("Secret names the agent's sandbox receives.", grantSetSchema()),
+      apps: namedGrantSchema("App slugs the agent may open when the App's access is restricted or private.", grantSetSchema({ type: 'string', pattern: APP_GRANT_ENTRY_PATTERN })),
+      // AD95: with Drive-style access the permissions are rules of the agent's own `kortix` set; this older key is still read everywhere.
       kortix_permissions: namedGrantSchema(
-        'Project permissions (`project.*`) the agent holds, whoever starts the session. `kortix validate --scopes` prints them. An account permission is an error.',
-        v2.properties.kortix_permissions,
+        'Registered workspace permissions or terminal group.* patterns (workspace.session.*, session.*, or legacy project.session.*). Groups include descendant grantable leaves; role ceilings and human-only exclusions still apply. Under `"*"` an administrative change (members, roles, workspace settings) asks a person first; a list runs what it names without asking, so an agent on `"*"` cannot move its own entry to a list: a person does. `kortix validate --scopes` prints individual permissions. ' +
+          'The older form: a workspace with Drive-style access writes the agent\'s Kortix permissions as rules in `policy_sets.kortix` (the switch converts this key), and every reader takes either form.',
+        kortixPermissionsGrantSetSchema(),
       ),
-      sandbox: { ...v2.properties.sandbox, description: 'A template slug, or `default` for the platform image. Default: `sandbox.default`.' },
+      environment: { type: 'string', pattern: SLUG_SCHEMA.pattern, description: `The \`environments\` entry this agent's sessions run in, or \`${RESERVED_SANDBOX_SLUG}\` (the Kortix image, open internet). Default: \`default_environment\`.` },
+      sandbox: { ...SLUG_SCHEMA, deprecated: true, description: 'Deprecated: use `environment` (same value).' },
       space: {
         type: 'string',
         pattern: SPACE_SLUG_RE.source,
         description: 'The space the agent works in (a key of the top-level `spaces` map, or a bare slug). Grouping only.',
       },
+      // Declaration only; no provider network boundary enforces this yet.
       network_egress: {
-        ...v2.properties.network_egress,
-        description: 'Only `{ version: 1, default: deny, rules: [] }`. It validates with a warning: Kortix does not enforce it.',
+        type: 'object',
+        required: ['version', 'default', 'rules'],
+        properties: { version: { const: 1 }, default: { const: 'deny' }, rules: { type: 'array', maxItems: 0 } },
+        additionalProperties: false,
+        description: 'Deprecated: it never took effect and is deleted. Set `network` on the agent\'s environment.',
+        deprecated: true,
       },
       // Deprecated shapes (`DEPRECATIONS` in ./deprecations.ts): they still work; `kortix validate --fix` rewrites them.
       disable: { type: 'boolean', deprecated: true, description: 'Deprecated: use `enabled` (the opposite value).' },
-      env: { ...v2.properties.secrets, deprecated: true, description: 'Deprecated: use `secrets` (same value).' },
+      subagents: {
+        ...grantSetSchema(),
+        deprecated: true,
+        description: "Changes nothing: an agent may call any agent, and a person limits which ones under Call other agents on the agent's Kortix page. `kortix validate --fix` deletes it.",
+      },
+      env: { ...grantSetSchema(), deprecated: true, description: 'Deprecated: use `secrets` (same value).' },
+      permission: { ...permission, deprecated: true, description: 'Deprecated: use `tool_permissions` (same value).' },
       kortix_cli: { ...deprecatedKortixCliGrantSetSchema(), description: 'Deprecated: use `kortix_permissions` (same value).' },
-      connectors_personal: { ...v2.properties.connectors_personal, deprecated: true, description: 'Deprecated: use `connectors_required` (same value).' },
+      connectors_personal: { type: 'array', items: NON_BLANK_STRING, deprecated: true, description: 'Deprecated: use `connectors_required` (same value).' },
       repository_access: { type: 'boolean', deprecated: true, description: 'Deprecated and ignored: a session never checks out the project repository at boot. Delete the key.' },
       workspace: {
-        description:
-          "What this agent's sessions get to work in. Nothing is cloned and nothing runs unless it says so. `repos` and `setup` run in the background after the session starts: they never hold its first turn.",
+        deprecated: true,
+        description: 'Deprecated: set `repos` and `setup` on the agent\'s environment (`environments.<name>`). `kortix validate --fix` rewrites it.',
         anyOf: [
           {
             type: 'object',
             properties: {
               sandbox: { type: 'string', pattern: SLUG_SCHEMA.pattern, description: 'A `sandbox.templates` slug, or `default`: the machine. Same as the agent\'s `sandbox` key.' },
-              repos: {
-                type: 'array',
-                description: 'Explicit clones of the workspace repository, on the session branch. Needs `workspace.gitops.read` in `kortix_permissions`. None by default.',
-                items: {
-                  type: 'object',
-                  properties: {
-                    path: { type: 'string', pattern: '^/workspace(/.*)?$', description: 'Where the clone goes: `/workspace` or a folder under it. Default `/workspace`.' },
-                    sparse: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, description: 'Monorepo subset: the repository folders a cone sparse-checkout keeps.' },
-                  },
-                  additionalProperties: false,
-                },
-              },
-              setup: {
-                type: 'array',
-                description: 'Steps run in order after the clones, each in its own login shell with the agent\'s secrets, in the first clone\'s folder (or `/workspace`). A `cd` does not carry to the next step. A failure stops the rest; the session keeps running.',
-                items: {
-                  anyOf: [
-                    { type: 'string', minLength: 1 },
-                    {
-                      type: 'object',
-                      required: ['run'],
-                      properties: {
-                        run: { type: 'string', minLength: 1, description: 'The shell command.' },
-                        cwd: { type: 'string', minLength: 1, description: 'Where it runs: relative to the first clone\'s folder, or absolute under `/workspace`.' },
-                      },
-                      additionalProperties: false,
-                    },
-                  ],
-                },
-              },
+              repos: reposSchema(),
+              setup: setupSchema(),
               project_repository: { type: 'boolean', deprecated: true, description: 'Deprecated: `true` becomes `workspace.gitops.read` in `kortix_permissions`.' },
             },
             additionalProperties: false,
@@ -1413,20 +1488,24 @@ export function buildManifestSchema(): JsonSchemaFragment {
     title: 'Kortix manifest (kortix.yaml)',
     description:
       'kortix.yaml. The project registers skills, tools, commands and extensions; ' +
-      'each agent is one block of behavior (prompt, model, permission) and enables registered things by name. ' +
+      'each agent is one block of behavior (prompt, model, tool permissions) and enables registered things by name. ' +
       'The format has no version: it changes only by adding optional keys. Unknown keys are errors when you write the file; a running project ignores them.',
     type: 'object',
     properties: {
       kortix_version: { const: 3, deprecated: true, description: 'Deprecated: obsolete, the format has no version. Delete the line.' },
-      sandboxes: { type: 'array', deprecated: true, description: 'Deprecated: use `sandbox.templates`.', items: sandboxTemplateSchema() },
+      sandboxes: { type: 'array', deprecated: true, description: 'Deprecated: use `environments`.', items: sandboxTemplateSchema() },
       imports: {
         type: 'array',
         description: 'YAML files or folders whose collections merge into this file.',
         items: { type: 'string', pattern: IMPORT_PATH_PATTERN },
       },
+      config_validator: {
+        ...NON_BLANK_STRING,
+        description: 'Required validator command for platform config writes. Runs the base commit policy in an authenticated caller-owned running project sandbox, never in the API process. The base manifest selects the command and program; KORTIX_CANDIDATE_ROOT points to the complete candidate tree that the policy must read. Session-bound callers use only their own session. Platform writes cannot change or remove an existing config_validator. While enabled, platform writes may edit only existing manifest source files; policy scripts, dependencies, new imports and other repository files require a reviewed Git change. A missing sandbox, timeout or nonzero exit refuses the write with manifest_invalid. The sandbox is the workspace trust boundary: the command can access that sandbox, not only its cleared environment. No sandbox is created or started for a config write.',
+      },
       default_agent: {
         ...NON_BLANK_STRING,
-        description: 'The agent a session or trigger runs when it names none, and the agent My Kortix starts when it names none. A declared agent that is enabled and whose `mode` is `primary` or `all`, or `mykortix` when `builtin_agents.my_kortix` is true. Omitted: My Kortix when it is on.',
+        description: 'The agent a session or trigger runs when it names none, and the agent My Kortix starts when it names none. A declared, enabled agent, or `mykortix` when `builtin_agents.my_kortix` is true. Omitted: My Kortix when it is on.',
       },
       runtime: { type: 'string', enum: [...V2_RUNTIME_VALUES], deprecated: true, description: 'Selects nothing: every new session runs pi.' },
       ...shared,
@@ -1628,8 +1707,8 @@ export function buildManifestSchema(): JsonSchemaFragment {
       agents: {
         type: 'object',
         description:
-          'Agent name → agent block, here or in an imported file. A name is lowercase letters, digits, `-` and `_`, at most 128 characters.',
-        propertyNames: { pattern: SLUG_RE.source },
+          'Agent name → agent block, here or in an imported file. A name is lowercase letters, digits, `-` and `_`, at most 128 characters. `constructor` and `prototype` are reserved.',
+        propertyNames: { pattern: SLUG_RE.source, not: { enum: RESERVED_AGENT_NAMES.filter((name) => SLUG_RE.test(name)) } },
         additionalProperties: agentBlockV3Schema(),
       },
     },

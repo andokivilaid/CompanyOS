@@ -198,8 +198,8 @@ export function CreditsTab({ accountId }: { accountId: string | undefined }) {
         <SettingsTabHeader tab="credits" />
         {accountState.isLoading ? (
           <div className="space-y-4">
-            <Skeleton className="h-40 w-full rounded-md" />
-            <Skeleton className="h-24 w-full rounded-md" />
+            <Skeleton className="h-40 w-full rounded-lg" />
+            <Skeleton className="h-24 w-full rounded-lg" />
           </div>
         ) : (
           <p className="text-muted-foreground text-sm">{t('loadFailed')}</p>
@@ -277,7 +277,7 @@ export function CreditsView({
           credits" is a whole card of its own further down, and a button up
           here would be a second door onto the control two sections below —
           the shape that made the balance hard to find in the first place. */}
-      <div className="bg-popover rounded-md border">
+      <div className="bg-popover rounded-lg border">
         <div className="px-4 py-4">
           <div className="min-w-0">
             <p className="text-muted-foreground text-xs">{t('availableBalance')}</p>
@@ -325,7 +325,7 @@ export function CreditsView({
               restated a fraction the numbers already gave exactly; a single
               meter for the single number that has a ceiling is the case those
               bars were not. */}
-          <div className="bg-popover rounded-md border px-4 py-4">
+          <div className="bg-popover rounded-lg border px-4 py-4">
             <div className="flex items-baseline justify-between gap-4">
               <span className="text-foreground text-sm font-medium">{t('usedThisPeriod')}</span>
               <span
@@ -385,7 +385,7 @@ export function CreditsView({
               <span className="text-muted-foreground text-xs tabular-nums">{period}</span>
             ) : null}
           </div>
-          <div className="bg-popover divide-border grid grid-cols-4 divide-x rounded-md border">
+          <div className="bg-popover divide-border grid grid-cols-4 divide-x rounded-lg border">
             <SpendStat label={t('compute')} value={usage.compute_usd} locale={locale} />
             <SpendStat label={t('storage')} value={usage.storage_usd ?? 0} locale={locale} />
             <SpendStat label="LLM" value={usage.llm_usd} locale={locale} />
@@ -401,10 +401,10 @@ export function CreditsView({
         // saying what is behind the door, one button opening it.
         <section className="space-y-4">
           <Label>{t('history')}</Label>
-          <div className="bg-popover rounded-md border px-4 py-3">
+          <div className="bg-popover rounded-lg border px-4 py-3">
             <div className="flex items-center justify-between gap-4">
               <p className="text-muted-foreground min-w-0 text-xs">{t('historyDescription')}</p>
-              <Button asChild size="sm" variant="outline" className="shrink-0 gap-1.5">
+              <Button asChild variant="outline" className="shrink-0 gap-1.5">
                 <HubLink to={hubTarget(accountId, { tab: 'transactions' })}>
                   <ReceiptIcon className="size-3.5 shrink-0" />
                   {t('openLedger')}

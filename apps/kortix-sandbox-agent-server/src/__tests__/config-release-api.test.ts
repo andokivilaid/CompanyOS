@@ -62,16 +62,17 @@ afterEach(() => {
 })
 
 describe('fetchConfigReleaseDescriptor', () => {
-  test('asks for v3 with the sandbox bearer and returns the validated descriptor', async () => {
+  test('asks for v3 with the sandbox bearer, declares the view capability, and returns the validated descriptor', async () => {
     // The request has no inputs that pick the release: the desired release is
-    // always the base branch's current one. The body only asks for v3.
+    // always the base branch's current one. The body asks for v3 and declares
+    // what this daemon reads: the gzip governance and the session view.
     serveRelease(api, release)
     const descriptor = await fetchConfigReleaseDescriptor(client)
     expect(descriptor).toEqual(release.descriptor)
     const last = api.descriptorRequests.at(-1)!
     expect(last.path).toBe('/v1/workspaces/proj-1/sessions/ses-1/config-release')
     expect(last.authorization).toBe('Bearer tok')
-    expect(last.body).toEqual({ accept: ['config-release-v3'], capabilities: ['agent-config.env-gz.v1'] })
+    expect(last.body).toEqual({ accept: ['config-release-v3'], capabilities: ['agent-config.env-gz.v1', 'config.view.v1'] })
   })
 
   test('accepts an API URL without the /v1 suffix', async () => {
@@ -172,6 +173,29 @@ describe('parseConfigReleaseDescriptor', () => {
     expect(v3.snapshot).toEqual(snapshot)
     expect(parseConfigReleaseDescriptor({ ...valid(), format: 'config-release-v3', archive: null }).snapshot).toBeNull()
     expect(() => parseConfigReleaseDescriptor({ ...valid(), archive: null })).toThrow(/v2 tree release needs its archive/)
+  })
+
+  test('a view is parsed; a descriptor without one parses to the same object as before', () => {
+    const key = 'c'.repeat(64)
+    expect(parseConfigReleaseDescriptor({ ...valid(), view: { key } }).view).toEqual({ key })
+    expect(parseConfigReleaseDescriptor({ ...valid(), view: null }).view).toBeNull()
+    const without = parseConfigReleaseDescriptor(valid())
+    expect('view' in without).toBe(false)
+    expect(without).toEqual(release.descriptor)
+  })
+
+  test('a malformed view is refused before any field is used', () => {
+    for (const view of [{ key: 'short' }, { key: 'C'.repeat(64) }, {}, 'c'.repeat(64)]) {
+      expect(() => parseConfigReleaseDescriptor({ ...valid(), view })).toThrow(/view/)
+    }
+  })
+
+  test('unknown fields are still ignored, at the top and inside the view', () => {
+    const key = 'd'.repeat(64)
+    const parsed = parseConfigReleaseDescriptor({ ...valid(), view: { key, principal: 'agent:x' }, view_v2: { key } })
+    expect(parsed.view).toEqual({ key })
+    expect('view_v2' in parsed).toBe(false)
+    expect(parsed).toEqual({ ...release.descriptor, view: { key } })
   })
 
   test('refuses a snapshot without files, files without a release, and a snapshot URL that is not http(s)', () => {

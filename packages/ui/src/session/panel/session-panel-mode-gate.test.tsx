@@ -27,8 +27,9 @@ function withPanel(node: ReactNode, over: Partial<SessionPanelValue> = {}) {
     sessionId: 's1',
     files: [],
     context: { files: [], web: [], tools: [] },
+    sources: [],
     apps: [],
-    outputsDefaultOpen: false,
+    isSessionBusy: false,
     detail: null,
     terminalOpen: false,
     terminalSwap: false,
@@ -64,13 +65,12 @@ describe('panel mode gate', () => {
       </IntlTestProvider>,
     );
     // No preference read: a persisted Advanced preference cannot change this render.
-    expect(html).toContain('Outputs');
     expect(html).toContain('Context');
   });
 
-  test('EasyPanel renders the card home — Outputs/Context promises, no stepper', () => {
+  test('EasyPanel renders the card home — Context, and no Outputs card while nothing was produced', () => {
     const html = renderToStaticMarkup(withQueryClient(withPanel(<EasyPanel />)));
-    expect(html).toContain('Outputs');
+    expect(html).not.toContain('Outputs');
     expect(html).toContain('Context');
   });
 

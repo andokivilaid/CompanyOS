@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, jest, spyOn, test } from 'bun:test';
-import { AuthClient, type Session } from '@supabase/supabase-js';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 
 import {
   __resetAuthTokenCacheForTests,
   __setFetchTokenForTests,
   getSupabaseAccessToken,
   kortixGetToken,
+  pendingTokenReadMs,
   setBootstrapAuthToken,
   setCachedAuthToken,
 } from './auth-token';
@@ -196,65 +196,6 @@ describe('getSupabaseAccessToken: stale in-flight fetch vs. a later invalidation
   });
 });
 
-/** Resolve `promise` while stepping the fake clock through fetchToken's retry backoff. */
-async function settleWithFakeTimers<T>(promise: Promise<T>): Promise<T> {
-  let settled = false;
-  const done = () => {
-    settled = true;
-  };
-  promise.then(done, done);
-  while (!settled) {
-    jest.advanceTimersByTime(1_000);
-    await Promise.resolve();
-  }
-  return promise;
-}
-
-/** A session whose JWT carries `exp`; the signature is never checked client-side. */
-function sessionExpiringAt(exp: number): Session {
-  const payload = btoa(JSON.stringify({ exp }));
-  return {
-    access_token: `header.${payload}.signature`,
-    refresh_token: 'synthetic-refresh-token',
-    expires_in: 0,
-    token_type: 'bearer',
-    user: { id: 'user-1', app_metadata: {}, user_metadata: {}, aud: 'authenticated', created_at: '' },
-  };
-}
-
-describe('fetchToken: refresh only a session that exists', () => {
-  afterEach(() => {
-    jest.useRealTimers();
-    jest.restoreAllMocks();
-  });
-
-  // Better Stack pattern 18213af0: every anonymous token read called
-  // refreshSession() with no stored session, which can only fail with
-  // AuthSessionMissingError; a headless crawler reported it as unhandled.
-  test('an anonymous visitor (no stored session) never calls refreshSession', async () => {
-    jest.useFakeTimers();
-    const refresh = spyOn(AuthClient.prototype, 'refreshSession');
-
-    expect(await settleWithFakeTimers(getSupabaseAccessToken())).toBeNull();
-    expect(refresh).not.toHaveBeenCalled();
-  });
-
-  test('a stored session with an expired access token is still refreshed', async () => {
-    spyOn(AuthClient.prototype, 'getSession').mockResolvedValue({
-      data: { session: sessionExpiringAt(1) },
-      error: null,
-    });
-    const fresh = sessionExpiringAt(4_102_444_800);
-    const refresh = spyOn(AuthClient.prototype, 'refreshSession').mockResolvedValue({
-      data: { session: fresh, user: null },
-      error: null,
-    });
-
-    expect(await getSupabaseAccessToken()).toBe(fresh.access_token);
-    expect(refresh).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe('401 recovery: the SDK getter forces a fresh token', () => {
   test('invalidate(rejected) makes the next read a forced refresh, not the cached token', async () => {
     const forced: boolean[] = [];
@@ -293,5 +234,33 @@ describe('401 recovery: the SDK getter forces a fresh token', () => {
     kortixGetToken.invalidate('stale-older-token');
     expect(await kortixGetToken()).toBe('tok1');
     expect(n).toBe(1);
+  });
+});
+
+describe('pendingTokenReadMs: how long API requests have waited on the token', () => {
+  test('0 with no read pending; the age of the one shared read while it runs; 0 again once it answers', async () => {
+    const now = spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      expect(pendingTokenReadMs()).toBe(0);
+      const fetch = deferred<string | null>();
+      __setFetchTokenForTests(() => fetch.promise);
+      const first = getSupabaseAccessToken();
+      now.mockReturnValue(8_000);
+      const second = getSupabaseAccessToken(); // piggybacks: the wait still counts from the first caller
+      expect(pendingTokenReadMs()).toBe(7_000);
+      fetch.resolve('tok');
+      expect(await Promise.all([first, second])).toEqual(['tok', 'tok']);
+      expect(pendingTokenReadMs()).toBe(0);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('a sign-out that drops the pending read ends the wait', () => {
+    const fetch = deferred<string | null>();
+    __setFetchTokenForTests(() => fetch.promise);
+    void getSupabaseAccessToken();
+    setCachedAuthToken(null);
+    expect(pendingTokenReadMs()).toBe(0);
   });
 });

@@ -16,6 +16,9 @@ import { HTTPException } from 'hono/http-exception';
 // The permit is released when the read SETTLES, not when the request deadline
 // answers 503: the deadline does not cancel the statements, so a permit freed
 // at the 503 would let the pool fill with orphaned scans anyway.
+//
+// `createReadPermits` builds the same guard with another limit for another
+// read: the trigger-runs list caps its spend read with it (projects/trigger-runs.ts).
 
 export const COST_READ_CODE = 'cost_read_busy' as const;
 
@@ -23,14 +26,11 @@ const RETRY_AFTER_SECONDS = 5;
 
 export const COST_READ_MAX_WAITING = 3;
 
-let running = false;
-const waiting: Array<() => void> = [];
-
-function busy(): HTTPException {
+function busy(message: string): HTTPException {
   const body = {
     error: 'rate_limit_exceeded',
     code: COST_READ_CODE,
-    message: 'Too many cost reads are queued on this server. Retry shortly.',
+    message,
     retry_after_seconds: RETRY_AFTER_SECONDS,
   };
   return new HTTPException(429, {
@@ -42,21 +42,39 @@ function busy(): HTTPException {
   });
 }
 
-export async function withCostReadGuard<T>(read: () => Promise<T>): Promise<T> {
-  if (running) {
-    if (waiting.length >= COST_READ_MAX_WAITING) throw busy();
-    // The permit is handed over directly, so `running` stays true across the handoff.
-    await new Promise<void>((resolve) => waiting.push(resolve));
-  }
-  running = true;
-  try {
-    return await read();
-  } finally {
-    const next = waiting.shift();
-    if (next) next();
-    else running = false;
-  }
+/**
+ * Per-process read permits: at most `limit` reads run at once, up to
+ * `maxWaiting` more queue behind them holding no connection, and any further
+ * read is refused at once with the retryable 429 `cost_read_busy` (the SDK and
+ * the UI treat it as expected, not as a failure). A permit is released when the
+ * read settles, not when the request deadline answers 503.
+ */
+export function createReadPermits(options: { limit: number; maxWaiting: number; message: string }) {
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  return async function withPermit<T>(read: () => Promise<T>): Promise<T> {
+    if (running >= options.limit) {
+      if (waiting.length >= options.maxWaiting) throw busy(options.message);
+      // The permit is handed over directly, so `running` keeps counting it across the handoff.
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    } else {
+      running += 1;
+    }
+    try {
+      return await read();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
 }
+
+export const withCostReadGuard = createReadPermits({
+  limit: 1,
+  maxWaiting: COST_READ_MAX_WAITING,
+  message: 'Too many cost reads are queued on this server. Retry shortly.',
+});
 
 // Drizzle builders execute on each then() call. Assimilate them once, then
 // drain those same executions before a failed report returns its permit.

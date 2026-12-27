@@ -1,4 +1,6 @@
+import type { SessionDeliveryOutcome } from './types';
 import type { SessionPromptAdmissionReason } from '@kortix/api-contract';
+import { notifyAuthorOfUndeliveredMessage } from './undelivered-notice';
 import { projectSessions, sessionLifecycleCommands } from '@kortix/db';
 import { and, eq, sql } from 'drizzle-orm';
 import { releaseCreateClaims } from '../../channels/core/threads';
@@ -14,6 +16,7 @@ import { transitionSession } from './status-transitions';
 import { type CommandLease, logLeaseLost, ownedByLease } from './command-lease';
 import { withNextDeliveryAttempt } from './prompt-payload';
 import { heldSql, notHeldSql, notStopPausedSql, stopPausedOnDeliverySql } from './delivery-state';
+import { recordChannelCommandOutcome } from '../../channels/core/delivery-health';
 
 /**
  * Put a claimed row back WITHOUT counting the claim as an attempt.
@@ -205,25 +208,20 @@ export async function recordSteerFallback(
  * caller can drain exactly it.
  */
 export async function promoteNextInboxRow(sessionId: string): Promise<string | null> {
-  const [next] = await db
-    .select({
-      commandId: sessionLifecycleCommands.commandId,
-      idempotencyKey: sessionLifecycleCommands.idempotencyKey,
-    })
+  const eligible = and(
+    eq(sessionLifecycleCommands.sessionId, sessionId),
+    eq(sessionLifecycleCommands.commandType, 'continue_session'),
+    eq(sessionLifecycleCommands.status, 'queued'),
+    notHeldSql,
+    sql`(${sessionLifecycleCommands.result} ? 'admission_reason' OR ${sessionLifecycleCommands.availableAt} <= now())`,
+  );
+  const next = db
+    .select({ commandId: sessionLifecycleCommands.commandId })
     .from(sessionLifecycleCommands)
-    .where(
-      and(
-        eq(sessionLifecycleCommands.sessionId, sessionId),
-        eq(sessionLifecycleCommands.commandType, 'continue_session'),
-        eq(sessionLifecycleCommands.status, 'queued'),
-        notHeldSql,
-        sql`(${sessionLifecycleCommands.result} ? 'admission_reason' OR ${sessionLifecycleCommands.availableAt} <= now())`,
-      ),
-    )
+    .where(eligible)
     .orderBy(...inboxOrderBy())
     .limit(1);
-  if (!next) return null;
-  await db
+  const [promoted] = await db
     .update(sessionLifecycleCommands)
     // A woken row starts the backoff curve again, so it never sits out the
     // stale-wait minute (`INBOX_STALE_ORDER_BACKOFF_MS`) after its kick.
@@ -232,13 +230,11 @@ export async function promoteNextInboxRow(sessionId: string): Promise<string | n
       result: sql`${sessionLifecycleCommands.result} - 'admission_refusals'`,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(sessionLifecycleCommands.commandId, next.commandId),
-        eq(sessionLifecycleCommands.status, 'queued'),
-      ),
-    );
-  return next.idempotencyKey ?? null;
+    // The scalar subquery fixes one candidate. Recheck that same row after
+    // a concurrent hold/status write wins its lock; never skip to a follower.
+    .where(and(sql`${sessionLifecycleCommands.commandId} = (${next})`, eligible))
+    .returning({ idempotencyKey: sessionLifecycleCommands.idempotencyKey });
+  return promoted?.idempotencyKey ?? null;
 }
 
 export async function markCommandQueued(
@@ -345,7 +341,10 @@ export async function markCommandForwarded(
     .set({
       status: 'succeeded',
       sessionId,
-      result: sql`${JSON.stringify(forwarded)}::jsonb || CASE
+      result: sql`jsonb_strip_nulls(jsonb_build_object('trigger_capacity_routing',
+        COALESCE(${sessionLifecycleCommands.payload}->'capacityRouting',
+          ${sessionLifecycleCommands.result}->'trigger_capacity_routing')))
+        || ${JSON.stringify(forwarded)}::jsonb || CASE
         WHEN COALESCE(${sessionLifecycleCommands.payload}->>'consumedOnDelivery', '') = 'true'
         THEN '{"status": "delivered"}'::jsonb
         WHEN ${stopPausedOnDeliverySql}
@@ -396,8 +395,11 @@ export async function markCommandFailed(
   opts: {
     retryable: boolean;
     attempts: number;
+    deliveryOutcome?: SessionDeliveryOutcome;
     sessionId?: string | null;
     result?: Record<string, unknown>;
+    /** The prompt was fenced by goal state, not by an unhealthy session. */
+    keepSession?: boolean;
     /** The row gave up because its runtime could not be reached. On a
      *  `failed` session the prompts behind it give up with it
      *  (`deadLetterPromptsOfFailedSession`). */
@@ -430,7 +432,7 @@ export async function markCommandFailed(
   // console.warn deep in the drain — invisible to alerting while the user's
   // session sat "queued — agent picking up" forever. Make it a real error.
   const payload = (row.payload ?? {}) as Record<string, unknown>;
-  const cause = deadLetterCause(error);
+  const cause = deadLetterCause(error, opts.deliveryOutcome);
   // Severity follows the CAUSE — see `deadLetterCause` and the sampler above:
   // a terminal customer-state refusal (out of credits, a model the account is
   // not entitled to, a workspace mode its manifest forbids) is not a platform
@@ -464,7 +466,7 @@ export async function markCommandFailed(
   // A channel reply or a question answer showed its failure where it was sent;
   // the direct call it replaced never parked the session either.
   const isDirectFollowUp = (row.payload as { directFollowUp?: unknown } | null)?.directFollowUp === true;
-  if (row.commandType === 'continue_session' && row.sessionId && !isInboxPrompt && !isDirectFollowUp) {
+  if (row.commandType === 'continue_session' && row.sessionId && !isInboxPrompt && !isDirectFollowUp && !opts.keepSession) {
     // Park the target session 'failed': findReusableTriggerSession skips failed
     // sessions, so a `session_mode = "reuse"` trigger's next fire creates a
     // FRESH session instead of re-aiming prompts at a wedged one — the proven
@@ -506,6 +508,10 @@ export async function markCommandFailed(
     await raiseTriggerAlert({ projectId: row.projectId, accountId: row.accountId, slug: triggerSlug, source: 'fire', error });
   }
 
+  // A channel's message given up: the channel's owners see it on the channel
+  // and hear about a new failure streak once (channels/core/delivery-health.ts).
+  await recordChannelCommandOutcome(row, { ok: false, error });
+
   // A channel create given up frees its thread: the next message starts at
   // once instead of waiting out the claim.
   if (row.commandType === 'create_session' && Array.isArray(payload.postCreate)) {
@@ -520,6 +526,10 @@ export async function markCommandFailed(
         error: err instanceof Error ? err.message : String(err),
       }));
   }
+
+  // An agent's message given up: the agent was told at send time that it was
+  // accepted, so it hears that it never arrived (`undelivered-notice.ts`).
+  await notifyAuthorOfUndeliveredMessage(row, error);
 
   // A dead-lettered head opens no turn, so no turn end wakes the prompt behind
   // it. Make that row due now; the worker tick drains it within ~1 s.

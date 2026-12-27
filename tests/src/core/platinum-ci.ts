@@ -218,7 +218,7 @@ function platinumWarmEntrypoint(): string {
     'dockerd --host=unix:///var/run/docker.sock >/workspace/kortix-template-dockerd.log 2>&1 &',
     "timeout 180 sh -c 'until docker info >/dev/null 2>&1; do sleep 1; done'",
     'docker info >/dev/null',
-    "timeout 2400 sh -c 'until pnpm exec supabase start --ignore-health-check; do sleep 30; done'",
+    "timeout 2400 sh -c 'until pnpm exec supabase start --ignore-health-check -x postgrest; do sleep 30; done'",
     'docker image ls -q | sort -u | wc -l > /workspace/.kortix-ci-warm-ready',
     "grep -Eq '^[1-9][0-9]*$' /workspace/.kortix-ci-warm-ready",
     'docker image ls --digests',
@@ -410,9 +410,15 @@ export class PlatinumApi {
  * row 10000 (`pagination_limit`, HTTP 400). `regions=local` keeps the
  * single-region contract, which has no cap. CI boxes and preview hosts are
  * created in the home region.
+ *
+ * No `paginated=true`: it makes Platinum count every row of the org for each
+ * page. The shared org holds ~18,000 live sandboxes (2026-12-07), and the
+ * whole-list walks of previews took 14-77 s a page, most of Platinum Prod's
+ * database IO. The bare array answers; a walk ends at its first short page.
+ * `state` narrows the walk to what the caller needs.
  */
-export function platinumSandboxListPath(limit: number, offset: number): string {
-  return `/v1/sandboxes?paginated=true&limit=${limit}&regions=local&offset=${offset}`;
+export function platinumSandboxListPath(limit: number, offset: number, state?: string): string {
+  return `/v1/sandboxes?limit=${limit}&regions=local&offset=${offset}${state ? `&state=${encodeURIComponent(state)}` : ''}`;
 }
 
 async function waitForTemplate(

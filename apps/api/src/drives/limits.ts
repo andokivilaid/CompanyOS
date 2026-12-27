@@ -8,6 +8,7 @@
 // `driveProjectBytes` / `driveAccountBytes` entitlement override. Platinum's
 // own limits stay behind these, and its refusals are mapped in volumes.ts.
 
+import { failureText } from '../shared/error-cause';
 import { drives } from '@kortix/db';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { config } from '../config';
@@ -107,7 +108,7 @@ export async function driveLimitsFor(accountId: string): Promise<DriveLimits> {
     resolveAccountBilling(accountId).catch((err) => {
       logger.warn('[drives] reading the plan for the Files limits failed; the free plan applies', {
         accountId,
-        error: err instanceof Error ? err.message : String(err),
+        error: failureText(err),
       });
       return null;
     }),
@@ -173,7 +174,8 @@ async function readVolumeUsage(drive: UsageDrive): Promise<VolumeUsage | null> {
     const value: VolumeUsage = {
       usedBytes: Number(info.usage?.logical_bytes ?? info.logical_bytes ?? 0),
       fileCount: Number(info.usage?.file_count ?? info.file_count ?? 0),
-      head: info.head_commit_id ?? null,
+      // A shared volume has no folder sizes to look up (drives/volumes.ts volumeFolderUsage): no head to key them by.
+      head: info.type === 'sharedfs' ? null : (info.head_commit_id ?? null),
       folders: measuredFolders(info.folders),
       at: Date.now(),
     };

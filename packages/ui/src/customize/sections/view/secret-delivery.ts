@@ -11,10 +11,15 @@ import type {
 } from '@kortix/sdk';
 
 import {
-  LLM_PROVIDERS,
-  type LlmProviderEntry,
-  getLlmProviderCatalogRevision,
-} from '../../../internal/lib/llm-providers';
+  CATALOG_PROVIDER_ENV,
+  PROVIDER_LABELS,
+  providerAuthRequirement,
+} from '@kortix/llm-catalog/lite';
+import {
+  getLiveProviderHostEntries,
+  getProviderApiHost,
+  getProviderHostsRevision,
+} from '../../../internal/lib/provider-api-hosts';
 
 export type ConnectorBindingOption = {
   slug: string;
@@ -57,12 +62,14 @@ export type SecretExposure = 'enforced' | 'environment' | 'disabled';
  *  - `llm_gateway` — the LLM providers screen (`provider-connect.tsx`).
  *  - `connector`   — the connector binding, whose own control stays editable.
  *  - `git`         — the git-connection flow (`apps/api/src/projects/lib/git.ts`).
+ *  - `browser`     — a website login link; the sandbox browser types it
+ *                    (`apps/api/src/projects/lib/browser-logins.ts`).
  *
  * Offering any of them in the exposure picker would offer a choice that does
  * not exist, and saving would move the secret off the consumer the assigning
  * flow reads.
  */
-export type SecretUsage = 'agent' | 'llm_gateway' | 'connector' | 'git';
+export type SecretUsage = 'agent' | 'llm_gateway' | 'connector' | 'git' | 'browser';
 
 /** The stored `strategy` + `consumer` pair one exposure writes (spec §3). */
 export function secretExposureTarget(exposure: SecretExposure): {
@@ -108,6 +115,7 @@ export function secretUsage(
   if (consumer === 'llm_gateway') return 'llm_gateway';
   if (consumer === 'connector') return 'connector';
   if (consumer === 'git_proxy') return 'git';
+  if (consumer === 'browser') return 'browser';
   return 'agent';
 }
 
@@ -129,7 +137,7 @@ export function secretUsageIsAssigned(
   // connector-scoped setup link and never bound) has no owning flow to
   // disconnect: its owner picks its delivery.
   if (consumer === 'connector') return opts?.connectorBound ?? true;
-  return consumer === 'llm_gateway' || consumer === 'git_proxy';
+  return consumer === 'llm_gateway' || consumer === 'git_proxy' || consumer === 'browser';
 }
 
 /** What the row's surroundings say about its usage. */
@@ -233,9 +241,8 @@ export type SecretDeliveryPresentation = {
  * the mode that needs no setup and works the same on every provider. It is
  * warning-toned everywhere it renders — it is the only value whose plaintext
  * lands in a process the agent can read, an honest label, not an alarm.
- * `enforced` sits second and is an EXPERIMENTAL opt-in behind the
- * `secrets_egress` flag (still in testing): the value never enters the sandbox,
- * Kortix substitutes it outside on an approved host. `disabled` closes the list
+ * `enforced` sits second: the value never enters the sandbox, Kortix
+ * substitutes it outside on an approved host. `disabled` closes the list
  * because it is an off switch, not a delivery mode.
  */
 const EXPOSURE_PRESENTATIONS: Record<SecretExposure, SecretDeliveryPresentation> = {
@@ -290,6 +297,11 @@ const ASSIGNED_USAGE_PRESENTATIONS: Record<
     description: 'Spent for repository access. It never enters the sandbox.',
     tone: 'secondary',
   },
+  browser: {
+    label: 'Website login',
+    description: 'Typed by the session browser on its sites only. It never enters the environment.',
+    tone: 'secondary',
+  },
 };
 
 export type SecretDeliveryLegendEntry = SecretDeliveryPresentation & {
@@ -306,16 +318,8 @@ export type SecretDeliveryLegendEntry = SecretDeliveryPresentation & {
  * The Secrets page renders this as its "What each Access value means" legend.
  * It reads the same tables the picker and each row's badge read, which is the
  * only reason the three can be trusted to agree.
- *
- * `showEnforced` drops the experimental "Enforce at the network" definition
- * when no row uses it and the `secrets_egress` flag is off — the legend must
- * not explain a value the picker never offers, or the page reintroduces exactly
- * the network-boundary confusion the flag hides.
  */
-export function secretDeliveryLegend(
-  showEnforced = true,
-  tI18nComplete?: UiTranslator,
-): SecretDeliveryLegendEntry[] {
+export function secretDeliveryLegend(tI18nComplete?: UiTranslator): SecretDeliveryLegendEntry[] {
   const exposurePresentations = tI18nComplete
     ? localizeUiCatalog(EXPOSURE_PRESENTATIONS, tI18nComplete, PRODUCT_CATALOG_TRANSLATION_KEYS)
     : EXPOSURE_PRESENTATIONS;
@@ -327,13 +331,11 @@ export function secretDeliveryLegend(
       )
     : ASSIGNED_USAGE_PRESENTATIONS;
   return [
-    ...(Object.keys(exposurePresentations) as SecretExposure[])
-      .filter((key) => showEnforced || key !== 'enforced')
-      .map((key) => ({
-        key,
-        kind: 'exposure' as const,
-        ...exposurePresentations[key],
-      })),
+    ...(Object.keys(exposurePresentations) as SecretExposure[]).map((key) => ({
+      key,
+      kind: 'exposure' as const,
+      ...exposurePresentations[key],
+    })),
     ...(Object.keys(assignedUsagePresentations) as Exclude<SecretUsage, 'agent'>[]).map((key) => ({
       key,
       kind: 'usage' as const,
@@ -421,15 +423,35 @@ function looksLikeSigningCredential(value: string): boolean {
  * revision-keyed cache, for the same reason: the live catalog fetch replaces
  * `LLM_PROVIDERS` in place.
  */
+interface SlimProviderHostEntry {
+  id: string;
+  label: string;
+  apiHost: string | null;
+}
+
 let cachedCatalogRevision = -1;
-let cachedProviderByEnvVar = new Map<string, LlmProviderEntry>();
-function providerByEnvVar(): Map<string, LlmProviderEntry> {
-  const revision = getLlmProviderCatalogRevision();
+let cachedProviderByEnvVar = new Map<string, SlimProviderHostEntry>();
+function providerByEnvVar(): Map<string, SlimProviderHostEntry> {
+  const revision = getProviderHostsRevision();
   if (revision === cachedCatalogRevision) return cachedProviderByEnvVar;
-  const map = new Map<string, LlmProviderEntry>();
-  for (const entry of LLM_PROVIDERS) {
-    for (const method of entry.authRequirement.methods) {
-      for (const envVar of method.envVars) if (!map.has(envVar)) map.set(envVar, entry);
+  const map = new Map<string, SlimProviderHostEntry>();
+  const live = getLiveProviderHostEntries();
+  if (live) {
+    for (const entry of live) {
+      const slim: SlimProviderHostEntry = { id: entry.id, label: entry.label, apiHost: entry.apiHost };
+      for (const envVar of entry.envVars) if (!map.has(envVar)) map.set(envVar, slim);
+    }
+  } else {
+    for (const entry of CATALOG_PROVIDER_ENV) {
+      const auth = providerAuthRequirement({ id: entry.id, env: entry.env });
+      const slim: SlimProviderHostEntry = {
+        id: entry.id,
+        label: PROVIDER_LABELS[entry.id] ?? entry.id,
+        apiHost: getProviderApiHost(entry.id),
+      };
+      for (const method of auth.methods) {
+        for (const envVar of method.envVars) if (!map.has(envVar)) map.set(envVar, slim);
+      }
     }
   }
   cachedProviderByEnvVar = map;
@@ -452,7 +474,7 @@ const WELL_KNOWN_API_HOSTS: Readonly<Record<string, string>> = {
 };
 
 /** The catalog host, or the curated fallback for an SDK-hardcoded provider. */
-function providerApiHost(provider: LlmProviderEntry | null): string | null {
+function providerApiHost(provider: SlimProviderHostEntry | null): string | null {
   if (!provider) return null;
   return provider.apiHost ?? WELL_KNOWN_API_HOSTS[provider.id] ?? null;
 }
@@ -470,15 +492,14 @@ function providerApiHost(provider: LlmProviderEntry | null): string | null {
  *  2. **A known model key.** `environment`, but the vendor's API host is still
  *     prefilled from the same catalog the LLM providers screen reads (or
  *     `WELL_KNOWN_API_HOSTS` when that provider's SDK hardcodes the URL). The
- *     host waits ready so that a project which has turned ON the experimental
- *     `secrets_egress` flag and switches to enforced does not have to type it.
+ *     host waits ready so that a person who switches to enforced does not
+ *     have to type it.
  *  3. **Everything else.** `environment` with an empty host list.
  *
  * The default is ALWAYS `environment`: the real value loads into the sandbox,
  * the mode that needs no setup and works on every provider. Enforced (network
- * substitution) is an experimental opt-in behind `secrets_egress`; a new secret
- * is never defaulted onto it, so the default never points at an option the
- * picker may not even show.
+ * substitution) is a per-secret choice; a new secret is never defaulted onto
+ * it, because an enforced secret needs its approved hosts first.
  */
 export function classifyNewSecret(input: { key: string; value: string }): SecretClassification {
   const key = input.key.trim().toUpperCase();
@@ -525,27 +546,17 @@ export type SecretExposureOption = SecretDeliveryPresentation & {
 /**
  * The exposures the user may pick.
  *
- * `environment` and `disabled` are always offered. `enforced` (network
- * substitution) is experimental and appears ONLY when `egressAvailable` — the
- * project has turned on the `secrets_egress` flag, or the row being edited is
- * already enforced (so a legacy/enforced secret stays readable and can be moved
- * off enforcement even after the flag is switched back off). The default is
- * always `environment`, so hiding `enforced` never leaves the picker pointing
- * at an option that is not present.
+ * All three are always offered: `environment`, `enforced` (network
+ * substitution) and `disabled`. A new secret defaults to `environment`.
  */
-export function secretExposureOptions(
-  egressAvailable: boolean,
-  tI18nComplete?: UiTranslator,
-): SecretExposureOption[] {
+export function secretExposureOptions(tI18nComplete?: UiTranslator): SecretExposureOption[] {
   const presentations = tI18nComplete
     ? localizeUiCatalog(EXPOSURE_PRESENTATIONS, tI18nComplete, PRODUCT_CATALOG_TRANSLATION_KEYS)
     : EXPOSURE_PRESENTATIONS;
-  return (Object.keys(presentations) as SecretExposure[])
-    .filter((exposure) => egressAvailable || exposure !== 'enforced')
-    .map((exposure) => ({
-      exposure,
-      ...presentations[exposure],
-    }));
+  return (Object.keys(presentations) as SecretExposure[]).map((exposure) => ({
+    exposure,
+    ...presentations[exposure],
+  }));
 }
 
 export type SecretDeliveryBlockedReason = 'no_agent_grant';
@@ -1009,6 +1020,7 @@ export function canSaveSecretDelivery(input: {
   selectedConnectorCount?: number;
   /** Who can use the value changed — saving that alone is a real edit. */
   audienceChanged?: boolean;
+  policyChanged?: boolean;
 }): boolean {
   const hasValue = Boolean(input.value.trim());
   if (!input.isEdit && !input.key.trim()) return false;
@@ -1035,6 +1047,7 @@ export function canSaveSecretDelivery(input: {
     !input.isEdit ||
     hasValue ||
     input.nextStrategy !== input.currentStrategy ||
-    input.audienceChanged === true
+    input.audienceChanged === true ||
+    (input.nextStrategy === 'egress' && input.policyChanged === true)
   );
 }

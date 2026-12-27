@@ -4,6 +4,7 @@ import {
   approvalPreviewReviewable,
   buildArgsPreviewDetails,
   isSecretKey,
+  outputForAgent,
   summarizeArgsPreview,
 } from './args-preview';
 
@@ -24,6 +25,11 @@ describe('isSecretKey', () => {
       'private_key',
       'signature',
       'oauth.access_token',
+      // Kortix Vault's secret arguments.
+      'secure_note',
+      'secret_fields',
+      'recovery_codes',
+      'qr_image',
     ]) {
       expect(isSecretKey(key)).toBe(true);
     }
@@ -44,6 +50,30 @@ describe('isSecretKey', () => {
 });
 
 describe('buildArgsPreview', () => {
+  test('never shows a two-factor key or recovery code, whatever the field is called', () => {
+    const preview = buildArgsPreview({
+      uri: 'otpauth://totp/Example:otto@example.test?secret=JBSWY3DPEHPK3PXP&issuer=Example',
+      setup: { link: 'otpauth-migration://offline?data=CjEKCkhlbGxvId6tvu8' },
+      recovery_codes: ['aaaa-1111', 'bbbb 2222'],
+      backupCodes: 'cccc-3333',
+      issuer: 'Example',
+    });
+    expect(JSON.stringify(preview)).not.toMatch(/JBSWY3DPEHPK3PXP|CjEKCkhl|aaaa-1111|cccc-3333/);
+    expect(preview).toMatchObject({ uri: REDACTED, setup: { link: REDACTED }, recovery_codes: REDACTED, backupCodes: REDACTED, issuer: 'Example' });
+  });
+
+  test('a QR image or other base64 wrapped across lines is omitted; prose and links around it stay readable', () => {
+    // 64 characters: the line length of `base64 -w 64` and PEM.
+    const line = 'iVBORw0KGgoAAAANSUhEUgAAA4QAAAJYCAMAAAANG9jpAAAACVBMVEX0iVBORw0K';
+    const wrapped = `${line}\n${line}\n${line}\n${line}=`;
+    expect(buildArgsPreview({ qr_image: wrapped, image: wrapped })).toEqual({
+      qr_image: REDACTED,
+      image: `[${line.length} chars omitted]\n[${line.length} chars omitted]\n[${line.length} chars omitted]\n[${line.length + 1} chars omitted]`,
+    });
+    const body = 'Please review https://docs.example.test/guides/two-factor/setup?step=verify&utm_source=newsletter-december today.';
+    expect(buildArgsPreview({ body })).toEqual({ body });
+  });
+
   test('keeps the fields a human needs to judge an email send', () => {
     const preview = buildArgsPreview({
       to: 'stranger@other-company.test',
@@ -218,5 +248,27 @@ describe('approvalPreviewReviewable', () => {
       false,
     );
     expect(approvalPreviewReviewable(null)).toBe(false);
+  });
+});
+
+describe('outputForAgent', () => {
+  test('a large result is cut, never lost', () => {
+    const issues = Array.from({ length: 100 }, (_, n) => ({ number: n, body: 'a long issue text '.repeat(40) }));
+    const text = outputForAgent({ issues });
+    expect(text).toStartWith('{"issues":[{"number":0,"body":"a long issue text');
+    expect(text).toEndWith('… [truncated]');
+    expect(text.length).toBeLessThan(17_000);
+  });
+
+  test('a long id inside JSON text keeps every digit', () => {
+    expect(JSON.parse(outputForAgent('{"id":1234567890123456789,"n":5,"ratio":0.25}'))).toEqual({ id: '1234567890123456789', n: 5, ratio: 0.25 });
+  });
+
+  test('a result that is JSON in a text field stays readable, and its credentials do not', () => {
+    const rows = Array.from({ length: 40 }, (_, n) => n);
+    const text = JSON.stringify({ rows, access_token: 'synthetic-value' });
+    expect(JSON.parse(outputForAgent({ content: [{ type: 'text', text }] }))).toEqual({
+      content: [{ type: 'text', text: { rows, access_token: REDACTED } }],
+    });
   });
 });

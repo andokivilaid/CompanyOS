@@ -1,3 +1,5 @@
+import { loadEnv } from "../../../src/core/env";
+import { totpStepUpSession } from "../../../src/fixtures/supabase";
 import {
   expect,
   test as browserTest,
@@ -23,7 +25,7 @@ export function defineNativeDesktopParity(): void {
 const nativeBrowserTest =
   process.env.E2E_DESKTOP_NATIVE === "1" ? browserTest : null;
 nativeBrowserTest?.(
-  "27 — desktop parity keeps the collapsed Customize header draggable",
+  "27 — desktop parity keeps the tab strip draggable while the sidebar is closed",
   async ({ baseURL }) => {
     browserTest.setTimeout(120_000);
     const databaseUrl = desktopDatabaseUrl();
@@ -43,17 +45,14 @@ nativeBrowserTest?.(
       await installBrowserSessionDirect(
         main,
         session,
-        `${baseURL}/workspaces/${project.id}/customize/agents`,
+        `${baseURL}/workspaces/${project.id}/settings/agents`,
         authOptions,
       );
       await selectAccountForUi(main, accounts[0].account_id);
       await dismissOnboarding(main);
       await main.getByRole("button", { name: "Collapse sidebar" }).click();
-      // The Agents index header (`CustomizeHeader`): the one title-bar row
-      // every Customize page draws, now that Customize has no top bar.
-      const row = main
-        .locator("header.kx-titlebar-row[data-sidebar-collapsed='true']")
-        .first();
+      // The tab strip is the window's title bar: every page draws below it.
+      const row = main.locator(".kx-desktop-tabstrip[data-sidebar-collapsed]");
       await expect(row).toBeVisible();
       const dragPoint = () =>
         row.evaluate((element) => {
@@ -72,7 +71,7 @@ nativeBrowserTest?.(
           return null;
         });
       expect(await dragPoint()).not.toBeNull();
-      const control = row.getByRole("button", { name: "New agent" });
+      const control = row.getByRole("button", { name: "New tab", exact: true });
       await expect(control).toBeVisible();
       expect(
         await control.evaluate((element) => getComputedStyle(element).webkitAppRegion),
@@ -83,6 +82,103 @@ nativeBrowserTest?.(
       const opener = main.getByRole("button", { name: "Open sidebar" });
       await opener.hover();
       expect(await dragPoint()).not.toBeNull();
+    } finally {
+      await native.dispose();
+      await dispose();
+    }
+  },
+);
+nativeBrowserTest?.(
+  "27 — desktop parity closes tabs in browser order, a popup first, and the window with the last tab",
+  async ({ baseURL }) => {
+    browserTest.setTimeout(300_000);
+    const native = await openNativeDesktop(baseURL!, "close-tab");
+    const { session, accounts, project, dispose } = await provisionDesktopScene({
+      databaseUrl: desktopDatabaseUrl(),
+      emailPrefix: "e2e-desktop-close-tab",
+      name: "Desktop close tab",
+    });
+    try {
+      const app = await native.launch();
+      const main = app
+        .windows()
+        .find((window) => window.url().startsWith(baseURL!));
+      if (!main) throw new Error("native main window not found");
+      // The shell answers the unload prompt, not Playwright.
+      main.on("dialog", () => {});
+      await installBrowserSessionDirect(
+        main,
+        session,
+        `${baseURL}/workspaces/${project.id}/review`,
+        authOptions,
+      );
+      await selectAccountForUi(main, accounts[0].account_id);
+      await dismissOnboarding(main);
+      const strip = main.locator("[data-kx-desktop-tabs]");
+      const tabs = strip.getByRole("tab");
+      const active = strip.locator("[role=tab][aria-selected=true]");
+      const openPage = async (name: string, href: string) => {
+        await main.locator(`a[href="/workspaces/${project.id}/${href}"]`).first().click();
+        await expect(active).toContainText(name, { timeout: 120_000 });
+      };
+      // What Mod+W runs: the menu item, with the window that has focus.
+      const closeTab = (target: "main" | "popup") =>
+        app.evaluate(({ BrowserWindow, Menu }, wanted) => {
+          const window = BrowserWindow.getAllWindows().find(
+            (candidate) =>
+              (candidate.webContents.getURL() === "about:blank") === (wanted === "popup"),
+          );
+          const item = Menu.getApplicationMenu()?.getMenuItemById("kx-file-close-tab");
+          if (!window || !item) throw new Error(`Close Tab unavailable for ${wanted}`);
+          item.click(undefined, window, undefined);
+        }, target);
+
+      await openPage("Drive", "drive");
+      await openPage("Apps", "apps");
+      await openPage("Artifacts", "artifacts");
+      // Review was in front last, but Drive's right neighbour is Apps.
+      await tabs.nth(0).click();
+      await expect(active).toContainText("Review");
+      await tabs.nth(1).click();
+      await expect(active).toContainText("Drive");
+      await closeTab("main");
+      await expect(tabs).toHaveCount(3);
+      await expect(active).toContainText("Apps");
+
+      await tabs.nth(0).click({ button: "middle" });
+      await expect(tabs).toHaveCount(2);
+      await expect(active).toContainText("Apps");
+
+      await main.evaluate(() => {
+        window.open("", "connector-auth", "width=520,height=720");
+      });
+      await expect.poll(() => app.windows().length).toBe(2);
+      await closeTab("popup");
+      await expect.poll(() => app.windows().length).toBe(1);
+      await expect(tabs).toHaveCount(2);
+
+      await tabs.nth(1).click();
+      await expect(active).toContainText("Artifacts");
+      await closeTab("main");
+      await expect(tabs).toHaveCount(1);
+      await expect(active).toContainText("Apps");
+
+      const answerUnload = (response: number) =>
+        app.evaluate(({ dialog }, answer) => {
+          dialog.showMessageBoxSync = () => answer;
+        }, response);
+      await main.evaluate(() =>
+        window.addEventListener("beforeunload", (event) => event.preventDefault()),
+      );
+      await active.click();
+      await answerUnload(1);
+      await closeTab("main");
+      await expect(tabs).toHaveCount(1);
+      await expect(active).toContainText("Apps");
+      expect(main.isClosed()).toBe(false);
+      await answerUnload(0);
+      await closeTab("main");
+      await expect.poll(() => main.isClosed()).toBe(true);
     } finally {
       await native.dispose();
       await dispose();
@@ -110,15 +206,19 @@ nativeBrowserTest?.(
       // Electron answers the native unload prompt. Prevent Playwright from
       // dismissing a Chromium dialog that Electron already consumed.
       main.on("dialog", () => {});
-      const agentUrl = `${baseURL}/workspaces/${project.id}/customize/agents/kortix`;
+      const agentUrl = `${baseURL}/workspaces/${project.id}/settings/agents/worker`;
       await installBrowserSessionDirect(main, session, agentUrl, authOptions);
       await selectAccountForUi(main, accounts[0].account_id);
       await dismissOnboarding(main);
       await main.goto(agentUrl);
       // The Overview's description is its text until clicked, then a field.
-      await main.getByRole("button", { name: "Description", exact: true }).click({ timeout: 60_000 });
-      const description = main.getByRole("textbox", { name: /Description/i });
-      await expect(description).toBeVisible({ timeout: 60_000 });
+      const openDescription = async (page: typeof main) => {
+        await page.getByRole("button", { name: "Description", exact: true }).click({ timeout: 60_000 });
+        const field = page.getByRole("textbox", { name: /Description/i });
+        await expect(field).toBeVisible();
+        return field;
+      };
+      const description = await openDescription(main);
       const original = await description.inputValue();
       const draft = `${original} Unsaved desktop draft`;
 
@@ -170,7 +270,7 @@ nativeBrowserTest?.(
 
       await description.fill(draft);
       await expect(
-        main.getByRole("button", { name: /Save/i }).last(),
+        main.getByRole("button", { name: /^Save/ }).last(),
       ).toBeVisible();
       await main.keyboard.press("Meta+R");
       await expect.poll(async () => (await calls()).length).toBe(1);
@@ -182,15 +282,17 @@ nativeBrowserTest?.(
       await setResponse(0);
       await main.keyboard.press("Meta+R");
       await expect.poll(async () => (await calls()).length).toBe(2);
-      await expect(description).toHaveValue(original, { timeout: 60_000 });
+      await openDescription(main);
+      await expect(description).toHaveValue(original);
       await expect(
-        main.getByRole("button", { name: /Save/i }).last(),
+        main.getByRole("button", { name: /^Save/ }).last(),
       ).toBeHidden();
 
       await Promise.all([
         main.waitForEvent("domcontentloaded"),
         main.keyboard.press("Meta+R"),
       ]);
+      await openDescription(main);
       await expect(description).toHaveValue(original);
       expect(await calls()).toHaveLength(2);
 
@@ -216,7 +318,7 @@ nativeBrowserTest?.(
         .toMatch(/^\/workspaces(?:\/[a-z0-9-]+)?$/);
 
       await main.goto(agentUrl);
-      await expect(description).toBeVisible({ timeout: 60_000 });
+      await openDescription(main);
       await description.fill(draft);
       await setResponse(1);
       await app.evaluate(({ app }) => {
@@ -267,10 +369,7 @@ nativeBrowserTest?.(
       await selectAccountForUi(reopened, accounts[0].account_id);
       await dismissOnboarding(reopened);
       await reopened.goto(agentUrl);
-      const reopenedDescription = reopened.getByRole("textbox", {
-        name: /Description/i,
-      });
-      await expect(reopenedDescription).toBeVisible({ timeout: 60_000 });
+      const reopenedDescription = await openDescription(reopened);
       await reopenedDescription.fill(draft);
       await setResponse(0);
       const process = app.process();
@@ -297,7 +396,7 @@ nativeBrowserTest?.(
   },
 );
 nativeBrowserTest?.(
-  "27 — desktop parity clears native controls on Apps, Files, account hub, and admin",
+  "27 — desktop parity clears native controls on every page, settings, and admin",
   async ({ baseURL }) => {
     browserTest.setTimeout(180_000);
     const databaseUrl = desktopDatabaseUrl();
@@ -310,8 +409,6 @@ nativeBrowserTest?.(
     let app: ElectronApplication | undefined;
     let adminRoleGranted = false;
     try {
-      // The titlebar row below carries the notification bell, which every
-      // project renders (KRTX-1742; the flag graduated on 2026-11-06).
       app = await native.launch();
       const main = app
         .windows()
@@ -320,7 +417,8 @@ nativeBrowserTest?.(
       await installBrowserSessionDirect(
         main,
         session,
-        `${baseURL}/workspaces/${project.id}`,
+        // Not the home page: alone in a fresh window it draws no tab strip.
+        `${baseURL}/workspaces/${project.id}/apps`,
         authOptions,
       );
       await selectAccountForUi(main, accounts[0].account_id);
@@ -338,110 +436,75 @@ nativeBrowserTest?.(
         const box = (await control.boundingBox())!;
         expect(box.x * (await currentZoom())).toBeGreaterThanOrEqual(71.5);
       };
-      const projectRow = main.locator(".kx-project-sidebar-titlebar");
-      await expect(projectRow).toBeVisible();
-      const switcher = projectRow.locator("[data-sidebar='menu-button']");
-      const projectSearch = projectRow.getByRole("button", { name: /Search/i });
-      const projectCollapse = projectRow.getByRole("button", { name: "Collapse sidebar" });
-      // The notification bell left this row: the Inbox is a sidebar item.
-      for (const control of [projectRow, switcher, projectSearch, projectCollapse]) {
-        await expect(control).toBeVisible();
-        await centeredInBand(control);
-      }
-      await clearsLights(switcher);
-      for (let index = 0; index < 3; index++) await main.keyboard.press("Meta+=");
-      await expect.poll(currentZoom).toBeGreaterThan(1.2);
-      for (const control of [switcher, projectSearch, projectCollapse]) {
-        await centeredInBand(control);
-        await clearsLights(control);
+      // The open sidebar's own row carries the window controls; the workspace and Search sit in its footer.
+      const toolbar = main.locator(".kx-project-sidebar-toolbar");
+      const collapse = toolbar.getByRole("button", { name: "Collapse sidebar" });
+      const strip = main.locator(".kx-desktop-tabstrip");
+      await expect(collapse).toBeVisible();
+      for (const zoomed of [false, true]) {
+        if (zoomed) {
+          for (let index = 0; index < 3; index++) await main.keyboard.press("Meta+=");
+          await expect.poll(currentZoom).toBeGreaterThan(1.2);
+        }
+        for (const control of await toolbar.getByRole("button").all()) {
+          await centeredInBand(control);
+          await clearsLights(control);
+        }
+        await centeredInBand(strip);
       }
       await main.keyboard.press("Meta+0");
       await expect.poll(currentZoom).toBe(0.94);
-      await main.getByRole("button", { name: "Collapse sidebar" }).click();
+      await collapse.click();
+      await expect(strip).toHaveAttribute("data-sidebar-collapsed", "");
 
-      for (const route of ["apps", "files", "reminders"] as const) {
-        await main.goto(`${baseURL}/workspaces/${project.id}/${route}`);
-        const row = main
-          .locator(".kx-titlebar-row[data-sidebar-collapsed='true']")
-          .first();
-        await expect(row).toBeVisible({ timeout: 60_000 });
-        await expect(row).toHaveAttribute("data-sidebar-collapsed", "true");
-        await expect
-          .poll(
-            async () => {
-              const box = (await row.boundingBox())!;
-              return (box.y + box.height / 2) * (await currentZoom());
-            },
-            { timeout: 15_000 },
-          )
-          .toBeCloseTo(20, 0);
-        if (route === "apps") {
-          await expect
-            .poll(
-              async () => {
-                const box = (await row.locator("h1").boundingBox())!;
-                return (box.y + box.height / 2) * (await currentZoom());
-              },
-              { timeout: 15_000 },
-            )
-            .toBeCloseTo(20, 0);
-        }
-        const dragRegion = await row.evaluate((element) => {
+      // Every page draws below the strip, and the strip keeps the band to itself.
+      const stripHoldsBand = async () => {
+        await centeredInBand(strip);
+        await clearsLights(main.getByRole("button", { name: "Open sidebar" }));
+        await clearsLights(strip.getByRole("tab").first());
+        const dragRegion = await strip.evaluate((element) => {
           const rect = element.getBoundingClientRect();
           const y = Math.round(rect.top + rect.height / 2);
-          const appRegion = getComputedStyle(element).webkitAppRegion;
-          for (
-            let x = Math.round(rect.left + 160);
-            x < rect.right - 160;
-            x += 16
-          ) {
+          for (let x = Math.round(rect.right - 12); x > rect.left; x -= 8) {
             const target = document.elementFromPoint(x, y);
             if (!target || !element.contains(target)) continue;
-            if (target.closest("button,a,input,[role='button'],[role='tab']"))
-              continue;
-            return { appRegion, emptyPoint: { x, y } };
+            if (target.closest("button,a,input,[role='button'],[role='tab']")) continue;
+            return getComputedStyle(element).webkitAppRegion;
           }
-          throw new Error("no empty drag point in header");
+          throw new Error("no empty drag point in the tab strip");
         });
-        expect(dragRegion.appRegion).toBe("drag");
-        expect(dragRegion.emptyPoint.x).toBeGreaterThan(0);
-        const control = row
-          .locator("button,a,input,[role='button'],[role='tab']")
-          .first();
-        await expect(control).toBeVisible();
+        expect(dragRegion).toBe("drag");
         expect(
-          await control.evaluate(
-            (element) => getComputedStyle(element).webkitAppRegion,
-          ),
+          await strip.getByRole("tab").first().evaluate((element) => getComputedStyle(element).webkitAppRegion),
         ).toBe("no-drag");
+        const stripBox = (await strip.boundingBox())!;
+        const pageBox = (await main.locator("main h1:visible").first().boundingBox())!;
+        expect(pageBox.y).toBeGreaterThanOrEqual(stripBox.y + stripBox.height);
+      };
+      for (const route of ["apps", "drive", "reminders", "settings/general", "settings/people"] as const) {
+        await main.goto(`${baseURL}/workspaces/${project.id}/${route}`);
+        await expect(main.locator("main h1").first(), route).toBeVisible({ timeout: 90_000 });
+        await stripHoldsBand();
       }
+      // The smallest window, zoomed in.
+      await nativeWindow.evaluate((window) => window.setContentSize(720, 480));
+      for (let index = 0; index < 3; index++) await main.keyboard.press("Meta+=");
+      await expect.poll(currentZoom).toBeGreaterThan(1.2);
+      await stripHoldsBand();
+      await main.keyboard.press("Meta+0");
+      await expect.poll(currentZoom).toBe(0.94);
+      await nativeWindow.evaluate((window) => window.setContentSize(1100, 700));
 
-      // Apps share the web preview shell, including its native control inset.
-      await api(session.access_token, "PATCH", `/projects/${project.id}/features`, {
-        feature: "apps", enabled: true,
-      });
+      // An App opens as a page below the strip.
       await api(session.access_token, "POST", `/projects/${project.id}/apps`, {
         slug: `desktop-preview-${Date.now()}`, name: "Desktop Preview",
       }, 201);
       await main.goto(`${baseURL}/workspaces/${project.id}/apps`);
       const previewCard = main.getByRole("button", { name: "Open Desktop Preview" });
       await previewCard.click();
-      const preview = main.getByRole("dialog", { name: "Desktop Preview App" });
-      await expect(preview).toBeVisible();
-      const geometry = await preview.evaluate((element) => {
-        const box = element.getBoundingClientRect();
-        const headerElement = element.querySelector("header");
-        if (!headerElement) throw new Error("App preview header is missing");
-        const header = headerElement.getBoundingClientRect();
-        return { x: box.x, y: box.y, width: box.width, height: box.height,
-          viewportWidth: innerWidth, viewportHeight: innerHeight, headerTop: header.top };
-      });
-      expect(geometry.x).toBe(0);
-      expect(geometry.y).toBe(0);
-      expect(Math.abs(geometry.width - geometry.viewportWidth)).toBeLessThan(1);
-      expect(Math.abs(geometry.height - geometry.viewportHeight)).toBeLessThan(1);
-      expect(geometry.headerTop * await currentZoom()).toBeGreaterThanOrEqual(40);
-      await preview.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(main.getByRole("heading", { name: "Desktop Preview", exact: true }).first()).toBeVisible({ timeout: 60_000 });
+      await stripHoldsBand();
+      await main.getByRole("button", { name: /^Close/ }).last().click();
       await expect(previewCard).toBeVisible();
 
       await nativeWindow.evaluate(async (window) => {
@@ -472,106 +535,13 @@ nativeBrowserTest?.(
         "data-desktop-fullscreen",
       );
 
-      await main.goto(
-        `${baseURL}/workspaces/${project.id}?accountId=${accounts[0].account_id}`,
-      );
-      const hub = main.getByRole("dialog");
-      await expect(hub).toBeVisible({ timeout: 60_000 });
-      await expect(hub.locator(".kx-titlebar-spacer")).toHaveCount(0);
-      const sidebarRow = hub.locator(".kx-overlay-sidebar-titlebar");
-      const breadcrumbRow = hub.locator(".kx-account-hub-header");
-      await expect(sidebarRow).toBeVisible();
-      await expect(breadcrumbRow).toBeVisible();
-      await centeredInBand(sidebarRow);
-      await centeredInBand(breadcrumbRow);
-      await centeredInBand(breadcrumbRow.getByRole("navigation", { name: "breadcrumb" }));
-      // Since #9750 the hub titlebar carries no search button.
-      const back = sidebarRow.getByRole("button", { name: /Back to app/i });
-      const collapse = sidebarRow.getByRole("button", { name: "Toggle Sidebar" });
-      for (const control of [back, collapse]) {
-        await expect(control).toBeVisible();
-        await centeredInBand(control);
-        await clearsLights(control);
-      }
-      await collapse.click();
-      await expect(breadcrumbRow).toHaveAttribute("data-sidebar-collapsed", "");
-      const reopen = breadcrumbRow.getByRole("button", { name: "Toggle Sidebar" });
-      const breadcrumb = breadcrumbRow.getByRole("navigation", { name: "breadcrumb" });
-      await clearsLights(reopen);
-      await centeredInBand(reopen);
-      await centeredInBand(breadcrumb);
-      const reopenBox = (await reopen.boundingBox())!;
-      const breadcrumbBox = (await breadcrumb.boundingBox())!;
-      expect(breadcrumbBox.x).toBeGreaterThanOrEqual(reopenBox.x + reopenBox.width);
-
-      for (let index = 0; index < 3; index++) await main.keyboard.press("Meta+=");
-      await expect
-        .poll(currentZoom)
-        .toBeGreaterThan(1.2);
-      await clearsLights(reopen);
-      await centeredInBand(reopen);
-      await centeredInBand(breadcrumb);
-      await nativeWindow.evaluate((window) => window.setContentSize(720, 480));
-      await expect
-        .poll(async () => nativeWindow.evaluate((window) => window.getContentSize()))
-        .toEqual([720, 480]);
-      await clearsLights(reopen);
-      await centeredInBand(reopen);
-      await centeredInBand(breadcrumb);
-      await nativeWindow.evaluate((window) => window.setContentSize(1100, 700));
-      await main.keyboard.press("Meta+0");
-      await expect.poll(currentZoom).toBe(0.94);
-
-      await nativeWindow.evaluate(async (window) => {
-        await new Promise<void>((resolve) => {
-          window.once("enter-full-screen", resolve);
-          window.setFullScreen(true);
-        });
-      });
-      await expect(main.locator("html")).toHaveAttribute("data-desktop-fullscreen", "true");
-      expect((await reopen.boundingBox())!.x * (await currentZoom())).toBeLessThan(24);
-      await nativeWindow.evaluate(async (window) => {
-        await new Promise<void>((resolve) => {
-          window.once("leave-full-screen", resolve);
-          window.setFullScreen(false);
-        });
-      });
-      await expect(main.locator("html")).not.toHaveAttribute("data-desktop-fullscreen");
-      await reopen.click();
-      await expect(sidebarRow).toBeVisible();
-      await back.click();
-      await expect(hub).not.toBeVisible();
-
+      // Settings are pages: Mod+, opens one below the strip.
+      await main.goto(`${baseURL}/workspaces/${project.id}`);
+      await expect(strip).toBeVisible({ timeout: 60_000 });
       await main.keyboard.press("Meta+,");
-      const settings = main.getByRole("dialog");
-      await expect(settings).toBeVisible();
-      await expect(settings.locator(".kx-titlebar-spacer")).toHaveCount(0);
-      const settingsBack = settings.getByRole("button", { name: /Back to app/i });
-      const settingsBreadcrumb = settings.getByRole("navigation", { name: "breadcrumb" });
-      await centeredInBand(settingsBack);
-      await centeredInBand(settingsBreadcrumb);
-      await clearsLights(settingsBack);
-      await nativeWindow.evaluate((window) => window.setContentSize(720, 480));
-      for (let index = 0; index < 3; index++) await main.keyboard.press("Meta+=");
-      await expect.poll(currentZoom).toBeGreaterThan(1.2);
-      // Narrow Settings opens on its section list; its header shares the band.
-      const mobileSettingsRow = settings.locator(".kx-settings-mobile-titlebar");
-      const mobileSettingsClose = mobileSettingsRow.locator(".kx-settings-mobile-close");
-      await expect(mobileSettingsRow).toBeVisible();
-      await expect(settings.getByRole("tab").first()).toBeVisible();
-      await centeredInBand(mobileSettingsRow);
-      await centeredInBand(mobileSettingsClose);
-      const mobileRowBox = (await mobileSettingsRow.boundingBox())!;
-      const mobileCloseBox = (await mobileSettingsClose.boundingBox())!;
-      expect(mobileCloseBox.y).toBeGreaterThanOrEqual(mobileRowBox.y - 1);
-      expect(mobileCloseBox.y + mobileCloseBox.height).toBeLessThanOrEqual(
-        mobileRowBox.y + mobileRowBox.height + 1,
-      );
-      await main.keyboard.press("Meta+0");
-      await nativeWindow.evaluate((window) => window.setContentSize(1100, 700));
-      await expect(settingsBack).toBeVisible();
-      await settingsBack.click();
-      await expect(settings).not.toBeVisible();
+      await expect(main).toHaveURL(/\/settings\//, { timeout: 60_000 });
+      await expect(main.locator("main h1").first()).toBeVisible({ timeout: 60_000 });
+      await stripHoldsBand();
 
       await runDatabaseSql(
         `INSERT INTO kortix.platform_user_roles (account_id, role)
@@ -581,6 +551,9 @@ nativeBrowserTest?.(
         databaseUrl,
       );
       adminRoleGranted = true;
+      // The admin pages ask for a two-factor session.
+      const stepUp = await totpStepUpSession(loadEnv(), session.access_token);
+      await installBrowserSessionDirect(main, { ...session, access_token: stepUp.accessToken, refresh_token: stepUp.refreshToken ?? session.refresh_token }, `${baseURL}/admin`, authOptions);
       await main
         .context()
         .addCookies([
@@ -656,6 +629,15 @@ nativeBrowserTest?.(
         ),
       ).toBe(false);
 
+      // Polled: Electron can drop an evaluate that runs while a window opens.
+      const popupBackground = () =>
+        app!
+          .evaluate(({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows()
+              .find((window) => window.webContents.getURL() === "about:blank")
+              ?.getBackgroundColor(),
+          )
+          .then((color) => color ?? "", () => "");
       await main.evaluate(() =>
         window.open("", "theme-popup", "width=520,height=720"),
       );
@@ -666,14 +648,7 @@ nativeBrowserTest?.(
               .length,
         )
         .toBe(1);
-      const lightPopupBackground = await app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows()
-          .find((window) => window.webContents.getURL() === "about:blank")
-          ?.getBackgroundColor(),
-      );
-      expect(lightPopupBackground?.toUpperCase().startsWith("#FFFFFF")).toBe(
-        true,
-      );
+      await expect.poll(popupBackground).toMatch(/^#FFFFFF/i);
 
       await app.evaluate(({ BrowserWindow }) => {
         BrowserWindow.getAllWindows()
@@ -693,14 +668,7 @@ nativeBrowserTest?.(
               .length,
         )
         .toBe(1);
-      const darkPopupBackground = await app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows()
-          .find((window) => window.webContents.getURL() === "about:blank")
-          ?.getBackgroundColor(),
-      );
-      expect(darkPopupBackground?.toUpperCase().startsWith("#0A0A0A")).toBe(
-        true,
-      );
+      await expect.poll(popupBackground).toMatch(/^#090909/i);
     } finally {
       await native.dispose();
     }
@@ -725,9 +693,10 @@ nativeBrowserTest?.(
         .find((window) => window.url().startsWith(baseURL!));
       if (!main) throw new Error("native main window not found");
 
-      let blockedUserReads = 0;
-      await main.route("**/auth/v1/user", async () => {
-        blockedUserReads += 1;
+      // The page reads its session from the app, which asks Supabase.
+      let blockedSessionReads = 0;
+      await main.route(/\/api\/auth\/session(\?|$)/, async () => {
+        blockedSessionReads += 1;
         await new Promise(() => {});
       });
       await installBrowserSessionDirect(
@@ -752,7 +721,7 @@ nativeBrowserTest?.(
 
       await alert.getByRole("button", { name: "Retry", exact: true }).click();
       await expect
-        .poll(() => blockedUserReads, { timeout: 10_000 })
+        .poll(() => blockedSessionReads, { timeout: 10_000 })
         .toBeGreaterThan(1);
       await alert
         .getByRole("button", { name: "Sign out", exact: true })
@@ -894,19 +863,24 @@ nativeBrowserTest?.(
         if (!main) throw new Error("first native main window not found");
         return main.webContents.getZoomFactor();
       }, baseURL!);
-      await firstPage.evaluate(() => {
-        window.dispatchEvent(
-          new CustomEvent("kortix-desktop-command", { detail: "zoom-in" }),
-        );
-      });
+      // Sent again until it lands: the page listens only once it has hydrated.
       await expect
-        .poll(() =>
-          first!.evaluate(({ BrowserWindow }, origin) => {
-            const main = BrowserWindow.getAllWindows().find((window) =>
-              window.webContents.getURL().startsWith(origin),
-            );
-            return main?.webContents.getZoomFactor() ?? 0;
-          }, baseURL!),
+        .poll(
+          async () => {
+            await firstPage.evaluate(() => {
+              window.dispatchEvent(
+                new CustomEvent("kortix-desktop-command", { detail: "zoom-in" }),
+              );
+            });
+            await firstPage.waitForTimeout(500);
+            return first!.evaluate(({ BrowserWindow }, origin) => {
+              const main = BrowserWindow.getAllWindows().find((window) =>
+                window.webContents.getURL().startsWith(origin),
+              );
+              return main?.webContents.getZoomFactor() ?? 0;
+            }, baseURL!);
+          },
+          { timeout: 60_000 },
         )
         .toBeGreaterThan(initialZoom);
       const expectedZoom = await first.evaluate(({ BrowserWindow }, origin) => {

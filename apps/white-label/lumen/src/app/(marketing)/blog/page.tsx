@@ -22,10 +22,10 @@ export default async function BlogPage({ searchParams }: { searchParams: Promise
       </Section>
       <Container>
         <div className="grid items-center gap-8 md:grid-cols-12">
-          <div className="pattern-laid-paper grid aspect-[16/10] place-items-center rounded-[4px] md:col-span-6">
+          <div className="pattern-laid-paper grid aspect-[16/10] place-items-center rounded-sm md:col-span-6">
             <div className="flex items-end gap-2" aria-hidden>
               {[38, 55, 47, 70, 64, 82, 93].map((h, i) => (
-                <span key={i} className="w-7 rounded-t-[2px] bg-[repeating-linear-gradient(135deg,var(--foreground)_0_1.5px,transparent_1.5px_5px)] opacity-60" style={{ height: h * 2 }} />
+                <span key={i} className="w-7 rounded-t-xs bg-[repeating-linear-gradient(135deg,var(--foreground)_0_1.5px,transparent_1.5px_5px)] opacity-60" style={{ height: h * 2 }} />
               ))}
             </div>
           </div>

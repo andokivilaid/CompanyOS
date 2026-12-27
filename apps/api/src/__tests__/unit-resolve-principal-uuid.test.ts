@@ -68,6 +68,7 @@ mock.module('@kortix/db', () => ({
   readStoredAgentGrant: (raw: unknown) => raw ?? null,
   // Imported by shared/pg-broadcast.ts (#10934); a stub without it breaks a later file in the same process.
   requiresTls: () => false,
+  supabaseTls: () => ({ ca: [], rejectUnauthorized: true }),
 }));
 
 mock.module('../lib/server-timing', () => ({

@@ -32,13 +32,14 @@ import { logger } from '../lib/logger';
 import { db } from '../shared/db';
 import { qualifiedColumn } from '../shared/sql-qualified-column';
 import { resolveAppRuntimeEnvironment } from './environment';
-import { AppHostingProvider, type AppMachineSpec } from './hosting';
+import { AppHostingProvider, type AppMachineSpec, type StartAppRuntimeInput } from './hosting';
 import { teardownAppRuntimes } from './images';
 import { retryOnDeadlock } from '../shared/error-cause';
 import { groupAlwaysOn, groupScale, releaseConfigOf } from './release-config';
 import { appRuntimeIdentityEnv } from './viewer';
 import { appServiceUrl } from './hostnames';
 import { acquireVolume, detachVolume, ensureMachineVolume, releaseVolume } from './volumes';
+import { DiagnosedRuntimeError } from './runtime-diagnosis';
 import { transitionAppRuntime, transitionAppRuntimes } from './runtime-status';
 
 type AppRow = typeof apps.$inferSelect;
@@ -154,9 +155,8 @@ export function machineAppSpec(
   };
 }
 
-/** The size of a machine of `group`. Daytona sizes from the template, which carries the App's size. */
-export function machineSize(app: AppRow, config: AppReleaseConfig, group: string, provider: string): AppMachineSpec {
-  if (provider !== 'platinum') return { cpuCores: app.cpuCores, memoryGb: app.memoryGb, diskGb: app.diskGb };
+/** The size of a machine of `group`. */
+export function machineSize(config: AppReleaseConfig, group: string): AppMachineSpec {
   const vm = appVmFor(config, group);
   return { cpuCores: vm.cpu, memoryGb: vm.memory_gb, diskGb: vm.disk_gb };
 }
@@ -182,11 +182,31 @@ async function meterInstance(
     accountId: instance.accountId,
     actorUserId: deployment.createdBy,
     provider,
-    spec: { ...machineSize(app, config, group, provider), gpuCount: 0 },
+    spec: { ...machineSize(config, group), gpuCount: 0 },
     workloadType: 'app',
     appRuntimeId: instance.runtimeId,
     metadata: { deploymentId: deployment.deploymentId, appId: app.appId, machineId: instance.machineId, processGroup: group },
   });
+}
+
+/** Create a provider box and register its identity; an insert failure removes only that new box. */
+async function registerRuntime(
+  hosting: AppHostingProvider,
+  input: StartAppRuntimeInput,
+  registration: () => Omit<typeof appRuntimes.$inferInsert, 'runtimeId' | 'accountId' | 'provider' | 'externalId' | 'controlTokenHash' | 'metadata'> & { metadata: Record<string, unknown> },
+): Promise<InstanceRow> {
+  const handle = await hosting.createRuntime(input);
+  const values = registration();
+  const [row] = await db.insert(appRuntimes).values({
+    ...values,
+    runtimeId: input.runtimeId, accountId: input.accountId, provider: input.provider,
+    externalId: handle.externalId, controlTokenHash: handle.controlTokenHash,
+    metadata: { ...handle.metadata, machine: input.machine, ...values.metadata },
+  }).returning().catch(async (error) => {
+    await hosting.remove(input.provider, handle.externalId).catch(() => {});
+    throw error;
+  });
+  return row!;
 }
 
 /** Create one instance of a release for a machine: its volume (locked first), its box, its row and its meter. */
@@ -208,11 +228,11 @@ export async function createInstance(input: {
     : null;
   const runtimeId = randomUUID();
   if (volume) await acquireVolume(volume.volumeId, runtimeId);
-  const machine = machineSize(app, config, group, provider);
+  const machine = machineSize(config, group);
   const spec = machineAppSpec(config, group, deployment.runtimeSpec as Record<string, unknown>);
-  let handle;
+  let row: InstanceRow;
   try {
-    handle = await hosting.createRuntime({
+    row = await registerRuntime(hosting, {
       provider,
       runtimeId,
       accountId: app.accountId,
@@ -228,34 +248,26 @@ export async function createInstance(input: {
         ...(spec ? { KORTIX_APP_SPEC: JSON.stringify(spec) } : {}),
       },
       ...(volume && mount ? { volumes: { [mount.destination]: { volume: volume.externalId } } } : {}),
+    }, () => {
+      const now = new Date();
+      return {
+        deploymentId: deployment.deploymentId,
+        status: 'starting',
+        machineId,
+        processGroup: group,
+        volumeId: volume?.volumeId ?? null,
+        idleDeadlineAt: new Date(now.getTime() + app.idleTimeoutSeconds * 1000),
+        startedAt: now,
+        metadata: { secretIdentifiers: env.secretIdentifiers, environmentKeys: env.environmentKeys },
+      };
     });
   } catch (error) {
     if (volume) await releaseVolume(volume.volumeId, runtimeId);
     throw error;
   }
-  const now = new Date();
-  const [row] = await db.insert(appRuntimes).values({
-    runtimeId,
-    deploymentId: deployment.deploymentId,
-    accountId: app.accountId,
-    provider,
-    externalId: handle.externalId,
-    status: 'starting',
-    controlTokenHash: handle.controlTokenHash,
-    machineId,
-    processGroup: group,
-    volumeId: volume?.volumeId ?? null,
-    idleDeadlineAt: new Date(now.getTime() + app.idleTimeoutSeconds * 1000),
-    startedAt: now,
-    metadata: { ...handle.metadata, machine, secretIdentifiers: env.secretIdentifiers, environmentKeys: env.environmentKeys },
-  }).returning().catch(async (error) => {
-    await hosting.remove(provider, handle.externalId).catch(() => {});
-    if (volume) await releaseVolume(volume.volumeId, runtimeId);
-    throw error;
-  });
   await meterInstance(app, deployment, config, group, { runtimeId, accountId: app.accountId, provider, machineId });
   await event(deployment.deploymentId, 'runtime_created', `Machine ${machineId.slice(0, 8)} (${group}) created`, {
-    provider, externalId: handle.externalId, machineId, processGroup: group, volumeId: volume?.volumeId ?? null,
+    provider, externalId: row.externalId, machineId, processGroup: group, volumeId: volume?.volumeId ?? null,
   }, runtimeId);
   return row!;
 }
@@ -268,16 +280,79 @@ export async function createInstance(input: {
 export async function waitInstanceReady(hosting: AppHostingProvider, instance: InstanceRow): Promise<void> {
   const provider = instance.provider as SandboxProviderName;
   try {
-    await hosting.waitUntilReady(provider, instance.externalId, instance.runtimeId);
+    try {
+      await hosting.waitUntilReady(provider, instance.externalId, instance.runtimeId);
+    } catch (error) {
+      if (!(error instanceof Error && error.message.includes('mount_missing'))) throw error;
+      await event(instance.deploymentId, 'machine_remount', 'A volume was not mounted in the machine; restarting it', {}, instance.runtimeId, 'warn');
+      await hosting.stop(provider, instance.externalId);
+      await hosting.start(provider, instance.externalId);
+      await hosting.waitUntilReady(provider, instance.externalId, instance.runtimeId);
+    }
   } catch (error) {
-    if (!(error instanceof Error && error.message.includes('mount_missing'))) throw error;
-    await event(instance.deploymentId, 'machine_remount', 'A volume was not mounted in the machine; restarting it', {}, instance.runtimeId, 'warn');
-    await hosting.stop(provider, instance.externalId);
-    await hosting.start(provider, instance.externalId);
-    await hosting.waitUntilReady(provider, instance.externalId, instance.runtimeId);
+    throw await diagnoseFailedInstance(hosting, instance, error);
   }
   const now = new Date();
   await transitionAppRuntime('ready', eq(appRuntimes.runtimeId, instance.runtimeId), { startedAt: now, stoppedAt: null, updatedAt: now });
+}
+
+/** Longest time the diagnosis of a failed machine may add to a failed rollout. */
+const DIAGNOSIS_BUDGET_MS = 45_000;
+
+/**
+ * Record what a machine that failed readiness looked like, before the
+ * rollout removes it: a `machine_diagnostics` event and its output as
+ * `machine_log` events. Returns the error to rethrow, with the summary on it.
+ */
+async function diagnoseFailedInstance(hosting: AppHostingProvider, instance: InstanceRow, error: unknown): Promise<unknown> {
+  if (!(error instanceof Error)) return error;
+  try {
+    const [row] = await db.select({ deployment: appDeployments, app: apps })
+      .from(appDeployments)
+      .innerJoin(apps, eq(apps.appId, appDeployments.appId))
+      .where(eq(appDeployments.deploymentId, instance.deploymentId))
+      .limit(1);
+    if (!row) return error;
+    const runtimeSpec = (row.deployment.runtimeSpec ?? {}) as Record<string, unknown>;
+    const spec = machineAppSpec(releaseConfigOf(row.deployment, row.app), instance.processGroup, runtimeSpec) ?? runtimeSpec;
+    const target = {
+      targetPort: typeof spec.target_port === 'number' ? spec.target_port : null,
+      mounts: Array.isArray(spec.mounts) ? spec.mounts.filter((mount): mount is string => typeof mount === 'string') : [],
+      command: Array.isArray(spec.command) ? spec.command.map(String) : null,
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const diagnosis = await Promise.race([
+      hosting.diagnose(instance.provider as SandboxProviderName, instance.externalId, instance.runtimeId, target),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DIAGNOSIS_BUDGET_MS); }),
+    ]).finally(() => clearTimeout(timer));
+    if (!diagnosis) return error;
+    await db.insert(appDeploymentEvents).values([
+      {
+        deploymentId: instance.deploymentId,
+        runtimeId: instance.runtimeId,
+        level: 'error' as const,
+        type: 'machine_diagnostics',
+        message: `Machine ${machineIdOf(instance).slice(0, 8)} (${instance.processGroup}): ${diagnosis.summary}`,
+        data: diagnosis.data as unknown as Record<string, unknown>,
+      },
+      ...diagnosis.lines.map((line) => ({
+        deploymentId: instance.deploymentId,
+        runtimeId: instance.runtimeId,
+        level: 'info' as const,
+        type: 'machine_log',
+        message: line,
+        data: {},
+      })),
+    ]);
+    // Only a plain readiness error is wrapped: a typed error keeps its class for callers that test it.
+    return error.constructor === Error ? new DiagnosedRuntimeError(error, diagnosis.summary) : error;
+  } catch (diagnosisError) {
+    logger.warn('[apps] diagnosis of a failed machine failed', {
+      runtimeId: instance.runtimeId,
+      error: diagnosisError instanceof Error ? diagnosisError.message : String(diagnosisError),
+    });
+    return error;
+  }
 }
 
 /** Stop an instance's box and close its meter. Idempotent. */
@@ -628,10 +703,10 @@ export async function runReleaseCommand(input: {
   const runtimeSpec = deployment.runtimeSpec as Record<string, unknown>;
   const group = Object.keys(config.processes)[0]!;
   const runtimeId = randomUUID();
-  const machine = machineSize(app, config, group, provider);
+  const machine = machineSize(config, group);
   // The supervisor runs a sleep, not the App: the temporary machine serves nothing.
   const spec = { ...runtimeSpec, command: ['sleep', 'infinity'], target_port: 0, mounts: [], checks: [] };
-  const handle = await hosting.createRuntime({
+  const row = await registerRuntime(hosting, {
     provider,
     runtimeId,
     accountId: app.accountId,
@@ -640,23 +715,14 @@ export async function runReleaseCommand(input: {
     snapshotName: deployment.providerBuildId!,
     machine,
     envVars: { ...env.env, KORTIX_APP_SPEC: JSON.stringify(spec) },
-  });
-  const [row] = await db.insert(appRuntimes).values({
-    runtimeId,
+  }, () => ({
     deploymentId: deployment.deploymentId,
-    accountId: app.accountId,
-    provider,
-    externalId: handle.externalId,
     status: 'running',
-    controlTokenHash: handle.controlTokenHash,
     machineId: runtimeId,
     processGroup: RELEASE_COMMAND_GROUP,
     startedAt: new Date(),
-    metadata: { ...handle.metadata, machine, role: 'release_command' },
-  }).returning().catch(async (error) => {
-    await hosting.remove(provider, handle.externalId).catch(() => {});
-    throw error;
-  });
+    metadata: { role: 'release_command' },
+  }));
   try {
     await startComputeSession({
       sandboxId: runtimeId, accountId: app.accountId, actorUserId: deployment.createdBy, provider,
@@ -666,7 +732,7 @@ export async function runReleaseCommand(input: {
     });
     const workdir = typeof runtimeSpec.workdir === 'string' ? runtimeSpec.workdir : null;
     const quoted = workdir ? `cd '${workdir.replace(/'/g, `'\\''`)}' && ` : '';
-    const result = await hosting.exec(provider, handle.externalId, ['sh', '-c', `${quoted}${input.command}`], input.timeoutMs ?? 300_000);
+    const result = await hosting.exec(provider, row.externalId, ['sh', '-c', `${quoted}${input.command}`], input.timeoutMs ?? 300_000);
     return { exitCode: result.exitCode, output: `${result.stdout}${result.stderr ? `\n${result.stderr}` : ''}`.trim() };
   } finally {
     await teardownAppRuntimes([row!]).catch((error) => {

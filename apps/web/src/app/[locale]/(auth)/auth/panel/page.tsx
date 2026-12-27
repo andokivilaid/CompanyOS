@@ -6,8 +6,23 @@
  * The extension frames this page. The panel has no session of its own and a
  * password form does not belong in a side panel, so the page asks the
  * extension for a one-time token (`kortix.panel.needSession`), trades it for a
- * session in the panel's partitioned cookie, and opens `next`.
+ * session in the panel's partitioned cookie, and opens `next`. The trade runs
+ * on the server (`/api/auth/verify-otp`), which writes that cookie HttpOnly.
  */
+
+/** The handshake's view of auth: the browser session and the server routes. */
+const panelAuth = {
+  getSession: async () => ({ data: { session: await getBrowserSession() } }),
+  signOut: (_options: { scope: 'local' }) => endServerSession('local'),
+  verifyOtp: async ({ token_hash }: { token_hash: string; type: 'magiclink' }) => {
+    try {
+      await verifyMagicLinkTokenHash(token_hash);
+      return { error: null };
+    } catch (error) {
+      return { error };
+    }
+  },
+};
 
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
@@ -16,7 +31,8 @@ import { Suspense, useEffect, useState } from 'react';
 import Loading from '@kortix/ui/loading';
 import { KortixLogo } from '@kortix/ui/kortix-logo';
 import { useTranslations } from '@/i18n/use-translations';
-import { createClient } from '@/lib/supabase/client';
+import { getBrowserSession } from '@/lib/auth/browser-session';
+import { endServerSession, verifyMagicLinkTokenHash } from '@/lib/auth/session-api';
 import { isInExtensionPanel, safePanelNext } from '@/lib/supabase/panel-cookies';
 
 import { startPanelHandshake } from './panel-handshake';
@@ -39,7 +55,7 @@ function PanelSignIn() {
     }
     let done = false;
     return startPanelHandshake({
-      auth: createClient().auth,
+      auth: panelAuth,
       win: window,
       switchAccount,
       timeoutMs: SESSION_TIMEOUT_MS,

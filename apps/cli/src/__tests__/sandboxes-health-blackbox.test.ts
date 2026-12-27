@@ -1,9 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT_ID = '00000000-0000-4000-a000-000000000321';
 const ACCOUNT_ID = '00000000-0000-4000-a000-000000000654';
 
@@ -37,7 +37,7 @@ async function runCli(args: string[]) {
     delete env[key];
   }
   const child = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: root,
     env,
     stdout: 'pipe',
@@ -125,7 +125,7 @@ describe('kortix sandboxes health black box', () => {
   });
 
   test('a current blocked failure includes the repair command', async () => {
-    const currentFailure = failure('current Daytona build failed');
+    const currentFailure = failure('current Platinum build failed');
     healthBody = {
       primary_slug: 'default',
       ready: false,
@@ -142,7 +142,7 @@ describe('kortix sandboxes health black box', () => {
 
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('primary default  blocked');
-    expect(result.stdout).toContain('current failure: current Daytona build failed');
+    expect(result.stdout).toContain('current failure: current Platinum build failed');
     expect(result.stdout).toContain('kortix sandboxes fix');
   });
 });

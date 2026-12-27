@@ -25,6 +25,11 @@ import { type DriveRemote, DriveSyncRefused, RemoteChanged, type RemoteEntry, sh
  *
  * A local change is pushed once it has been quiet for `settleMs`, so a file
  * still being written is not sent half-written (a flush pushes regardless).
+ *
+ * With `files`, the box holds only those files of the folder (copies of the
+ * single files a person picked for the session) and the conflict copies made
+ * of them: nothing else in the folder is listed, read, written or deleted,
+ * and a copy deleted here comes back from the drive (see `MountSyncOptions.files`).
  */
 
 export interface ManifestEntry {
@@ -56,6 +61,15 @@ export interface MountSyncOptions {
   settleMs?: number
   /** Re-list the drive at least this often even if its head did not move. */
   relistMs?: number
+  /**
+   * Only these files of the folder (paths relative to it), and the conflict
+   * copies made of them: a Platinum box's copies of the single files its
+   * person picked (apps/api drives/own-files.ts). The folder may hold other
+   * mounts (a picked folder at /drives/me/<path>): they are never read or
+   * removed here. A copy deleted or renamed here is not deleted on the drive:
+   * the drive keeps it and it comes back at the next pass. Absent: the whole folder.
+   */
+  files?: string[]
 }
 
 export interface CycleStats {
@@ -82,6 +96,20 @@ const emptyStats = (): CycleStats => ({
 
 const remoteToken = (e: { size: number; mtime: number }) => `${Number(e.size)}:${Number(e.mtime)}`
 
+/** " (conflict 2026-10-01 1405)", with a trailing number or tag: the API's rule (apps/api drives/access.ts `conflictOriginal`). */
+const CONFLICT_MARK = / \(conflict \d{4}-\d{2}-\d{2} \d{4}[^)/]*\)/
+
+/** The file a conflict copy was made from ("a/notes (conflict 2026-10-03 1405).md" → "a/notes.md"), or null. */
+export function conflictOriginal(rel: string): string | null {
+  const slash = rel.lastIndexOf('/')
+  const base = rel.slice(slash + 1)
+  const match = CONFLICT_MARK.exec(base)
+  if (!match) return null
+  return rel.slice(0, slash + 1) + base.slice(0, match.index) + base.slice(match.index + match[0].length)
+}
+
+const parentOf = (rel: string) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '')
+
 /** "notes (conflict 2026-10-03 1405).md" next to "notes.md". Same shape as Drive's own copies. */
 export function conflictCopyName(name: string, at: Date, n = 1): string {
   let stem = name
@@ -99,7 +127,9 @@ export function conflictCopyName(name: string, at: Date, n = 1): string {
 }
 
 export class MountSync {
-  readonly opts: Required<MountSyncOptions>
+  readonly opts: Required<Omit<MountSyncOptions, 'files'>>
+  /** `MountSyncOptions.files`, or null for the whole folder. */
+  private readonly files: Set<string> | null
   private manifest = new Map<string, ManifestEntry>()
   private loaded = false
   private lastHead: string | null | undefined = undefined
@@ -109,12 +139,27 @@ export class MountSync {
   private running: Promise<CycleStats> | null = null
 
   constructor(opts: MountSyncOptions) {
+    const { files, ...rest } = opts
     this.opts = {
       settleMs: 2_000,
       relistMs: 60_000,
-      ...opts,
+      ...rest,
       remoteDir: opts.remoteDir === '/' ? '' : opts.remoteDir.replace(/\/$/, ''),
     }
+    this.files = files ? new Set(files) : null
+  }
+
+  /** A path this box syncs: any, or with `files` one of them or a conflict copy of one. */
+  private wanted(rel: string): boolean {
+    if (!this.files) return true
+    if (this.files.has(rel)) return true
+    const original = conflictOriginal(rel)
+    return original !== null && this.files.has(original)
+  }
+
+  /** With `files`: the folders that hold them (relative; '' is the folder itself). */
+  private fileDirs(): string[] {
+    return [...new Set([...(this.files ?? [])].map(parentOf))].sort()
   }
 
   setReadOnly(readOnly: boolean): void {
@@ -169,7 +214,7 @@ export class MountSync {
     const head = await this.opts.remote.head()
     const stale = Date.now() - this.lastListAt >= this.opts.relistMs
     if (!force && !stale && head === this.lastHead) return
-    const entries = head === null ? [] : await this.opts.remote.list(this.opts.remoteDir || '/')
+    const entries = head === null ? [] : await this.listRemote()
     const files = new Map<string, RemoteEntry>()
     const dirs = new Set<string>()
     const prefix = `${this.opts.remoteDir}/`
@@ -177,6 +222,8 @@ export class MountSync {
       if (!e.path.startsWith(prefix)) continue
       const rel = e.path.slice(prefix.length)
       if (!rel || rel === 'lost+found' || rel.startsWith('lost+found/')) continue
+      // With `files`: only them and their conflict copies, and no folder is made from the drive's.
+      if (this.files && (e.type !== 'file' || !this.wanted(rel))) continue
       if (e.type === 'file') files.set(rel, e)
       else if (e.type === 'dir') dirs.add(rel)
     }
@@ -186,7 +233,40 @@ export class MountSync {
     this.lastListAt = Date.now()
   }
 
+  /** The drive's entries: the whole folder, or with `files` only the folders that hold them, one level each. */
+  private async listRemote(): Promise<RemoteEntry[]> {
+    if (!this.files) return this.opts.remote.list(this.opts.remoteDir || '/')
+    const out: RemoteEntry[] = []
+    for (const dir of this.fileDirs()) {
+      try {
+        out.push(...(await this.opts.remote.list(dir ? this.remotePath(dir) : this.opts.remoteDir || '/', { recursive: false })))
+      } catch (err) {
+        // The folder is gone from the drive: so are the files in it.
+        if (err instanceof DriveSyncRefused && err.status === 404) continue
+        throw err
+      }
+    }
+    return out
+  }
+
+  /** With `files`: only them and their conflict copies, read one folder level each, never what else the folder holds. */
+  private async scanFiles(): Promise<Map<string, LocalFile>> {
+    const out = new Map<string, LocalFile>()
+    for (const dir of this.fileDirs()) {
+      const names = await readdir(dir ? this.localPath(dir) : this.opts.localDir).catch(() => [] as string[])
+      for (const name of names) {
+        if (name.startsWith(TEMP_PREFIX)) continue
+        const rel = dir ? `${dir}/${name}` : name
+        if (!this.wanted(rel)) continue
+        const st = await lstat(this.localPath(rel)).catch(() => null)
+        if (st?.isFile()) out.set(rel, { size: st.size, mtimeMs: Math.trunc(st.mtimeMs) })
+      }
+    }
+    return out
+  }
+
   private async scanLocal(): Promise<Map<string, LocalFile>> {
+    if (this.files) return this.scanFiles()
     const out = new Map<string, LocalFile>()
     const walk = async (dir: string, rel: string): Promise<void> => {
       let names: string[]
@@ -318,8 +398,9 @@ export class MountSync {
       !!r && (!m || remoteToken(r) !== m.rv)
 
     // Renames: a file gone from here, unchanged on the drive, whose bytes now sit under a new name here.
+    // With `files` there are none: a copy renamed here is a copy deleted here, and it comes back.
     const handled = new Set<string>()
-    if (writable) {
+    if (writable && !this.files) {
       const gone = [...this.manifest.entries()].filter(
         ([rel, m]) => !local.has(rel) && m.sha && remote.has(rel) && !changedThere(rel, remote.get(rel), m),
       )
@@ -388,7 +469,8 @@ export class MountSync {
           continue
         }
         if (!l && r) {
-          if (m && !there && writable) {
+          // With `files`, a copy deleted here is pulled back below: the drive keeps it.
+          if (m && !there && writable && !this.files) {
             // Deleted here, untouched on the drive: conditional on the version
             // both sides last agreed on. A change that lands on the drive after
             // the listing is refused by the API (409) and pulled back: a change
@@ -484,7 +566,8 @@ export class MountSync {
       const m = this.manifest.get(rel)
       if (!m || m.ls !== l.size || m.lm !== l.mtimeMs) n++
     }
-    for (const rel of this.manifest.keys()) if (!local.has(rel)) n++
+    // With `files`, a copy deleted here deletes nothing on the drive: nothing is unsent.
+    if (!this.files) for (const rel of this.manifest.keys()) if (!local.has(rel)) n++
     return this.opts.readOnly ? 0 : n
   }
 
@@ -495,6 +578,17 @@ export class MountSync {
    */
   async setAside(dest: string, move: boolean): Promise<void> {
     await mkdir(dirname(dest), { recursive: true })
+    if (this.files) {
+      // Only the copies: the folder may hold other mounts.
+      for (const rel of (await this.scanFiles()).keys()) {
+        const to = join(dest, ...rel.split('/'))
+        await mkdir(dirname(to), { recursive: true })
+        await cp(this.localPath(rel), to)
+        if (move) await rm(this.localPath(rel), { force: true })
+      }
+      if (move) await rm(this.opts.statePath, { force: true }).catch(() => {})
+      return
+    }
     if (move) {
       await rename(this.opts.localDir, dest)
       await rm(this.opts.statePath, { force: true }).catch(() => {})
@@ -505,6 +599,12 @@ export class MountSync {
 
   /** Remove the local copy and its state (the drive left the session). */
   async discard(): Promise<void> {
+    if (this.files) {
+      // Only the copies: the folder may hold other mounts.
+      for (const rel of (await this.scanFiles()).keys()) await rm(this.localPath(rel), { force: true }).catch(() => {})
+      await rm(this.opts.statePath, { force: true }).catch(() => {})
+      return
+    }
     await rm(this.opts.localDir, { recursive: true, force: true }).catch(() => {})
     await rm(this.opts.statePath, { force: true }).catch(() => {})
   }

@@ -2,7 +2,7 @@ import { configureKortix } from '@kortix/sdk';
 import { qk } from '@kortix/sdk/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, jest, mock, test } from 'bun:test';
-import { createElement } from 'react';
+import { createElement, useEffect } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -231,4 +231,47 @@ test('a kept project renders at once while its access read is held, and shell re
   });
   expect(JSON.stringify(tree?.toJSON())).toContain('KEPT PROJECT');
   expect(urls.some((url) => url.endsWith('/kept-project/detail'))).toBe(true);
+});
+
+test('stamping the setup keeps the workspace mounted, so its exit keeps the first-chat kickoff (KRTX-5809)', async () => {
+  jest.useFakeTimers();
+  configureKortix({
+    backendUrl: 'http://api.test/v1',
+    getToken: async () => 'synthetic-token',
+    fetch: async (url) =>
+      String(url).endsWith('/new-project')
+        ? Response.json({ project_id: 'new-project', metadata: {} })
+        : Response.json({ message: 'Not found' }, { status: 404 }),
+  });
+  let mounts = 0;
+  function Workspace() {
+    useEffect(() => {
+      mounts += 1;
+    }, []);
+    return 'NEW WORKSPACE';
+  }
+  await act(async () => {
+    tree = create(
+      <QueryClientProvider client={client}>
+        <ProjectAccessBoundary projectId="new-project">
+          <Workspace />
+        </ProjectAccessBoundary>
+      </QueryClientProvider>,
+    );
+  });
+  await act(async () => {
+    jest.advanceTimersByTime(100);
+  });
+  expect(JSON.stringify(tree?.toJSON())).toContain('NEW WORKSPACE');
+  expect(mounts).toBe(1);
+  // The setup's exit writes the stamped row into the cache, as the wizard does.
+  await act(async () => {
+    client.setQueryData(qk.project.summary('new-project'), {
+      project_id: 'new-project',
+      metadata: { onboarding_completed_at: '2026-12-16T00:00:00Z' },
+    });
+    jest.advanceTimersByTime(100);
+  });
+  expect(JSON.stringify(tree?.toJSON())).toContain('NEW WORKSPACE');
+  expect(mounts).toBe(1);
 });

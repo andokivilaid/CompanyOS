@@ -61,11 +61,10 @@ export function LinkDeviceModal({
           />
         </ModalBody>
         <ModalFooter className="sm:justify-between">
-          <Button variant="ghost" size="sm" onClick={close}>
+          <Button variant="ghost" onClick={close}>
             {t('cancel')}
           </Button>
           <Button
-            size="sm"
             disabled={link.isPending || !device || userId === device.user_id}
             aria-busy={link.isPending}
             onClick={() =>

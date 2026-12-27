@@ -1,6 +1,7 @@
+import { cliCommand } from './support/cli-command.ts';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 
 // The revoked-token error contract, black-box: a real CLI process against a
@@ -22,7 +23,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 // The end-to-end behaviour against real Postgres is covered by
 // apps/api/src/__tests__/integration-revoked-token-auth.test.ts (db-suites).
 
-const CLI_ENTRY = resolve(import.meta.dir, '..', 'index.ts');
 
 const SESSION_TOKEN = 'kortix_pat_session_identity';
 const PROJECT_TOKEN = 'kortix_pat_project_cli_token';
@@ -149,7 +149,7 @@ function childEnv(): Record<string, string | undefined> {
 
 async function runCli(args: string[]): Promise<CliResult> {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: dir,
     env: childEnv(),
     stdin: 'ignore',

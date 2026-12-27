@@ -277,7 +277,6 @@ export const AGENTS_LANDING_TRANSLATION_KEYS: Readonly<Record<string, string>> =
   Slack: 'textb27fb38ba323',
   'skills/agent-browser/SKILL.md': 'text1bda825417f9',
   'SOC 2': 'text307197603f08',
-  'SOC 2 Type II in progress': 'text10d206f6ba36',
   'Some things can never be granted': 'textffcad26fe24b',
   sourced: 'text11d1b3d47709',
   'Sources the pipeline, not just the inbox.': 'text664de33d29c2',
@@ -340,4 +339,5 @@ export const AGENTS_LANDING_TRANSLATION_KEYS: Readonly<Record<string, string>> =
   'Teams at that stage lose about a week a month to': 'text830ec669b118',
   'manual reconciliation. We built an agent that closes': 'text3685aac7952f',
   'that loop and shows its working. Worth twenty minutes?': 'textb38cb5e18525',
+  'Open source · SOC 2 Type II verified · SOC 2 Type I · SAML SSO and SCIM · Any model, your keys': 'text62527ba1ce9a',
 };

@@ -20,6 +20,15 @@ import {
   auditRouteForAction,
 } from './audit-labels';
 
+test('signup trial audit labels round-trip without matching other methods', () => {
+  const label = { action: 'billing.trial.start', title: 'Started the signup trial' };
+  expect(auditLabelForRoute('post', '/v1/billing/trial')).toEqual(label);
+  expect(auditLabelForAction(label.action)).toEqual(label);
+  expect(auditLabelForHttpAction('POST /v1/billing/trial')).toEqual(label);
+  expect(auditRouteForAction(label.action)).toEqual({ method: 'POST', route: '/v1/billing/trial' });
+  expect(auditLabelForRoute('GET', '/v1/billing/trial')).toBeNull();
+});
+
 const KEY_RE = /^(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|ALL) \/\S*|ENTRY \S+)$/;
 const ACTION_RE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,4}$/;
 const FAMILY_RE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){0,3}\.\*$/;
@@ -50,6 +59,59 @@ function badTitle(title: string): boolean {
 }
 
 describe('route lookup', () => {
+  test('workspace trial and session resize requests have readable, distinct audit actions', () => {
+    const trial = { action: 'workspace.trial.start', title: 'Started workspace trial' };
+    expect(auditLabelForRoute('POST', '/v1/workspaces/trial')).toEqual(trial);
+    expect(auditLabelForHttpAction('POST /v1/workspaces/trial')).toEqual(trial);
+    expect(auditRouteForAction(trial.action)).toEqual({ method: 'POST', route: '/v1/workspaces/trial' });
+    expect(auditLabelForRoute('GET', '/v1/workspaces/trial')).toBeNull();
+
+    const resize = { action: 'session.resize', title: 'Requested session resize' };
+    for (const prefix of ['projects', 'workspaces']) {
+      const route = `/v1/${prefix}/:workspaceId/sessions/:sessionId/resize`;
+      expect(auditLabelForRoute('POST', route)).toEqual(resize);
+      expect(auditLabelForHttpAction(`POST ${route}`)).toEqual(resize);
+      expect(auditLabelForRoute('GET', route)).toBeNull();
+    }
+    expect(auditLabelForAction(resize.action)).toEqual(resize);
+    expect(auditRouteForAction(resize.action)).toEqual({
+      method: 'POST', route: '/v1/projects/:workspaceId/sessions/:sessionId/resize',
+    });
+    expect(auditLabelForRoute('POST', '/v1/billing/trial')?.action).toBe('billing.trial.start');
+  });
+  test('avatar, canvas, and stored chat routes have distinct readable actions', () => {
+    const routes = [
+      ['PUT', '/auth/avatar', 'auth.avatar.upload', 'Uploaded profile picture'],
+      ['DELETE', '/auth/avatar', 'auth.avatar.delete', 'Removed profile picture'],
+      ['GET', '/projects/:workspaceId/artifacts/:artifactId/canvas', 'project.artifact.canvas.read', 'Read artifact canvas'],
+      ['POST', '/projects/:workspaceId/artifacts/:artifactId/canvas', 'project.artifact.canvas.update', 'Updated artifact canvas'],
+      ['GET', '/projects/:workspaceId/bots/:botId/messages', 'bot.message.list', 'Listed agent chat messages'],
+      ['GET', '/projects/:workspaceId/sessions/:sessionId/chat-messages', 'bot.session_message.list', 'Read agent chat from session'],
+      ['POST', '/projects/:workspaceId/sessions/:sessionId/chat-messages', 'bot.session_message.create', 'Posted to agent chat'],
+    ];
+    for (const [method, suffix, action, title] of routes) {
+      const route = `/v1${suffix}`;
+      expect(auditLabelForRoute(method, route)).toEqual({ action, title });
+      expect(auditLabelForAction(action)).toEqual({ action, title });
+      expect(auditRouteForAction(action)).toEqual({ method, route });
+      expect(auditLabelForHttpAction(`${method} ${route.replace('/projects/', '/workspaces/')}`)).toEqual({ action, title });
+    }
+  });
+
+  test('a workspace route links its emitted event across canonical and legacy templates', () => {
+    for (const route of [
+      '/v1/accounts/:workspaceId/iam/assignments',
+      '/v1/workspaces/:workspaceId/iam/assignments',
+      '/v1/accounts/:accountId/iam/assignments',
+    ]) {
+      const label = auditLabelForRoute('POST', route);
+      expect(label?.action).toBe('iam.assignment.grant');
+      expect(label?.events).toEqual(['iam.assignment.granted']);
+      expect(auditLabelForHttpAction(`POST ${route}`)).toEqual(label);
+      expect(auditLabelForAction('iam.assignment.granted')?.title).toBe(label?.title);
+      expect(auditLabelForRoute('PUT', route)).toBeNull();
+    }
+  });
   test('Space sharing and tab updates have distinct audit actions on both workspace paths', () => {
     for (const prefix of ['projects', 'workspaces']) {
       for (const [suffix, action, title] of [
@@ -163,6 +225,12 @@ describe('action lookup', () => {
       action: 'secret.consumer.used',
       title: must(AUDIT_EVENT_LABELS['secret.consumer.used'], 'secret.consumer.used'),
     });
+  });
+
+  test('agent connector access sync has a distinct audit title', () => {
+    expect(auditLabelForAction('connector.agent_access.sync')?.title).toBe(
+      'Synced agent connector access',
+    );
   });
 
   test('an open-ended event resolves by its longest family, and an exact line wins', () => {
@@ -300,6 +368,21 @@ describe('space mutation audit labels', () => {
         .toEqual({ action: 'project.session_group.sharing.update', title: 'Updated session group sharing' });
       expect(auditLabelForRoute('PUT', `/v1/${root}/:workspaceId/session-groups/:groupId/tabs`))
         .toEqual({ action: 'project.session_group.tabs.update', title: 'Updated session group tabs' });
+    });
+  }
+});
+
+test('service-account secret provisioning labels its route, alias and event', () => {
+  for (const path of ['/v1/projects/:workspaceId/secrets/service-account', '/v1/workspaces/:workspaceId/secrets/service-account']) {
+    expect(auditLabelForRoute('POST', path)?.action).toBe('secret.service_account.create');
+  }
+  expect(auditLabelForAction('iam.service_account.create_secret')?.title).toBe('Created service account in project secret');
+});
+
+test('channel health reads have one label across workspace route names', () => {
+  for (const path of ['/v1/projects/:workspaceId/channels/health', '/v1/workspaces/:workspaceId/channels/health']) {
+    expect(auditLabelForRoute('GET', path)).toMatchObject({
+      action: 'channel.health.read', title: 'Checked channel health',
     });
   }
 });

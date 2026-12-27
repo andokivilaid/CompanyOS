@@ -106,15 +106,29 @@ function workspaceRedirectTable(locales: readonly string[]): Redirect[] {
         permanent: false,
       },
       // Agents moved again on 2026-11-08, into Workspace settings
-      // (`/admin/agents`): Customize is that panel now.
+      // (`/admin/agents`): Customize is that panel now. The old top-level
+      // `/agent` is an Agent's own page again (2026-12-21, below).
       {
-        source: `${prefix}/:id/:old(agent|customize/agents)/:path*`,
-        destination: '/workspaces/:id/admin/agents/:path*',
+        source: `${prefix}/:id/customize/agents/:path*`,
+        destination: '/workspaces/:id/settings/agents/:path*',
         permanent: false,
       },
       {
-        source: `${prefix}/:id/:old(agent|customize/agents)`,
-        destination: '/workspaces/:id/admin/agents',
+        source: `${prefix}/:id/customize/agents`,
+        destination: '/workspaces/:id/settings/agents',
+        permanent: false,
+      },
+      // An Agent's page moved from `/bot` to `/agent` (2026-12-21): the
+      // product says Agent everywhere. Links in Slack, iMessage and email,
+      // bookmarks and open tabs keep working.
+      {
+        source: `${prefix}/:id/bot/:path*`,
+        destination: '/workspaces/:id/agent/:path*',
+        permanent: false,
+      },
+      {
+        source: `${prefix}/:id/bot`,
+        destination: '/workspaces/:id/agent',
         permanent: false,
       },
       // The project-wide libraries and settings have one home, Project admin
@@ -124,7 +138,7 @@ function workspaceRedirectTable(locales: readonly string[]): Redirect[] {
       // `?section=` form.
       {
         source: `${prefix}/:id/config`,
-        destination: '/workspaces/:id/admin/general',
+        destination: '/workspaces/:id/settings/general',
         permanent: false,
       },
       {
@@ -139,17 +153,17 @@ function workspaceRedirectTable(locales: readonly string[]): Redirect[] {
       },
       {
         source: `${prefix}/:id/customize/connectors/:path*`,
-        destination: '/workspaces/:id/admin/connectors/:path*',
+        destination: '/workspaces/:id/settings/connectors/:path*',
         permanent: false,
       },
       {
         source: `${prefix}/:id/customize/reminders`,
-        destination: '/workspaces/:id/admin/triggers',
+        destination: '/workspaces/:id/settings/triggers',
         permanent: false,
       },
       {
         source: `${prefix}/:id/customize/repo`,
-        destination: '/workspaces/:id/admin/repo',
+        destination: '/workspaces/:id/settings/code',
         permanent: false,
       },
       {
@@ -160,7 +174,7 @@ function workspaceRedirectTable(locales: readonly string[]): Redirect[] {
       },
       {
         source: `${prefix}/:id/customize/settings`,
-        destination: '/workspaces/:id/admin/general',
+        destination: '/workspaces/:id/settings/general',
         permanent: false,
       },
       {
@@ -175,6 +189,9 @@ function workspaceRedirectTable(locales: readonly string[]): Redirect[] {
         { source: `${retired}/:appId`, destination: '/workspaces/:id/apps?app=:appId', permanent: false },
         { source: retired, destination: '/workspaces/:id/apps', permanent: false },
       ]),
+      // The calendar was removed (2026-12-04). Its page, a notification's
+      // `?item=` link and the desktop tab land on the workspace home.
+      { source: `${prefix}/:id/calendar`, destination: '/workspaces/:id', permanent: false },
     ]),
     // `/new` (the create page) is `/workspaces/new` now.
     { source: '/new', destination: '/workspaces/new', permanent: true },

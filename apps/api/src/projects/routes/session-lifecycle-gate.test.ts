@@ -4,10 +4,21 @@
  * their capability and what they do with a tombstoned session. Pinned per
  * route through the real handlers (access and lifecycle services mocked at
  * their module seams) so the five copies can become one helper unchanged.
+ *
+ * Stop, delete and restore open to account session oversight
+ * (`{ oversight: true }`): they show no content and start nothing. Restart
+ * and recover boot a box, whose first turn may be the session's stored
+ * `initial_prompt`: an oversight-only caller gets 403 `session_read_only`.
+ *
+ * Restart, recover and stop also ask, for a session the caller cannot run,
+ * whether the caller may read it (a trigger reader, a spawn ancestor, My
+ * Kortix for its person): such a session answers 403 `session_read_only`
+ * instead of 404. Delete and restore never ask.
  */
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { Hono } from 'hono';
 import * as realAccess from '../lib/access';
+import * as realAgentAccess from '../lib/agent-access';
 import * as realLifecycle from '../session-lifecycle';
 import { sessionRestoreUntil } from '../session-log-purge';
 
@@ -19,6 +30,10 @@ const DELETED_AT = '2026-11-06T00:00:00.000Z';
 
 let loadedProject: { row: { accountId: string; projectId: string }; userId: string } | null;
 let visibleSession: { row: Record<string, unknown>; canManageLifecycle: boolean } | null;
+/** The answer of the read-only lookup (`triggerReaderRead`, `spawnAncestorRead`, `personRead`). */
+let readableSession: { row: Record<string, unknown>; canManageLifecycle: boolean } | null;
+/** True: the caller sees the session only through account session oversight (`{ oversight: true }`). */
+let oversightOnly: boolean;
 let calls: string[];
 
 mock.module('../lib/access', () => ({
@@ -30,9 +45,29 @@ mock.module('../lib/access', () => ({
   assertProjectCapability: async (_c: unknown, _u: string, _a: string, _p: string, action: string) => {
     calls.push(`capability:${action}`);
   },
-  loadVisibleSession: async () => {
+  loadVisibleSession: async (
+    _loaded: unknown,
+    _sessionId: string,
+    _callerSessionId: unknown,
+    _kortixSessionId: unknown,
+    options?: { triggerReaderRead?: boolean; oversight?: boolean },
+  ) => {
+    if (options?.triggerReaderRead) {
+      calls.push('readable');
+      return readableSession;
+    }
     calls.push('visible');
-    return visibleSession;
+    return oversightOnly && options?.oversight !== true ? null : visibleSession;
+  },
+}));
+// Restart boots a box for the session's agent, so it also applies the agent
+// grant (the integration test `integration-session-restart-agent-gate-http`
+// proves the refusal); here it is one step in the gate order.
+mock.module('../lib/agent-access', () => ({
+  ...realAgentAccess,
+  resolveAndAuthorizeAgent: async () => {
+    calls.push('agent');
+    return null;
   },
 }));
 mock.module('../session-lifecycle', () => ({
@@ -81,6 +116,8 @@ beforeEach(() => {
   calls = [];
   loadedProject = { row: { accountId: ACCOUNT_ID, projectId: PROJECT_ID }, userId: USER_ID };
   visibleSession = { row: { sessionId: SESSION_ID, metadata: {} }, canManageLifecycle: true };
+  readableSession = null;
+  oversightOnly = false;
 });
 
 const tombstoned = () => ({
@@ -88,17 +125,17 @@ const tombstoned = () => ({
   canManageLifecycle: true,
 });
 
-// [name, method, suffix, 403 text, capability asserted before the session load, service]
-const routes: Array<[string, string, string, string, string | null, string]> = [
-  ['restart', 'POST', '/restart', 'Only the session owner or an account owner/admin can restart this session', null, 'restart'],
-  ['recover', 'POST', '/recover', 'Only the session owner or an account owner/admin can continue this session', null, 'recover'],
-  ['stop', 'POST', '/stop', 'Only the session owner or an account owner/admin can stop this session', 'project.session.stop', 'stop'],
-  ['delete', 'DELETE', '', 'Only the session owner or a workspace manager can stop this session', null, 'delete'],
-  ['restore', 'POST', '/restore', 'Only the session owner or a workspace manager can restore this session', null, 'restore'],
+// [name, method, suffix, 403 text, capability asserted before the session load, service, read-only action]
+const routes: Array<[string, string, string, string, string | null, string, string | null]> = [
+  ['restart', 'POST', '/restart', 'Only the session owner or an account owner/admin can restart this session', null, 'restart', 'restart'],
+  ['recover', 'POST', '/recover', 'Only the session owner or an account owner/admin can continue this session', null, 'recover', 'recover'],
+  ['stop', 'POST', '/stop', 'Only the session owner or an account owner/admin can stop this session', 'project.session.stop', 'stop', 'stop'],
+  ['delete', 'DELETE', '', 'Only the session owner or a workspace manager can stop this session', null, 'delete', null],
+  ['restore', 'POST', '/restore', 'Only the session owner or a workspace manager can restore this session', null, 'restore', null],
 ];
 
 describe('the owner/manager session gate of restart, recover, stop, delete and restore', () => {
-  for (const [name, method, suffix, refusal, capability, service] of routes) {
+  for (const [name, method, suffix, refusal, capability, service, readOnlyAction] of routes) {
     describe(name, () => {
       test('400s a non-UUID session id before any load', async () => {
         const response = await request(method, suffix, 'not-a-uuid');
@@ -115,13 +152,49 @@ describe('the owner/manager session gate of restart, recover, stop, delete and r
         expect(calls).toEqual(['load:session']);
       });
 
-      test('404s a session that is not visible; the service never runs', async () => {
+      test('404s a session the caller can neither run nor read; the service never runs', async () => {
         visibleSession = null;
         const response = await request(method, suffix);
         expect(response.status).toBe(404);
         expect(await response.json()).toEqual({ error: 'Not found' });
-        expect(calls).toEqual(['load:session', ...(capability ? [`capability:${capability}`] : []), 'visible']);
+        expect(calls).toEqual([
+          'load:session',
+          ...(capability ? [`capability:${capability}`] : []),
+          'visible',
+          // The read-only lookup, then whether oversight alone reads it (`readsThroughOversightOnly`).
+          ...(readOnlyAction ? ['readable', 'visible'] : []),
+        ]);
       });
+
+      if (readOnlyAction) {
+        test('403s session_read_only for a session the caller may only read; the service never runs', async () => {
+          visibleSession = null;
+          readableSession = { row: { sessionId: SESSION_ID, metadata: {} }, canManageLifecycle: false };
+          const response = await request(method, suffix);
+          expect(response.status).toBe(403);
+          expect(await response.json()).toEqual({
+            error: `You can read this session, but you cannot ${readOnlyAction} it. Its owner or an account owner or admin can.`,
+            code: 'session_read_only',
+          });
+          expect(calls.some((entry) => entry.startsWith('service:'))).toBe(false);
+        });
+
+        test('404s a read-only session that is deleted', async () => {
+          visibleSession = null;
+          readableSession = tombstoned();
+          const response = await request(method, suffix);
+          expect(response.status).toBe(404);
+          expect(await response.json()).toEqual({ error: 'Not found' });
+        });
+      } else {
+        test('404s a session the caller may only read: this route has no read-only answer', async () => {
+          visibleSession = null;
+          readableSession = { row: { sessionId: SESSION_ID, metadata: {} }, canManageLifecycle: false };
+          const response = await request(method, suffix);
+          expect(response.status).toBe(404);
+          expect(calls).not.toContain('readable');
+        });
+      }
 
       test('403s a member who is neither the owner nor a manager, with this route\'s wording', async () => {
         visibleSession = { row: { sessionId: SESSION_ID, metadata: {} }, canManageLifecycle: false };
@@ -131,12 +204,29 @@ describe('the owner/manager session gate of restart, recover, stop, delete and r
         expect(calls).toEqual(['load:session', ...(capability ? [`capability:${capability}`] : []), 'visible']);
       });
 
+      if (name === 'restart' || name === 'recover') {
+        test("an account admin who sees another person's private session only through oversight gets 403 session_read_only: the action boots a box, whose first turn may be the session's stored prompt", async () => {
+          oversightOnly = true;
+          const response = await request(method, suffix);
+          expect(response.status).toBe(403);
+          expect(((await response.json()) as { code: string }).code).toBe('session_read_only');
+          expect(calls.some((entry) => entry.startsWith('service:'))).toBe(false);
+        });
+      } else {
+        test("an account admin who sees another person's private session only through oversight reaches the service: a content-free action", async () => {
+          oversightOnly = true;
+          await request(method, suffix);
+          expect(calls).toContain(`service:${service}`);
+        });
+      }
+
       test('an owner or manager reaches the service', async () => {
         await request(method, suffix);
         expect(calls).toEqual([
           'load:session',
           ...(capability ? [`capability:${capability}`] : []),
           'visible',
+          ...(name === 'restart' ? ['agent'] : []),
           `service:${service}`,
         ]);
       });

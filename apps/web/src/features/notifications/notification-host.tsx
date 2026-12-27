@@ -27,6 +27,7 @@
  */
 
 import { useAuth } from '@/features/providers/auth-provider';
+import { onBrowserAuthChange } from '@/lib/auth/browser-session';
 import { useTranslations } from '@/i18n/use-translations';
 import {
   dismissStaleNotificationToasts,
@@ -69,7 +70,9 @@ import {
 const HIDDEN_POLL_MS = 60_000;
 
 const ARRIVAL_LABEL = {
+  review: 'arrival.openReview',
   session: 'arrival.openSession',
+  channels: 'arrival.openChannels',
   reminders: 'arrival.openReminders',
   triggers: 'arrival.openTriggers',
 } as const;
@@ -81,7 +84,6 @@ export function NotificationHost() {
 }
 
 function SignedInNotificationHost({ userId }: { userId: string }) {
-  const { supabase } = useAuth();
   const t = useTranslations('notifications');
   const enabled = useWebNotificationStore((s) => s.preferences.enabled);
   const permission = useWebNotificationStore((s) => s.permission);
@@ -117,15 +119,14 @@ function SignedInNotificationHost({ userId }: { userId: string }) {
   // before this listener runs.
   useEffect(() => {
     if (!webPushSupported()) return;
-    const { data } = supabase.auth.onAuthStateChange((event) => {
+    return onBrowserAuthChange((event) => {
       if (event !== 'MFA_CHALLENGE_VERIFIED') return;
       const state = useWebNotificationStore.getState();
       if (wantsWebPush({ supported: true, enabled: state.preferences.enabled, permission: state.permission })) {
         void reregisterWebPush();
       }
     });
-    return () => data.subscription.unsubscribe();
-  }, [supabase]);
+  }, []);
 
   // The SDK poll stops while the page is hidden. Where Web Push does not
   // reach this renderer, a hidden window keeps checking, so its OS

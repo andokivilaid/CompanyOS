@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { testUiTranslator } from '@/i18n/test-translator';
 import {
   authRateLimitCopy,
+  authWeakPasswordCopy,
   credentialsCopy,
   parseAuthMethods,
   passwordFailureCopy,
@@ -132,6 +133,28 @@ describe('authRateLimitCopy', () => {
     expect(authRateLimitCopy({}, testUiTranslator)).toBeNull();
     expect(authRateLimitCopy(null, testUiTranslator)).toBeNull();
     expect(authRateLimitCopy(undefined, testUiTranslator)).toBeNull();
+  });
+});
+
+describe('authWeakPasswordCopy', () => {
+  test('a password from a breach list asks for a different password', () => {
+    const copy = authWeakPasswordCopy({ code: 'weak_password', reasons: ['pwned'] }, testUiTranslator);
+    expect(copy).toBe('This password appears in a known data breach. Choose a different one.');
+  });
+
+  test('a short password names the 8-character minimum, also when it is breached too', () => {
+    expect(authWeakPasswordCopy({ code: 'weak_password', reasons: ['length'] }, testUiTranslator)).toBe(
+      'Password must be at least 8 characters',
+    );
+    expect(authWeakPasswordCopy({ code: 'weak_password', reasons: ['length', 'pwned'] }, testUiTranslator)).toBe(
+      'Password must be at least 8 characters',
+    );
+  });
+
+  test('leaves every other error, and a reason it does not know, to the existing handling', () => {
+    expect(authWeakPasswordCopy({ code: 'weak_password', reasons: ['characters'] }, testUiTranslator)).toBeNull();
+    expect(authWeakPasswordCopy({ code: 'user_already_exists' }, testUiTranslator)).toBeNull();
+    expect(authWeakPasswordCopy(null, testUiTranslator)).toBeNull();
   });
 });
 

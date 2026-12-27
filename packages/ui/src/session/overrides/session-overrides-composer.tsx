@@ -1,10 +1,7 @@
 'use client';
 
-import { useMemo } from 'react';
-
 import { SessionDrivesWatch } from '../../files/drives/session-drives-chip';
 import type { SessionScopeCommit } from '../scope/session-scope-model';
-import { useProjectSession } from '@kortix/sdk/react';
 import { useUiHostConfig } from '../../providers/ui-provider';
 
 import { ProviderPoolDraftBoundary } from './provider-pool-draft-context';
@@ -30,6 +27,12 @@ export interface SessionOverridesComposerProps {
    * be created. Absent for existing sessions, whose environment is fixed.
    */
   sandboxSlot?: SessionOverrideSlot;
+
+  /**
+   * Pre-create only (flag `path_access`, decision AD84): which of the
+   * person's own files the session about to start sees.
+   */
+  filesSlot?: SessionOverrideSlot;
 }
 
 /**
@@ -43,7 +46,8 @@ export interface SessionOverridesComposerProps {
  * two surfaces showing the same value means two places to read, two places to
  * mistrust when they appear to disagree mid-render, and a panel whose top half
  * is a restatement of the row directly above it. The panel now carries only
- * what the composer cannot: secrets, connectors, and the sandbox.
+ * what the composer cannot: secrets, connectors, the sandbox, and (flag
+ * `path_access`) which of the person's own files the session sees.
  *
  * `SessionOverridesToolbar` carried all three as optional slots; with this, its
  * last caller, no longer passing them, the branches went too rather than
@@ -62,17 +66,9 @@ export function SessionOverridesComposer({
   onProviderSecretPoolsChange,
   selectedAgent,
   sandboxSlot,
+  filesSlot,
 }: SessionOverridesComposerProps) {
   const { sessionOverridesEnabled } = useUiHostConfig();
-  const sessionRow = useProjectSession(projectId, sessionId, { enabled: Boolean(sessionId) && sessionOverridesEnabled });
-
-  const sandbox = useMemo(
-    () => ({
-      slug: (sessionRow.data?.metadata?.sandbox_slug as string | undefined) ?? null,
-      provider: sessionRow.data?.sandbox_provider ?? null,
-    }),
-    [sessionRow.data?.metadata, sessionRow.data?.sandbox_provider],
-  );
 
   if (!sessionOverridesEnabled) return null;
   return (
@@ -88,8 +84,8 @@ export function SessionOverridesComposer({
         onCommittedDraft={onCommittedDraft}
         providerSecretPools={providerSecretPools}
         onProviderSecretPoolsChange={onProviderSecretPoolsChange}
-        sandbox={sandbox}
         sandboxSlot={sandboxSlot}
+        filesSlot={filesSlot}
       />
     </ProviderPoolDraftBoundary>
   );

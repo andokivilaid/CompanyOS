@@ -191,7 +191,7 @@ describe('a non-trigger edit keeps the file as written', () => {
     '  worker:',
     '    tools: [read, bash]',
     '    # Its own machine: the platform image.',
-    '    sandbox: default',
+    '    environment: default',
     '    secrets: all',
     '',
   ].join('\n');
@@ -206,7 +206,45 @@ describe('a non-trigger edit keeps the file as written', () => {
     const written = serializeManifest(manifest);
     for (const comment of SOURCE.match(/#.*/g) ?? []) expect(written).toContain(comment);
     expect(written).toContain('    tools: [read, bash]\n');
-    expect(written).toContain('    sandbox: default\n');
+    expect(written).toContain('    environment: default\n');
+    expect(parseManifestString(written, 'kortix.yaml').raw).toEqual(manifest.raw);
+  });
+});
+
+describe('a saved multi-line prompt is a literal block a person can edit', () => {
+  const LONG = 'Read every line of the diff and write one short, precise comment for each problem you find in it.';
+  const PROMPT = `You review pull requests.\n\n${LONG}\nSign off with your name.\n`;
+  const SOURCE = [
+    '# Workspace agents. Keep this comment.',
+    'agents:',
+    '  reviewer:',
+    '    prompt: short',
+    '    tools: "*"',
+    'triggers:',
+    '  - slug: nightly',
+    '    type: cron',
+    '    cron: "0 3 * * *"',
+    '    prompt: do the nightly thing',
+    '',
+  ].join('\n');
+
+  test('an edited agent prompt: `prompt: |`, every line as typed, the comment kept', () => {
+    const manifest = parseManifestString(SOURCE, 'kortix.yaml');
+    manifest.raw = { ...manifest.raw, agents: { reviewer: { prompt: PROMPT, tools: '*' } } };
+    const written = serializeManifest(manifest);
+    expect(written).toContain(['    prompt: |', '      You review pull requests.', '', `      ${LONG}`, '      Sign off with your name.', '    tools: "*"'].join('\n'));
+    expect(written).toContain('# Workspace agents. Keep this comment.');
+    expect(parseManifestString(written, 'kortix.yaml').raw).toEqual(manifest.raw);
+  });
+
+  test('a new trigger with a multi-line prompt (the trigger splice): a literal block, blank lines empty', () => {
+    const manifest = parseManifestString(SOURCE, 'kortix.yaml');
+    const triggers = manifest.raw.triggers as Array<Record<string, unknown>>;
+    manifest.raw = { ...manifest.raw, triggers: [...triggers, { slug: 'weekly', type: 'cron', cron: '0 9 * * 1', prompt: PROMPT }] };
+    const written = serializeManifest(manifest);
+    expect(written).toContain(['  - slug: weekly', '    type: cron', '    cron: 0 9 * * 1', '    prompt: |', '      You review pull requests.', '', `      ${LONG}`, '      Sign off with your name.'].join('\n'));
+    expect(written).not.toMatch(/^[ \t]+$/m);
+    expect(written).toContain('# Workspace agents. Keep this comment.');
     expect(parseManifestString(written, 'kortix.yaml').raw).toEqual(manifest.raw);
   });
 });

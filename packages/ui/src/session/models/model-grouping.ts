@@ -1,4 +1,4 @@
-import { PROVIDER_LABELS } from '@kortix/llm-catalog';
+import { PROVIDER_LABELS } from '@kortix/llm-catalog/lite';
 import type { FlatModel } from '@kortix/sdk/react';
 
 // The gateway exposes its whole catalog through a single `kortix` provider, with
@@ -168,14 +168,16 @@ export function pickerTabOf(model: Pick<FlatModel, 'providerID' | 'modelID' | 'p
  * The rail's tabs, in order: Favorites (always: it is where a star lands, and
  * its empty state says how to fill it), Kortix, ChatGPT, then each provider in
  * `providerOrder` (the picker's provider order), then the rest by id. A source
- * tab shows only when it holds a model, except ChatGPT, which also shows when
- * the member can connect a ChatGPT plan from it.
+ * tab shows only when it holds a model, except ChatGPT and Claude
+ * (`claude-agent`), which also show when the member can connect that plan from
+ * them. Claude keeps the place it has once connected.
  */
 export function pickerTabs(
   models: readonly Pick<FlatModel, 'providerID' | 'modelID' | 'provider'>[],
-  opts: { canConnectChatGpt?: boolean; providerOrder?: readonly string[] } = {},
+  opts: { canConnectChatGpt?: boolean; canConnectClaude?: boolean; providerOrder?: readonly string[] } = {},
 ): PickerTabId[] {
   const present = new Set(models.map(pickerTabOf));
+  if (opts.canConnectClaude) present.add('claude-agent');
   const tabs: PickerTabId[] = ['favorites'];
   if (present.has('kortix')) tabs.push('kortix');
   if (present.has('chatgpt') || opts.canConnectChatGpt) tabs.push('chatgpt');

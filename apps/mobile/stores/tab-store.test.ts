@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 
 import { storage } from './in-memory-async-storage';
 
-const { useTabStore } = await import('./tab-store');
+const {
+  useTabStore,
+  flushTabStorePersistence,
+  MAX_SESSION_HISTORY,
+  MAX_TAB_STATE_ENTRIES,
+  MAX_TAB_SCOPES,
+} = await import('./tab-store');
 
 const STORAGE_KEY = 'kortix-tab-state';
 const PROJECT_A = 'project-a';
@@ -25,8 +31,9 @@ function resetStore() {
 
 describe('tab store: goBack and goForward restore history entries', () => {
   beforeEach(() => {
-    storage.clear();
     resetStore();
+    flushTabStorePersistence();
+    storage.clear();
   });
 
   /** ses_1 → page:files → dashboard → ses_2, ending on ses_2. */
@@ -163,8 +170,9 @@ describe('tab store: goBack and goForward restore history entries', () => {
 
 describe('tab store: a project always opens on its home', () => {
   beforeEach(() => {
-    storage.clear();
     resetStore();
+    flushTabStorePersistence();
+    storage.clear();
   });
 
   test('reopening the same project drops the open page and thread but keeps its tabs', () => {
@@ -215,11 +223,46 @@ describe('tab store: a project always opens on its home', () => {
     useTabStore.getState().navigateToSession('ses_1');
     useTabStore.getState().navigateToPage('page:files');
 
+    // Writes are debounced so rapid scroll/navigation updates don't block the JS thread.
+    expect(storage.get(STORAGE_KEY)).toBeUndefined();
+    flushTabStorePersistence();
+
     const persisted = JSON.parse(storage.get(STORAGE_KEY) ?? '{}').state;
     expect(persisted).not.toHaveProperty('activePageId');
     expect(persisted).not.toHaveProperty('activeSessionId');
     expect(persisted.openPageIds).toEqual(['page:files']);
     expect(persisted.openTabIds).toEqual(['ses_1']);
+  });
+
+  test('caps sessionHistory, tabStateById (LRU), and scopes (LRU)', () => {
+    useTabStore.getState().setScope('proj_0');
+    for (let i = 0; i < MAX_SESSION_HISTORY + 15; i++) {
+      useTabStore.getState().navigateToSession(`ses_${i}`);
+    }
+    expect(useTabStore.getState().sessionHistory).toHaveLength(MAX_SESSION_HISTORY);
+    expect(useTabStore.getState().historyIndex).toBe(MAX_SESSION_HISTORY - 1);
+    expect(useTabStore.getState().sessionHistory[0]).toBe('ses_15');
+    expect(useTabStore.getState().sessionHistory.at(-1)).toBe(`ses_${MAX_SESSION_HISTORY + 14}`);
+
+    for (let i = 0; i < MAX_TAB_STATE_ENTRIES + 10; i++) {
+      useTabStore.getState().setTabState(`tab_${i}`, { scrollOffset: i * 10 });
+    }
+    // Touching an existing entry refreshes its recency so it survives the next eviction.
+    useTabStore.getState().setTabState('tab_10', { scrollOffset: 999 });
+    useTabStore.getState().setTabState('tab_extra', { scrollOffset: 1 });
+    const tabKeys = Object.keys(useTabStore.getState().tabStateById);
+    expect(tabKeys).toHaveLength(MAX_TAB_STATE_ENTRIES);
+    expect(tabKeys).toContain('tab_10');
+    expect(tabKeys).toContain('tab_extra');
+    expect(tabKeys).not.toContain('tab_0');
+    expect(tabKeys).not.toContain('tab_11');
+
+    for (let i = 1; i <= MAX_TAB_SCOPES + 5; i++) {
+      useTabStore.getState().setScope(`proj_${i}`);
+    }
+    const scopeKeys = Object.keys(useTabStore.getState().scopes);
+    expect(scopeKeys.length).toBeLessThanOrEqual(MAX_TAB_SCOPES);
+    expect(scopeKeys).not.toContain('proj_0');
   });
 
   test('storage written by older builds rehydrates without its active page or thread', async () => {
@@ -249,5 +292,54 @@ describe('tab store: a project always opens on its home', () => {
     expect(state.activeSessionId).toBeNull();
     expect(state.openPageIds).toEqual(['page:files']);
     expect(state.scopeKey).toBe(PROJECT_A);
+  });
+
+  test('rehydrate during the debounce window reads the latest pending write instead of stale storage', async () => {
+    storage.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          openTabIds: ['ses_stale'],
+          openPageIds: [],
+          openTabOrder: ['ses_stale'],
+          sessionHistory: ['ses_stale'],
+          historyIndex: 0,
+          tabStateById: {},
+          scopeKey: PROJECT_A,
+          scopes: {},
+        },
+        version: 0,
+      })
+    );
+
+    useTabStore.getState().setScope(PROJECT_A);
+    useTabStore.getState().navigateToSession('ses_fresh');
+
+    // Still inside the 500ms debounce window: storage still holds the stale entry.
+    expect(JSON.parse(storage.get(STORAGE_KEY) ?? '{}').state.openTabIds).toEqual(['ses_stale']);
+
+    await useTabStore.persist.rehydrate();
+    expect(useTabStore.getState().openTabIds).toEqual(['ses_fresh']);
+  });
+
+  test('flushTabStorePersistence swallows rejected AsyncStorage.setItem promises', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const originalSetItem = AsyncStorage.setItem;
+    let rejectionObserved = false;
+    AsyncStorage.setItem = (() => {
+      rejectionObserved = true;
+      return Promise.reject(new Error('disk full'));
+    }) as typeof AsyncStorage.setItem;
+
+    try {
+      useTabStore.getState().navigateToSession('ses_reject');
+      expect(() => flushTabStorePersistence()).not.toThrow();
+      // Let microtasks settle so any unhandled rejection would surface.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(rejectionObserved).toBe(true);
+    } finally {
+      AsyncStorage.setItem = originalSetItem;
+    }
   });
 });

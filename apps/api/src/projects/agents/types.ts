@@ -1,3 +1,4 @@
+import type { EnvironmentNetwork } from '@kortix/shared/sandbox';
 import type { ManifestIssue } from '@kortix/manifest-schema';
 import type { BuiltinAgentKey } from '@kortix/shared';
 
@@ -13,19 +14,24 @@ export interface AgentSpec {
   path: string;
   /** False: the agent cannot start a session (`enabled: false`, or a validation error on its block). */
   enabled: boolean;
-  /** `mode: subagent`: the agent only runs as another agent's subagent. */
-  subagent?: true;
+  /** `primary: true` (or the deprecated `mode: primary`): the agent shows up front (sidebar, composer agent list).
+   *  Nothing else reads the mode: every enabled agent can run anywhere. */
+  primary?: true;
   /** Which connectors (by slug) this agent may use. `[]` = none (default). */
   connectors: GrantSet;
   /** Connectors that must resolve before the session starts. */
   connectorsRequired?: string[];
   /** Connector slug → the policy set (`connectors[].policy_sets`) this agent
-   *  gets on that connector (`agents.<name>.policy_sets`). Absent key = the
-   *  base rules. Kept AS WRITTEN, even when the set does not exist: the
+   *  gets on that connector (`agents.<name>.policy_sets`), or `@<name>` for
+   *  its own set written inline (AD41). Absent key = the base rules. Kept AS WRITTEN, even when the set does not exist: the
    *  gateway then blocks that connector for this agent (`policy_set_missing`).
    *  Dropping a bad entry would fall back to the base rules, which fails open.
    *  Null-prototype object; see `readAgentPolicySets`. */
   policySets?: Record<string, string>;
+  /** Canonical connector slug → a digest of the agent's inline set and
+   *  `accounts` list there (`readAgentPolicyDigests`), compared by the grant
+   *  ceiling. Absent when the block has neither. */
+  policyDigests?: Record<string, string>;
   /** Kortix permissions (project-scoped iam actions). `[]` = none (default). */
   permissions: GrantSet;
   /** Project-secret IDENTIFIERS (project_secrets.identifier, not raw env-var
@@ -46,8 +52,15 @@ export interface AgentSpec {
    * gateway is the source of truth for entitlement.
    */
   model: string | null;
-  /** Default sandbox template slug for sessions started with this agent. */
+  /** A program agent's command (`run`): each turn runs it in place of a model step
+   *  (agents/program.ts). Absent for a model agent. */
+  run?: string;
+  /** The template slug of the agent's `environment`: its name when it builds an image, `default` when it runs on the platform image, null when the agent names none. */
   sandbox?: string | null;
+  /** The `environments` entry the agent runs in (its own, else `default_environment`); null: the Kortix image. */
+  environment?: string | null;
+  /** The outbound network of the agent's environment (`environments.<name>.network`). Null or absent: open internet. */
+  network?: EnvironmentNetwork | null;
 }
 
 export interface AgentParseError {

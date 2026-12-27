@@ -23,7 +23,8 @@ function typeOf(node) {
   if (node.const !== undefined) return code(node.const);
   const values = node.enum ?? node.anyOf?.find((alternative) => alternative.enum)?.enum;
   if (values) return values.filter((value) => value !== '').map(code).join(', ');
-  const alternatives = node.type ? undefined : (node.oneOf ?? node.anyOf);
+  // A deprecated branch still validates, but the docs list only current values.
+  const alternatives = node.type ? undefined : (node.oneOf ?? node.anyOf)?.filter((alternative) => !alternative.deprecated);
   if (alternatives) {
     if (alternatives.some((alternative) => alternative.anyOf?.some((arm) => arm.enum?.includes('none')))) return 'grant';
     return orList([...new Set(alternatives.map(typeOf))]);
@@ -104,7 +105,7 @@ const TABLES = [
       agents: 'See [Agent keys](#agent-keys).',
       imports: 'See [imports](#imports).',
       env: 'See [env keys](#env-keys).',
-      sandbox: 'See [sandbox keys](#sandbox-keys).',
+      environments: 'See [environments keys](#environments-keys).',
       skills: 'See [skills entries](#skills-entries).',
       tools: 'See [tools entries](#tools-entries).',
       commands: 'See [commands entries](#commands-entries).',
@@ -120,10 +121,9 @@ const TABLES = [
   {
     heading: '### Agent keys',
     rows: (table) => rows(agent, '', table),
-    expand: ['workspace'],
     see: {
       model: 'See [Models](/docs/guide#models).',
-      permission: 'See [Permission rules](#permission-rules).',
+      tool_permissions: 'See [Tool permissions](#tool-permissions).',
       policy_sets: 'See [Connector rules and approvals](#connector-rules-and-approvals).',
       kortix_permissions: 'See [Agents](/docs/guide#agents).',
     },
@@ -136,11 +136,21 @@ const TABLES = [
   { heading: '### Section keys' },
   { heading: '#### env keys', rows: (table) => rows(root.env, 'env.', table) },
   {
-    heading: '#### sandbox keys',
-    rows: (table) => rows(root.sandbox, 'sandbox.', table),
-    expand: ['sandbox.templates'],
-    // `image` and `dockerfile` carry their type in the oneOf that makes them exclusive.
-    types: { 'sandbox.templates[].image': 'string', 'sandbox.templates[].dockerfile': 'string' },
+    heading: '#### environments keys',
+    rows: (table) => {
+      // An entry may be empty (`research:`): the schema is `null` or the environment map.
+      const entry = root.environments.additionalProperties;
+      const environment = entry.anyOf.find((branch) => branch.type === 'object');
+      return [
+        row('environments.<name>', { type: 'object', description: entry.description }, false, table),
+        ...rows(environment, 'environments.<name>.', table),
+      ];
+    },
+    expand: ['environments.<name>.network'],
+    types: {
+      'environments.<name>.dockerfile': 'string',
+      'environments.<name>.network.residential_proxy': 'boolean or map',
+    },
   },
   {
     heading: '#### triggers keys',

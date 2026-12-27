@@ -13,6 +13,7 @@ describe('STOP_REASONS', () => {
       [
         'boot_floor_expired',
         'deadline_expired',
+        'folder_access_lost',
         'idle_grace',
         'manual',
         'provider_reconcile',

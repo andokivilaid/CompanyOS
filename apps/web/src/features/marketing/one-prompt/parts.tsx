@@ -1,31 +1,20 @@
 'use client';
 
-import { PROD_TARGET, setupPromptFor, setupTarget, type SetupTarget } from '@kortix/shared/setup-guide';
+import { setupPromptFor } from '@kortix/shared/setup-guide';
 import { track } from '@/lib/track';
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
 
 import { COPY_GUIDE_ATTR, useCopyGuide } from './copy-guide';
+import { useCopy, useSetupTarget } from './copy-hooks';
 import { Claude } from '@kortix/ui/internal/icons/claude';
 import { SolidCheckIcon } from '@kortix/ui/internal/icons/solid-check-icon';
 import { Kbd } from '@kortix/ui/kbd';
 import { Codex } from '@kortix/ui/internal/icons/codex';
 import { cn } from '@kortix/ui';
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 
-const COPIED_MS = 2000;
-
-const noSubscription = () => () => {};
-
-/**
- * The deployment this page is served from: a prompt copied on dev.kortix.com or
- * localhost points at that deployment's own guide, so it is testable there.
- * The server render uses production; the browser corrects it after hydration.
- */
-export function useSetupTarget(): SetupTarget {
-  const origin = useSyncExternalStore(noSubscription, () => window.location.origin, () => PROD_TARGET.origin);
-  return useMemo(() => setupTarget(origin), [origin]);
-}
+export { useCopy, useSetupTarget } from './copy-hooks';
 
 /**
  * The page is always dark, whatever theme the reader picked elsewhere on the
@@ -56,31 +45,6 @@ export function useForceDarkPage() {
       root.style.colorScheme = scheme;
     };
   }, []);
-}
-
-export function useCopy(text: string) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-  }, []);
-  /** True once the text is on the clipboard. */
-  const copy = async (): Promise<boolean> => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      return false; // Nothing reached the clipboard: claim nothing.
-    }
-    flash();
-    return true;
-  };
-  /** Shows the copied state without writing to the clipboard: another button already did. */
-  const flash = () => {
-    setCopied(true);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), COPIED_MS);
-  };
-  return { copied, copy, flash };
 }
 
 /**

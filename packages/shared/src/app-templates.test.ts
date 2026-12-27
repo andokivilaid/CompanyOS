@@ -71,7 +71,7 @@ test('watcher: one on-demand Dockerfile App in apps/<name>, node pinned by diges
   expect(files['apps/status-watch/Dockerfile']).toMatch(/^FROM node:22\.[0-9.]+-alpine[0-9.]+@sha256:[0-9a-f]{64}$/m);
   expect(files['apps/status-watch/Dockerfile']).toContain('COPY runner.js watch.js ./');
   expect(watcher.deployOrder('status-watch')).toEqual(['status-watch']);
-  expect(watcher.nextSteps('status-watch').join('\n')).toContain('--target-app status-watch --target-path /tick');
+  expect(watcher.nextSteps('status-watch', null).join('\n')).toContain('--target-app status-watch --target-path /tick');
 });
 
 type FakeResponse = { ok: boolean; status: number; json: () => Promise<unknown>; text: () => Promise<string>; headers: { get: (name: string) => string | null } };

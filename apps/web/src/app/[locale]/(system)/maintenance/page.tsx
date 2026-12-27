@@ -53,7 +53,7 @@ export default async function MaintenancePage({
     <div className="bg-background flex min-h-screen items-center justify-center p-6">
       <div className="w-full max-w-lg space-y-6 text-center">
         {/* Icon */}
-        <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-2xl border border-amber-500/20 bg-amber-500/10">
+        <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl border border-amber-500/20 bg-amber-500/10">
           <Wrench className="h-10 w-10 text-amber-500" />
         </div>
 
@@ -67,7 +67,7 @@ export default async function MaintenancePage({
 
         {/* Schedule */}
         {hasSchedule && (
-          <div className="bg-muted text-muted-foreground inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm">
+          <div className="bg-muted text-muted-foreground inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm">
             <span className="font-medium">{tI18nComplete.raw('text61dac62928db')}</span>
             <span>
               <LocalTime

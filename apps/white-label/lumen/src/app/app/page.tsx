@@ -116,13 +116,13 @@ export default function Home() {
       </div>
 
       <div className="relative mx-auto mt-8 max-w-2xl">
-        <div className="rounded-xl border border-border bg-card shadow-md focus-within:border-foreground/25">
+        <div className="rounded-2xl border border-border bg-card shadow-md focus-within:border-foreground/25">
           {workflow && (
             <div className="flex items-center gap-2 px-4 pt-3">
               <span className="flex items-center gap-2 rounded-full border border-border py-0.5 pr-1 pl-1 text-[13px]" data-testid="composer-workflow">
                 <Spine letter={workflow.name} tone={toneFor(workflow.name)} className="size-5 text-[11px]" />
                 {workflow.name}
-                <Button variant="ghost" size="icon-xs" aria-label="Remove workflow" className="size-5 rounded-full" onClick={() => setWorkflow(null)}>
+                <Button variant="ghost" size="icon" aria-label="Remove workflow" className="size-5 rounded-full" onClick={() => setWorkflow(null)}>
                   <XIcon className="size-3" />
                 </Button>
               </span>
@@ -176,8 +176,8 @@ export default function Home() {
             </Select>
             <div className="flex-1" />
             <Button
-              size="icon-base"
-              className="rounded-md"
+              size="icon"
+             
               aria-label="Send"
               disabled={(!prompt.trim() && !workflow) || prompt.startsWith('/') || !matterId || pending || !ready}
               onClick={submit}
@@ -188,7 +188,7 @@ export default function Home() {
         </div>
 
         {menu.length > 0 && (
-          <div role="listbox" aria-label="Workflows" className="absolute inset-x-0 top-full z-20 mt-2 max-h-80 overflow-y-auto rounded-xl border border-border bg-popover p-1.5 text-left shadow-lg" data-testid="slash-menu">
+          <div role="listbox" aria-label="Workflows" className="absolute inset-x-0 top-full z-20 mt-2 max-h-80 overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 text-left shadow-lg" data-testid="slash-menu">
             <p className="px-2 pt-1 pb-1.5 text-xs text-muted-foreground">Workflows</p>
             {menu.map((m, i) => (
               <Button
@@ -198,7 +198,7 @@ export default function Home() {
                 aria-selected={i === cursor}
                 onMouseEnter={() => setCursor(i)}
                 onClick={() => pick(m)}
-                className={cn('flex h-9 w-full justify-start gap-2.5 rounded-md px-2 text-left text-sm font-normal', i === cursor && 'bg-accent')}
+                className={cn('flex h-9 w-full justify-start gap-2.5 rounded-lg px-2 text-left text-sm font-normal', i === cursor && 'bg-accent')}
               >
                 {m.builtin ? <Spine letter="L" tone="navy" /> : <Spine letter={m.name} tone={toneFor(m.name)} />}
                 <span className="min-w-0 flex-1 truncate">{m.name}</span>
@@ -210,11 +210,11 @@ export default function Home() {
 
         <div className="mt-3 flex flex-wrap justify-center gap-1.5">
           {BUILT_IN.map((b) => (
-            <Button key={b.kind} variant="outline" size="sm" onClick={() => runBuiltin(b)} className="h-8 rounded-full bg-card px-3 text-[13px] font-normal" data-testid="quick-action">
+            <Button key={b.kind} variant="outline" onClick={() => runBuiltin(b)} className="rounded-full bg-card px-3 text-[13px] font-normal" data-testid="quick-action">
               <b.icon className="size-4 text-muted-foreground" /> {b.name}
             </Button>
           ))}
-          <Button asChild variant="outline" size="sm" className="h-8 rounded-full bg-card px-3 text-[13px] font-normal">
+          <Button asChild variant="outline" className="rounded-full bg-card px-3 text-[13px] font-normal">
             <Link href="/app/workflows">More workflows</Link>
           </Button>
         </div>
@@ -224,7 +224,7 @@ export default function Home() {
       <section className="mt-16">
         <div className="mb-2 flex items-center justify-between">
           <h2 className="font-display text-xl tracking-[-0.02em]">Open matters</h2>
-          <Button asChild size="sm" variant="ghost">
+          <Button asChild variant="ghost">
             <Link href="/app/matters/new">
               <PlusIcon className="size-4" /> New matter
             </Link>
@@ -236,7 +236,7 @@ export default function Home() {
             <div className="flex flex-col items-center gap-3 py-12 text-center">
               <p className="font-display text-2xl tracking-tight">No matters yet</p>
               <p className="text-sm text-muted-foreground">Create a matter, or open the sample matter from the Matters page.</p>
-              <Button asChild size="sm">
+              <Button asChild>
                 <Link href="/app/matters/new">
                   <PlusIcon className="size-4" /> New matter
                 </Link>
@@ -264,7 +264,7 @@ export default function Home() {
         <section className="mt-12">
           <div className="mb-2 flex items-center justify-between">
             <h2 className="font-display text-xl tracking-[-0.02em]">Recent work</h2>
-            <Button asChild size="sm" variant="ghost">
+            <Button asChild variant="ghost">
               <Link href="/app/history">View all</Link>
             </Button>
           </div>

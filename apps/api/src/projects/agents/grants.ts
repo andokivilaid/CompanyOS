@@ -1,10 +1,13 @@
+import type { EnvironmentNetwork } from '@kortix/shared/sandbox';
 import type { AgentGrant } from '@kortix/db';
-import { isMyKortixAgentName } from '@kortix/shared';
+import { AgentGrantMap } from '../../iam/agent-grant-map';
+import { MY_KORTIX_AGENT_NAME, isMyKortixAgentName } from '@kortix/shared';
 import { PROJECT_ACTIONS } from '../../iam/actions';
-import { agentMayPerform, canonicalizeGrantActions, canonicalizeGrantConnectors } from '../../iam/agent-scope';
+import { agentListAllows, canonicalizeGrantActions, canonicalizeGrantConnectors } from '../../iam/agent-scope';
+import type { ConfigStoreProject } from '../config-source';
 import type { GitBackedProject } from '../git';
-import { disabledMyKortixAgentGrant, myKortixAgentGrant } from '../lib/my-kortix-agent';
-import { RUNTIME_BUILTIN_AGENTS } from '@kortix/manifest-schema';
+import { disabledMyKortixAgentGrant, myKortixAgentGrant, projectBuiltinAgents } from '../lib/my-kortix-agent';
+import { RUNTIME_BUILTIN_AGENTS, isManifestSyntaxError } from '@kortix/manifest-schema';
 import { manifestIssueSummary, parseManifestString } from '../manifest-io';
 import { extractAgents, loadProjectAgents } from './parse';
 import type { AgentSpec, LoadedAgents } from './types';
@@ -40,6 +43,16 @@ export async function resolveAgentGrant(
   // of a large repo's branches on a process that had not fetched for 60 s, on
   // the session's credential path (`row+tokens` p50 1.1 s on prod, 2026-10-30).
   return grantFromLoadedAgents(agentName, await loadProjectAgents(project, { forceRefresh: 'tip-proof' }));
+}
+
+/**
+ * The grants of the manifest `project` serves: its config volume's, else the
+ * one at its default branch and manifest path, fetched now. A
+ * settings write that changes either compares the two (`PATCH /workspaces/:id`).
+ */
+export async function servedManifestGrants(project: ConfigStoreProject): Promise<AgentGrantMap> {
+  // A full fetch, as a commit's: a mirror one refresh interval old would compare a stale manifest.
+  return grantsByAgent(await loadProjectAgents(project, { forceRefresh: true }));
 }
 
 /**
@@ -129,36 +142,90 @@ function grantFromSpec(agentName: string, spec: AgentSpec): AgentGrant | null {
       env: spec.env,
       ...appsGrantOf(spec),
       ...(spec.policySets ? { policySets: spec.policySets } : {}),
+      ...(spec.policyDigests ? { policyDigests: spec.policyDigests } : {}),
     }),
   );
 }
 
 /**
  * Every declared, enabled agent's grant, by name: what each agent's sessions
- * would receive. The non-escalation check (iam/agent-grant-ceiling.ts) diffs
- * this before and after a manifest write.
+ * would receive, with whether the manifest governs its agents and the grant
+ * of a `default`-booted session (`AgentGrantMap`). The non-escalation check
+ * (iam/agent-grant-ceiling.ts) diffs this before and after a manifest write.
  */
-export function grantsByAgent(loaded: LoadedAgents): Map<string, AgentGrant> {
-  const out = new Map<string, AgentGrant>();
+export function grantsByAgent(loaded: LoadedAgents): AgentGrantMap {
+  const out: Array<[string, AgentGrant]> = [];
   for (const spec of loaded.specs) {
+    // My Kortix's names are reserved: the resolver keys them before any spec, and the validator refuses such a declaration.
+    if (isMyKortixAgentName(spec.name)) continue;
     const grant = spec.enabled ? grantFromSpec(spec.name, spec) : null;
-    if (grant) out.set(spec.name, grant);
+    if (grant) out.push([spec.name, grant]);
   }
-  return out;
+  // My Kortix runs with the platform's grant when `builtin_agents.my_kortix` is on: one more agent the
+  // ceiling compares. `loadProjectAgents` and `grantsOfManifestText` read that switch; `extractAgents` alone does not.
+  if (loaded.builtinAgents?.my_kortix === true) {
+    const reserved = grantFromLoadedAgents(MY_KORTIX_AGENT_NAME, loaded);
+    if (reserved) out.push([MY_KORTIX_AGENT_NAME, reserved]);
+  }
+  return new AgentGrantMap(out, {
+    governed: loaded.specs.length > 0 || loaded.errors.length > 0,
+    defaultAgent: loaded.defaultAgent ?? null,
+    // A default session runs the `default_agent`. My Kortix is no spec: one that names it runs My Kortix's platform
+    // grant (the disabled one when `builtin_agents.my_kortix` is off), and the ceiling compares that.
+    defaultGrant:
+      loaded.defaultAgent && isMyKortixAgentName(loaded.defaultAgent)
+        ? grantFromLoadedAgents(MY_KORTIX_AGENT_NAME, loaded)
+        : grantFromLoadedAgents(DEFAULT_AGENT_SENTINEL, loaded),
+  });
 }
 
 /**
  * `grantsByAgent` of a manifest's text (the file at some ref). An absent or
- * unparseable manifest declares no grants: the runtime default-denies every
- * agent of an unparseable manifest, so reading it as empty never widens.
+ * empty manifest governs nothing. One that does not parse declares no grants
+ * and is governed with the default session denied: the runtime default-denies
+ * every agent of an unparseable manifest, so this reading never widens. Text
+ * that is not YAML runs My Kortix alone, on its platform grant (repair mode,
+ * `loadProjectAgents`), so the reading holds My Kortix too: fixing the file
+ * turns nothing on, and breaking it turns My Kortix on.
  */
-export function grantsOfManifestText(text: string | null): Map<string, AgentGrant> {
-  if (!text?.trim()) return new Map();
+export function grantsOfManifestText(text: string | null): AgentGrantMap {
+  if (!text?.trim()) return new AgentGrantMap([], { governed: false, defaultAgent: null, defaultGrant: null });
   try {
-    return grantsByAgent(extractAgents(parseManifestString(text)));
-  } catch {
-    return new Map();
+    const manifest = parseManifestString(text);
+    // `extractAgents` reads no `builtin_agents`: the switch is read here, as `loadProjectAgents` reads it.
+    return grantsByAgent({ ...extractAgents(manifest), builtinAgents: projectBuiltinAgents(manifest.raw) });
+  } catch (error) {
+    return unreadManifestGrants(grantsByAgent({ specs: [], errors: [], defaultAgent: null, builtinAgents: { my_kortix: isManifestSyntaxError(error) } }));
   }
+}
+
+/**
+ * Every agent name a manifest text (the merged document) declares, enabled or
+ * disabled: `grantsOfManifestText` holds only the enabled ones. Null when the
+ * text does not read.
+ */
+export function declaredAgentNamesOfManifestText(text: string | null): Set<string> | null {
+  if (!text?.trim()) return new Set();
+  try {
+    const agents = parseManifestString(text).raw.agents;
+    return new Set(agents && typeof agents === 'object' && !Array.isArray(agents) ? Object.keys(agents) : []);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The grants of a manifest that does not read or does not compile (an
+ * import that does not resolve): the per-agent grants its text declares,
+ * governed, and the default session denied. The runtime never serves such a
+ * version with no restriction, so neither does the ceiling's reading of it.
+ */
+export function unreadManifestGrants(declared: AgentGrantMap): AgentGrantMap {
+  return new AgentGrantMap(declared, {
+    governed: true,
+    defaultAgent: declared.governance.defaultAgent,
+    defaultGrant: { agent: DEFAULT_AGENT_SENTINEL, permissions: [], connectors: [], env: [] },
+  });
 }
 
 /** Pure resolution rule (no I/O) — see `resolveAgentGrant`. Exported for tests. */
@@ -241,7 +308,22 @@ export function grantFromLoadedAgents(agentName: string, loaded: LoadedAgents): 
  * launching person's `project.file.read`.
  */
 export function agentGrantAllowsRepository(agentName: string, loaded: LoadedAgents): boolean {
-  return agentMayPerform(canonicalizeGrantActions(grantFromLoadedAgents(agentName, loaded)), PROJECT_ACTIONS.PROJECT_GITOPS_READ);
+  return agentListAllows(canonicalizeGrantActions(grantFromLoadedAgents(agentName, loaded)), PROJECT_ACTIONS.PROJECT_GITOPS_READ);
+}
+
+/**
+ * The selected agent's environment network without repository I/O. Null: open
+ * internet. An agent that is off keeps its network: turning an agent off is an
+ * agent edit and must never open its running sandboxes to the internet.
+ */
+export function networkFromLoadedAgents(agentName: string, loaded: LoadedAgents): EnvironmentNetwork | null {
+  return agentSpecFromLoadedAgents(agentName, loaded)?.network ?? null;
+}
+
+/** The selected agent's spec, on or off; undefined when the manifest does not declare it. */
+export function agentSpecFromLoadedAgents(agentName: string, loaded: LoadedAgents): AgentSpec | undefined {
+  const concreteName = agentName === DEFAULT_AGENT_SENTINEL && loaded.defaultAgent ? loaded.defaultAgent : agentName;
+  return loaded.specs.find((spec) => spec.name === concreteName);
 }
 
 /** Resolve the selected agent's sandbox template without repository I/O. */

@@ -34,6 +34,8 @@ import { readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { childProcessEnv, config } from '../../config';
+import { traceGitCall } from '../../lib/git-trace';
+import { timeStage } from '../../lib/server-timing';
 
 const execFileAsync = promisify(execFile);
 
@@ -55,7 +57,7 @@ let partialSupport: Promise<boolean> | null = null;
  */
 export function partialStoresEnabled(): Promise<boolean> {
   if (config.KORTIX_GIT_OBJECT_STORE === 'full') return Promise.resolve(false);
-  partialSupport ??= execFileAsync('git', ['--version'], { timeout: 10_000 })
+  partialSupport ??= (traceGitCall(['--version'], undefined), execFileAsync('git', ['--version'], { timeout: 10_000 }))
     .then(({ stdout }) => gitVersionSupportsPartialStores(String(stdout)))
     .catch(() => false);
   return partialSupport;
@@ -112,20 +114,41 @@ const OID = /^[0-9a-f]{40}$/;
 export async function missingObjects(repoPath: string, oids: readonly string[]): Promise<string[]> {
   const wanted = [...new Set(oids.filter((oid) => OID.test(oid)))];
   if (wanted.length === 0) return [];
-  const { stdout } = await runWithInput(
+  // Timed as git, like every other git process of a request (Server-Timing).
+  const { stdout } = await timeStage('git', () => runWithInput(
     'git',
     ['cat-file', '--batch-check=%(objectname)'],
     repoPath,
     `${wanted.join('\n')}\n`,
     childProcessEnv({ GIT_TERMINAL_PROMPT: '0', ...NO_LAZY_FETCH_ENV }),
     60_000,
-  );
+  ));
   const missing: string[] = [];
   for (const line of stdout.split('\n')) {
     const [oid, state] = line.trim().split(' ');
     if (oid && state === 'missing') missing.push(oid);
   }
   return missing;
+}
+
+/** The size in bytes of each blob of `oids` the store holds; a missing object or one that is no blob is absent. Never fetches. */
+export async function blobSizes(repoPath: string, oids: readonly string[]): Promise<Map<string, number>> {
+  const wanted = [...new Set(oids.filter((oid) => OID.test(oid)))];
+  const sizes = new Map<string, number>();
+  if (wanted.length === 0) return sizes;
+  const { stdout } = await timeStage('git', () => runWithInput(
+    'git',
+    ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'],
+    repoPath,
+    `${wanted.join('\n')}\n`,
+    childProcessEnv({ GIT_TERMINAL_PROMPT: '0', ...NO_LAZY_FETCH_ENV }),
+    60_000,
+  ));
+  for (const line of stdout.split('\n')) {
+    const [oid, type, size] = line.trim().split(' ');
+    if (oid && type === 'blob' && size !== undefined && /^\d+$/.test(size)) sizes.set(oid, Number(size));
+  }
+  return sizes;
 }
 
 /**
@@ -197,6 +220,7 @@ async function fetchMissing(
     '-c', 'transfer.unpackLimit=1',
     'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--filter=blob:none', '--stdin', 'origin',
   ];
+  traceGitCall(args, repoPath);
   const child = spawn('git', args, {
     cwd: repoPath,
     env: childProcessEnv({ GIT_TERMINAL_PROMPT: '0', ...env, ...NO_LAZY_FETCH_ENV }),
@@ -283,7 +307,8 @@ function withStoreLock<T>(repoPath: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-function runWithInput(
+/** Run `command` with `input` on its stdin; rejects on a non-zero exit with the first 300 bytes of stderr. */
+export function runWithInput(
   command: string,
   args: string[],
   cwd: string,
@@ -291,6 +316,7 @@ function runWithInput(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
 ): Promise<{ stdout: string }> {
+  if (command === 'git') traceGitCall(args, cwd);
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     const out: Buffer[] = [];

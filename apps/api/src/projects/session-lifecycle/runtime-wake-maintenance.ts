@@ -125,7 +125,7 @@ export async function reconcileRuntimeWakeFences(now = new Date()): Promise<{
   for (const row of rows) {
     const externalId = row.externalId;
     if (!externalId) continue;
-    if (!(config.ALLOWED_SANDBOX_PROVIDERS as readonly string[]).includes(row.provider)) continue;
+    if (!config.runsProvider(row.provider)) continue;
     const provider = getProvider(row.provider as SandboxProviderName);
     const metadata = (row.metadata ?? {}) as Record<string, unknown>;
     const leaseExpiresAt =
@@ -220,8 +220,8 @@ export async function reconcileRuntimeWakeFences(now = new Date()): Promise<{
         // Platinum answers `removed` for a box it is about to hand back (a
         // transient failed-start mid-start-retry) — condemned live boxes in
         // prod on 2026-10-02/03. Ask the same recovery gate the parked sweep
-        // runs before this pass writes a loss. Providers without a recovery
-        // gate (Daytona) keep the historical single-read verdict.
+        // runs before this pass writes a loss. A provider without a recovery
+        // gate keeps the historical single-read verdict.
         recoverRemoved: provider.recoverInPlace
           ? async () => (await recoverRemovedParkedRuntime(row, externalId, now)).outcome
           : undefined,

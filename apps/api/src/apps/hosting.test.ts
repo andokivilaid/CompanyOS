@@ -70,7 +70,7 @@ describe('AppHostingProvider', () => {
   test('builds the provider snapshot with the App runtime profile', async () => {
     const { hosting, builds } = dependencies();
     await hosting.buildImage({
-      provider: 'daytona',
+      provider: 'platinum',
       snapshotName: 'kortix-app-deployment-1',
       slug: 'hello',
       sourceDir: '/tmp/source',
@@ -87,7 +87,8 @@ describe('AppHostingProvider', () => {
         sourceDir: '/tmp/source',
         runtimeSpec: { static_root: '/usr/share/nginx/html' },
       },
-      spec: { cpu: 1, memoryGb: 2, diskGb: 10 },
+      // The template keeps Platinum's minimal defaults (see the next test).
+      spec: { cpu: 1, memoryGb: 1, diskGb: 1 },
     });
   });
 
@@ -113,7 +114,7 @@ describe('AppHostingProvider', () => {
   test('creates an App workload with only the derived appd token', async () => {
     const { hosting, creates, appRuntimeStarts } = dependencies();
     const result = await hosting.createRuntime({
-      provider: 'daytona',
+      provider: 'platinum',
       runtimeId: 'runtime-1',
       accountId: 'account-1',
       userId: 'user-1',
@@ -139,24 +140,23 @@ describe('AppHostingProvider', () => {
     expect(appRuntimeStarts).toEqual(['box-1']);
   });
 
-  test('an always-on App is persistent on Platinum and keeps the provider backstop elsewhere', async () => {
+  test('an always-on App is persistent; an on-demand App keeps the provider backstop', async () => {
     const input = {
       runtimeId: 'runtime-1', accountId: 'account-1', userId: 'user-1', name: 'app-hello-v1',
       snapshotName: 'kortix-app-deployment-1', machine: { cpuCores: 1, memoryGb: 2, diskGb: 10 }, alwaysOn: true,
     };
     const { hosting, creates } = dependencies();
     await hosting.createRuntime({ ...input, provider: 'platinum' });
-    await hosting.createRuntime({ ...input, provider: 'daytona' });
     await hosting.createRuntime({ ...input, provider: 'platinum', alwaysOn: false });
-    // Daytona would clamp 0 to a 1-minute stop; keep-alive renews the backstop instead.
-    expect(creates.map((create) => create.autoStopInterval)).toEqual([0, undefined, undefined]);
+    // On Platinum 0 means persistent.
+    expect(creates.map((create) => create.autoStopInterval)).toEqual([0, undefined]);
   });
 
   test('restarts the App runtime daemon after provider start and cold wake', async () => {
     const { hosting, appRuntimeStarts } = dependencies();
 
-    await hosting.start('daytona', 'box-1');
-    await hosting.ensureRunning('daytona', 'box-1');
+    await hosting.start('platinum', 'box-1');
+    await hosting.ensureRunning('platinum', 'box-1');
 
     expect(appRuntimeStarts).toEqual(['box-1', 'box-1']);
   });
@@ -176,7 +176,7 @@ describe('AppHostingProvider', () => {
     } as unknown as SandboxProvider;
     const hosting = new AppHostingProvider({ runtimeProvider: () => runtime });
 
-    await hosting.start('daytona', 'box-1');
+    await hosting.start('platinum', 'box-1');
 
     expect(events).toEqual(['start', 'status', 'status', 'appd']);
   });
@@ -248,14 +248,14 @@ describe('AppHostingProvider', () => {
     } as unknown as SandboxProvider;
     const hosting = new AppHostingProvider({ runtimeProvider: () => runtime });
 
-    await hosting.stop('daytona', 'box-1');
+    await hosting.stop('platinum', 'box-1');
 
     expect(events).toEqual(['stop', 'status']);
   });
 
   test('resolves a stop that conflicts with a provider state change once the sandbox settles stopped', async () => {
-    // Daytona rejects a stop with 409 "Sandbox state change in progress" while
-    // a concurrent lifecycle transition moves the sandbox. The reported state
+    // A provider can refuse a stop with "Sandbox state change in progress"
+    // while a concurrent lifecycle transition moves the sandbox. The reported state
     // still reads running at that instant, so stop must wait for the
     // transition to settle instead of failing the request.
     const events: string[] = [];
@@ -272,7 +272,7 @@ describe('AppHostingProvider', () => {
     } as unknown as SandboxProvider;
     const hosting = new AppHostingProvider({ runtimeProvider: () => runtime, sleep: async () => {} });
 
-    await hosting.stop('daytona', 'box-1');
+    await hosting.stop('platinum', 'box-1');
 
     expect(events).toEqual(['stop', 'status', 'stop', 'status']);
   });
@@ -294,7 +294,7 @@ describe('AppHostingProvider', () => {
     } as unknown as SandboxProvider;
     const hosting = new AppHostingProvider({ runtimeProvider: () => runtime, sleep: async () => {} });
 
-    await hosting.stop('daytona', 'box-1');
+    await hosting.stop('platinum', 'box-1');
 
     expect(events).toEqual(['stop', 'status', 'stop']);
   });
@@ -341,12 +341,12 @@ describe('AppHostingProvider', () => {
   test('remove is a no-op when the runtime provider can no longer be constructed', async () => {
     const hosting = new AppHostingProvider({
       runtimeProvider: () => {
-        throw new Error('Daytona provider requires DAYTONA_API_KEY to be set.');
+        throw new Error('Platinum provider requires PLATINUM_API_KEY to be set.');
       },
     });
 
     // Resolves rather than rejecting; nothing to assert beyond no throw.
-    await hosting.remove('daytona', 'box-1');
+    await hosting.remove('platinum', 'box-1');
   });
 
   test('polls authenticated appd status until the runtime is ready', async () => {
@@ -361,6 +361,48 @@ describe('AppHostingProvider', () => {
       'x-provider-auth': 'provider-token',
       Authorization: `Bearer ${appControlToken('runtime-1', secret)}`,
     });
+  });
+
+  test('an App started before a master-key rotation is still controlled with its previous-key bearer', async () => {
+    const runtime = {
+      resolveIngress: async () => ({ url: 'https://control.test', headers: {}, effectivePort: 7331 }),
+    } as unknown as SandboxProvider;
+    const sent: string[] = [];
+    const oldBearer = `Bearer ${appControlToken('runtime-1', 'the-previous-master-key')}`;
+    const hosting = new AppHostingProvider({
+      runtimeProvider: () => runtime,
+      controlSecret: secret,
+      previousControlSecrets: ['the-previous-master-key'],
+      fetch: (async (_url: string, init: RequestInit) => {
+        const auth = (init.headers as Record<string, string>).Authorization!;
+        sent.push(auth);
+        return auth === oldBearer
+          ? Response.json({ status: 'running', ready: true })
+          : new Response('unauthorized', { status: 401 });
+      }) as unknown as typeof globalThis.fetch,
+    });
+
+    expect(await hosting.status('platinum', 'box-1', 'runtime-1')).toEqual({ status: 'running', ready: true });
+    expect(sent).toEqual([`Bearer ${appControlToken('runtime-1', secret)}`, oldBearer]);
+  });
+
+  test('without a previous key a 401 is returned as it is, with no second attempt', async () => {
+    const runtime = {
+      resolveIngress: async () => ({ url: 'https://control.test', headers: {}, effectivePort: 7331 }),
+    } as unknown as SandboxProvider;
+    let calls = 0;
+    const hosting = new AppHostingProvider({
+      runtimeProvider: () => runtime,
+      controlSecret: secret,
+      previousControlSecrets: [],
+      fetch: (async () => {
+        calls += 1;
+        return new Response('unauthorized', { status: 401 });
+      }) as unknown as typeof globalThis.fetch,
+    });
+
+    await expect(hosting.status('platinum', 'box-1', 'runtime-1')).rejects.toThrow('kortix-appd status returned 401');
+    expect(calls).toBe(1);
   });
 
   test('restarts appd when the provider is running but the control endpoint is unavailable', async () => {
@@ -380,7 +422,7 @@ describe('AppHostingProvider', () => {
       sleep: async () => {},
     });
 
-    await hosting.waitUntilReady('daytona', 'box-1', 'runtime-1', 1_000);
+    await hosting.waitUntilReady('platinum', 'box-1', 'runtime-1', 1_000);
 
     expect(events).toEqual(['bootstrap']);
   });

@@ -26,15 +26,10 @@ export interface PromptModel {
 }
 
 /**
- * PURE. The caller's model always wins. Otherwise a `repointed` or `fallback`
- * pin is sent, or a pin moved back off a fallback (`model_restored`),
- * and nothing else is. `fallback` marks a pin the gateway moved because the
- * session's model could not serve (session-model-fallback.ts).
- *
- * The scope is deliberately narrow and self-limiting. `repointed` marks a pin
- * the PLATFORM moved because the user's own choice stopped existing, so sending
- * it overrides nobody's decision. `PUT /model` writes `explicit` and pushes to
- * the box itself, so a human changing the model turns this off permanently.
+ * The caller's model always wins. Explicit session pins must also ride a
+ * model-less prompt: saving while stopped cannot push the sleeping daemon,
+ * and resuming the same VM preserves its previous runtime model.
+ * Platform/project defaults remain defaults, not forced turn overrides.
  */
 export function promptModelOverride(
   callerModel: { providerID?: unknown; modelID?: unknown } | null | undefined,
@@ -51,6 +46,7 @@ export function promptModelOverride(
   // `model_restored`: the revert moved the pin back off a fallback
   // (session-model-fallback-revert.ts) and the runtime still runs the fallback.
   const rides =
+    metadata.model_source === 'explicit' ||
     metadata.model_source === 'repointed' ||
     metadata.model_source === 'fallback' ||
     metadata.model_restored === true;

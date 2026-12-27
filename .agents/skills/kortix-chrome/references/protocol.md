@@ -66,7 +66,7 @@ token is the gate. The first frame must arrive within 10 s.
 
 | Direction | Frame |
 |---|---|
-| ext → api | `{"type":"auth","token":"kortix_oat_…","chromeId":"<uuid or null>","info":{"brand":"Chrome","os":"macOS","profileLabel":"Work","extensionVersion":"1.0.0"}}` |
+| ext → api | `{"type":"auth","token":"kortix_oat_…","chromeId":"<uuid or null>","info":{"brand":"Chrome","os":"macOS","profileLabel":"Work","extensionVersion":"1.0.2"}}` |
 | api → ext | `{"type":"auth_ok","chrome":ChromeConnection,"webUrl":"https://kortix.com"}`. If `chromeId` is null, unknown, revoked or owned by another user, the API creates a new row. The extension stores the returned `chrome.id`. |
 | api → ext | close `4001` (bad token) · `4003` (browser disconnected from Kortix) |
 | ext → api | `{"type":"ping"}` every 20 s. The API answers `{"type":"pong"}` and sets `last_seen_at`. |
@@ -77,7 +77,7 @@ token is the gate. The first frame must arrive within 10 s.
 | api → ext | `{"type":"detach","attachmentId"}` (session released the browser) |
 | api → ext | `{"type":"chrome","chrome":ChromeConnection}` after a REST change (rename, mode, scope) |
 
-`ChromeConnection` = `{"id","name","brand","os","profileLabel","extensionVersion","accessMode","tabScope","online","lastSeenAt","createdAt","activeSessions":[{"sessionId","projectId","title"}]}`.
+`ChromeConnection` = `{"id","name","brand","os","profileLabel","extensionVersion","accessMode","tabScope","online","updateRequired","lastSeenAt","createdAt","activeSessions":[{"sessionId","projectId","title"}]}`. `updateRequired` is true when `extensionVersion` is older than `CHROME_EXTENSION_MIN_VERSION` (`apps/api/src/chrome/logic.ts`, `1.0.2`) or unknown.
 
 **Cross-replica delivery.** Each API replica keeps a replica-local
 `Map<chromeId, ServerWebSocket>`. To send to a browser, a replica delivers
@@ -122,13 +122,17 @@ Sandbox routes accept only a session-scoped sandbox credential.
 1. Pick the browser. With `chrome` set, match `id` or case-insensitive `name`
    among the owner's non-revoked browsers. Without it, take the owner's online
    browser with the newest `last_seen_at`.
-2. Decide consent. `access_mode = off` → `403 chrome_access_off`. A `deny` grant
+2. An extension older than `CHROME_EXTENSION_MIN_VERSION` (1.0.2) →
+   `409 chrome_update_required`: its bridge dial carries a credential in the
+   URL, which the API refuses with 426.
+3. Decide consent. `access_mode = off` → `403 chrome_access_off`. A `deny` grant
    for this session → `403 chrome_denied`. `always` with `ask=false` → granted. A
    project or session `allow` grant → granted. Otherwise → consent needed.
-3. Insert an attachment (`pending`, or `granted`). Send `attach` with
+4. Insert an attachment (`pending`, or `granted`). Send `attach` with
    `consent`. `bridgePath` =
-   `/v1/p/<session_sandboxes.external_id>/8000/kortix/chrome/bridge?ticket=<ticket>`.
-4. Wait up to 120 s, polling the attachment row every 300 ms. `granted` or
+   `/v1/p/<session_sandboxes.external_id>/8000/kortix/chrome/bridge`, with no
+   credential. kortixd's ticket travels in the frame's `ticket` field.
+5. Wait up to 120 s, polling the attachment row every 300 ms. `granted` or
    `connected` → `200`. `denied` → `403 chrome_denied`. Timeout →
    `408 chrome_consent_timeout`, and the status becomes `failed`.
 
@@ -144,6 +148,7 @@ Error body, every route: `{"error":"<sentence a person can act on>","code":"<cod
 | `chrome_access_off` | 403 | Access mode is Off |
 | `chrome_denied` | 403 | Denied in Chrome, or the user pressed Stop for this session |
 | `chrome_consent_timeout` | 408 | Nobody answered in 120 s |
+| `chrome_update_required` | 409 | The extension is older than 1.0.2; Chrome updates it from the Web Store |
 
 Consent decisions: `session` → `allow` grant with `session_id`. `project` →
 `allow` grant without `session_id`. `deny` → `deny` grant with `session_id`.
@@ -153,10 +158,22 @@ the browser again.
 
 ## 5. Bridge (extension ↔ kortixd)
 
-The extension opens `wss://<api><bridgePath>&token=<kortix_oat_>`. The API
-preview proxy authenticates the token, checks access to the sandbox, and
-forwards to kortixd port 8000 with a signed `X-Kortix-User-Context`. kortixd
-accepts the upgrade only with a valid user context and the current `ticket`.
+No credential goes in the bridge URL (CASA ADA 2.1.1). Before each dial the
+extension sends `POST <api>/v1/p/ws-ticket` with `Authorization: Bearer
+<kortix_oat_>` and `{"sandbox_id", "port"}` from the `bridgePath`, then opens
+`new WebSocket("wss://<api><bridgePath>", ["kortix.v1",
+"kortix.ws-ticket.<ws ticket>", "kortix.daemon-ticket.<attach ticket>"])`
+(`apps/chrome-extension/src/background/bridge-url.ts`). The WebSocket ticket
+lives 60 s, names that sandbox and port, and opens one socket. A refused mint,
+or an API without the route, fails the dial; the token never goes in the URL.
+The API preview proxy redeems the ticket, selects `kortix.v1` (it never
+echoes a ticket protocol), checks access to the sandbox, and forwards to
+kortixd port 8000 with a signed `X-Kortix-User-Context` and the attach ticket
+in `X-Kortix-Daemon-Ticket`. kortixd accepts the upgrade only with a valid
+user context and the current ticket, both in headers. A credential in the URL
+(`token`, `ws_ticket`, `ticket`, `access_token`, `preview_ticket`) gets `426`
+with `code: "client_update_required"` from the API, and kortixd refuses a
+`?ticket=` with 403.
 One bridge per sandbox. A new valid dial replaces the old one.
 
 Frames are JSON text. `c` is a kortixd-assigned CDP client id (string).
@@ -192,7 +209,7 @@ methods (no `sessionId`):
 | `Target.setDiscoverTargets` | `{}`. While `discover` is true, emit `Target.targetCreated` for every in-scope tab now and later, `targetInfoChanged` on URL or title change, and `targetDestroyed` on close. |
 | `Target.getTargets` | `{targetInfos}` for in-scope tabs. With none, first create one `about:blank` tab in scope. |
 | `Target.createTarget` | `chrome.tabs.create({url, active:false})` in the session window, add it to the session group, return `{targetId}` |
-| `Target.attachToTarget` | `chrome.debugger.attach({tabId},"1.3")` once per tab, mint `sessionId`, emit `Target.attachedToTarget`, return `{sessionId}` |
+| `Target.attachToTarget` | `chrome.debugger.attach({tabId},"1.3")` once per tab, mint `sessionId`, emit `Target.attachedToTarget`, return `{sessionId}`. When Chrome refuses the tab (`Cannot access …`, `Cannot attach …`: another extension's frame, a protected page), still return the session; see **Refused tabs**. Any other attach error is the reply. |
 | `Target.detachFromTarget` | Drop that session. Detach the debugger when no client uses the tab. |
 | `Target.closeTarget` | `chrome.tabs.remove`, return `{success:true}` |
 | `Target.activateTarget` | `chrome.tabs.update(tabId,{active:true})` |
@@ -211,9 +228,24 @@ is created if it has none), so a CDP client starts in a tab of its own and never
 navigates a tab the user is reading. Tab groups are decoration: a browser
 without `chrome.tabGroups` (Arc, Dia) works the same. `chrome://`, the Web Store and extension pages are never in scope.
 
+**Refused tabs.** Chrome refuses `chrome.debugger.attach` for some pages, most
+often one that frames another extension's page (`Cannot access a
+chrome-extension:// URL of different extension`). A client that attaches every
+listed tab and stops at the first error (agent-browser) must keep working, so
+such a session is minted without a debugger. Each command on it attaches again
+first; while Chrome still refuses, it answers `-32000 "Chrome does not let Kortix
+control this tab: it shows content from another extension. Use another tab."`
+(no `: …` part for other refusals). The text never carries Chrome's message, which
+can name the page URL. Once refused, the tab is left out of `Target.getTargets`
+until its URL changes, so a client that restores its last tab by `targetId` falls
+back to one it can control. Transport and other attach errors are never turned
+into a session.
+
 **Visible state.** Each attachment has one tab group `Kortix · <sessionTitle>`
 (color `blue`). The overlay (glow, agent cursor, control bar with Take over and
-Stop) shows on every tab of the group. Before `Page.captureScreenshot` the shim
+Stop) shows only on the attachment’s current interaction target, not every discovered or grouped tab.
+Input, navigation, evaluation, uploads, screenshots and explicit target activation select that tab.
+Switching targets removes the previous overlay; releasing the target or bridge removes it. Before `Page.captureScreenshot` the shim
 activates the tab in its own window.
 
 **Agent cursor.** The cursor glides to each `Input.dispatchMouseEvent` point. Before

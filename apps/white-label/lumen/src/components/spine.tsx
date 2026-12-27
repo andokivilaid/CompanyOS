@@ -20,7 +20,7 @@ export function Spine({ letter, tone, className }: { letter: string; tone: Spine
     moss: 'from-[#3E5A4C] to-[#253A30] text-[#F5F3EF]',
   } as const;
   return (
-    <span aria-hidden className={cn('grid size-6 shrink-0 place-items-center rounded-[4px] bg-gradient-to-b font-display text-[13px] leading-none', tones[tone], className)}>
+    <span aria-hidden className={cn('grid size-6 shrink-0 place-items-center rounded-sm bg-gradient-to-b font-display text-[13px] leading-none', tones[tone], className)}>
       {letter.slice(0, 1).toUpperCase()}
     </span>
   );

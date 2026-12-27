@@ -150,7 +150,6 @@ function DownloadArchiveButton({ blob, fileName }: { blob: Blob; fileName: strin
   return (
     <Button
       variant="ghost"
-      size="sm"
       className="h-7 shrink-0 gap-1.5 active:scale-[0.96]"
       onClick={() => saveBlob(blob, archiveFileName(fileName))}
     >
@@ -200,7 +199,7 @@ function FolderRow({
           'text-muted-foreground size-3 shrink-0',
           // Named property, never `transition-all` — the row already
           // transitions its background and scale on the same element.
-          'transition-transform duration-200 ease-out motion-reduce:transition-none',
+          'transition-transform duration-moderate ease-out motion-reduce:transition-none',
           open && 'rotate-90',
         )}
       />
@@ -412,7 +411,7 @@ function EntryPreview({ zip, entry }: { zip: JSZip; entry: ZipEntry }) {
     return imageUrl ? (
       <div className="flex items-start justify-center p-3">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={imageUrl} alt={entry.name} className="max-w-full rounded-md" />
+        <img src={imageUrl} alt={entry.name} className="max-w-full rounded-lg" />
       </div>
     ) : (
       <Centered>
@@ -556,7 +555,7 @@ export function ZipRenderer({
               size="icon"
               aria-label={tI18nComplete.raw('text644c438ba508')}
               onClick={() => setSelected(null)}
-              className="size-7 active:scale-[0.96]"
+              className="active:scale-[0.96]"
             >
               <ArrowLeftIcon className="size-3.5" />
             </Button>
@@ -577,7 +576,7 @@ export function ZipRenderer({
               size="icon"
               aria-label={`Extract ${selected.name}`}
               onClick={() => void extract(selected)}
-              className="size-7 active:scale-[0.96]"
+              className="active:scale-[0.96]"
             >
               <Download className="size-3.5" />
             </Button>

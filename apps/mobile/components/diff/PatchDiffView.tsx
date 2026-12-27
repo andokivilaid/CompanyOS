@@ -7,14 +7,14 @@
  * whole standalone patch (no summary needed — counts/status inferred).
  */
 
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, ScrollView } from 'react-native';
 import { Text } from '@/components/ui/text';
 import { FilePlusIcon as FilePlus, FileMinusIcon as FileMinus, NotePencilIcon as FilePen, type AppIcon } from '@/lib/icons';
 import type { ProjectCommitFile } from '@/lib/projects/projects-client';
 import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
 import { THEME, withAlpha } from '@/lib/utils/theme';
-import { parsePatch, type DiffRow } from '@/lib/diff/parse-patch';
+import { DIFF_ROW_BATCH, nextShownRows, parsePatch, sliceRowsAcrossFiles, type DiffRow } from '@/lib/diff/parse-patch';
 
 const MONO = MONO_FONT_FAMILY;
 
@@ -85,7 +85,10 @@ export const DiffRowView = React.memo(function DiffRowView({
   );
 });
 
-function DiffFile({
+// Memoized: each frame's batch re-renders the list, not the files already shown.
+const DiffFile = React.memo(DiffFileView);
+
+function DiffFileView({
   file,
   parsed,
   isDark,
@@ -129,7 +132,14 @@ function DiffFile({
   );
 }
 
-/** Render a whole standalone git patch (e.g. a commit's diff). */
+/**
+ * Render a whole standalone git patch (e.g. a commit's diff).
+ *
+ * Both callers put this inside their own vertical scroll view, where a nested
+ * list cannot virtualize. So the rows mount progressively: one batch now and
+ * one more batch per frame (`nextShownRows`). A 2000-row diff no longer
+ * blocks the screen that opens it.
+ */
 export function PatchDiffView({
   patch,
   isDark,
@@ -141,22 +151,43 @@ export function PatchDiffView({
   maxRows?: number;
 }) {
   const muted = isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground;
-  const { byPath, truncated } = useMemo(() => parsePatch(patch, maxRows), [patch, maxRows]);
+  const { files, total, truncated } = useMemo(() => {
+    const parsed = parsePatch(patch, maxRows);
+    const entries = [...parsed.byPath.entries()].map(([path, file]) => {
+      const additions = file.rows.filter((r) => r.kind === 'add').length;
+      const deletions = file.rows.filter((r) => r.kind === 'del').length;
+      const status: ProjectCommitFile['status'] =
+        deletions === 0 && additions > 0 ? 'added' : additions === 0 && deletions > 0 ? 'deleted' : 'modified';
+      const entry: ProjectCommitFile = { path, old_path: null, status, additions, deletions };
+      return { entry, binary: file.binary, rows: file.rows };
+    });
+    return { files: entries, total: entries.reduce((n, f) => n + f.rows.length, 0), truncated: parsed.truncated };
+  }, [patch, maxRows]);
 
-  if (byPath.size === 0) {
+  const [shown, setShown] = useState(() => Math.min(total, DIFF_ROW_BATCH));
+  // A new patch starts again at one batch.
+  const [shownFor, setShownFor] = useState(files);
+  if (shownFor !== files) {
+    setShownFor(files);
+    setShown(Math.min(total, DIFF_ROW_BATCH));
+  }
+  useEffect(() => {
+    if (shown >= total) return;
+    const frame = requestAnimationFrame(() => setShown((s) => nextShownRows(s, total)));
+    return () => cancelAnimationFrame(frame);
+  }, [shown, total]);
+
+  const visible = useMemo(() => (shown >= total ? files : sliceRowsAcrossFiles(files, shown)), [files, shown, total]);
+
+  if (files.length === 0) {
     return <Text style={{ fontSize: 13, color: muted }}>No changes in this checkpoint.</Text>;
   }
   return (
     <View>
-      {[...byPath.entries()].map(([path, parsed]) => {
-        const additions = parsed.rows.filter((r) => r.kind === 'add').length;
-        const deletions = parsed.rows.filter((r) => r.kind === 'del').length;
-        const status: ProjectCommitFile['status'] =
-          deletions === 0 && additions > 0 ? 'added' : additions === 0 && deletions > 0 ? 'deleted' : 'modified';
-        const file: ProjectCommitFile = { path, old_path: null, status, additions, deletions };
-        return <DiffFile key={path} file={file} parsed={parsed} isDark={isDark} />;
-      })}
-      {truncated && (
+      {visible.map((file) => (
+        <DiffFile key={file.entry.path} file={file.entry} parsed={file} isDark={isDark} />
+      ))}
+      {truncated && shown >= total && (
         <Text style={{ fontSize: 12, color: muted, textAlign: 'center', marginTop: 4 }}>Diff truncated — open on desktop to see the rest.</Text>
       )}
     </View>

@@ -43,7 +43,7 @@ function FilePanel({
     return line;
   };
   return (
-    <div className="bg-background flex min-w-0 flex-col rounded-lg border">
+    <div className="bg-background flex min-w-0 flex-col rounded-xl border">
       <p className="text-muted-foreground border-b px-4 py-3 font-mono text-xs">{title}</p>
       <pre className="text-foreground overflow-x-auto px-5 py-4 font-mono text-xs leading-6">
         <code>
@@ -85,7 +85,7 @@ function ComputerPanel() {
 
   return (
     <div className="flex flex-col">
-      <div className="bg-background flex flex-col gap-4 rounded-lg border border-dashed p-5">
+      <div className="bg-background flex flex-col gap-4 rounded-xl border border-dashed p-5">
         <span className="text-foreground text-base font-medium">
           {tMarketing('text33fdae079088')}
         </span>
@@ -109,7 +109,7 @@ function ComputerPanel() {
         </ul>
       </div>
       <ArrowDownIcon aria-hidden className="text-muted-foreground mx-auto my-2 size-4" />
-      <div className="bg-background flex flex-col gap-3 rounded-lg border p-5">
+      <div className="bg-background flex flex-col gap-3 rounded-xl border p-5">
         <span className={caption}>{tMarketing('textb853a89073bc')}</span>
         <ul className="flex flex-col gap-2">
           {computer.outside.map((row) => (

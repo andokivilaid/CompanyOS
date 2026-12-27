@@ -98,6 +98,13 @@ any prop gets these defaults:
 | `config` | `{ connectorsEnabled: true, managedModelsEnabled: false, terminalEnabled: true, cliConnectEnabled: true, publicSharesEnabled: true, commandPaletteShortcut: false, settingsShortcut: false, accountApiEnabled: true }`. `config.cliConnectEnabled` (default true): false hides the Terminal's "Connect from your machine" bar (the `<origin>/install` installer and `kortix sessions shell`), for a host that serves no installer and ships no Kortix CLI. `config.publicSharesEnabled` (default true): false hides every control that mints or lists a public link (the Share dialog's public-link section, the Browser panel's Copy link and Manage links, the file and app viewers' Copy link), for a host that serves no page at `share.public_path` (`/share/session/<token>`). `config.accountApiEnabled` (default true): false for a host that fronts one operator key and blocks the account routes; then no IAM probe, account member or group list, billing or session-oversight request runs, the sharing pickers offer no "Specific people" option (the project's members are the operator's account), billing state stays empty, and every permission gate shows its control (the server enforces each route). The two shortcut flags say the host opens a command palette on ⌘K or settings on ⌘,; only then does the composer hint at them. `config.providerIconBaseUrl`: where the host serves provider logos (`<base>/<icon>.svg`); without it they load from models.dev, and the Kortix provider draws `useBrand`'s icon. Billing is the SDK flag `billingEnabled` of `createKortix({ backendUrl, getToken, billingEnabled })`, which every billing gate reads. It is for Kortix's own app: its upgrade actions open the Kortix plan dialog that apps/web mounts. A custom host leaves it off, so no upgrade control renders. |
 | `components` | no slots: a control that opens a missing slot is hidden (`ShareSessionModal`, `HomeAnnouncement`, `Wallpaper`, `ProjectProviderModal`, `ProviderAccountsModal`, `ConnectorConnectModal`) |
 
+`UiProvider` also loads the animation engine for the whole host. A host with
+public pages that never animate mounts `UiHostProvider`
+(`@kortix/ui/providers/ui-provider`, the same props) at the root instead, and
+`InteractionProvider` (`@kortix/ui/interaction-provider`) around the
+routes that render the UI. Outside both, an element that fades in stays
+invisible.
+
 `strings` takes any subset of `UiStrings`. `MermaidRenderer`'s controls are
 English only.
 

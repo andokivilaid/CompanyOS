@@ -7,30 +7,40 @@ import {
 } from './builder';
 
 test('background snapshot build dedup is provider-qualified', () => {
-  expect(backgroundBuildKey('daytona', 'kortix-default-abc')).not.toBe(
-    backgroundBuildKey('platinum', 'kortix-default-abc'),
-  );
   expect(backgroundBuildKey('platinum', 'kortix-default-abc')).toBe(
     'platinum:kortix-default-abc',
+  );
+  expect(backgroundBuildKey('platinum', 'kortix-default-abc')).not.toBe(
+    backgroundBuildKey('platinum', 'kortix-default-def'),
   );
 });
 
 test('new snapshot build logs reconcile only against their recorded provider', () => {
   expect(buildLogProviderCandidates(
     { source: 'background', slug: 'default-warm', provider: 'platinum' },
-    ['platinum', 'daytona'],
+    ['platinum'],
   )).toEqual(['platinum']);
+});
+
+test('a build log recorded on a provider that is not allowed stays unattributed', () => {
+  // A row from a removed provider (Daytona, since removed) is never reconciled
+  // against whichever provider happens to be enabled today.
+  expect(buildLogProviderCandidates(
+    { source: 'background', slug: 'default-warm', provider: 'daytona' },
+    ['platinum'],
+  )).toEqual([]);
 });
 
 test('historical and unknown build logs remain unattributed', () => {
   expect(buildLogProviderCandidates(
     { source: 'background', slug: 'default-warm' },
-    ['platinum', 'daytona', 'daytona'],
+    ['platinum'],
   )).toEqual([]);
   expect(buildLogProviderCandidates(
     { source: 'manual', provider: 'managed' },
-    ['platinum', 'daytona'],
+    ['platinum'],
   )).toEqual([]);
+  expect(buildLogProviderCandidates(null, ['platinum'])).toEqual([]);
 });
 
 test('project reconciliation never turns an observation outage into a rebuild', () => {

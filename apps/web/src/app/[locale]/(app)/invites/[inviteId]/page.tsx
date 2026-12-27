@@ -22,7 +22,8 @@ import { useAuth } from '@/features/providers/auth-provider';
 import { useSignedOutRedirect } from '@/lib/auth/use-signed-out-redirect';
 import { inviteLandingPath } from '@kortix/ui/workspace/project-selector/project-selector-model';
 import { performSignOut } from '@/lib/auth/perform-sign-out';
-import { createClient as createBrowserSupabaseClient, fetchSamlEnabled } from '@/lib/supabase/client';
+import { fetchSamlEnabled } from '@/lib/supabase/client';
+import { authorizeUrl } from '@/lib/auth/session-api';
 import { authRedirectUrl } from '@kortix/ui/internal/lib/desktop';
 import { PROJECT_LANDING_PATH } from '@kortix/ui/internal/lib/onboarding/landing-destination';
 import { useAppHome } from '@kortix/ui/internal/lib/onboarding/use-app-home';
@@ -123,12 +124,9 @@ export default function InvitePage() {
   const ssoMutation = useMutation({
     mutationFn: async (providerId: string) => {
       const callback = `/auth/callback?${new URLSearchParams({ returnUrl: `/invites/${inviteId}` })}`;
-      const { data, error } = await createBrowserSupabaseClient().auth.signInWithSSO({
-        providerId,
-        options: { redirectTo: authRedirectUrl(callback), skipBrowserRedirect: true },
-      });
-      if (error || !data?.url) throw error ?? new Error('no SSO redirect');
-      window.location.href = data.url;
+      // The server starts SSO and writes the PKCE verifier as an HttpOnly cookie.
+      const url = await authorizeUrl({ kind: 'sso', providerId, redirectTo: authRedirectUrl(callback) });
+      window.location.href = url;
     },
     // The screen shows its own sentence; no generic toast.
     onError: () => {},

@@ -1,27 +1,70 @@
-// A project's Files: one drive per project, a tree of folders, and access per
-// folder (read, write or manage) for people, teams, agents and the whole
-// project. Each person has their own folder, `/Users/<name>`, private until
-// they share it and mounted as their desktop in their sessions.
+// A workspace's Files: one drive per workspace, a tree of folders, and access
+// per path: read, write or manage. Each person has their own folder,
+// `/Users/<name>`, private until they share it and mounted as their desktop
+// in their sessions. A Files folder is shared with agents (`shared_drives`
+// on): a person reaches it through an agent they may use. With `path_access`
+// on, Files also shows the workspace config in one folder, `/Config`, path for
+// path as in the repository (`/Config/kortix.yaml`,
+// `/Config/agents/<name>.yaml`, `/Config/skills/<slug>/SKILL.md`), and any
+// path, a config path or a Files folder, is shared with people, teams and
+// agents. A config write
+// below the writer's level is held for a person as a suggestion
+// (`driveWriteHeld`), never saved.
 
+import type { ConfigChangeHeld } from './config-versions';
 import { ApiError, backendApi } from '../../http/api-client';
 import { authenticatedFetch } from '../../http/auth';
 import { abortableDelay } from '../../http/abort';
 import { platformConfig } from '../../http/config';
 import { isReportedWriteFailure } from '../../http/response-error';
 import { platformRequestHeaders } from '../../http/transport';
-import { unwrap } from './shared';
+import { errorBody, heldAnswerOf, unwrap } from './shared';
 import { stripTrailingSlashes } from '../../../platform/strings';
 
 export type FolderLevel = 'read' | 'write' | 'manage';
 export type FolderAccess = 'none' | FolderLevel;
 /**
- * Who a folder grant names. A grant anyone makes names an `agent` (a shared
- * Drive added to it, with `shared_drives` on): a person reaches it through an
- * agent they may use. `user` and `group` are only Kortix's own grants (a
- * person's folder, a private channel's members). `project` is never returned
- * or accepted since 2026-11-03 (kept so existing code compiles).
+ * What a listing shows the caller may do with an item (the API from
+ * 2026-12-16, `path_access` on): a {@link FolderAccess}, or `list` ("Can
+ * list"): a general access row shows the item's name and opens nothing.
+ * Opening it answers the refusal `list_only` ({@link driveAccessRefusal}),
+ * which carries the access request to send.
+ */
+export type FolderListedAccess = FolderAccess | 'list';
+/**
+ * The level of a general access row ({@link FolderGeneralAccessRow}) and of
+ * a share that sets one: a {@link FolderLevel}, or `list` ("Can list").
+ * `list` is general access only: a share with a person, a team or an agent
+ * at `list` answers 400 `list_level_general_only`. On a Files folder,
+ * general access is the workspace's row at `list`, or none ("No access").
+ */
+export type FolderGeneralLevel = FolderLevel | 'list';
+/**
+ * Who a grant names: a person (`user`, a user id), a team (`group`, a group
+ * id) or an `agent`.
+ *
+ * - A Files folder is shared with an agent (a shared Drive added to it, with
+ *   `shared_drives` on): every session of the agent mounts it, and a person
+ *   reaches it through an agent they may use. With `path_access` on it is
+ *   also shared with a person or a team: the share counts for them, never for
+ *   a session of theirs. Its other `user` and `group` grants are Kortix's own
+ *   (a person's folder, a private channel's members).
+ * - With `path_access` on, a config path (`/Config` and below) is shared
+ *   with a person, a team or an agent.
+ * - With `path_access` off, no path takes a person or a team.
+ * - `project`: deprecated. Never returned or accepted since 2026-11-03; kept
+ *   so existing code compiles.
  */
 export type FolderPrincipalType = 'user' | 'group' | 'agent' | 'project';
+
+/**
+ * Who a config path's stored general access names (Drive-style Access Plan
+ * A2.12, the API from 2026-12-12): `workspace`, everyone with access to the
+ * workspace (no principal id); `role`, everyone who holds one workspace role
+ * (its role id), set on `/Config` or on a file or folder directly in it
+ * (`/Config/agents`, `/Config/skills`, `/Config/workflows`) only.
+ */
+export type FolderGeneralAudience = 'workspace' | 'role';
 
 export interface Drive {
   driveId: string;
@@ -128,7 +171,8 @@ export interface AccountStorageUsage {
  * - `payload_too_large` (413): one request body over its cap.
  * - `sub_path_too_large` (422): a write that takes a folder sessions mount past the folder-mount cap.
  * - `transfer_limit_exceeded` (429): storage is busy; send again after `Retry-After`.
- * - `quota_exceeded` (403): the storage behind Kortix is at capacity.
+ * - `quota_exceeded` (403): the storage behind Kortix is at capacity, not the plan's Files
+ *   (`limit: stored_bytes` for one project's stored bytes with history and recent uploads).
  */
 export const DRIVE_LIMIT_CODES = [
   'storage_limit_exceeded',
@@ -145,7 +189,7 @@ export type DriveLimitCode = (typeof DRIVE_LIMIT_CODES)[number];
 export interface DriveLimitRefusal {
   code: DriveLimitCode;
   status?: number;
-  /** The limit: `project_bytes`, `account_bytes`, `file_bytes`, `request_bytes`, `sub_path_bytes`, `volume_bytes`, `transfer_bytes`. */
+  /** The limit: `project_bytes`, `account_bytes`, `file_bytes`, `request_bytes`, `sub_path_bytes`, `volume_bytes`, `stored_bytes`, `transfer_bytes`. */
   limit?: string;
   max?: number;
   used?: number;
@@ -183,14 +227,181 @@ export function driveLimitRefusal(error: unknown): DriveLimitRefusal | null {
   };
 }
 
+/**
+ * The `code` of every refusal of sharing and of the config tree in Files
+ * that a host shows on its own ({@link DriveAccessRefusal}). The SDK names
+ * the ones an API sends without a code:
+ * - `level_insufficient` (403): the caller's level at the path is below what
+ *   the call needs: write to write. The API names it from 2026-12-11; an
+ *   earlier API sends no code, nor for manage to change who has access (now
+ *   `share_needs_manage`), and the SDK names both.
+ * - `principal_not_accepted` (400): a person or a team named on any path
+ *   while `path_access` is off. The API answers its validation 400 on
+ *   `principalType`.
+ *
+ * The API's own codes:
+ * - `share_needs_manage` (403): changing who has access needs manage there:
+ *   sharing, stopping a share, and moving or deleting a shared folder; on a
+ *   config path, manage or a workspace owner or admin.
+ * - `session_cannot_share` (403): a session never changes who has access.
+ * - `key_scope_insufficient` (403): the workspace key's scope does not hold the path's write action.
+ * - `grantee_not_in_workspace` (400): the person does not reach the workspace, or the team is not one of the account.
+ * - `config_path_follows_agent` (400): a path in `/Config/agents` takes the access of its agent's file; share that.
+ * - `project_folder_not_shareable`: 400 on a share in `/Project` while `path_access` is off (it follows repository access); 409 on a move of a shared folder into `/Project`.
+ * - `project_folder_follows_repository` (409): from an API before 2026-12-18 only: a person or a team named in `/Project` while `path_access` is on. The API now shares `/Project` like any Files folder (decision AD98).
+ * - `agent_view_follows_release` (409): from an API before 2026-12-11 only: the grant gave an agent its read of the config. The API now removes it, and the agent's running sessions take their narrower view.
+ * - `files_reserved_name_taken` (409): a top-level Drive name looks like `Config` (`folders` names them).
+ * - `files_move_crosses_config` (409): nothing moves between the config tree and the rest of Files.
+ * - `folder_busy` (409): with `path_access` on, a move or a delete holds the path while storage works. A share on it, or a move or a delete that overlaps it, answers this at once. Try again when it ends.
+ * - `config_tree_folder_needs_file` (400): a config folder exists through its files; save a file in it.
+ * - `config_tree_block_upload` (400): a config file is saved whole, at most 64 MiB.
+ * - `general_access_not_stored` (409): general access is set (`workspace`, `role`) only once the workspace stores it; the operator's `path_access` switch stores it.
+ * - `general_role_top_folder_only` (400): a role's general access is set on `/Config` or on a file or folder directly in it, never deeper.
+ *
+ * A config change the writer may only suggest is no refusal: see {@link driveWriteHeld}.
+ */
+export const DRIVE_ACCESS_REFUSAL_CODES = [
+  'share_needs_manage',
+  'level_insufficient',
+  'principal_not_accepted',
+  'session_cannot_share',
+  'key_scope_insufficient',
+  'grantee_not_in_workspace',
+  'config_path_follows_agent',
+  'project_folder_not_shareable',
+  'project_folder_follows_repository',
+  'agent_view_follows_release',
+  'files_reserved_name_taken',
+  'files_move_crosses_config',
+  'folder_busy',
+  'config_tree_folder_needs_file',
+  'config_tree_block_upload',
+  'general_access_not_stored',
+  'general_role_top_folder_only',
+] as const;
+
+export type DriveAccessRefusalCode = (typeof DRIVE_ACCESS_REFUSAL_CODES)[number];
+
+/** A refused share, unshare or Files write, read off its error. */
+export interface DriveAccessRefusal {
+  code: DriveAccessRefusalCode;
+  status?: number;
+  /** `files_reserved_name_taken`: the top-level folders that take a reserved name. */
+  folders?: string[];
+  /** The server's sentence for people. */
+  message: string;
+}
+
+/**
+ * A read or a write of an item the caller sees by name only ("Can list",
+ * {@link FolderListedAccess}): 403 `list_only` with the access request to
+ * send. Read it off an error with {@link driveListOnlyRefusal}.
+ */
+export interface DriveListOnlyRefusal {
+  /** The access request to send: a folder grant on `<driveId>:<path>` at `level`. */
+  requestAccess: { resourceType: string; resourceId: string; level: string };
+  /** The CLI command that sends it (`kortix access ask …`). */
+  ask: string;
+  /** The server's sentence for people. */
+  message: string;
+}
+
+/**
+ * The "Can list" refusal an error carries ({@link DriveListOnlyRefusal}), or
+ * `null` when it is not one. Any read or write of Files or of a config path
+ * may answer it while Drive-style access is on.
+ */
+export function driveListOnlyRefusal(error: unknown): DriveListOnlyRefusal | null {
+  if (!error || typeof error !== 'object') return null;
+  const body = errorBody(error);
+  if (body.code !== 'list_only') return null;
+  const asked = body.request_access as { resource_type?: unknown; resource_id?: unknown; level?: unknown } | undefined;
+  if (!asked || typeof asked.resource_type !== 'string' || typeof asked.resource_id !== 'string' || typeof asked.level !== 'string') return null;
+  const message = (error as { message?: unknown }).message;
+  return {
+    requestAccess: { resourceType: asked.resource_type, resourceId: asked.resource_id, level: asked.level },
+    ask: typeof body.ask === 'string' ? body.ask : '',
+    message: typeof message === 'string' ? message : '',
+  };
+}
+
+const ACCESS_CODES: ReadonlySet<string> = new Set(DRIVE_ACCESS_REFUSAL_CODES);
+
+
+/**
+ * The sharing or config tree refusal an error carries, or `null` when it is
+ * not one ({@link DRIVE_ACCESS_REFUSAL_CODES}). Read it off an error of
+ * `shareFolder`, `unshareFolder` and the Files writes (`uploadDriveFile`,
+ * `makeDriveFolder`, `moveDriveFile`, `deleteDriveFile`): a 403 with no code
+ * of its own (an API before 2026-12-11) reads as `level_insufficient` there.
+ */
+export function driveAccessRefusal(error: unknown): DriveAccessRefusal | null {
+  if (!error || typeof error !== 'object') return null;
+  const e = error as { status?: unknown; code?: unknown; message?: unknown };
+  const status = typeof e.status === 'number' ? e.status : undefined;
+  const body = errorBody(error);
+  // `ApiError.code` is the status as text when the body names no code.
+  const named = typeof body.code === 'string' ? body.code : typeof e.code === 'string' && e.code !== String(status) ? e.code : undefined;
+  const issues = Array.isArray(body.issues) ? (body.issues as Array<{ path?: unknown }>) : [];
+  let code: string | undefined = named;
+  if (!named && status === 403) code = 'level_insufficient';
+  if (!named && status === 400 && issues.some((issue) => Array.isArray(issue?.path) && issue.path[0] === 'principalType')) {
+    code = 'principal_not_accepted';
+  }
+  if (!code || !ACCESS_CODES.has(code)) return null;
+  const folders = Array.isArray(body.folders) && body.folders.every((f) => typeof f === 'string') ? { folders: body.folders as string[] } : {};
+  return {
+    code: code as DriveAccessRefusalCode,
+    ...(status !== undefined ? { status } : {}),
+    ...folders,
+    message: typeof e.message === 'string' ? e.message : '',
+  };
+}
+
+/** `ApiError.code` of a Files write the API held as a suggestion ({@link driveWriteHeld}). */
+const HELD_CODE = 'drive_write_held';
+
+/** Throw a held answer as an error: the write saved nothing, and a caller must not read it as saved. */
+function throwIfHeld<T>(data: T): T {
+  const held = heldAnswerOf(data);
+  if (held) throw new ApiError(held.message, { status: 202, code: HELD_CODE, details: held, data: held });
+  return data;
+}
+
+/**
+ * The suggestion a Files write became, or `null` when the error is not one.
+ *
+ * With `path_access` on, a save, move or delete in the config tree
+ * (`/Config` and everything in it) that needs a level the writer lacks on a
+ * path it changes (read where it needs write, write where a permission line
+ * or a removal of what others are shared needs manage), or an agent session's
+ * change its agent may not save alone, is held for a person: the API answers
+ * 202 and saves nothing. `uploadDriveFile`, `moveDriveFile` and
+ * `deleteDriveFile` throw that answer as an `ApiError` (`status` 202, `code`
+ * `drive_write_held`, `message` the API's sentence), never resolve it as
+ * saved, and leave it to the caller: the app-wide `onError` does not hear it.
+ * The answer names the change request a person accepts or rejects
+ * (`change_request`, see `listConfigSuggestions`) and why it waits (`reason`,
+ * absent from an API before 2026-12-07): `reason.code` is
+ * `config_level_insufficient` for a level below the change's need,
+ * `removal_needs_manage` for a removal of what another principal holds a
+ * grant on (AD37), `skill_not_readable` for a skill or a file given to an
+ * agent that the writer does not read (AD39), `automerge` for an agent that
+ * may not save alone (`CONFIG_HOLD_REASON_CODES`).
+ */
+export function driveWriteHeld(error: unknown): ConfigChangeHeld | null {
+  if (!error || typeof error !== 'object' || (error as { code?: unknown }).code !== HELD_CODE) return null;
+  return heldAnswerOf(errorBody(error));
+}
+
 export interface DriveEntry {
   path: string;
   name: string;
   type: 'file' | 'dir' | 'symlink';
   size: number;
   mtime: number;
-  /** What the caller may do with this entry. */
-  access: FolderAccess;
+  /** What the caller may do with this entry; `list`: its name only ({@link FolderListedAccess}). */
+  access: FolderListedAccess;
   /** The folder has sharing of its own. */
   shared?: boolean;
 }
@@ -204,26 +415,118 @@ export interface DriveVersion {
   changes: { changed: number; deleted: number };
 }
 
-/** One grant on a folder, or on a folder above it (`inherited`). */
+/** One version of a file ({@link listDriveFileVersions}). */
+export interface DriveFileVersion {
+  id: string;
+  /** The file did not exist then. */
+  deleted: boolean;
+  size: number;
+  mtime: number;
+}
+
+/**
+ * One grant on a path, or on a folder above it (`inherited`). On a config
+ * path (`path_access` on) the grants are its config grants.
+ */
 export interface FolderGrant {
-  grantId: string;
+  /**
+   * The stored grant, for {@link unshareFolder}. `null`: Kortix derives the
+   * grant on each request and stores no row, so it cannot be unshared. It is
+   * the caller's own level on `/Project` (it follows repository access), on a
+   * Space's folder, a Bot's folder or an agent's own folder. An API before
+   * 2026-12-11 omitted the key for such a grant.
+   */
+  grantId: string | null;
   path: string;
   inherited: boolean;
-  /** Made by Kortix: a person's own folder, the default for Company. */
+  /** Made by Kortix: a person's own folder, a private channel's members, an agent's seeded access to the config. */
   system: boolean;
+  /** Never `project`. */
   principalType: FolderPrincipalType;
+  /** A person's user id, a team's group id, or an agent's service account id (`label` is the agent's name). */
   principalId: string;
+  /** A person's email, a team's name, an agent's name. */
   label: string;
   level: FolderLevel;
 }
 
+/**
+ * The role rule of a config path (`path_access` on), shown as general access:
+ * who holds workspace action `action` has `level` there; everyone else with
+ * access to the workspace (a plain member) has `others`. A config grant adds
+ * to it.
+ */
+export interface FolderGeneralAccess {
+  /** The workspace action the rule asks, e.g. `project.agent.write` on `/Config/agents`, `project.file.write` on `/Config`. */
+  action: string;
+  level: FolderLevel;
+  /**
+   * What a plain member gets by the rule: `read` in `/Config/agents`; `none`
+   * in `/Config/skills` and the rest of `/Config`, where only a role that
+   * reads the workspace's files (or a config grant) reads.
+   */
+  others: 'read' | 'none';
+}
+
+/**
+ * One row of a config path's stored general access (A2.12): what everyone in
+ * the workspace, or everyone who holds one role, has on the path and below
+ * it. A person's level is the best row that reaches them, plus their own
+ * grants. A workspace owner or admin manages every config path.
+ */
+export interface FolderGeneralAccessRow {
+  /** The stored row: change it with {@link shareFolder}, remove it with {@link unshareFolder}. */
+  grantId: string;
+  /** The path the row is set on: the path itself, or a folder above it. */
+  path: string;
+  /** True when the row is set on a folder above the path. */
+  inherited: boolean;
+  principalType: FolderGeneralAudience;
+  /** The role id of a `role` row; `null` for `workspace`. */
+  principalId: string | null;
+  /** `Everyone in the workspace`, or the role's name (`Deleted role` once the role is gone). */
+  label: string;
+  /** `list`: "Can list" ({@link FolderGeneralLevel}). */
+  level: FolderGeneralLevel;
+  /** `seed`: Kortix set it from the workspace's roles when general access was first stored; `manual`: a person set it. */
+  source: 'seed' | 'manual';
+}
+
 export interface FolderAccessView {
   path: string;
-  /** The caller's own access. */
+  /** The caller's own access. A workspace owner or admin may share a config path at any level. */
   access: FolderAccess;
-  /** The folder can be shared (not the top of Files, not /Users). */
+  /** The path can be shared (not the top of Files, not /Users). Always true on a config path. */
   grantable: boolean;
   grants: FolderGrant[];
+  /**
+   * Only on a config path, with `path_access` on: the role rule.
+   * @deprecated Read `general`: once a workspace stores general access, a
+   * person's level follows those rows, not the role rule. Kept, derived from
+   * them, so existing code compiles.
+   */
+  generalAccess?: FolderGeneralAccess;
+  /**
+   * On a config path of a workspace that stores general access (A2.12):
+   * the rows on the path and above it. Absent from an API before 2026-12-12
+   * and from a workspace that stores none yet. With `path_access` on, a
+   * Files folder that takes general access also lists its "Can list" rows
+   * here (`level: 'list'`, AD82): the folder's own and the nearest above it.
+   */
+  general?: FolderGeneralAccessRow[];
+}
+
+/**
+ * What {@link shareFolder} takes: a grant to a person, a team or an agent
+ * (`principalId` required), or a config path's general access
+ * (`workspace`: no `principalId`; `role`: the role id).
+ */
+export interface FolderShareInput {
+  path: string;
+  principalType: FolderPrincipalType | FolderGeneralAudience;
+  principalId?: string;
+  /** `list` ("Can list") only with `principalType` `workspace` or `role` ({@link FolderGeneralLevel}). */
+  level: FolderGeneralLevel;
 }
 
 /** One folder a new session of an agent mounts (`listAgentMounts`). */
@@ -234,7 +537,8 @@ export interface AgentMount {
   mountPath: string;
   readOnly: boolean;
   /** `agent`: a shared Drive added to the agent. `project`: only from an API older than 2026-11-03. */
-  via: 'agent' | 'project';
+  /** `own`: the agent's own folder (Bots v1, `/drives/agent`). */
+  via: 'agent' | 'project' | 'own';
   /** The agent's grant on the folder, to change or remove. */
   grantId?: string;
   level: FolderLevel;
@@ -389,33 +693,68 @@ export async function listProjectMounts(driveId: string): Promise<AgentMountPlan
 }
 
 /**
- * Share a folder: a person (user id), a team (group id), an agent (its name)
- * or everyone in the project. Sharing again changes the level.
+ * Share a path at `read`, `write` or `manage`. Sharing again changes the
+ * level. `principalId` is the agent's name, a person's user id, or a team's
+ * group id (`listFolderPrincipals` lists them).
+ *
+ * - A Files folder is shared with an agent (`shared_drives` on, else 403
+ *   `feature_disabled`): every session of the agent mounts it, and everyone
+ *   who may use the agent reaches it. The caller needs manage there.
+ * - With `path_access` on, a Files folder (an agent's own folder
+ *   `/Agents/<agent>` too) is also shared with a person (`user`) or a team
+ *   (`group`). The
+ *   caller needs manage there. The share counts for the person or the team's
+ *   members, never for a session of theirs. `/Project` and every path in it
+ *   too: a share there raises the level the person's project rights give
+ *   them (decision AD98).
+ * - With `path_access` on, a config path (`/Config` and below) is shared
+ *   with a person, a team or an `agent`. The caller needs
+ *   manage there, or is a workspace owner or admin. The path must exist in
+ *   the config.
+ * - A person must reach the workspace and a team be one of the account (400
+ *   `grantee_not_in_workspace`). While `path_access` is off a person or a
+ *   team is refused on every path (400). `project` is refused.
+ * - Below manage: 403 `share_needs_manage`. A session never shares (403
+ *   `session_cannot_share`).
+ * - General access of a config path (A2.12): `workspace` sets what everyone
+ *   in the workspace gets; `role` (a role id) what everyone who holds the
+ *   role gets, on `/Config` or on a file or folder directly in it only (400
+ *   `general_role_top_folder_only`). Before the workspace stores general
+ *   access: 409 `general_access_not_stored`. It needs manage, as a share.
+ *
+ * A refusal reads as one typed value with {@link driveAccessRefusal}. It is
+ * the caller's to show: it raises no app-wide error.
  */
-export async function shareFolder(
-  driveId: string,
-  input: { path: string; principalType: FolderPrincipalType; principalId?: string; level: FolderLevel },
-): Promise<{ grantId: string; pendingSessions?: number }> {
+export async function shareFolder(driveId: string, input: FolderShareInput): Promise<{ grantId: string; pendingSessions?: number }> {
   return unwrap(
-    await backendApi.put<{ grantId: string; pendingSessions?: number }>(`${drivePath(driveId)}/access`, input),
+    await backendApi.put<{ grantId: string; pendingSessions?: number }>(`${drivePath(driveId)}/access`, input, { showErrors: false }),
     'Failed to share folder',
   );
 }
 
 /**
- * Stop sharing a folder. `pendingSessions`: running sessions that still mount
- * it because their detach has not landed yet. The API keeps retrying those and
- * refuses their access to it meanwhile; 0 means every session is in line.
+ * Stop sharing a path: a grant of `getFolderAccess`, on a Files folder or on
+ * a config path. It needs manage there (a workspace owner or admin may on a
+ * config path). `pendingSessions`: running sessions that still mount the
+ * folder because their detach has not landed yet. The API keeps retrying those
+ * and refuses their access to it meanwhile; 0 means every session is in line.
+ * A refusal reads with {@link driveAccessRefusal}; it raises no app-wide error.
  */
 export async function unshareFolder(driveId: string, grantId: string): Promise<{ pendingSessions: number }> {
   const res = unwrap(
-    await backendApi.delete<{ pendingSessions?: number } | null>(`${drivePath(driveId)}/access/${encodeURIComponent(grantId)}`),
+    await backendApi.delete<{ pendingSessions?: number } | null>(`${drivePath(driveId)}/access/${encodeURIComponent(grantId)}`, {
+      showErrors: false,
+    }),
     'Failed to stop sharing',
   );
   return { pendingSessions: typeof res?.pendingSessions === 'number' ? res.pendingSessions : 0 };
 }
 
-/** People, teams and agents a folder can be shared with. */
+/**
+ * Who a path can be shared with: the account's people and teams the caller
+ * may see, and the workspace's agents (`id` is the agent's name). A Files
+ * folder takes the agents only; a config path takes all three.
+ */
 export async function listFolderPrincipals(driveId: string): Promise<FolderPrincipals> {
   return unwrap(await backendApi.get<FolderPrincipals>(`${drivePath(driveId)}/principals`), 'Failed to load people');
 }
@@ -447,9 +786,9 @@ export async function listDriveFiles(driveId: string, path = '/'): Promise<Drive
  * gone), so it raises no app-wide error: a folder listed a moment before it
  * exists answers 404 and is no user-facing error.
  */
-export async function listDriveFolder(driveId: string, path = '/'): Promise<{ entries: DriveEntry[]; access: FolderAccess }> {
+export async function listDriveFolder(driveId: string, path = '/'): Promise<{ entries: DriveEntry[]; access: FolderListedAccess }> {
   return unwrap(
-    await backendApi.get<{ entries: DriveEntry[]; access: FolderAccess }>(
+    await backendApi.get<{ entries: DriveEntry[]; access: FolderListedAccess }>(
       `${drivePath(driveId)}/files?${new URLSearchParams({ path })}`,
       { showErrors: false },
     ),
@@ -461,9 +800,10 @@ export async function listDriveFolder(driveId: string, path = '/'): Promise<{ en
  * The URL of a file's bytes. It needs the caller's bearer token, so a browser
  * link cannot open it directly: use {@link downloadDriveFile} for that.
  */
-export function getDriveFileUrl(driveId: string, path: string, options?: { download?: boolean }): string {
+export function getDriveFileUrl(driveId: string, path: string, options?: { download?: boolean; at?: string }): string {
   const base = stripTrailingSlashes(platformConfig().backendUrl);
   const query: Record<string, string> = { path };
+  if (options?.at) query.at = options.at;
   if (options?.download) query.download = '1';
   return `${base}${drivePath(driveId)}/files/content?${new URLSearchParams(query)}`;
 }
@@ -477,16 +817,26 @@ export async function downloadDriveFile(driveId: string, path: string, signal?: 
   return response.blob();
 }
 
-/** A file's bytes and the version they are (the ETag), for a later conditional save. */
+/**
+ * A file's bytes and the version they are (the ETag), for a later conditional
+ * save. `at` (an id of {@link listDriveFileVersions}) reads an earlier version.
+ */
 export async function readDriveFile(
   driveId: string,
   path: string,
   signal?: AbortSignal,
+  options?: { at?: string },
 ): Promise<{ blob: Blob; version: string | null }> {
-  const response = await authenticatedFetch(getDriveFileUrl(driveId, path), { signal });
+  const response = await authenticatedFetch(getDriveFileUrl(driveId, path, options?.at ? { at: options.at } : undefined), { signal });
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { message?: string } | null;
-    throw new ApiError(body?.message || 'Could not download file', { status: response.status });
+    const body = (await response.json().catch(() => null)) as { message?: string; code?: unknown } | null;
+    // The body rides along: a refusal a grant can fix ("Can list", AD82)
+    // carries the access request to send (`driveListOnlyRefusal`).
+    throw new ApiError(body?.message || 'Could not download file', {
+      status: response.status,
+      ...(typeof body?.code === 'string' ? { code: body.code } : {}),
+      ...(body ? { details: body } : {}),
+    });
   }
   return { blob: await response.blob(), version: response.headers.get('etag') };
 }
@@ -532,6 +882,10 @@ interface ProgressRequest {
  * no upload progress, so with it a one-request body goes over
  * `XMLHttpRequest` (same auth and headers); a host without one uses `fetch`
  * and reports completion. The block upload reports each block.
+ *
+ * A config file save the API holds for a person (202, `path_access` on)
+ * saved nothing: it throws, and {@link driveWriteHeld} reads the suggestion
+ * off the error. It is never sent again.
  */
 export async function uploadDriveFile(
   driveId: string,
@@ -547,7 +901,7 @@ export async function uploadDriveFile(
   const headers: Record<string, string> = options?.ifMatch ? { 'If-Match': options.ifMatch } : {};
   const onProgress = options?.onProgress;
   if ((body instanceof Blob ? body.size : body.byteLength) > SINGLE_UPLOAD_MAX_BYTES) {
-    return uploadInBlocks(driveId, path, body instanceof Blob ? body : new Blob([body]), headers, options);
+    return throwIfHeld(await uploadInBlocks(driveId, path, body instanceof Blob ? body : new Blob([body]), headers, options));
   }
   // A transient failure is sent again: a plain PUT overwrites, so a resend of
   // one that landed is harmless. A conditional one (If-Match) that may have
@@ -556,7 +910,7 @@ export async function uploadDriveFile(
   const Xhr = (globalThis as { XMLHttpRequest?: new () => ProgressRequest }).XMLHttpRequest;
   if (onProgress && Xhr) {
     const blob = body instanceof Blob ? body : new Blob([body]);
-    return retryTransient(() => uploadWithProgress(Xhr, endpoint, blob, headers, onProgress, options?.signal), retry);
+    return throwIfHeld(await retryTransient(() => uploadWithProgress(Xhr, endpoint, blob, headers, onProgress, options?.signal), retry));
   }
   // Bytes, not the Blob: a compiled Bun binary (the `kortix` CLI) segfaults after a fetch whose body is a
   // file-backed Blob, as `uploadInBlocks` notes for a slice. A single upload is at most 64 MiB.
@@ -575,7 +929,7 @@ export async function uploadDriveFile(
   }
   const size = body instanceof Blob ? body.size : body.byteLength;
   onProgress?.(size, size);
-  return result;
+  return throwIfHeld(result);
 }
 
 /** The API takes one request body up to this size; a larger file goes up in blocks. */
@@ -760,20 +1114,59 @@ export async function makeDriveFolder(driveId: string, path: string): Promise<{ 
   );
 }
 
-/** Move or rename. An existing destination is refused (409). */
+/**
+ * Move or rename. An existing destination is refused (409). A move in the
+ * config tree the API holds for a person (202) moved nothing: it throws, as
+ * {@link driveWriteHeld} says.
+ */
 export async function moveDriveFile(driveId: string, from: string, to: string): Promise<{ from: string; to: string }> {
-  return unwrap(
-    await backendApi.post<{ from: string; to: string }>(`${drivePath(driveId)}/files/move`, { from, to }, { showErrors: false }),
-    'Failed to move',
+  return throwIfHeld(
+    unwrap(
+      await backendApi.post<{ from: string; to: string }>(`${drivePath(driveId)}/files/move`, { from, to }, { showErrors: false }),
+      'Failed to move',
+    ),
   );
 }
 
+/**
+ * Delete a file, or a folder with `recursive`. A delete in the config tree
+ * the API holds for a person (202) deleted nothing: it throws, as
+ * {@link driveWriteHeld} says. A delete whose running sessions are not in
+ * line yet (202 `pendingSessions`) resolves.
+ */
 export async function deleteDriveFile(driveId: string, path: string, options?: { recursive?: boolean }): Promise<void> {
   const query: Record<string, string> = { path };
   if (options?.recursive) query.recursive = 'true';
-  unwrap(
-    await backendApi.delete(`${drivePath(driveId)}/files?${new URLSearchParams(query)}`, { showErrors: false }),
-    'Failed to delete',
+  throwIfHeld(
+    unwrap(
+      await backendApi.delete(`${drivePath(driveId)}/files?${new URLSearchParams(query)}`, { showErrors: false }),
+      'Failed to delete',
+    ),
+  );
+}
+
+/**
+ * The versions of one file of a live Drive, newest first, the current one
+ * included: every write storage still holds (about 7 days), also one another
+ * session replaced a moment later through a mounted folder. Read one with
+ * `readDriveFile(driveId, path, signal, { at: id })`; upload it to restore it.
+ *
+ * `complete: false`: there are older ones. Go on with `before: <the last id>`,
+ * whose version is answered again first. In `/Project` and workspace memory it
+ * takes write on the file, elsewhere manage (403 `file_history_needs_manage`).
+ * A Drive that is not live answers 409 `file_history_not_kept`.
+ */
+export async function listDriveFileVersions(
+  driveId: string,
+  path: string,
+  options?: { before?: string; limit?: number },
+): Promise<{ versions: DriveFileVersion[]; complete: boolean }> {
+  const query = new URLSearchParams({ path });
+  if (options?.before) query.set('before', options.before);
+  if (options?.limit !== undefined) query.set('limit', String(options.limit));
+  return unwrap(
+    await backendApi.get<{ versions: DriveFileVersion[]; complete: boolean }>(`${drivePath(driveId)}/files/history?${query}`, { showErrors: false }),
+    'Failed to load the versions of this file',
   );
 }
 

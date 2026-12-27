@@ -545,11 +545,11 @@ export async function reconcileRuntimeAssets(
             })
             cli = 'failed'
           } else {
-            let replaced = await replaceCli(cliPath, cliSha, body, {
+            let replaced = await replaceCli(effectiveCliPath, cliSha, body, {
               execProbe,
               unlockDir: options.unlockCliDir,
             })
-            let installedPath = cliPath
+            let installedPath = effectiveCliPath
             // The artifact is verified-good, so a `failed` here is
             // specifically "nowhere on the primary path is writable" — the
             // daemon's own escalation (sudoOwnDir) already tried and lost. A

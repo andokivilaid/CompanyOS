@@ -6,7 +6,6 @@ import { DitherField } from '@/features/marketing/kit/dither-field';
 import { cn } from '@kortix/ui';
 import { useLocalizedUiCatalog } from '@kortix/ui/i18n';
 import { ArrowUpRightIcon } from '@phosphor-icons/react';
-import { m, useReducedMotion, type Transition } from 'motion/react';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 
 import { TEAMS, type TeamId } from './use-case-teams';
@@ -58,8 +57,6 @@ function tickOpacity(distance: number): number {
 /** Titles listed under a team before "See all". */
 const LISTED = 4;
 
-const SLIDE: Transition = { duration: 0.32, ease: [0.77, 0, 0.175, 1] };
-
 /** "How we chase down overdue invoices" → "Chase down overdue invoices". */
 function shortTitle(title: string): string {
   const s = title.replace(/^How we\s+/i, '');
@@ -69,7 +66,6 @@ function shortTitle(title: string): string {
 export function UseCasesSection({ items, linkable }: { items: UseCaseItem[]; linkable: boolean }) {
   const copy = useLocalizedUiCatalog(COPY);
   const allTeams = useLocalizedUiCatalog(TEAMS);
-  const reduced = useReducedMotion();
 
   // A team with nothing in the library has nothing to show.
   const teams = allTeams.filter((t) => items.some((item) => item.team === t.id));
@@ -148,7 +144,7 @@ export function UseCasesSection({ items, linkable }: { items: UseCaseItem[]; lin
       />
 
       <div className="flex flex-col items-center gap-5 px-8 pb-14 text-center">
-        <p className="bg-kortix-base/10 text-kortix-base w-fit rounded-sm px-2 py-1 font-mono text-xs font-medium uppercase">
+        <p className="bg-kortix-base/10 text-kortix-base w-fit rounded-md px-2 py-1 font-mono text-xs font-medium uppercase">
           {copy.eyebrow}
         </p>
         <h2 className="text-foreground text-xl font-medium tracking-tight text-balance md:text-2xl lg:text-3xl">
@@ -172,11 +168,12 @@ export function UseCasesSection({ items, linkable }: { items: UseCaseItem[]; lin
           className="hit-area-y-2 relative cursor-pointer"
         >
           <div className="overflow-hidden">
-            <m.div
-              initial={false}
-              animate={{ x: `${-(start / teams.length) * 100}%` }}
-              transition={reduced ? { duration: 0 } : SLIDE}
-              style={{ width: `${(teams.length / shown) * 100}%` }}
+            <div
+              className="transition-transform duration-slow ease-[cubic-bezier(0.77,0,0.175,1)] motion-reduce:transition-none"
+              style={{
+                width: `${(teams.length / shown) * 100}%`,
+                transform: `translateX(${-(start / teams.length) * 100}%)`,
+              }}
             >
               <div
                 role="tablist"
@@ -201,7 +198,7 @@ export function UseCasesSection({ items, linkable }: { items: UseCaseItem[]; lin
                       tabIndex={i === selected ? 0 : -1}
                       onClick={() => select(i)}
                       className={cn(
-                        'outline-ring duration-moderate cursor-pointer truncate rounded-sm px-2 py-1 text-sm transition-colors focus-visible:outline-2',
+                        'outline-ring duration-moderate cursor-pointer truncate rounded-md px-2 py-1 text-sm transition-colors focus-visible:outline-2',
                         lit ? 'text-foreground' : 'text-muted-foreground',
                       )}
                     >
@@ -210,7 +207,7 @@ export function UseCasesSection({ items, linkable }: { items: UseCaseItem[]; lin
                   );
                 })}
               </div>
-            </m.div>
+            </div>
           </div>
 
           <div aria-hidden className="mt-5 flex h-8 items-end justify-between">
@@ -280,14 +277,14 @@ export function UseCasesSection({ items, linkable }: { items: UseCaseItem[]; lin
           {/* Static on purpose: switching team swaps the text in place, with
               no enter or exit motion. */}
           <div className="relative flex w-full max-w-md flex-col gap-3">
-            <div className="bg-background/95 border-border rounded-md border px-5 py-4">
+            <div className="bg-background/95 border-border rounded-lg border px-5 py-4">
               <p className="text-foreground text-sm font-medium">{copy.you}</p>
               <p className="text-muted-foreground mt-1 text-base leading-snug text-pretty">
                 {team.prompt}
               </p>
             </div>
-            <div className="bg-background/95 border-border flex items-center gap-4 rounded-md border px-5 py-4">
-              <span className="bg-foreground text-background flex size-10 shrink-0 items-center justify-center rounded-md">
+            <div className="bg-background/95 border-border flex items-center gap-4 rounded-lg border px-5 py-4">
+              <span className="bg-foreground text-background flex size-10 shrink-0 items-center justify-center rounded-lg">
                 <KortixLogo size={16} />
               </span>
               <span className="min-w-0 flex-1">
@@ -298,7 +295,7 @@ export function UseCasesSection({ items, linkable }: { items: UseCaseItem[]; lin
                   {team.detail}
                 </span>
               </span>
-              <span className="bg-foreground/8 text-foreground shrink-0 rounded-sm px-2 py-1 font-mono text-xs font-medium uppercase">
+              <span className="bg-foreground/8 text-foreground shrink-0 rounded-md px-2 py-1 font-mono text-xs font-medium uppercase">
                 {team.model}
               </span>
             </div>
@@ -338,7 +335,7 @@ function UseCaseLinks({
             {linkable ? (
               <Link
                 href={item.url}
-                className="text-muted-foreground hover:text-foreground outline-ring duration-moderate rounded-sm text-sm transition-colors focus-visible:outline-2"
+                className="text-muted-foreground hover:text-foreground outline-ring duration-moderate rounded-md text-sm transition-colors focus-visible:outline-2"
               >
                 {label(item)}
               </Link>

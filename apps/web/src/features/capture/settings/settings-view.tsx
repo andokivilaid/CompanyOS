@@ -42,15 +42,15 @@ export function CaptureSettingsPane({ accountId }: { accountId: string }) {
 
   return record.isLoading ? (
     <div className="space-y-3">
-      <Skeleton className="h-9 w-80 rounded-md" />
-      <Skeleton className="h-32 rounded-md" />
+      <Skeleton className="h-9 w-80 rounded-lg" />
+      <Skeleton className="h-32 rounded-lg" />
     </div>
   ) : record.isError || !record.data ? (
     <ErrorState
       size="sm"
       title={t('loadFailed')}
       action={
-        <Button variant="outline" size="sm" onClick={() => record.refetch()}>
+        <Button variant="outline" onClick={() => record.refetch()}>
           {t('tryAgain')}
         </Button>
       }
@@ -151,14 +151,13 @@ function PolicyForm({
           <p className="text-muted-foreground text-xs">{t('unsaved')}</p>
           <div className="flex items-center gap-2">
             <Button
-              variant="outline-ghost"
-              size="sm"
+              variant="outline"
               disabled={save.isPending}
               onClick={() => setDraft(record.policy)}
             >
               {t('discard')}
             </Button>
-            <Button size="sm" disabled={save.isPending} aria-busy={save.isPending} onClick={submit}>
+            <Button disabled={save.isPending} aria-busy={save.isPending} onClick={submit}>
               {save.isPending ? <Loading className="size-3.5 shrink-0" /> : null}
               {t('save')}
             </Button>

@@ -30,14 +30,15 @@ function session(id: string, name: string, ageMs: number) {
   };
 }
 
-function startServer(sessions: unknown[]): string {
+function startServer(sessions: unknown[], fallback?: (req: Request) => Response | undefined): string {
   server = Bun.serve({
+    hostname: '127.0.0.1',
     port: 0,
     fetch: (req) => {
       const url = new URL(req.url);
       paths.push(url.pathname);
       if (url.pathname === `/v1/workspaces/${PROJECT}/sessions`) return Response.json(sessions);
-      return Response.json({ error: 'not found' }, { status: 404 });
+      return fallback?.(req) ?? Response.json({ error: 'not found' }, { status: 404 });
     },
   });
   return `http://127.0.0.1:${server.port}/v1`;
@@ -65,7 +66,7 @@ function writeConfig(apiBase: string): string {
   return path;
 }
 
-async function runCli(args: string[], configFile: string) {
+async function runCli(args: string[], configFile: string, timeout = 15_000) {
   const env: Record<string, string | undefined> = {
     ...process.env,
     KORTIX_NO_UPDATE_CHECK: '1',
@@ -78,18 +79,18 @@ async function runCli(args: string[], configFile: string) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [process.execPath, '--no-env-file', CLI_ENTRY, ...args],
     cwd: tmp,
     env,
     stdout: 'pipe',
     stderr: 'pipe',
+    timeout,
   });
-  const timeout = setTimeout(() => proc.kill(), 15_000);
   const [code, stdout, stderr] = await Promise.all([
     proc.exited,
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
-  ]).finally(() => clearTimeout(timeout));
+  ]);
   return { code, stdout, stderr };
 }
 
@@ -146,6 +147,29 @@ describe('kortix sessions status', () => {
       status: 'running', display_status: 'done', working: rows[0]?.working, activity: { working: false, summary: 'idle' },
     });
     expect(paths).toEqual([`/v1/workspaces/${PROJECT}/sessions`]);
+  });
+
+  test('legacy activity reads leave no pending timer after the subprocess prints status', async () => {
+    const id = 'ffff1111-0000-4000-8000-000000000001';
+    const start = `/v1/workspaces/${PROJECT}/sessions/${id}/start`;
+    const log = '/v1/p/fixture-box/8000/kortix/runtime/log';
+    const config = writeConfig(startServer([{ ...session(id, 'legacy', MINUTE), status: 'running' }], (req) => {
+      const path = new URL(req.url).pathname;
+      if (path === '/v1/p/config') return Response.json({});
+      if (path === start && req.method === 'POST') {
+        return Response.json({ stage: 'ready', sandbox: { external_id: 'fixture-box' }, runtime_session_id: 'root' });
+      }
+      if (path === log && req.method === 'GET') {
+        return Response.json({ thread_id: 'root', messages: [], has_more: false });
+      }
+    }));
+    // The local peer answers immediately. The process must exit before the 2.5 s fallback deadline.
+    const r = await runCli(['sessions', 'status', '--json', '--project', PROJECT], config, 2_000);
+    expect(paths).toContain(start);
+    expect(paths).toContain(log);
+    expect(JSON.parse(r.stdout)).toMatchObject([{ session_id: id, activity: { working: false, summary: 'no messages yet' } }]);
+    expect(r.stderr).toBe('');
+    expect(r.code).toBe(0);
   });
 
 });

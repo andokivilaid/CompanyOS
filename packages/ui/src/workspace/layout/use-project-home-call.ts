@@ -14,7 +14,7 @@ import { buildNewSessionCreateInput } from './new-session-create';
  * What the home composer's call carries: its picks (`ComposerOptions`, with the agent it shows: the composer offers
  * a call only once it resolved one) and the sandbox template chosen beside it.
  */
-export type ProjectHomeCallOptions = ComposerOptions & { agent: string; sandbox_slug?: string };
+export type ProjectHomeCallOptions = ComposerOptions & { agent: string; sandbox_slug?: string; file_scope?: string[] | null };
 
 /**
  * The project home composer's voice call: with nothing typed, its button calls instead of sending. A call is a new

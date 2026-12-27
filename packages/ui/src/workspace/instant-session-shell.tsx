@@ -5,12 +5,14 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 
 import { errorToast } from '../primitives/toast';
+import { COMPOSER_RAISED_CARD_CLASS } from '../session/composer/composer';
 import { ComposerChatInput, type ComposerOptions } from '../session/composer/composer-chat-input';
 import type { DraftScope } from '../session/composer/draft/composer-draft';
 import { QueuedPromptList } from '../session/composer/queued-prompt-list';
 import { SessionSiteHeader } from '../session/header/session-site-header';
+import { useFirstPromptPreviewStore } from '../session/composer/stores/session-composer-handoff-store';
 import { OptimisticTurn } from '../session/thread/optimistic-turn';
-import { isFirstPromptRow, projectQueueRows } from '../session/composer/queue-projection';
+import { isFirstPromptRow, projectQueueRows, promptCanStart } from '../session/composer/queue-projection';
 import { useQueuedPromptEdit } from '../session/composer/queued-prompt-edit';
 import { SESSION_TRANSCRIPT_CLASS, SessionBodyRow } from '../session/thread/session-body';
 import { SessionLayout } from './session-workspace';
@@ -54,9 +56,8 @@ const subscribeToNothing = () => () => {};
  * The thread it paints while waiting is not a lookalike of the real one — it is
  * the real one's {@link OptimisticTurn}, in a scroll area with the same
  * geometry. So the crossfade into {@link SessionChat} has nothing to give it
- * away: same bubble, same waiting row, same position. The row says "Thinking"
- * and keeps saying it until the agent has a real status of its own; the boot
- * stage is reported in the side panel, for anyone who opens it (never
+ * away: same bubble, same position. No row claims that the agent thinks while
+ * its computer boots (KRTX-6060); the boot stage is reported in the side panel, for anyone who opens it (never
  * auto-opened), and once the runtime is ready the panel falls back to the real
  * (empty) Actions view.
  */
@@ -75,8 +76,8 @@ export function InstantSessionShell({
   stage: SessionStartStage;
   /** Immutable project-session agent returned by /start. */
   boundAgentName?: string | null;
-  /** Fired once the first send is durable, or kept on screen by a held send, so the
-   *  page can mount the real chat and crossfade it in. */
+  /** Fired once the first send is durable, so the page can mount the real chat
+   *  and crossfade it in. */
   onSubmit?: () => void;
   /**
    * The real chat underneath already holds the prompt in its transcript: the
@@ -96,9 +97,7 @@ export function InstantSessionShell({
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const tQueue = useTranslations('threads');
   // `ready` is the backend's authoritative "runtime is up" signal (POST /start).
-  // Only the side panel reads it now: the thread deliberately shows the SAME
-  // waiting row at every boot stage (see below), so there is nothing there to
-  // switch on.
+  // Only the side panel reads it: the thread looks the same at every boot stage.
   const ready = stage === 'ready';
 
   // File-mention clicks come from the same store SessionChat reads. Passing the
@@ -129,6 +128,13 @@ export function InstantSessionShell({
   // written by a pre-deploy tab.
   const promptInbox = useSessionPrompts(projectId, sessionId, { enabled: hydrated });
   const firstPromptRow = promptInbox.prompts.find((p) => isFirstPromptRow(p));
+  // Latched, like the bubble it stands under: the chat clears the preview once the transcript
+  // carries the prompt, and this shell still covers the chat until the chat is ready.
+  const sending = useFirstPromptPreviewStore((s) => !!s.previewBySession[sessionId]) && !hasTranscript;
+  const [sentHere, setSentHere] = useState(sending);
+  if (sending && !sentHere) setSentHere(true);
+  const starting = sentHere && promptCanStart(firstPromptRow) &&
+    stage !== 'failed' && stage !== 'stopped';
   const send = useInstantSessionSend({
     projectId,
     sessionId,
@@ -136,7 +142,8 @@ export function InstantSessionShell({
     onSubmit,
     promptInbox,
   });
-  const { submitted, effectiveSubmission, extraSends, handleSend, forgetExtraSend } = send;
+  const { submitted, firstSending, cancelSend, effectiveSubmission, extraSends, handleSend, forgetExtraSend } =
+    send;
   // A queued prompt runs as its author: only they edit or send it, and the
   // session's managers may remove it.
   const viewerId = useUiViewerId();
@@ -258,6 +265,13 @@ export function InstantSessionShell({
       // typed mid-turn gets, rather than racing the boot.
       sessionWorking={!!submitted}
       stopDisabled={!!submitted}
+      // The first send keeps its draft here, locked, until the server holds it
+      // (its uploads finish first), as the project home does: a refusal or a
+      // failed upload leaves the draft, and a reload meanwhile finds it saved.
+      clearOnSend={!!submitted}
+      isSending={firstSending}
+      onCancelSend={cancelSend}
+      disabled={firstSending}
       // What was typed while the box boots — see `shellQueueRows`.
       aboveSlot={
         submitted ? (
@@ -287,9 +301,8 @@ export function InstantSessionShell({
       onArrowUpAtStart={() => queueEdit.takeBack()}
       call={call}
       autoFocus
-      // Hero radius pre-submit (matches the project home); back to the default
-      // card radius once docked so the crossfade into SessionChat doesn't pop.
-      cardClassName={submitted ? undefined : 'rounded-xl'}
+      // The same card as the project home and SessionChat, so neither crossfade pops.
+      cardClassName={COMPOSER_RAISED_CARD_CLASS}
     />
   );
 
@@ -358,9 +371,6 @@ export function InstantSessionShell({
                   className="flex min-w-0 flex-col"
                   data-queue-tone={firstPromptRow?.state === 'failed' ? 'failed' : 'pending'}
                 >
-                  {/* The composer shows Stop from this send on, so the one
-                      Thinking row sits here, above any queued bubbles. A failed
-                      delivery shows its cause instead. */}
                   <OptimisticTurn
                     text={buildOptimisticPromptTextWithUploads(
                       effectiveSubmission.text,
@@ -368,11 +378,10 @@ export function InstantSessionShell({
                     )}
                     attachments={effectiveSubmission.attachments}
                     uploadStatus={effectiveSubmission.uploadStatus}
+                    starting={starting && effectiveSubmission.uploadStatus?.state !== 'failed'}
                     agentNames={agentNames}
                     onFileClick={openFileInComputer}
                     deferPreview
-                    sessionId={sessionId}
-                    busy={firstPromptRow?.state !== 'failed'}
                     deliveryStatus={
                       firstPromptRow?.state === 'failed' ? (
                         <QueuedPromptFailure
@@ -400,7 +409,6 @@ export function InstantSessionShell({
                       attachments={entry.attachments}
                       agentNames={agentNames}
                       deferPreview
-                      busy={false}
                       className={QUEUED_BUBBLE_OPACITY_CLASS}
                       deliveryStatus={
                         entry.prompt?.state === 'failed' ? (

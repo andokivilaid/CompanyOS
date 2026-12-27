@@ -49,6 +49,12 @@ export async function claimDueLifecycleCommands(input: {
       status: 'running',
       attempts: sql`${sessionLifecycleCommands.attempts} + 1`,
       result: sql`COALESCE(${sessionLifecycleCommands.result}, '{}'::jsonb) - 'delivery_started_at'`,
+      // A drain that takes a boot-held prompt ends the hold for good, in this
+      // statement: the box can no longer claim it (boot-claim.ts). The ELSE
+      // keeps every other payload as it is stored.
+      payload: sql`CASE WHEN ${sessionLifecycleCommands.payload} ? 'bootClaimUntil'
+        THEN ${sessionLifecycleCommands.payload} - 'bootClaimUntil'
+        ELSE ${sessionLifecycleCommands.payload} END`,
       lockedBy: input.workerId,
       lockedUntil: new Date(now.getTime() + LIFECYCLE_CLAIM_LOCK_MS),
       updatedAt: now,

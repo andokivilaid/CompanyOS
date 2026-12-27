@@ -192,6 +192,8 @@ describe('hostToResolved', () => {
       token: TOKEN,
       accountId: 'acc-1',
       defaultProjectId: 'p1',
+      defaultProjectAccountId: 'acc-1',
+      defaultProjectName: undefined,
       userEmail: 'agent-g@kortix.test',
       source: 'config',
     });

@@ -133,7 +133,7 @@ export function MemorySearchTool({ call, defaultOpen, forceOpen, locked }: ToolP
                     {hit.files.map((file) => (
                       <span
                         key={file}
-                        className="bg-background text-muted-foreground inline-flex h-5 items-center rounded-sm px-1.5 font-mono text-xs"
+                        className="bg-background text-muted-foreground inline-flex h-5 items-center rounded-md px-1.5 font-mono text-xs"
                       >
                         {file}
                       </span>

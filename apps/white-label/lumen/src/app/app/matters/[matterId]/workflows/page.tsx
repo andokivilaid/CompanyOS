@@ -272,7 +272,7 @@ export default function WorkflowsPage() {
         <p className="text-xs text-muted-foreground">Multi-step legal work on this matter’s vault. Results are checked against the source before you see them.</p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Link href={`/app/matters/${matter._id}/reviews/new`} className="group rounded-xl border border-border bg-card p-5 transition-colors hover:border-brand/40" data-testid="workflow-card">
+        <Link href={`/app/matters/${matter._id}/reviews/new`} className="group rounded-2xl border border-border bg-card p-5 transition-colors hover:border-brand/40" data-testid="workflow-card">
           <WorkflowCardBody icon={TableIcon} title="Tabular review" output="A table · one cited cell per question" body="Documents as rows, your questions as columns. Verify, flag or edit any cell, add columns later, export to CSV." />
         </Link>
         {CATALOG.map((c) => (
@@ -281,7 +281,7 @@ export default function WorkflowsPage() {
             variant="outline"
             disabled={ready.length === 0 && c.kind !== 'draft'}
             onClick={() => setOpen(c.kind)}
-            className="h-auto flex-col items-stretch justify-start gap-0 whitespace-normal rounded-xl bg-card p-5 text-left font-normal hover:border-brand/40 hover:bg-card"
+            className="h-auto flex-col items-stretch justify-start gap-0 whitespace-normal rounded-2xl bg-card p-5 text-left font-normal hover:border-brand/40 hover:bg-card"
             data-testid="workflow-card"
           >
             <WorkflowCardBody icon={c.icon} title={c.title} output={c.output} body={c.body} />
@@ -296,7 +296,7 @@ export default function WorkflowsPage() {
             <h2 className="text-sm font-medium">The firm’s workflows</h2>
             <p className="text-xs text-muted-foreground">Written by your colleagues and you. Shared ones are open to everyone at the firm.</p>
           </div>
-          <Button asChild size="sm" variant="ghost">
+          <Button asChild variant="ghost">
             <Link href="/app/workflows?new=1">
               <PlusIcon className="size-4" /> New workflow
             </Link>
@@ -313,7 +313,7 @@ export default function WorkflowsPage() {
                   {w.description ? ` · ${w.description}` : ''}
                 </span>
               </span>
-              <Button size="sm" variant="outline" disabled={w.type === 'tabular' && ready.length === 0} onClick={() => setUsing(w)}>
+              <Button variant="outline" disabled={w.type === 'tabular' && ready.length === 0} onClick={() => setUsing(w)}>
                 Use
               </Button>
             </li>
@@ -346,7 +346,7 @@ function WorkflowCardBody({ icon: Icon, title, body, output }: { icon: typeof Ta
   return (
     <>
       <div className="flex items-center gap-2.5">
-        <span className="grid size-8 place-items-center rounded-lg bg-brand/10 text-brand">
+        <span className="grid size-8 place-items-center rounded-xl bg-brand/10 text-brand">
           <Icon className="size-4" />
         </span>
         <h3 className="text-sm font-medium">{title}</h3>

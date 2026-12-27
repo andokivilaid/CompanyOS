@@ -45,7 +45,7 @@ export function connectorNotice(input: {
   hasAuth: boolean;
   /** A usable credential is stored for the caller. */
   credentialSet: boolean;
-  /** Composio or Pipedream: accounts authorize through a hosted window. */
+  /** Composio: accounts authorize through a hosted window. */
   managed: boolean;
   accountCount: number;
   /** The accounts list has answered; before that nothing is claimed. */

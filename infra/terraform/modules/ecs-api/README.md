@@ -30,6 +30,14 @@ same thing with bigger numbers and `min_capacity >= 2`".
   `cpu_target` / `memory_target`.
 - `certificate_arn` — ACM cert (see `modules/acm-cloudflare`).
 - `use_fargate_spot`, `alb_idle_timeout`, `alb_ingress_cidrs`.
+- `listener_ssl_policy` defaults to `ELBSecurityPolicy-TLS13-1-2-2021-06`.
+  The dev EU API alone overrides it; see
+  [its qualification and rollback](../../environments/dev-eu-central-1/TLS-qualification.md).
+- `health_check_grace_period_seconds` (default 120) — how long ECS ignores the
+  load balancer's health of a new task. A starting task answers 503 on its
+  readiness path, and the load balancer sends it no request until two checks
+  pass; without the grace period ECS replaced API tasks that were still
+  starting. `tests/health_grace.tftest.hcl` pins it.
 - Container Insights is always on: CloudWatch Container Insights is a
   monitoring control (Checkov CKV_AWS_65), not a per-environment option.
 

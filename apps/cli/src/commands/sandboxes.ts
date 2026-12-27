@@ -9,10 +9,8 @@ import {
   takeFlagValue,
 } from '../command-helpers.ts';
 import {
-  appendArrayBlock,
-  arrayEntryExists,
-  removeArrayBlock,
-  setScalarInArrayBlock,
+  editEnvironment,
+  environmentExists,
 } from '../manifest-edit.ts';
 import { C, help, pad, status, trim } from '../style.ts';
 import { runSandboxBuildLocal } from './sandboxes-local.ts';
@@ -40,7 +38,6 @@ interface SandboxTemplate {
   disk_gb: number;
   snapshot_name: string;
   content_hash: string;
-  daytona_state: string;
   provider_state: string;
   ready: boolean;
 }
@@ -61,7 +58,10 @@ const HELP = help`Usage: kortix sandboxes <subcommand> [options]
 Manage the workspace's sandbox images — the same surface as the dashboard's
 Customize → Sandbox images. A template is a definition (image OR Dockerfile +
 resources); a build produces the actual snapshot the platform boots sessions
-from. Templates also come from \`sandbox.templates\` in kortix.yaml.
+from. Templates also come from \`environments\` in kortix.yaml: each environment
+that sets an image, a Dockerfile or a machine size is built as a template named
+after it. Its network, repos and setup apply per session (\`kortix sessions
+network\` shows a session's network).
 
 Subcommands:
   ls [--json]                       List templates + live provider state.
@@ -270,7 +270,7 @@ async function sandboxesLs(client: Client, base: string, json: boolean): Promise
         : 'platform default';
     const marker = t.slug === resp.default_slug ? `${C.green}●${C.reset} ` : '  ';
     process.stdout.write(
-      `${marker}${pad(t.slug, slugW)}   ${stateCell(t.daytona_state, t.ready)}  ${pad(t.source, 9)}  ${pad(trim(spec, 24), 24)}  ${C.faded}${t.cpu}cpu/${t.memory_gb}g/${t.disk_gb}g${C.reset}\n`,
+      `${marker}${pad(t.slug, slugW)}   ${stateCell(t.provider_state, t.ready)}  ${pad(t.source, 9)}  ${pad(trim(spec, 24), 24)}  ${C.faded}${t.cpu}cpu/${t.memory_gb}g/${t.disk_gb}g${C.reset}\n`,
     );
   }
   process.stdout.write(
@@ -396,29 +396,27 @@ async function sandboxesRebuild(
   return 0;
 }
 
-// ── Local kortix.yaml `[[sandbox.templates]]` edits (source of truth) ────────────────
+// ── Local kortix.yaml `environments` edits (source of truth) ────────────────
 
 function sandboxAddLocal(slug: string | undefined, f: Flags): number {
-  if (!slug) return missing('a template slug');
+  if (!slug) return missing('an environment name');
   if (!f.image && !f.dockerfile) return missing('--image or --dockerfile');
   if (f.image && f.dockerfile) return fail('Pass only one of --image / --dockerfile.');
   try {
-    if (arrayEntryExists('sandbox.templates', 'slug', slug)) {
-      process.stderr.write(
-        `${status.err(`A sandbox template "${slug}" already exists in kortix.yaml.`)}\n`,
-      );
+    if (environmentExists(slug)) {
+      process.stderr.write(`${status.err(`An environment "${slug}" already exists in kortix.yaml.`)}\n`);
       return 1;
     }
-    const fields: Record<string, unknown> = { slug };
-    if (f.name) fields.name = f.name;
-    if (f.image) fields.image = f.image;
-    if (f.dockerfile) fields.dockerfile = f.dockerfile;
-    if (f.cpu) fields.cpu = Number(f.cpu);
-    if (f.memory) fields.memory = Number(f.memory);
-    if (f.disk) fields.disk = Number(f.disk);
-    appendArrayBlock('sandbox.templates', fields);
+    editEnvironment(slug, {
+      name: f.name || undefined,
+      image: f.image || undefined,
+      dockerfile: f.dockerfile || undefined,
+      cpu: f.cpu ? Number(f.cpu) : undefined,
+      memory: f.memory ? Number(f.memory) : undefined,
+      disk: f.disk ? Number(f.disk) : undefined,
+    });
     process.stdout.write(
-      `${status.ok(`Added sandbox template ${C.bold}${slug}${C.reset} to kortix.yaml`)} ${C.dim}— \`kortix ship\` builds it.${C.reset}\n`,
+      `${status.ok(`Added environment ${C.bold}${slug}${C.reset} to kortix.yaml`)} ${C.dim}— \`kortix ship\` builds its image. Point an agent at it with \`environment: ${slug}\`.${C.reset}\n`,
     );
     return 0;
   } catch (err) {
@@ -428,25 +426,23 @@ function sandboxAddLocal(slug: string | undefined, f: Flags): number {
 }
 
 function sandboxUpdateLocal(slug: string | undefined, f: Flags): number {
-  if (!slug) return missing('a template slug');
+  if (!slug) return missing('an environment name');
   try {
-    if (!arrayEntryExists('sandbox.templates', 'slug', slug)) {
-      process.stderr.write(
-        `${status.err(`No sandbox template "${slug}" in kortix.yaml (platform/UI templates aren't file-based).`)}\n`,
-      );
+    if (!environmentExists(slug)) {
+      process.stderr.write(`${status.err(`No environment "${slug}" in kortix.yaml (platform and dashboard templates are not in the file).`)}\n`);
       return 1;
     }
-    const updates: Array<[string, string | number]> = [];
-    if (f.name) updates.push(['name', f.name]);
-    if (f.image) updates.push(['image', f.image]);
-    if (f.dockerfile) updates.push(['dockerfile', f.dockerfile]);
-    if (f.cpu) updates.push(['cpu', Number(f.cpu)]);
-    if (f.memory) updates.push(['memory', Number(f.memory)]);
-    if (f.disk) updates.push(['disk', Number(f.disk)]);
-    if (updates.length === 0) return missing('at least one field to update');
-    for (const [k, v] of updates) setScalarInArrayBlock('sandbox.templates', 'slug', slug, k, v);
+    const updates: Record<string, unknown> = {};
+    if (f.name) updates.name = f.name;
+    if (f.image) Object.assign(updates, { image: f.image, dockerfile: undefined, dockerfile_inline: undefined });
+    if (f.dockerfile) Object.assign(updates, { dockerfile: f.dockerfile, image: undefined, dockerfile_inline: undefined });
+    if (f.cpu) updates.cpu = Number(f.cpu);
+    if (f.memory) updates.memory = Number(f.memory);
+    if (f.disk) updates.disk = Number(f.disk);
+    if (Object.keys(updates).length === 0) return missing('at least one field to update');
+    editEnvironment(slug, updates);
     process.stdout.write(
-      `${status.ok(`Updated sandbox template ${C.bold}${slug}${C.reset}`)} ${C.dim}— \`kortix ship\` to apply.${C.reset}\n`,
+      `${status.ok(`Updated environment ${C.bold}${slug}${C.reset}`)} ${C.dim}— \`kortix ship\` to apply.${C.reset}\n`,
     );
     return 0;
   } catch (err) {
@@ -456,14 +452,14 @@ function sandboxUpdateLocal(slug: string | undefined, f: Flags): number {
 }
 
 function sandboxRmLocal(slug: string | undefined): number {
-  if (!slug) return missing('a template slug');
+  if (!slug) return missing('an environment name');
   try {
-    if (!removeArrayBlock('sandbox.templates', 'slug', slug)) {
-      process.stderr.write(`${status.err(`No sandbox template "${slug}" in kortix.yaml.`)}\n`);
+    if (editEnvironment(slug, null) === 'absent') {
+      process.stderr.write(`${status.err(`No environment "${slug}" in kortix.yaml.`)}\n`);
       return 1;
     }
     process.stdout.write(
-      `${status.ok(`Removed sandbox template ${C.bold}${slug}${C.reset}`)} ${C.dim}— \`kortix ship\` to apply.${C.reset}\n`,
+      `${status.ok(`Removed environment ${C.bold}${slug}${C.reset}`)} ${C.dim}— agents that name it fail validation until they name another. \`kortix ship\` to apply.${C.reset}\n`,
     );
     return 0;
   } catch (err) {

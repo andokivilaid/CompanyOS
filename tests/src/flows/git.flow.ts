@@ -1014,6 +1014,7 @@ flow(
       'GET /v1/git/:project/info/refs',
       'POST /v1/git/:project/git-upload-pack',
       'POST /v1/git/:project/git-receive-pack',
+      'GET /v1/health',
     ],
   },
   async (ctx) => {
@@ -1095,6 +1096,38 @@ flow(
         await git(memberSecret, ['push', remote, 'HEAD:refs/heads/main'], 'rejected');
         if ((await mainSha()) !== before) throw new Error('a project member without gitops.push changed main');
       });
+
+      // The proxy reads a push to main whole and walks its push-option section
+      // to the pack. Git never sends a malformed section or one past its 1 MiB
+      // bound, so these are written by hand. All share one valid command
+      // section: the truncated case gets the walk's own answer, so each 400
+      // comes from the push-option section.
+      await ctx.step('owner PAT pushes of main whose push-option section breaks the pkt-line rule or passes its bound → 400 within 5 s each; main is unchanged; GET /v1/health → 200 after them', async () => {
+        const pkt = (payload: string) => (Buffer.byteLength(payload, 'latin1') + 4).toString(16).padStart(4, '0') + payload;
+        const commands = pkt(`${before} ${'b'.repeat(40)} refs/heads/main\0 report-status-v2 side-band-64k push-options object-format=sha1\n`) + '0000';
+        const pack = 'PACK\x00\x00\x00\x02\x00\x00\x00\x00';
+        for (const [rule, body, answer] of [
+          ['a length that is not 4 hex digits', '04zz' + '0000' + pack, 'malformed pkt-line length'],
+          ['a length below 4', '0003' + '0000' + pack, 'malformed pkt-line length'],
+          ['a signed length after a valid line', '0004' + '-004' + '0000' + pack, 'malformed pkt-line length'],
+          ['no flush-pkt before the body ends', pkt('ci.skip'), 'truncated push-option section'],
+          ['a section past its 1 MiB bound', '0004'.repeat(256 * 1024) + '0000' + pack, 'push-option section is implausibly large'],
+        ] as const) {
+          const response = await fetch(`${remote}/git-receive-pack`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${owner}`, 'Content-Type': 'application/x-git-receive-pack-request' },
+            body: Buffer.from(commands + body, 'latin1'),
+            signal: AbortSignal.timeout(5_000),
+          });
+          const text = await response.text();
+          if (response.status !== 400 || text !== answer) {
+            throw new Error(`push options with ${rule}: expected 400 ${answer}, got ${response.status} ${text.slice(0, 200)}`);
+          }
+        }
+        if ((await mainSha()) !== before) throw new Error('a refused push changed main');
+        const health = await fetch(`${ctx.env.apiUrl}/health`, { signal: AbortSignal.timeout(5_000) });
+        if (health.status !== 200) throw new Error(`GET /v1/health after the refused pushes: ${health.status}`);
+      });
     } finally {
       for (const tokenId of tokenIds) {
         await db.query('DELETE FROM kortix.account_tokens WHERE token_id = $1', [tokenId]);
@@ -1105,3 +1138,211 @@ flow(
     }
   },
 );
+
+// ── GH-22 — a running session's repository access follows its agent's grant ─
+flow(
+  'GH-22',
+  {
+    domain: 'git',
+    requires: ['database'],
+    timeoutMs: 180_000,
+    routes: [
+      'POST /v1/accounts/tokens',
+      'GET /v1/connectors/projects/:projectId/catalog',
+      'GET /v1/git/:project/info/refs',
+      'POST /v1/git/:project/git-upload-pack',
+      'POST /v1/git/:project/git-receive-pack',
+      'POST /v1/workspaces/:projectId/change-requests',
+      'GET /v1/workspaces/:projectId/change-requests/:crId',
+    ],
+  },
+  async (ctx) => {
+    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const { mintAccountToken } = await import('../core/client');
+    const { openWorld } = await import('../fixtures/agent-principals');
+    const { waitFor } = await import('../core/poll');
+    const exec = promisify(execFile);
+    const yaml = (permissions: string) =>
+      `project:\n  name: ke2e-gh22\ndefault_agent: kortix\nagents:\n  kortix:\n    kortix_permissions: ${permissions}\n`;
+    const { project, world } = await openWorld(ctx);
+    const root = await mkdtemp(join(tmpdir(), 'ke2e-gh22-'));
+    let localGitServer: import('node:http').Server | null = null;
+    const git = async (secret: string, args: string[]) => {
+      try {
+        const result = await withTransientGitRetry(args, () => exec('git', args, { cwd: root, timeout: 60_000,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1',
+            GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `Authorization: Bearer ${secret}` } }));
+        return { code: 0, output: result.stdout + result.stderr };
+      } catch (error: any) {
+        return { code: typeof error.code === 'number' ? error.code : -1, output: String(error.stdout ?? '') + String(error.stderr ?? '') };
+      }
+    };
+    const stored = async (sessionId: string) =>
+      (await world.db.query<{ access: boolean | null; mode: string | null }>(
+        `SELECT metadata->'repository_access' AS access, metadata->>'workspace_mode' AS mode
+           FROM kortix.project_sessions WHERE session_id = $1`,
+        [sessionId],
+      )).rows[0];
+    /** The per-prompt re-mint, as a second session token asks the connector gateway for it. */
+    const resyncGrant = async (sessionId: string, tokenId: string) => {
+      const resolver = await mintAccountToken(world.owner, `GH-22 grant resolver ${sessionId.slice(0, 8)}`);
+      world.tokens.push(resolver.token_id);
+      await world.db.query(
+        lockProjectFirst(`UPDATE kortix.account_tokens
+           SET account_id = $2, user_id = $3, project_id = $4, session_id = $5,
+               service_account_id = $6, agent_grant = NULL
+         WHERE token_id = $1`),
+        [resolver.token_id, world.accountId, world.ownerUserId, world.projectId, sessionId, await world.serviceAccountId('kortix')],
+      );
+      await world.syncGrant(tokenId, resolver.secret_key, 'kortix');
+      await world.db.query('DELETE FROM kortix.account_tokens WHERE token_id = $1', [resolver.token_id]);
+    };
+    try {
+      localGitServer = await serveFixtureRepoLocally(ctx, world.db, project.id, 'GH-22');
+      const remote = `${ctx.env.apiUrl.replace(/\/v1$/, '')}/v1/git/${project.id}`;
+      await world.writeManifest(yaml('[project.read]'), 'gh22: the agent cannot read the repository');
+      const session = await world.mintAgentSession({
+        agent: 'kortix',
+        launcher: ctx.P.OWNER,
+        // What session create stores for an agent without project.gitops.read.
+        metadata: { repository_access: false, workspace_mode: 'runtime' },
+      });
+
+      await ctx.step('the session of an agent without project.gitops.read is refused by the Git proxy, and the refusal names the grant', async () => {
+        const r = await git(session.secret, ['ls-remote', remote]);
+        if (r.code === 0) throw new Error('ls-remote succeeded without repository access');
+        if (!r.output.includes('does not allow') || !r.output.includes('project.gitops.read')) {
+          throw new Error(`the refusal does not name the grant: ${r.output.replaceAll(session.secret, '[redacted]')}`);
+        }
+        const row = await stored(session.sessionId);
+        if (row?.access !== false) throw new Error(`stored ${JSON.stringify(row)}`);
+      });
+
+      await ctx.step('kortix.yaml grants the agent every permission and the session token is re-minted; the SAME session then clones, commits and pushes its branch through the Git proxy', async () => {
+        await world.writeManifest(yaml('all'), 'gh22: the agent may use the repository');
+        await resyncGrant(session.sessionId, session.tokenId);
+        // The API memoizes a token's binding for up to 15 s: the push lands once it reads the re-minted grant.
+        await waitFor(async () => (await git(session.secret, ['clone', remote, '.'])).code, {
+          until: (code) => code === 0,
+          timeoutMs: 30_000,
+          intervalMs: 2_000,
+          description: 'a clone through the Git proxy with the re-minted grant',
+        });
+        await writeFile(join(root, 'gh22-proof.txt'), 'pushed by a session whose grant changed\n');
+        for (const args of [
+          ['add', 'gh22-proof.txt'],
+          ['-c', 'user.name=KE2E', '-c', 'user.email=ke2e@kortix.invalid', 'commit', '-qm', 'GH-22 proof'],
+        ]) {
+          const r = await git(session.secret, args);
+          if (r.code !== 0) throw new Error(`git ${args[0]}: ${r.output}`);
+        }
+        const push = await git(session.secret, ['push', 'origin', `HEAD:refs/heads/${session.sessionId}`]);
+        if (push.code !== 0) throw new Error(`push: ${push.output.replaceAll(session.secret, '[redacted]')}`);
+        const head = (await git(session.secret, ['rev-parse', 'HEAD'])).output.trim();
+        const refs = (await git(session.secret, ['ls-remote', 'origin', `refs/heads/${session.sessionId}`])).output;
+        if (!refs.includes(head)) throw new Error(`the session branch does not hold ${head}: ${refs}`);
+        const row = await stored(session.sessionId);
+        if (row?.access !== true || row?.mode !== 'branch') throw new Error(`stored ${JSON.stringify(row)}`);
+      });
+
+      await ctx.step('the same session opens a change request from its branch (kortix cr) → 201, and reads it back → 200', async () => {
+        const opened = await session.client.post(
+          '/v1/workspaces/:projectId/change-requests',
+          { title: 'GH-22 proof', head_ref: session.sessionId },
+          { params: { projectId: project.id } },
+        );
+        opened.status(201).body().has('$.origin_session_id', session.sessionId);
+        const crId = opened.json<{ cr_id: string }>().cr_id;
+        (await session.client.get('/v1/workspaces/:projectId/change-requests/:crId', { params: { projectId: project.id, crId } }))
+          .status(200);
+      });
+
+      await ctx.step('kortix.yaml takes the grant back and the token is re-minted: the same session is refused by the Git proxy again', async () => {
+        await world.writeManifest(yaml('[project.read]'), 'gh22: the grant is taken back');
+        await resyncGrant(session.sessionId, session.tokenId);
+        const refused = await waitFor(async () => git(session.secret, ['ls-remote', 'origin']), {
+          until: (r) => r.code !== 0,
+          timeoutMs: 30_000,
+          intervalMs: 2_000,
+          description: 'a refused ls-remote after the grant was taken back',
+        });
+        if (!refused.output.includes('not authorized for repository access')) {
+          throw new Error(`unexpected refusal: ${refused.output.replaceAll(session.secret, '[redacted]')}`);
+        }
+      });
+    } finally {
+      localGitServer?.close();
+      await rm(root, { recursive: true, force: true });
+      await world.close();
+    }
+  },
+);
+
+flow('GH-23', {
+  domain: 'git',
+  requires: ['database'],
+  routes: [
+    'GET /v1/workspaces/:workspaceId/git/providers',
+    'POST /v1/workspaces/:workspaceId/git/providers/:provider/connect',
+    'GET /v1/workspaces/:workspaceId/git/providers/:provider/repositories',
+    'POST /v1/workspaces/:workspaceId/git/providers/:provider/repositories',
+    'POST /v1/workspaces/:workspaceId/git/migrate',
+  ],
+}, async ctx => {
+  const project = await ctx.fixtures.project();
+  const originalUrl = await withDb(ctx, async db => (await db.query<{ repo_url: string }>(
+    'SELECT repo_url FROM kortix.projects WHERE project_id = $1::uuid', [project.id],
+  )).rows[0]?.repo_url);
+  if (!originalUrl) throw new Error('Project fixture has no repository URL');
+  const params = { workspaceId: project.id };
+  const owner = ctx.client.as(ctx.P.OWNER);
+  await ctx.step('provider capabilities are typed and contain no credentials', async () => {
+    const response = await owner.get('/v1/workspaces/:workspaceId/git/providers', { params });
+    response.status(200);
+    const { providers } = response.json<{ providers: Array<{ provider: string; configured: boolean; connected: boolean; connection_id: string | null }> }>();
+    if (providers.length !== 3 || new Set(providers.map(p => p.provider)).size !== 3 ||
+        providers.some(p => typeof p.configured !== 'boolean' || typeof p.connected !== 'boolean' || p.connection_id !== null)) {
+      throw new Error('Fresh project provider capabilities do not match the public contract');
+    }
+    if (response.text().includes('\"access_token\":') || response.text().includes('\"client_secret\":')) throw new Error('Provider response exposed credentials');
+  });
+  await ctx.step('anonymous and nonmember callers cannot read private provider state', async () => {
+    (await ctx.client.as(ctx.P.ANON).get('/v1/workspaces/:workspaceId/git/providers', { params })).status(401);
+    (await ctx.client.as(ctx.P.NONMEMBER).get('/v1/workspaces/:workspaceId/git/providers', { params })).status([403, 404]);
+  });
+  await ctx.step('unconfigured provider connect and missing connection repository operations fail without upstream calls', async () => {
+    const providerParams = { ...params, provider: 'gitlab' };
+    (await owner.post('/v1/workspaces/:workspaceId/git/providers/:provider/connect', {}, { params: providerParams })).status(409);
+    (await owner.get('/v1/workspaces/:workspaceId/git/providers/:provider/repositories', {
+      params: providerParams, query: { connection_id: UNKNOWN },
+    })).status(404);
+    (await owner.post('/v1/workspaces/:workspaceId/git/providers/:provider/repositories', {
+      connection_id: UNKNOWN, name: 'must-not-be-created',
+    }, { params: providerParams })).status(404);
+  });
+  await ctx.step('migration requires authentication and rejects malformed credentials before network', async () => {
+    (await ctx.client.as(ctx.P.ANON).post('/v1/workspaces/:workspaceId/git/migrate', {}, { params })).status(401);
+    (await owner.post('/v1/workspaces/:workspaceId/git/migrate', {
+      provider: 'gitlab', repo_url: 'https://gitlab.com/example/destination.git', expected_repo_url: originalUrl,
+    }, { params })).status(400);
+    (await ctx.client.as(ctx.P.NONMEMBER).post('/v1/workspaces/:workspaceId/git/migrate', {
+      provider: 'gitlab', repo_url: 'https://gitlab.com/example/destination.git',
+      expected_repo_url: originalUrl, token: 'synthetic-not-an-upstream-token',
+    }, { params })).status([403, 404]);
+  });
+  await ctx.step('stale migration repository returns conflict without transfer or row change', async () => {
+    const response = await owner.post('/v1/workspaces/:workspaceId/git/migrate', {
+      provider: 'gitlab', repo_url: 'https://gitlab.com/example/destination.git',
+      expected_repo_url: 'https://github.com/stale/source.git', token: 'synthetic-not-an-upstream-token',
+    }, { params });
+    response.status(409);
+    const row = await withDb(ctx, async db => (await db.query<{ repo_url: string }>(
+      'SELECT repo_url FROM kortix.projects WHERE project_id = $1::uuid', [project.id],
+    )).rows[0]);
+    if (row?.repo_url !== originalUrl) throw new Error('Refused migration changed the project remote');
+  });
+});

@@ -20,7 +20,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 const KEYWORD = /\bultracode\b/gi;
 
 /** The utility classes of a marked keyword: the mention chip's tint, no padding (the caret must not jump). */
-export const ULTRACODE_MARK_CLASS = 'kortix-ultracode rounded-sm bg-primary/[0.08] font-medium text-foreground';
+export const ULTRACODE_MARK_CLASS = 'kortix-ultracode rounded-md bg-primary/[0.08] font-medium text-foreground';
 
 export interface UltracodeRange {
   from: number;

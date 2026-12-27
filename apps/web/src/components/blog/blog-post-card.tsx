@@ -14,7 +14,7 @@ export function BlogFeaturedPost({ post }: { post: Post }) {
     <article>
       <Link
         href={post.url}
-        className="group outline-ring grid grid-cols-1 items-center gap-10 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4 lg:grid-cols-2 lg:gap-16"
+        className="group outline-ring grid grid-cols-1 items-center gap-10 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 lg:grid-cols-2 lg:gap-16"
       >
         <div className="order-last lg:order-first">
           <h2 className="text-xl font-medium tracking-tight text-balance md:text-2xl">

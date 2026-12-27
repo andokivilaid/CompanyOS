@@ -25,22 +25,38 @@ import {
 } from '../shared/impersonation';
 import { isPlatformAdmin } from '../shared/platform-roles';
 import { setContextField } from '../lib/request-context';
+import { adminMfaRequiredError } from './require-admin';
 
 /**
  * Every denial is the same 403 with the same code and the same message. The
  * `reason` is logged, never returned: telling a caller "that grant belongs to
  * someone else" vs "no such grant" turns the endpoint into an oracle for
- * enumerating live sessions.
+ * enumerating live sessions. The one exception is `mfa_required`: it answers
+ * `admin_mfa_required`, and only the platform admin who owns the live grant
+ * can reach it.
  */
 function denyImpersonation(c: Context, reason: ImpersonationDenialReason): never {
   console.warn(
     `[impersonation] denied reason=${reason} path=${c.req.path} user=${c.get('userId') ?? 'unknown'}`,
   );
+  // The one denial with its own code: only the platform admin who owns this
+  // live grant reaches it, and the web app answers it with a TOTP step-up.
+  if (reason === 'mfa_required') throw adminMfaRequiredError();
+  throw impersonationDeniedError();
+}
+
+/**
+ * The 403 of every act-as denial: one code, one message. A route that writes
+ * durable state behind a path the route list cannot name (a config write
+ * through the Files tree, drives/routes.ts `configTreeWriterFor`) throws it
+ * too, so the client sees the same answer.
+ */
+export function impersonationDeniedError(): HTTPException {
   const body = JSON.stringify({
     error: 'Impersonation grant is not valid',
     code: IMPERSONATION_INVALID_CODE,
   });
-  throw new HTTPException(403, {
+  return new HTTPException(403, {
     message: 'Impersonation grant is not valid',
     res: new Response(body, { status: 403, headers: { 'content-type': 'application/json' } }),
   });
@@ -73,6 +89,7 @@ export async function applyImpersonation(c: Context, next: Next): Promise<void> 
     realUserId,
     authType,
     isPlatformAdmin: eligible ? await isPlatformAdmin(realUserId) : false,
+    mfaAal: c.get('mfaAal') as string | undefined,
     path: c.req.path,
     method: c.req.method,
     now: new Date(),

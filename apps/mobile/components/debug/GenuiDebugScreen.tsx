@@ -8,7 +8,7 @@
  */
 
 import { useMemo } from 'react';
-import { ScrollView, View } from 'react-native';
+import { FlatList, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { GENUI_SAMPLES, type GenuiSample } from '@kortix/shared/genui-samples';
@@ -66,15 +66,18 @@ export function GenuiDebugScreen() {
       </View>
       {/* Images load as in an agent reply, where the blocks normally render. */}
       <MarkdownImagesContext.Provider value="load">
-        <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 32 }}>
-          {SAMPLES.map((sample, i) => (
-            <View key={`${sample.component}-${sample.title ?? i}`}>
-              {i > 0 ? <Separator /> : null}
-              <SampleSection sample={sample} />
-            </View>
-          ))}
-        </ScrollView>
+        <FlatList
+          data={SAMPLES}
+          keyExtractor={(sample, i) => `${sample.component}-${sample.title ?? i}`}
+          renderItem={renderSampleItem}
+          ItemSeparatorComponent={Separator}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 32 }}
+        />
       </MarkdownImagesContext.Provider>
     </View>
   );
+}
+
+function renderSampleItem({ item }: { item: GenuiSample }) {
+  return <SampleSection sample={item} />;
 }

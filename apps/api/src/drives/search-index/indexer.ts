@@ -16,6 +16,7 @@
 // A drive whose storage refuses (429, 503, anything) waits with backoff,
 // alone: the other drives of the pass go on.
 
+import { failureText } from '../../shared/error-cause';
 import { logger } from '../../lib/logger';
 import { configuredTimeoutMs } from '../../shared/with-timeout';
 import { createDriveBackoff } from '../backoff';
@@ -26,12 +27,12 @@ import {
   type DriveVolume,
   type VolumeEntry,
   driveStorageAvailable,
-  getDriveVolume,
+  driveVolumeHead,
   isMissingVolume,
-  listVolumeFilesPage,
   readVolumeFile,
 } from '../volumes';
 import { baseName, extractText, indexReadBytes, isTextLike, mtimeDate } from './extract';
+import { listAtHead } from './listing';
 import {
   type IndexRow,
   type IndexedEntry,
@@ -47,13 +48,10 @@ export const DRIVE_INDEX_PASS_MS = configuredTimeoutMs('KORTIX_DRIVE_INDEX_MS', 
 const RECHECK_MS = configuredTimeoutMs('KORTIX_DRIVE_INDEX_RECHECK_MS', 60_000, 1_000);
 const DRIVES_PER_PASS = 8;
 const DRIVE_CONCURRENCY = 2;
-/** The most entries one drive's index holds; past it the rest of the listing is left out, with a warning. */
-export const MAX_INDEX_ENTRIES = 50_000;
+export { MAX_INDEX_ENTRIES } from './listing';
 const READS_PER_DRIVE = 200;
 const READ_BYTES_PER_DRIVE = 32 * 1024 * 1024;
 const READ_CONCURRENCY = 4;
-/** The empty file that holds an otherwise empty folder in place (drives/routes.ts). */
-const FOLDER_MARKER = '.keep';
 const MAX_BACKOFF_MS = 30 * 60_000;
 const indexBackoff = createDriveBackoff(MAX_BACKOFF_MS);
 
@@ -64,27 +62,6 @@ export interface DriveIndexResult {
   deleted: number;
   read: number;
   owed: number;
-}
-
-/** The volume's entries at `head`, at most {@link MAX_INDEX_ENTRIES}, folder markers and symlinks left out. */
-async function listAtHead(volume: DriveVolume, head: string | null): Promise<{ entries: VolumeEntry[]; truncated: boolean }> {
-  const entries: VolumeEntry[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await listVolumeFilesPage(volume, '/', {
-      recursive: true,
-      cursor,
-      signal: AbortSignal.timeout(60_000),
-      ...(head ? { at: head } : {}),
-    });
-    for (const e of page.entries) {
-      if (e.type === 'symlink' || baseName(e.path) === FOLDER_MARKER || !e.path.startsWith('/')) continue;
-      entries.push(e);
-      if (entries.length >= MAX_INDEX_ENTRIES) return { entries, truncated: true };
-    }
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor);
-  return { entries, truncated: false };
 }
 
 /** The first `cap` bytes of a file at `head`; the rest of the body is never read. */
@@ -147,8 +124,10 @@ export async function indexDrive(drive: DriveRow): Promise<DriveIndexResult> {
   // A drive moving regions is fenced; the index waits for the move.
   if (volume.moving) return result;
   let head: string | null;
+  // The commit to read at; null reads a shared volume live.
+  let at: string | null;
   try {
-    head = (await getDriveVolume(volume, AbortSignal.timeout(10_000))).head_commit_id ?? null;
+    ({ token: head, commit: at } = await driveVolumeHead(volume, AbortSignal.timeout(10_000)));
   } catch (err) {
     if (!isMissingVolume(err)) throw err;
     await markIndexChecked(drive.driveId);
@@ -159,10 +138,7 @@ export async function indexDrive(drive: DriveRow): Promise<DriveIndexResult> {
     return result;
   }
 
-  const { entries, truncated } = await listAtHead(volume, head);
-  if (truncated) {
-    logger.warn(`[drive-index] drive ${drive.driveId} holds more than ${MAX_INDEX_ENTRIES} entries; the rest stay out of search`);
-  }
+  const { entries } = await listAtHead(volume, at);
   const have = await indexedEntries(drive.driveId);
   const listed = new Set(entries.map((e) => e.path));
   const gone = [...have.keys()].filter((p) => !listed.has(p));
@@ -196,7 +172,7 @@ export async function indexDrive(drive: DriveRow): Promise<DriveIndexResult> {
     while (next < batch.length) {
       const e = batch[next++]!;
       try {
-        const extracted = extractText(e.path, await readPrefix(volume, e.path, indexReadBytes(e.path), head));
+        const extracted = extractText(e.path, await readPrefix(volume, e.path, indexReadBytes(e.path), at));
         rows.push({ ...nameRow(e), body: extracted.body, contentHash: extracted.contentHash });
       } catch (err) {
         // Gone since the listing: the next pass deletes its row.
@@ -252,7 +228,7 @@ export async function runDriveIndexPass(): Promise<{ drives: number; failed: num
           // (learnings 2026-09-28: never one warning per retry attempt).
           if (firstFailure)
             logger.warn(`[drive-index] drive ${drive.driveId} failed; next try in ${Math.round(waitMs / 1000)} s:`, {
-              error: err instanceof Error ? err.message : String(err),
+              error: failureText(err),
             });
         }
       }

@@ -43,6 +43,9 @@ mock.module('@/lib/utils/theme', () => ({
   },
   withAlpha: (color: string, alpha: number) => `alpha(${color},${alpha})`,
 }));
+// ReviewFileDiff's Try again button (its error state).
+mock.module('@/components/ui/button', () => ({ Button: host('button') }));
+mock.module('@/lib/haptics', () => ({ haptics: { tap: none } }));
 mock.module('@/lib/logger', () => ({ log: { error: none, warn: none, info: none } }));
 
 let ReviewFileDiff: typeof import('@/components/review/ReviewFileDiff').ReviewFileDiff;

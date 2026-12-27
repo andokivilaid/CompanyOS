@@ -21,19 +21,26 @@ interface AudienceGrant {
 }
 
 /** One shared account's grants, resolved for one person and, optionally, the
- *  calling session's agent (its service account). The person wins. */
+ *  calling session's agent (its service account). A grant to the agent wins:
+ *  it reaches every session of that agent, shared ones included, while the
+ *  person's own grant reaches only a private session. Answering `in` when both
+ *  are named refused the account in a shared session of the very agent it was
+ *  shared with (`connector_not_shared`). */
 export function audienceReachOf(
   grants: readonly AudienceGrant[] | undefined,
   userId: string | null,
   groupIds: ReadonlySet<string>,
   agentId: string | null = null,
+  /** The person is a workspace owner or admin: admin roles reach every shared account. */
+  personIsManager = false,
 ): ConnectionAudienceReach {
   if (!grants || grants.length === 0) return 'open';
   if (grants.some((grant) => grant.principalType === 'project')) return 'open';
-  if (userId && grants.some((grant) => iamAuthorize.objectGrantReaches(grant, userId, groupIds))) return 'in';
   if (agentId && grants.some((grant) => grant.principalType === 'service_account' && grant.principalId === agentId)) {
     return 'agent';
   }
+  if (userId && personIsManager) return 'in';
+  if (userId && grants.some((grant) => iamAuthorize.objectGrantReaches(grant, userId, groupIds))) return 'in';
   return 'out';
 }
 
@@ -71,5 +78,7 @@ export async function loadConnectionAudience(input: {
     ? await iamAuthorize.resolvePrincipal({ type: 'user', id: userId }, input.accountId)
     : null;
   const groupIds = new Set(record?.groupIds ?? []);
-  return (objectId) => audienceReachOf(grants.get(objectId), userId, groupIds, input.agentId ?? null);
+  // An owner or admin holds `*`: as a person (never through an agent) they reach every shared account.
+  const manager = record?.kind === 'member' && iamAuthorize.isImplicitManager(record.accountRoleKey ?? null);
+  return (objectId) => audienceReachOf(grants.get(objectId), userId, groupIds, input.agentId ?? null, manager);
 }

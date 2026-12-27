@@ -1,6 +1,5 @@
 'use client';
 
-import Hint from '../../../primitives/hint';
 import { BrainIcon as Brain, EyeIcon as Eye, WrenchIcon as Wrench } from '@phosphor-icons/react';
 import { useTranslations } from '../../../i18n';
 
@@ -33,20 +32,24 @@ export function ModelCapabilityIcons({
   ].filter((item): item is { key: string; label: string; Icon: typeof Brain } => !!item);
   return (
     <div className="flex shrink-0 items-center gap-1">
-      {items.map(({ key, label, Icon }) => (
-        <Hint key={key} label={label} side="bottom">
-          {chips ? (
-            <span
-              data-capability={key}
-              className="bg-muted flex size-5 shrink-0 items-center justify-center rounded-sm"
-            >
-              <Icon className="text-muted-foreground size-3 shrink-0" />
-            </span>
-          ) : (
-            <Icon className={ICON_CLASS} />
-          )}
-        </Hint>
-      ))}
+      {items.map(({ key, label, Icon }) =>
+        chips ? (
+          <span
+            key={key}
+            role="img"
+            title={label}
+            aria-label={label}
+            data-capability={key}
+            className="bg-muted flex size-5 shrink-0 items-center justify-center rounded-md"
+          >
+            <Icon className="text-muted-foreground size-3 shrink-0" aria-hidden />
+          </span>
+        ) : (
+          <span key={key} role="img" title={label} aria-label={label} className="inline-flex shrink-0">
+            <Icon className={ICON_CLASS} aria-hidden />
+          </span>
+        ),
+      )}
     </div>
   );
 }

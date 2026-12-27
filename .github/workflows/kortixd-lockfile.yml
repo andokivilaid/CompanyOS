@@ -1,0 +1,50 @@
+name: kortixd-lockfile
+
+# The sandbox daemon builds standalone: the API image runs
+# `bun install --frozen-lockfile` against apps/kortix-sandbox-agent-server/bun.lock.
+# Dependabot's npm updater edits the daemon's package.json as a pnpm workspace
+# member and never that bun.lock. #13428 merged such a bump on 2026-12-14 and
+# every API image build failed at "bun install --frozen-lockfile" until the
+# lockfile was synced. This job runs the same install, with the Bun the image
+# uses (engines.bun), on the push to dev that changes either file. Local fix:
+#   cd apps/kortix-sandbox-agent-server && bun install --lockfile-only
+# with that Bun version, then commit bun.lock.
+
+on:
+  # A pull request into `dev` runs no CI. The push to `dev` is the
+  # non-blocking post-merge check; `ci.yml` runs the same install on the
+  # release pull request into `prod`.
+  push:
+    branches: [dev]
+    paths:
+      - 'apps/kortix-sandbox-agent-server/package.json'
+      - 'apps/kortix-sandbox-agent-server/bun.lock'
+      - '.github/workflows/kortixd-lockfile.yml'
+
+concurrency:
+  group: kortixd-lockfile-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frozen-install:
+    name: kortixd bun.lock matches package.json
+    runs-on: ${{ vars.CI_RUNNER_S || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Read the daemon Bun version
+        id: daemon-bun
+        run: echo "version=$(jq -r .engines.bun apps/kortix-sandbox-agent-server/package.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ steps.daemon-bun.outputs.version }}
+
+      - name: Install with the frozen lockfile, as the API image does
+        run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: apps/kortix-sandbox-agent-server

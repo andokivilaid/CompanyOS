@@ -6,10 +6,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 
+import { POSTHOG_DEV_KEY } from '@kortix/shared/posthog-projects';
+
 import {
   maskReplayText,
   POSTHOG_PROJECT_KEY,
   posthogProjectForHost,
+  adConsentPersonProperty,
+  readAdConsent,
   readAnalyticsConsent,
   REPLAY_RATES,
   replayAttribute,
@@ -45,10 +49,27 @@ describe('posthogProjectForHost', () => {
     expect(posthogProjectForHost('evil-loopmaxxing.sh', undefined)).toBeNull();
   });
 
-  test('dev and staging never report', () => {
-    expect(posthogProjectForHost('dev.kortix.com', undefined)).toBeNull();
-    expect(posthogProjectForHost('staging.kortix.com', undefined)).toBeNull();
-    expect(posthogProjectForHost('dev.kortix.com', 'phc_local')).toBeNull();
+  test('dev and staging report to the dev project, never with the production key', () => {
+    expect(posthogProjectForHost('dev.kortix.com', undefined)).toEqual({
+      key: POSTHOG_DEV_KEY,
+      environment: 'dev',
+      replay: true,
+    });
+    expect(posthogProjectForHost('staging.kortix.com', undefined)).toEqual({
+      key: POSTHOG_DEV_KEY,
+      environment: 'staging',
+      replay: true,
+    });
+    // A local key changes nothing on a deployed host.
+    expect(posthogProjectForHost('dev.kortix.com', 'phc_local')?.key).toBe(POSTHOG_DEV_KEY);
+    expect(POSTHOG_DEV_KEY).not.toBe(POSTHOG_PROJECT_KEY);
+  });
+
+  test('the production key is sent only from production hosts', () => {
+    for (const host of ['kortix.com', 'www.kortix.com', 'loopmaxxing.sh', 'www.loopmaxxing.sh', 'dev.kortix.com', 'staging.kortix.com']) {
+      const project = posthogProjectForHost(host, undefined);
+      expect(project?.key === POSTHOG_PROJECT_KEY).toBe(project?.environment === 'production');
+    }
   });
 
   test('a self-hosted or preview host never reports, even with the local key set', () => {
@@ -65,6 +86,8 @@ describe('posthogProjectForHost', () => {
       environment: 'local',
       replay: true,
     });
+    expect(posthogProjectForHost('localhost', POSTHOG_DEV_KEY)?.environment).toBe('local');
+    expect(posthogProjectForHost('localhost', POSTHOG_PROJECT_KEY)).toBeNull();
   });
 
   test('loopmaxxing.sh is not recorded: its cookie banner does not load there', () => {
@@ -109,6 +132,51 @@ describe('readAnalyticsConsent', () => {
   });
 });
 
+describe('adConsentPersonProperty', () => {
+  const cookie = (value: string) => `cookieyes-consent=${encodeURIComponent(value)}`;
+
+  test('an answer becomes the person property', () => {
+    expect(adConsentPersonProperty(cookie('action:yes,advertisement:yes'))).toEqual({ ad_consent: 'granted' });
+    expect(adConsentPersonProperty(cookie('action:yes,advertisement:no'))).toEqual({ ad_consent: 'denied' });
+  });
+
+  test('a browser that was never asked writes nothing, so it keeps an earlier answer', () => {
+    expect(adConsentPersonProperty('sb-x=1')).toBeUndefined();
+    expect(adConsentPersonProperty(cookie('action:,advertisement:no'))).toBeUndefined();
+  });
+});
+
+describe('readAdConsent', () => {
+  const cookie = (value: string) =>
+    `sb-x=1; cookieyes-consent=${encodeURIComponent(value)}; other=2`;
+
+  test('no banner cookie is unknown', () => {
+    expect(readAdConsent('sb-x=1')).toBe('unknown');
+  });
+
+  test('an accepted advertisement category is granted, whatever analytics says', () => {
+    expect(
+      readAdConsent(cookie('consentid:abc,consent:yes,action:yes,analytics:no,advertisement:yes')),
+    ).toBe('granted');
+  });
+
+  test('analytics accepted and advertisement rejected is denied', () => {
+    expect(
+      readAdConsent(cookie('consentid:abc,consent:yes,action:yes,analytics:yes,advertisement:no')),
+    ).toBe('denied');
+  });
+
+  test('no answer yet in an opt-in region is unknown', () => {
+    expect(readAdConsent(cookie('consentid:abc,consent:no,action:no,advertisement:no'))).toBe(
+      'unknown',
+    );
+  });
+
+  test('a malformed cookie is unknown', () => {
+    expect(readAdConsent('cookieyes-consent=%E0%A4%A')).toBe('unknown');
+  });
+});
+
 describe('URL reduction', () => {
   test('private paths become route templates, locale prefix removed', () => {
     expect(routeTemplate('/de/workspaces/9f1c/sessions/4a2b')).toBe('/workspaces/:id/sessions/:id');
@@ -116,6 +184,7 @@ describe('URL reduction', () => {
       '/workspaces/:id/customize/agents/:id',
     );
     expect(routeTemplate('/settings/billing')).toBe('/settings/billing');
+    expect(routeTemplate('/workspaces/9f1c/settings/keys')).toBe('/workspaces/:id/settings/keys');
   });
 
   test('a capability token never survives', () => {
@@ -262,7 +331,7 @@ describe('session replay: which sessions are recorded', () => {
   });
   const share = (tier: keyof typeof REPLAY_RATES) =>
     ids.filter((sessionId) =>
-      shouldRecordSession({ replay: true, consent: 'unknown', tier, sessionId }),
+      shouldRecordSession({ replay: true, environment: 'production', consent: 'unknown', tier, sessionId }),
     ).length / ids.length;
 
   test('the tier follows the sign-up date', () => {
@@ -290,12 +359,26 @@ describe('session replay: which sessions are recorded', () => {
 
   test('a rejection in the banner, or a host without replay, records nothing', () => {
     for (const sessionId of ids.slice(0, 500)) {
-      expect(
-        shouldRecordSession({ replay: true, consent: 'denied', tier: 'new_user', sessionId }),
-      ).toBe(false);
-      expect(
-        shouldRecordSession({ replay: false, consent: 'granted', tier: 'new_user', sessionId }),
-      ).toBe(false);
+      for (const environment of ['production', 'dev'] as const) {
+        expect(
+          shouldRecordSession({ replay: true, environment, consent: 'denied', tier: 'new_user', sessionId }),
+        ).toBe(false);
+        expect(
+          shouldRecordSession({ replay: false, environment, consent: 'granted', tier: 'new_user', sessionId }),
+        ).toBe(false);
+      }
+    }
+  });
+
+  test('dev, staging and local runs record every session that is not rejected', () => {
+    for (const environment of ['dev', 'staging', 'local'] as const) {
+      for (const tier of ['anonymous', 'signed_in', 'new_user'] as const) {
+        expect(
+          ids.every((sessionId) =>
+            shouldRecordSession({ replay: true, environment, consent: 'unknown', tier, sessionId }),
+          ),
+        ).toBe(true);
+      }
     }
   });
 });
@@ -311,6 +394,10 @@ describe('session replay: what a recording hides', () => {
     expect(replayMasksPage('/secret-intake/tok_123', false)).toBe(true);
     expect(replayMasksPage('/inbox', false)).toBe(true);
     expect(replayMasksPage('/authors', false)).toBe(false);
+    // The explanation before the account carries the visitor's return URL.
+    expect(replayMasksPage('/signup', false)).toBe(true);
+    expect(replayMasksPage('/de/signup', false)).toBe(true);
+    expect(replayMasksPage('/signups', false)).toBe(false);
   });
 
   test('masked text keeps its shape and loses every character', () => {

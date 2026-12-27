@@ -91,7 +91,7 @@ if [ -n "$starter_templates" ]; then
 fi
 
 # Keep committed web manifests synchronized with staged content and route inputs.
-sh scripts/refresh-staged-web-artifacts.sh
+sh "$(cd "$(dirname "$0")/.." && pwd)/scripts/refresh-staged-web-artifacts.sh"
 
 # No top-level docs/ tree. Skills hold durable knowledge, the learnings ledger
 # holds incident rules, and the PR body holds detail. tests/unit/no-docs-tree.test.ts
@@ -141,6 +141,13 @@ if git diff --cached --name-only | grep -qE '^(packages/ui/src/.+\.(ts|tsx|css)|
     echo "pre-commit: packages/ui has no node_modules; skipped the en.ts and styles.css check (run pnpm install)." >&2
   fi
 fi
+
+# A migration dated more than 5 minutes ahead of UTC blocks every branch with an
+# earlier one (2026-12-04, 2026-12-05). The script lists the staged new
+# migrations itself, a `git mv` re-date included, and exits at once when there
+# is none. Do not filter here: a filter that saw a rename as `R` let every
+# re-date through. Reads the index; writes nothing.
+sh "$(cd "$(dirname "$0")/.." && pwd)/scripts/check-migration-order.sh" --staged
 
 # A `pnpm worktree` checkout commits only on its own branch (AGENTS.md).
 sh "$(cd "$(dirname "$0")/.." && pwd)/scripts/check-worktree-branch.sh"

@@ -2,8 +2,9 @@
  * The TUI's own settings: `tui.json` beside the CLI's `config.json`
  * (`~/.config/kortix/`, or the directory of `KORTIX_CONFIG_FILE`).
  *
- * It holds the layout (`layout/ui-prefs.ts`: which modules draw and where)
- * and whether the first-run layout picker has been answered. `/ui` and the
+ * It holds the layout (`layout/ui-prefs.ts`: which modules draw and where),
+ * whether the first-run layout picker has been answered, and how often the
+ * person said "Not now" to connecting this computer, per host. `/ui` and the
  * module commands (`/sidebar`, `/info`, …) write it; a flag (`--sidebar`,
  * `--no-sidebar`) outranks it for one run. The old file shape,
  * `{ "sidebar": true }`, still reads.
@@ -22,9 +23,20 @@ export interface TuiPrefs {
   ui: UiPrefs;
   /** The first-run layout picker was answered (or dismissed). */
   onboarded: boolean;
+  /** "Not now" on the connect-this-computer offer, per API origin (`features/computer`). */
+  computerOffer?: Record<string, number>;
 }
 
-export const DEFAULT_PREFS: TuiPrefs = { ui: DEFAULT_UI, onboarded: false };
+export const DEFAULT_PREFS: TuiPrefs = { ui: DEFAULT_UI, onboarded: false, computerOffer: {} };
+
+function counts(value: unknown): Record<string, number> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, number] => Number.isInteger(entry[1]) && (entry[1] as number) > 0,
+    ),
+  );
+}
 
 export function prefsPath(env: Record<string, string | undefined> = process.env): string {
   const config = env.KORTIX_CONFIG_FILE ?? env.KORTIX_AUTH_FILE;
@@ -39,9 +51,10 @@ export function readPrefs(path: string = prefsPath()): TuiPrefs {
     return {
       ui: normalizeUi(parsed.ui, legacy),
       onboarded: parsed.onboarded === true,
+      computerOffer: counts(parsed.computerOffer),
     };
   } catch {
-    return { ...DEFAULT_PREFS };
+    return { ...DEFAULT_PREFS, computerOffer: {} };
   }
 }
 

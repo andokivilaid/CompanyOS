@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { parseArtifactUrl } from './artifacts';
+import { artifactFileUrl, parseArtifactUrl } from './artifacts';
 
 const P = '11111111-2222-4333-8444-555555555555';
 const A = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -36,5 +36,37 @@ describe('parseArtifactUrl', () => {
     expect(parseArtifactUrl(`https://kortix.com/workspaces/${P}/sessions/${A}`)).toBeNull();
     expect(parseArtifactUrl(`https://kortix.com/workspaces/${P}/artifacts/not-a-uuid`)).toBeNull();
     expect(parseArtifactUrl('not a url at all ::')).toBeNull();
+  });
+});
+
+describe('artifactFileUrl', () => {
+  const VIEW = 'https://api.kortix.com/v1/artifacts/s/tok.sig/';
+
+  test('a file of the artifact resolves under its signed view URL', () => {
+    expect(artifactFileUrl(VIEW, 'Pitch.pptx')).toBe('https://api.kortix.com/v1/artifacts/s/tok.sig/Pitch.pptx');
+  });
+
+  test('each path segment is encoded; slashes between them stay', () => {
+    expect(artifactFileUrl(VIEW, 'exports/Q4 deck #2.pdf')).toBe(
+      'https://api.kortix.com/v1/artifacts/s/tok.sig/exports/Q4%20deck%20%232.pdf',
+    );
+  });
+
+  test('download asks the server for an attachment', () => {
+    expect(artifactFileUrl(VIEW, 'Pitch.pptx', { download: true })).toBe(
+      'https://api.kortix.com/v1/artifacts/s/tok.sig/Pitch.pptx?download=1',
+    );
+  });
+
+  test('a view URL without its trailing slash, or a leading slash on the path, gives the same URL', () => {
+    expect(artifactFileUrl('https://api.kortix.com/v1/artifacts/s/tok.sig', '/Pitch.pptx')).toBe(
+      'https://api.kortix.com/v1/artifacts/s/tok.sig/Pitch.pptx',
+    );
+  });
+
+  test('a query on the view URL is kept; download joins it', () => {
+    expect(artifactFileUrl(`${VIEW}?v=3`, 'Pitch.pptx', { download: true })).toBe(
+      'https://api.kortix.com/v1/artifacts/s/tok.sig/Pitch.pptx?v=3&download=1',
+    );
   });
 });

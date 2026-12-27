@@ -68,6 +68,7 @@ export function createAgentPrompt(input: {
 }): string {
   const review =
     (input.title ? `Write \`title: ${JSON.stringify(input.title)}\` in its block: the name people see. The key stays "${input.name}". ` : '') +
+    'Declare it a helper: `mode: subagent` and `hidden: true`, so it stays out of the pickers until I promote it as a primary agent. ' +
     'Then open a change request so I can review and merge it.';
   const desc = input.description.trim();
   if (input.start === 'duplicate' && input.from) {
@@ -132,7 +133,7 @@ export function CreateAgentModal({
 
   const submit = () => {
     if (!ready || configure.pending) return;
-    configure.start(
+    configure.send(
       createAgentPrompt({
         start,
         name: slug,
@@ -274,10 +275,10 @@ export function CreateAgentModal({
           {/* A phone: full-width buttons, and the footer clears the home indicator. */}
           <ModalFooter className={cn('shrink-0 border-t py-3', FOOTER_SAFE_AREA)}>
             <p className="text-muted-foreground mr-auto hidden text-xs sm:block">{t('composerNote')}</p>
-            <Button type="button" variant="ghost" size="sm" className="w-full sm:w-auto" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="ghost" className="w-full sm:w-auto" onClick={() => onOpenChange(false)}>
               {tI18nComplete.raw('text19766ed6ccb2')}
             </Button>
-            <Button type="submit" size="sm" className="w-full sm:w-auto" disabled={!ready || configure.pending} aria-busy={configure.pending || undefined}>
+            <Button type="submit" className="w-full sm:w-auto" disabled={!ready || configure.pending} aria-busy={configure.pending || undefined}>
               {t('createAgent')}
             </Button>
           </ModalFooter>

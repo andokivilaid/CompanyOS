@@ -39,8 +39,9 @@ printf '%s\n' "$push_refs" | sh "$(cd "$(dirname "$0")/.." && pwd)/scripts/check
 # made with --no-verify.
 printf '%s\n' "$push_refs" | sh "$(cd "$(dirname "$0")/.." && pwd)/scripts/check-binary-dumps.sh" push
 
-# No new migration that sorts before origin/dev's newest: checkOrder on every
-# deployed DB refuses it and the next deploy stops at migrate.
+# No new migration that sorts before origin/dev's newest (checkOrder on every
+# deployed DB refuses it and the next deploy stops at migrate), and none dated
+# more than 5 minutes ahead of the current UTC time.
 printf '%s\n' "$push_refs" | sh "$(cd "$(dirname "$0")/.." && pwd)/scripts/check-migration-order.sh"
 
 # Plaintext .env backstop. `ext precommit` still blocks on dotenvx 2.x, where it

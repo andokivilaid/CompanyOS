@@ -1,9 +1,10 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { ProjectTrigger } from '../api/types.ts';
 import { eventNextStep } from '../commands/triggers-events.ts';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 /**
  * `kortix triggers` as a real process, for the third trigger type and the
@@ -13,8 +14,6 @@ import { join, resolve } from 'node:path';
  * cases assert the rendering of a served listing.
  */
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const ORIGINAL_ENV = { ...process.env };
 const PROJECT = 'triggers_project';
 
@@ -167,7 +166,7 @@ const EVENT_APPS = {
 
 const eventTypesQueries: string[] = [];
 
-function startServer(triggers: unknown[]): string {
+function startServer(triggers: unknown[] | Response): string {
   server = Bun.serve({
     port: 0,
     fetch: (req) => {
@@ -177,6 +176,7 @@ function startServer(triggers: unknown[]): string {
       if (pathname.endsWith('/triggers/event-types')) {
         return Response.json(EVENT_TYPES);
       }
+      if (pathname.endsWith('/triggers') && triggers instanceof Response) return triggers.clone();
       if (pathname.endsWith('/triggers')) {
         return Response.json({ triggers, errors: [], triggers_paused: false });
       }
@@ -219,7 +219,7 @@ async function runCli(args: string[], configFile: string = config) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdout: 'pipe',
@@ -256,222 +256,7 @@ describe('kortix triggers — monitors (removed)', () => {
   });
 });
 
-describe('kortix triggers fire — reports the run outcome', () => {
-  const SESSION_ID = 'b3f0c2a1-0000-4000-8000-000000000001';
-  const FAILURE_TEXT = 'Payment Required: Insufficient credits. Balance: $-0.06';
-  const FIRE_RUN_ID = 'b3f0c2a1-0000-4000-8000-0000000000aa';
 
-  interface FireState {
-    triggers: Record<string, unknown>[];
-    /** The fire response's status and session id. */
-    fireStatus: 'fired' | 'queued';
-    /** GET of the fired session: 200 while this is set, 404 when null. */
-    session: Record<string, unknown> | null;
-    /** Flip the trigger row to failed this long after the fire POST. */
-    failAfterMs: number | null;
-    deletedSessions: string[];
-  }
-
-  let state: FireState;
-
-  function cronTrigger(): Record<string, unknown> {
-    return {
-      slug: 'dogfood-cron',
-      path: 'kortix.yaml#triggers.dogfood-cron',
-      name: 'dogfood-cron',
-      type: 'cron',
-      agent: 'default',
-      model: null,
-      enabled: true,
-      cron: '0 0 9 * * *',
-      run_at: null,
-      timezone: 'UTC',
-      secret_env: null,
-      run: null,
-      mode: null,
-      interval_seconds: null,
-      expect_event_within_seconds: null,
-      prompt_template: 'Reply pong',
-      session_mode: 'fresh',
-      session_id: null,
-      session_key: null,
-      filter: null,
-      last_fired_at: null,
-      last_status: null,
-      last_error: null,
-      last_attempt_at: null,
-      webhook_url: null,
-    };
-  }
-
-  function startFireServer(opts: { triggersEndpoint?: 'down' } = {}): string {
-    const base = `/v1/workspaces/${PROJECT}/triggers`;
-    server = Bun.serve({
-      port: 0,
-      fetch: async (req) => {
-        const url = new URL(req.url);
-        if (opts.triggersEndpoint === 'down' && url.pathname === base && req.method === 'GET') {
-          return Response.json({ error: 'database unavailable' }, { status: 503 });
-        }
-        if (url.pathname === `${base}/dogfood-cron/fire` && req.method === 'POST') {
-          const now = new Date().toISOString();
-          // The fire route's own write: last_status fired, last_attempt_at set.
-          state.triggers = state.triggers.map((t) =>
-            t.slug === 'dogfood-cron'
-              ? { ...t, last_status: 'fired', last_error: null, last_attempt_at: now }
-              : t,
-          );
-          if (state.failAfterMs !== null) {
-            setTimeout(() => {
-              state.triggers = state.triggers.map((t) =>
-                t.slug === 'dogfood-cron'
-                  ? {
-                      ...t,
-                      last_status: 'failed',
-                      last_error: FAILURE_TEXT,
-                      last_attempt_at: new Date().toISOString(),
-                    }
-                  : t,
-              );
-            }, state.failAfterMs);
-          }
-          return Response.json(
-            {
-              status: state.fireStatus,
-              session_id: state.fireStatus === 'fired' ? SESSION_ID : null,
-              command_id: null,
-              deduped: false,
-              run_id: FIRE_RUN_ID,
-            },
-            { status: 202 },
-          );
-        }
-        if (url.pathname === base && req.method === 'GET') {
-          return Response.json({ triggers: state.triggers, triggers_paused: false, errors: [] });
-        }
-        if (url.pathname === `/v1/workspaces/${PROJECT}/sessions/${SESSION_ID}`) {
-          if (req.method === 'GET') {
-            if (!state.session) return Response.json({ error: 'Not found' }, { status: 404 });
-            return Response.json(state.session);
-          }
-          if (req.method === 'DELETE') {
-            state.deletedSessions.push(SESSION_ID);
-            return Response.json({ ok: true });
-          }
-        }
-        return Response.json({ error: 'not found' }, { status: 404 });
-      },
-    });
-    return `http://127.0.0.1:${server.port}`;
-  }
-
-  beforeEach(() => {
-    tmp = mkdtempSync(join(tmpdir(), 'kortix-triggers-fire-'));
-    process.env = { ...ORIGINAL_ENV };
-    writeManifest();
-    state = {
-      triggers: [cronTrigger()],
-      fireStatus: 'fired',
-      session: {
-        session_id: SESSION_ID,
-        status: 'running',
-        error: null,
-        name: null,
-        agent_name: 'default',
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      },
-      failAfterMs: null,
-      deletedSessions: [],
-    };
-  });
-
-  afterEach(() => {
-    server?.stop(true);
-    server = null;
-    rmSync(tmp, { recursive: true, force: true });
-    process.env = { ...ORIGINAL_ENV };
-  });
-
-  test('a failed run exits non-zero with the real error and cleans up the session', async () => {
-    // Fails after the CLI reads its anchor, even on a loaded runner: a failure
-    // before that read is a known gap (it reads as the previous run's).
-    state.failAfterMs = 1500;
-    const apiConfig = writeConfig(startFireServer());
-    const result = await runCli(
-      ['triggers', 'fire', 'dogfood-cron', '--wait', '8s', '--project', PROJECT],
-      apiConfig,
-    );
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain(FAILURE_TEXT);
-    // The failed run's fresh session is cleaned up, so its per-session API key
-    // does not outlive the run.
-    expect(state.deletedSessions).toEqual([SESSION_ID]);
-  });
-
-  test('a run with no failure inside the window exits 0 with the session id', async () => {
-    const apiConfig = writeConfig(startFireServer());
-    const result = await runCli(
-      ['triggers', 'fire', 'dogfood-cron', '--wait', '1s', '--project', PROJECT],
-      apiConfig,
-    );
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain(`Fired dogfood-cron → run ${FIRE_RUN_ID} → session ${SESSION_ID}`);
-    expect(result.stdout).toContain('no failure');
-    expect(state.deletedSessions).toEqual([]);
-  });
-
-  test('--wait 0 keeps the old fire-and-return behavior', async () => {
-    state.failAfterMs = 100;
-    const apiConfig = writeConfig(startFireServer());
-    const result = await runCli(
-      ['triggers', 'fire', 'dogfood-cron', '--wait', '0', '--project', PROJECT],
-      apiConfig,
-    );
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain(SESSION_ID);
-    expect(state.deletedSessions).toEqual([]);
-  });
-
-  test('an unreadable trigger row is reported as unwatched, never as no failure', async () => {
-    const apiConfig = writeConfig(startFireServer({ triggersEndpoint: 'down' }));
-    const result = await runCli(
-      ['triggers', 'fire', 'dogfood-cron', '--wait', '2s', '--project', PROJECT],
-      apiConfig,
-    );
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain(SESSION_ID);
-    expect(result.stdout).toContain('could not watch');
-    expect(result.stdout).not.toContain('no failure');
-  });
-
-  test('a fired session the caller cannot read exits non-zero', async () => {
-    state.session = null;
-    const apiConfig = writeConfig(startFireServer());
-    const result = await runCli(
-      ['triggers', 'fire', 'dogfood-cron', '--wait', '1s', '--project', PROJECT],
-      apiConfig,
-    );
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain(SESSION_ID);
-    expect(result.stdout).not.toContain('Fired');
-  });
-
-  test('a queued fire whose run later fails exits non-zero with the error', async () => {
-    state.fireStatus = 'queued';
-    // Fails after the CLI reads its anchor, even on a loaded runner: a failure
-    // before that read is a known gap (it reads as the previous run's).
-    state.failAfterMs = 1500;
-    const apiConfig = writeConfig(startFireServer());
-    const result = await runCli(
-      ['triggers', 'fire', 'dogfood-cron', '--wait', '8s', '--project', PROJECT],
-      apiConfig,
-    );
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain(FAILURE_TEXT);
-    expect(state.deletedSessions).toEqual([]);
-  });
-});
 
 describe('kortix triggers info — webhook signing', () => {
   beforeEach(() => {
@@ -502,6 +287,12 @@ describe('kortix triggers info — webhook signing', () => {
     // The scheme is signed with the caller's own secret (the $SECRET
     // placeholder), like the dashboard panel — never a secret value.
     expect(result.stdout).toContain('$SECRET is the signing key you saved for this webhook');
+  });
+
+  test('info names who else reads the runs of a trigger', async () => {
+    const readable = { ...WEBHOOK_TRIGGER, session_readers: { humans: 'members', agents: ['observer'] } };
+    const result = await runCli(['triggers', 'info', 'release-hook', '--project', PROJECT], writeConfig(startServer([readable])));
+    expect(result.stdout).toMatch(/also_readable_by\s+every workspace member and the agent observer/);
   });
 
   test('info on a Kortix-polled trigger prints when the app was checked and is checked next', async () => {
@@ -586,7 +377,7 @@ describe('kortix triggers — events', () => {
 
   test('help documents the event type and its flags', async () => {
     const result = await runCli(['triggers', '--help']);
-    for (const fragment of ['connector events, App events, and merged change requests', '--connector <slug>', '--account <label>', '--source <adapter>', '--default-account', '--event <TYPE>', '--config <key=value>', '--config-json <json>', 'events --connector <slug>', 'event.data.<field>']) {
+    for (const fragment of ['a connector event, or any event of the workspace log', '--connector <slug>', '--account <label>', '--source <adapter>', '--default-account', '--event <TYPE>', '--config <key=value>', '--config-json <json>', 'events --connector <slug>', 'event.data.<field>']) {
       expect(result.stdout).toContain(fragment);
     }
   });
@@ -674,7 +465,7 @@ describe('kortix triggers — events', () => {
   test('unknown --type names all four types', async () => {
     const result = await runCli(['triggers', 'add', 'x', '--type', 'bogus', '--prompt', 'x']);
     expect(result.code).toBe(2);
-    expect(result.stderr).toContain('cron, webhook, event, or app');
+    expect(result.stderr).toContain('cron, webhook, event, or log');
   });
 
   test('events prints the table and config fields; --json prints the raw response', async () => {
@@ -796,6 +587,14 @@ describe('kortix triggers — events', () => {
     expect(r.stdout).toContain('not checked against the event catalog');
   });
 
+  test('ls that a rule holds for approval says so and exits 3', async () => {
+    const held = { ok: false, status: 'pending_approval', operation: 'triggers.list', execution_id: 'exec-held' };
+    const r = await runCli(['triggers', 'ls', '--project', PROJECT], writeConfig(startServer(Response.json(held, { status: 202 }))));
+    expect(r.code).toBe(3);
+    expect(r.stderr).toContain("Held for a person's approval (triggers.list).");
+    expect(r.stderr).not.toContain('undefined');
+  });
+
   test('ls and info render the connector, event, status, and error', async () => {
     const cfg = writeConfig(startServer([EVENT_TRIGGER]));
     const ls = await runCli(['triggers', 'ls', '--project', PROJECT], cfg);
@@ -834,7 +633,7 @@ describe('kortix triggers — events', () => {
     const ls = await runCli(['triggers', 'ls', '--project', PROJECT], cfg);
     expect(ls.stdout).toContain('github/default GITHUB_PULL_REQUEST_EVENT');
     expect(ls.stdout).not.toContain('composio:github');
-    const differs = { ...EVENT_TRIGGER, event: { ...EVENT_TRIGGER.event, source: 'composio', provider: 'pipedream' } };
+    const differs = { ...EVENT_TRIGGER, event: { ...EVENT_TRIGGER.event, source: 'composio', provider: 'mcp' } };
     const ls2 = await runCli(['triggers', 'ls', '--project', PROJECT], writeConfig(startServer([differs])));
     expect(ls2.stdout).toContain('composio:github/');
   });
@@ -1441,16 +1240,17 @@ describe('kortix triggers — app triggers', () => {
   test('help documents the app type and --app', async () => {
     const result = await runCli(['triggers', '--help']);
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain('App options (--type app)');
+    expect(result.stdout).toContain('App events. An App POSTs events');
     expect(result.stdout).toContain('$KORTIX_APP_EVENTS_URL');
   });
 
-  test('add writes an app trigger block to kortix.yaml', async () => {
+  test('add --type app writes an Event trigger on the App\'s events to kortix.yaml, and says so', async () => {
     const result = await runCli(['triggers', 'add', 'bank-reply', '--type', 'app', '--app', 'bank-replies', '--prompt', 'Reply: {{ event.data.subject }}']);
     expect(result.code).toBe(0);
+    expect(result.stderr).toContain('--type app is an Event trigger now: --type log --event "app.bank-replies.*"');
     const text = manifestText();
-    expect(text).toMatch(/event: ["']?\*["']?/);
-    expect(text).toContain('app: bank-replies');
+    expect(text).toContain('event: app.bank-replies.*');
+    expect(text).not.toContain('app: bank-replies');
     expect(text).toContain('prompt: "Reply: {{ event.data.subject }}"');
     expect(text).not.toContain('cron:');
     expect(text).not.toContain('timezone:');
@@ -1480,9 +1280,9 @@ describe('kortix triggers — app triggers', () => {
     const noApp = await runCli(['triggers', 'add', 'a', '--type', 'app', '--prompt', 'x']);
     expect([noApp.code, noApp.stderr.includes('app triggers need --app <slug>')]).toEqual([2, true]);
     const withCron = await runCli(['triggers', 'add', 'b', '--type', 'app', '--app', 'w', '--cron', '0 0 9 * * *', '--prompt', 'x']);
-    expect([withCron.code, withCron.stderr.includes('--cron is not valid on an app trigger')]).toEqual([2, true]);
+    expect([withCron.code, withCron.stderr.includes('--cron is not valid on an Event trigger')]).toEqual([2, true]);
     const cronWithApp = await runCli(['triggers', 'add', 'c', '--type', 'cron', '--cron', '0 0 9 * * *', '--app', 'w', '--prompt', 'x']);
-    expect([cronWithApp.code, cronWithApp.stderr.includes('--app is only valid on an app trigger')]).toEqual([2, true]);
+    expect([cronWithApp.code, cronWithApp.stderr.includes('--app names the App of --type app')]).toEqual([2, true]);
     expect(manifestText()).not.toContain('slug: a');
   });
 });

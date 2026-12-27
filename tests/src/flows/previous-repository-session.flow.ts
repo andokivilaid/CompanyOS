@@ -41,9 +41,9 @@ flow(
       preserveRuntime: true,
     });
 
-    await ctx.step('ordinary start opens the preserved workspace without a bypass, in the contract shape', async () => {
+    await ctx.step('ordinary start wakes the preserved workspace without a bypass → stage starting, in the contract shape', async () => {
       const response = await ctx.client.as(ctx.P.OWNER).post(path, {}, { params });
-      response.status(200).body().has('$.stage', 'stopped').schema(SessionStartResultSchema);
+      response.status(200).body().has('$.stage', 'starting').schema(SessionStartResultSchema);
     });
 
     await ctx.step(
@@ -57,7 +57,7 @@ flow(
             query: { repository_mode: 'previous' },
           },
         );
-        response.status(200).body().has('$.stage', 'stopped');
+        response.status(200).body().has('$.stage', 'starting');
       },
     );
 

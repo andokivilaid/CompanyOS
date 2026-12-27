@@ -75,6 +75,19 @@ mock.module('../channels/core/identity', () =>
   }),
 );
 
+// Whether the session holds a value only its owner may use (channels/core/person-only-secrets.ts).
+let keepsToOwner = false;
+const keepsToOwnerAsked: unknown[] = [];
+mock.module('../channels/core/person-only-secrets', () => ({
+  sessionKeepsToItsOwner: async (input: unknown) => {
+    keepsToOwnerAsked.push(input);
+    return keepsToOwner;
+  },
+  markMemberAdmitted: async () => undefined,
+  KEEPS_TO_OWNER_NOTICE: 'This Kortix session holds secrets only its owner may use.',
+  KEEPS_TO_OWNER_DECISION: 'This session holds secrets only you may use, so no one else can join it.',
+}));
+
 const { ensureTeamsThreadParticipant, decideTeamsThreadJoin, policyFromMetadata, normalizeConversationPolicy } = await import(
   '../channels/teams/participants'
 );
@@ -104,6 +117,8 @@ beforeEach(() => {
   identity = { userId: 'owner-1' };
   updateResult = [{ participantId: 'pp-1' }];
   deciderMayWork = true;
+  keepsToOwner = false;
+  keepsToOwnerAsked.length = 0;
 });
 
 afterAll(() => mock.restore());
@@ -274,6 +289,45 @@ describe('decideTeamsThreadJoin', () => {
     expect(r.ok).toBe(false);
     expect(r.text).toContain('no longer has access');
     expect(ops.filter((o) => o === 'insert' || o === 'update')).toHaveLength(0);
+  });
+});
+
+describe('a session holding secrets only its owner may use stays theirs alone', () => {
+  test('project_open: the member is refused with a notice, and no grant is written', async () => {
+    keepsToOwner = true;
+    const v = await ensureTeamsThreadParticipant(base);
+    expect(v.allowed).toBe(false);
+    if (!v.allowed) expect(v.notice).toMatch(/only its owner may use/);
+    expect(ops).not.toContain('insert');
+    expect(keepsToOwnerAsked).toEqual([{ projectId: 'p1', sessionId: 's1', userId: 'req-1' }]);
+  });
+
+  test('owner_approval, approved earlier: the member is refused, and no grant is written', async () => {
+    keepsToOwner = true;
+    selectQueue = [[{ participantId: 'pp-1', status: 'approved', userId: 'req-1', sessionId: 's1' }]];
+    const v = await ensureTeamsThreadParticipant({ ...base, channelPolicy: 'owner_approval' });
+    expect(v.allowed).toBe(false);
+    expect(ops).not.toContain('insert');
+  });
+
+  test('the owner approving is refused: the request stays open, and no grant is written', async () => {
+    keepsToOwner = true;
+    selectQueue = [[{ sessionId: 's1' }], [{ participantId: 'pp-1', status: 'pending', userId: 'req-1', sessionId: 's1' }], [{ createdBy: 'owner-1', projectId: 'p1' }]];
+    const r = await decideTeamsThreadJoin({
+      tenantId: TENANT, conversationId: CONV, deciderTeamsUserId: 'aad-owner', requesterTeamsUserId: 'aad-req', ref: REF, decision: 'approved',
+    });
+    expect(r).toEqual({ ok: false, text: 'This session holds secrets only you may use, so no one else can join it.' });
+    expect(ops.filter((o) => o === 'insert' || o === 'update')).toHaveLength(0);
+  });
+
+  test('the owner denying needs no check', async () => {
+    keepsToOwner = true;
+    selectQueue = [[{ sessionId: 's1' }], [{ participantId: 'pp-1', status: 'pending', userId: 'req-1', sessionId: 's1' }], [{ createdBy: 'owner-1', projectId: 'p1' }]];
+    const r = await decideTeamsThreadJoin({
+      tenantId: TENANT, conversationId: CONV, deciderTeamsUserId: 'aad-owner', requesterTeamsUserId: 'aad-req', ref: REF, decision: 'denied',
+    });
+    expect(r.ok).toBe(true);
+    expect(keepsToOwnerAsked).toHaveLength(0);
   });
 });
 

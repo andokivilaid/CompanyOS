@@ -265,6 +265,8 @@ export type WorkspaceCostPage = ProjectCostPage;
 /** @deprecated Use `ListCostByWorkspaceOptions`. Kept permanently. */
 export interface ListCostByProjectOptions extends CostWindowOptions {
   accountId?: string;
+  /** One member (user id): only LLM and compute spend they started. Storage is left out. */
+  memberId?: string;
   sort?: ProjectCostSort;
   limit?: number;
   offset?: number;
@@ -278,6 +280,7 @@ export async function listCostByWorkspace(
 ): Promise<ProjectCostPage> {
   const query = new URLSearchParams();
   if (options.accountId) query.set('account_id', options.accountId);
+  if (options.memberId) query.set('member_id', options.memberId);
   appendWindow(query, options);
   if (options.sort) query.set('sort', options.sort);
   if (options.limit != null) query.set('limit', String(options.limit));
@@ -336,17 +339,54 @@ export interface CostModelRow {
   request_count: number;
 }
 
+/** One model's LLM spend on one UTC day. Only days with spend are listed. */
+export interface CostModelDayPoint {
+  day: string;
+  provider: string;
+  model: string;
+  cost: number;
+}
+
+/**
+ * One member's LLM and compute spend in the window. `user_id` is null for
+ * spend no person started (a trigger, an API key, a system task).
+ */
+export interface CostMemberRow {
+  user_id: string | null;
+  /** Display name, else email; null for unattributed spend or an unknown user. */
+  name: string | null;
+  cost: number;
+}
+
+/** One member's LLM and compute spend on one UTC day. Only days with spend are listed. */
+export interface CostMemberDayPoint {
+  day: string;
+  user_id: string | null;
+  cost: number;
+}
+
 export interface CostSummary {
   totals: CostSummaryTotals;
   previous: { total_cost: number };
   series: CostSeriesPoint[];
   models: CostModelRow[];
+  /**
+   * Daily spend of each model in `models` (the top ten), for a by-model chart.
+   * Absent from an API older than this field.
+   */
+  model_series?: CostModelDayPoint[];
+  /** The ten members with the most spend, most first. Absent from an older API. */
+  members?: CostMemberRow[];
+  /** Daily spend of each member in `members`. Absent from an older API. */
+  member_series?: CostMemberDayPoint[];
 }
 
 export interface GetCostSummaryOptions extends CostWindowOptions {
   accountId?: string;
   projectId?: string;
   sessionId?: string;
+  /** One member (user id): only LLM and compute spend they started. Storage is left out. */
+  memberId?: string;
 }
 
 export async function getCostSummary(
@@ -355,18 +395,17 @@ export async function getCostSummary(
   const query = new URLSearchParams();
   appendScopeOptions(query, options);
   if (options.sessionId) query.set('session_id', options.sessionId);
+  if (options.memberId) query.set('member_id', options.memberId);
   appendWindow(query, options);
   return unwrap(await backendApi.get<CostSummary>(`/usage/cost-summary${querySuffix(query)}`));
 }
 
 // ── CSV export ────────────────────────────────────────────────────────────
 // `GET /usage/cost-by-project` and `GET /usage/session-costs` (format=csv)
-// both require a Bearer token — combinedAuth has no query-token fallback for
-// these routes (see `apps/api/src/middleware/auth.ts`: the ?token= fallback
-// is reserved for the legacy /provision-stream EventSource path only, with an
-// explicit warning against extending it — it "leaks bearer material into
-// URLs, logs, history, and Referer headers"). So a bare `<a href>` or
-// `window.open()` against a `costExportUrl()` result 401s.
+// both require a Bearer token — combinedAuth reads no token from a query
+// parameter on any route (`apps/api/src/middleware/auth-combined.ts`): a token
+// in a URL leaks into logs, history and Referer headers. So a bare `<a href>`
+// or `window.open()` against a `costExportUrl()` result 401s.
 //
 // `fetchCostExportCsv` below owns the whole authenticated flow — attach the
 // token, fetch, return a Blob — the same pattern `fetchProjectArchive` in
@@ -479,4 +518,92 @@ export async function fetchCostExportCsv(
   const parsedRowCap = rowCapHeader != null ? Number(rowCapHeader) : NaN;
   const blob = await res.blob();
   return { blob, rowCap: Number.isFinite(parsedRowCap) ? parsedRowCap : null };
+}
+
+/**
+ * How many data rows a CSV body holds — records, not physical lines, and not
+ * counting the header.
+ *
+ * `encodeField` (`apps/api/src/shared/cost-csv.ts`) quotes any value holding
+ * CR, LF, a comma or a quote, and both `project_name` and `owner` are free
+ * text the account's own users control. So a project named with an embedded
+ * newline puts a real line break inside a quoted field, and splitting the
+ * body on newlines counts that one row twice.
+ *
+ * Blank records are skipped, so a trailing newline never becomes a row.
+ *
+ * One shape is NOT handled: a body with an unterminated quote. Everything
+ * after the opening quote is read as one field, so
+ * `header\r\ns0,"never closed\r\ns1,…\r\ns2,…` counts 1 record, not 3.
+ * `toCsv` always balances its quotes, so this is unreachable from either
+ * export route; and the error direction is an undercount, which can only
+ * suppress the row-cap warning, never raise a false one.
+ */
+export function countCsvDataRows(body: string): number {
+  let records = 0;
+  let inQuotes = false;
+  let recordHasContent = false;
+
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+
+    if (inQuotes) {
+      // `""` is the escape for a literal quote — consume both and stay inside
+      // the field, otherwise the rest of the record is read as unquoted.
+      if (char === '"' && body[index + 1] === '"') index += 1;
+      else if (char === '"') inQuotes = false;
+      recordHasContent = true;
+      continue;
+    }
+
+    if (char === '"') {
+      inQuotes = true;
+      recordHasContent = true;
+      continue;
+    }
+
+    if (char === '\r' || char === '\n') {
+      if (char === '\r' && body[index + 1] === '\n') index += 1;
+      if (recordHasContent) records += 1;
+      recordHasContent = false;
+      continue;
+    }
+
+    recordHasContent = true;
+  }
+
+  if (recordHasContent) records += 1;
+  return Math.max(0, records - 1);
+}
+
+/**
+ * Whether an export reached its row cap, so it may be missing rows.
+ *
+ * `rowCap` is the CAP VALUE the route reports on every response
+ * (`x-kortix-row-cap` = `CSV_ROW_CAP`), not a truncation flag: a 3-row export
+ * and a capped one carry the identical header. Truncation is only knowable by
+ * comparing the rows actually present against that cap, which is why this
+ * takes both.
+ *
+ * `>=` rather than `===` because the route queries at `limit: CSV_ROW_CAP` and
+ * so cannot return more — but if that ever changes, over-reporting must warn
+ * rather than fall silent.
+ */
+export function isCostExportCapped(rowCount: number, rowCap: number | null): boolean {
+  if (rowCap === null || rowCap <= 0) return false;
+  return rowCount >= rowCap;
+}
+
+export interface CostExportAnalysis extends CostExportResult {
+  /** Data records in the CSV, header excluded (`countCsvDataRows`). */
+  rowCount: number;
+  /** `isCostExportCapped(rowCount, rowCap)`: the export may be truncated. */
+  capped: boolean;
+}
+
+/** Reads the fetched CSV once to decide whether it was truncated, and hands
+ *  back the same `Blob` for the download. */
+export async function analyzeCostExport(result: CostExportResult): Promise<CostExportAnalysis> {
+  const rowCount = countCsvDataRows(await result.blob.text());
+  return { ...result, rowCount, capped: isCostExportCapped(rowCount, result.rowCap) };
 }

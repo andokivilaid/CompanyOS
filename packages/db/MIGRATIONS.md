@@ -50,7 +50,7 @@ aren't a schema-shape diff.
 ```
 
 - **Schema shape** is defined in `kortix.ts`. You edit the schema and *generate* the SQL — you don't hand-write schema DDL. (Data migrations, RLS, custom functions, and CONCURRENTLY operations are the exception — hand-written; see below.)
-- **Migration files** in `packages/db/migrations/` are **immutable, timestamp-named** `YYYYMMDDHHMMSSmmm_slug.sql` (17-digit UTC — node-pg-migrate's native format; collision-safe across parallel branches). The one exception is the `.concurrent.ts` escape hatch, same timestamp prefix, different suffix — see [Roll-forward safety](#roll-forward-safety-transactions-per-file-and-the-concurrently-escape-hatch).
+- **Migration files** in `packages/db/migrations/` are **immutable, timestamp-named** `YYYYMMDDHHMMSSmmm_slug.sql` (17-digit UTC — node-pg-migrate's native format; collision-safe across parallel branches). Stamp from `date -u` or `pnpm migrate:create`, never local time: a stamp ahead of UTC blocks every later migration until that time. `scripts/check-migration-order.sh` refuses a new migration more than 5 minutes ahead at commit (a `git mv` re-date included) and at push, and the `sequence` CI job fails while any migration on `dev` is that far ahead. While `dev`'s newest stamp is ahead of UTC, wait until that time, then stamp from `date -u`: never date yours after it. The one exception is the `.concurrent.ts` escape hatch, same timestamp prefix, different suffix — see [Roll-forward safety](#roll-forward-safety-transactions-per-file-and-the-concurrently-escape-hatch).
 - A merged migration that fails its first hosted deployment remains immutable. A runtime correction must live in `scripts/migration-runtime-overrides.ts`, match the exact committed SHA-256, change the minimum required statement, fail closed on drift, and have an integration test. The migration runner prints each applied override.
 - **Applied state** lives in `kortix_migrations.pgmigrations` (node-pg-migrate's table; one row per migration, by name — **not** the `public` schema, and not the same table CI/local dev might assume by default).
 
@@ -470,9 +470,9 @@ persists across redeploys. Consequences:
 Runs on every push to `dev` (post-merge, non-blocking) and on the release pull
 request into `prod`, when `packages/db/**` changes. A pull request into `dev`
 runs none of it, so run the same checks in your box before the merge. Right
-before `gh pr merge`, check the order against the current `dev` too:
-`sh scripts/check-migration-order.sh --pr <number>` (the pre-push hook saw
-`dev` as it was at your last push):
+before `gh pr merge`, check the order against the current `dev` and the stamp
+against the clock too: `sh scripts/check-migration-order.sh --pr <number>` (the
+pre-push hook saw `dev` as it was at your last push):
 
 ```bash
 pnpm --filter @kortix/db lint                                   # lint + squawk
@@ -488,7 +488,7 @@ Six jobs, each closing a failure mode we've actually hit:
 | `lint` | Filename shape, no merge markers, no empty files/placeholders, no duplicate timestamps, **mixed-version guard, enum-value annotation, backfill-DML guard, CONCURRENTLY `lock_timeout` floor** (new migrations only) | Malformed migrations; the `20260713220001000` class; the `sandbox_provider` enum-drift class; the `centralized_audit_v2` backfill outage; the `32248002434` `55P03` CIC class |
 | `squawk` | Deterministic Postgres locking/downtime rules (new migrations only) — see `.squawk.toml` | Non-concurrent index ops, unvalidated constraints, missing timeout headers, ACCESS EXCLUSIVE type changes, ... |
 | `immutability` | Already-merged migration files are never modified | Silent schema drift between environments that ran the file at different times |
-| `sequence` | New migrations sort after every already-merged migration | The historical `_journal`/`pgmigrations` ordering-dedupe incident |
+| `sequence` | New migrations sort after every already-merged migration, and no migration on the commit is dated more than 5 min ahead of UTC (`scripts/check-migration-order.sh --merged`) | The historical `_journal`/`pgmigrations` ordering-dedupe incident; the out-of-order merge of 2026-10-07; the future stamps of 2026-12-04 and 2026-12-05 |
 | `shadow-db` | Every migration applies cleanly to a genuinely fresh Postgres, and `kortix.ts` declares exactly what it built (`scripts/schema-contract.ts`) | "The files don't reproduce reality" (a prior baseline built 71/93 tables); a declared index that was never built (`uniq_sandbox_compute_sessions_one_open`, 2026-07-16 → 2026-09-24); views declared as tables |
 | `schema-sync` | `kortix.ts` and the committed migrations agree (drizzle-kit generate must produce zero diff) | `kortix.ts` silently drifting from the real schema — see the note below, this job used to be a silent no-op |
 
@@ -500,11 +500,13 @@ silently swallowing that error and exiting 0 with nothing generated. The
 check again now that the lineage is fixed.
 
 Local: `pnpm --filter @kortix/db lint` runs the same `lint` + `squawk`
-checks (not `immutability`/`sequence`, which need PR-diff context;
-not `shadow-db`/`schema-sync`, which need a database). There is no repo-wide
-git hook wired up (`.agents/skills/migration/SKILL.md` and this file are the
-enforcement point for local discipline) — run it before every push that
-touches `packages/db/migrations`.
+checks (not `immutability`, which needs PR-diff context; not
+`shadow-db`/`schema-sync`, which need a database). No git hook runs the lint
+(`.agents/skills/migration/SKILL.md` and this file are the enforcement point
+for local discipline) — run it before every push that touches
+`packages/db/migrations`. The `sequence` rules run from the hooks: pre-commit
+runs the clock check (`check-migration-order.sh --staged`), and pre-push runs
+the order and clock checks.
 
 ---
 

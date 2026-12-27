@@ -1,31 +1,34 @@
 /**
- * The app's one confirmation (COR-151): an `AlertDialog` for a destructive or
- * two-button choice. Never `Alert.alert` for a confirm/cancel decision —
- * `Alert.alert` stays only for a one-button acknowledgement (design.md →
- * Confirmations).
+ * The app's one confirmation (COR-151) for a destructive or two-button choice.
  *
- * `useConfirmDialog()` gives a screen an imperative `confirm({...})` that
- * replaces an `Alert.alert(title, message, [cancel, action])` call 1:1, plus
- * the `dialog` element the screen renders once, anywhere in its tree:
+ * iOS: the native alert (`Alert.alert` → `UIAlertController`). The owner asked
+ * for it on 2026-12-08: a confirm reads like the rest of
+ * iOS ("Delete “Notes”?" · Cancel · a red Delete). `dialog` renders nothing.
+ * Android: the RNR `AlertDialog` below, unchanged (design.md → Confirmations).
+ *
+ * `useConfirmDialog()` gives a screen an imperative `confirm({...})` plus the
+ * `dialog` element the screen renders once, anywhere in its tree:
  *
  *   const { confirm, dialog } = useConfirmDialog();
- *   confirm({ title: 'Delete secret', description: '…', confirmLabel: 'Delete', destructive: true, onConfirm });
+ *   confirm({ title: 'Delete “API_KEY”?', confirmLabel: 'Delete', destructive: true, onConfirm });
  *   return <>…{dialog}</>;
  *
- * Footer: a `secondary` Cancel pill · the action pill
- * (`destructive` or `default`), both `size="lg" rounded-full`. The dialog
- * closes before `onConfirm` runs; the action reports its own result
- * (`useToast`). The last request stays rendered while the dialog animates
- * closed, so the text does not blank mid-fade.
+ * Copy: the title is a question that names the object, the description is one
+ * short line or none, the action is one verb that matches the title, and Cancel
+ * is always there.
  *
- * The dialog portals into `OVERLAY_PORTAL_HOST` by default, so a confirm asked
- * from inside a bottom sheet draws above the sheet on Android too. A screen
+ * Android footer: a `secondary` Cancel pill · the action pill (`destructive` or
+ * `default`), both `size="lg" rounded-full`. The dialog closes before
+ * `onConfirm` runs; the action reports its own result (`useToast`). The last
+ * request stays rendered while the dialog animates closed, so the text does
+ * not blank mid-fade. The dialog portals into `OVERLAY_PORTAL_HOST` by default,
+ * so a confirm asked from inside a bottom sheet draws above the sheet. A screen
  * inside a React Native `Modal` (its own native window) mounts a `PortalHost`
  * in the modal and passes its name.
  */
 
 import * as React from 'react';
-import { Keyboard } from 'react-native';
+import { Alert, Keyboard, Platform } from 'react-native';
 
 import {
   AlertDialog,
@@ -51,6 +54,27 @@ export interface ConfirmRequest {
   onConfirm: () => void;
 }
 
+/**
+ * The iOS native confirm: Cancel (the `cancel` style, on the left) · the action
+ * (red when `destructive`). `onCancel` runs on Cancel; iOS alerts have no other
+ * way to close.
+ */
+export function showNativeConfirm(request: ConfirmRequest & { onCancel?: () => void }): void {
+  Alert.alert(request.title, request.description || undefined, [
+    { text: request.cancelLabel ?? 'Cancel', style: 'cancel', onPress: request.onCancel },
+    {
+      text: request.confirmLabel,
+      style: request.destructive ? 'destructive' : 'default',
+      onPress: request.onConfirm,
+    },
+  ]);
+}
+
+/** True where confirms use the native alert (iOS). Read at call time, not at import. */
+export function usesNativeConfirm(): boolean {
+  return Platform.OS === 'ios';
+}
+
 export function useConfirmDialog(options?: { portalHost?: string }): {
   confirm: (request: ConfirmRequest) => void;
   dialog: React.ReactElement;
@@ -61,6 +85,10 @@ export function useConfirmDialog(options?: { portalHost?: string }): {
   const confirm = React.useCallback((next: ConfirmRequest) => {
     // A confirm has no text field, and the keyboard would cover it.
     Keyboard.dismiss();
+    if (usesNativeConfirm()) {
+      showNativeConfirm(next);
+      return;
+    }
     setRequest(next);
     setOpen(true);
   }, []);
@@ -70,7 +98,9 @@ export function useConfirmDialog(options?: { portalHost?: string }): {
     request?.onConfirm();
   }, [request]);
 
-  const dialog = (
+  const dialog = usesNativeConfirm() ? (
+    <></>
+  ) : (
     <AlertDialog open={open} onOpenChange={setOpen}>
       {/* pt-5 under the title's 28pt line box reads as the same 24pt as pb-6;
           gap-6 parts the text from the buttons, gap-3 parts the buttons. */}

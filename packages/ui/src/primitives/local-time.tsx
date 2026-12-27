@@ -14,8 +14,9 @@ export function formatInTimeZone(
   date: Date,
   options: Intl.DateTimeFormatOptions,
   timeZone: string,
+  locale = 'en-US',
 ): string {
-  return new Intl.DateTimeFormat('en-US', { ...options, timeZone }).format(date);
+  return new Intl.DateTimeFormat(locale, { ...options, timeZone }).format(date);
 }
 
 const localFormatterCache = new Map<string, Intl.DateTimeFormat>();
@@ -25,6 +26,8 @@ export interface LocalTimeProps {
   value: string | number | Date;
   /** Intl formatting options (weekday/month/day/hour/minute/…). */
   options?: Intl.DateTimeFormatOptions;
+  /** The language of the text. */
+  locale?: string;
   /** Rendered (verbatim) when `value` can't be parsed into a valid date. */
   fallback?: string;
   className?: string;
@@ -45,7 +48,7 @@ export interface LocalTimeProps {
  * server). `suppressHydrationWarning` covers the one intentional, post-hydration
  * text swap on this single element.
  */
-export function LocalTime({ value, options, fallback, className }: LocalTimeProps) {
+export function LocalTime({ value, options, locale = 'en-US', fallback, className }: LocalTimeProps) {
   const date = value instanceof Date ? value : new Date(value);
   const isValid = !Number.isNaN(date.getTime());
 
@@ -56,22 +59,22 @@ export function LocalTime({ value, options, fallback, className }: LocalTimeProp
   };
 
   // Server + first client render: a stable UTC string (identical in both).
-  const serverText = isValid ? formatInTimeZone(date, fmtOptions, 'UTC') : '';
+  const serverText = isValid ? formatInTimeZone(date, fmtOptions, 'UTC', locale) : '';
   const [text, setText] = useState(serverText);
 
   useEffect(() => {
     if (!isValid) return;
     // After hydration, re-render in the viewer's own timezone/locale.
-    const cacheKey = JSON.stringify(fmtOptions);
+    const cacheKey = locale + JSON.stringify(fmtOptions);
     let formatter = localFormatterCache.get(cacheKey);
     if (!formatter) {
-      formatter = new Intl.DateTimeFormat('en-US', fmtOptions);
+      formatter = new Intl.DateTimeFormat(locale, fmtOptions);
       localFormatterCache.set(cacheKey, formatter);
     }
     setText(formatter.format(date));
     // date / options are derived from props; stringify options for a stable dep.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [date.getTime(), JSON.stringify(fmtOptions), isValid]);
+  }, [date.getTime(), JSON.stringify(fmtOptions), locale, isValid]);
 
   if (!isValid) {
     return fallback !== undefined ? <span className={className}>{fallback}</span> : null;

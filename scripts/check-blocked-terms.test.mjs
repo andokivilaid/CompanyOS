@@ -15,6 +15,8 @@ function repo() {
   const dir = mkdtempSync(join(tmpdir(), 'blocked-terms-'));
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
   git('init', '-q', '-b', 'main');
+  // Detached maintenance can still write pack files during fixture teardown.
+  git('config', 'maintenance.auto', 'false');
   git('config', 'user.email', 't@example.com');
   git('config', 'user.name', 't');
   // A developer's global attributes file can map `.env*` to a clean filter

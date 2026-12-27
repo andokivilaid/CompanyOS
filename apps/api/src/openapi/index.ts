@@ -13,6 +13,7 @@ import type { Env } from 'hono';
 import { Scalar } from '@scalar/hono-api-reference';
 import { PUBLIC_OPERATIONS } from '../shared/openapi-public-operations';
 import { computeEtag, etagMatches } from '../shared/http-cache';
+import { encodedDocument, sendDocument, type EncodedDocument } from '../shared/encoded-document';
 
 /** Permissive error envelope — matches the platform's `{error,message,status}` 404 shape. */
 export const ErrorSchema = ErrorEnvelopeSchema.openapi('Error');
@@ -25,6 +26,7 @@ const STATUS_TEXT: Record<number, string> = {
   404: 'Not found',
   409: 'Conflict',
   410: 'Gone',
+  415: 'Unsupported media type',
   429: 'Rate limited',
   500: 'Server error',
   501: 'Not implemented',
@@ -111,10 +113,22 @@ function compactIssue(issue: unknown): unknown {
 }
 
 /**
- * A response's `issues`: the first 20 (union branches compacted, about 16 KB at
- * most past the first issue), plus `issue_count` with the total. Zod reports one
- * issue per failing array element, so the whole list let a 1.5 MB request
- * answer 68 MB. `unit-bounded-issues-guard` keeps every response on it.
+ * Errors first, then warnings, each in its own order. A kortix.yaml lists its
+ * issues in file order, so 20 warnings ahead of an error pushed the error past
+ * the cap. An issue without a `severity` (Zod's) counts as an error.
+ */
+function errorsFirst<T>(issues: readonly T[]): readonly T[] {
+  const isWarning = (issue: T) => (issue as { severity?: unknown } | null)?.severity === 'warning';
+  if (!issues.some(isWarning)) return issues;
+  return [...issues.filter((issue) => !isWarning(issue)), ...issues.filter(isWarning)];
+}
+
+/**
+ * A response's `issues`: the first 20, errors before warnings (union branches
+ * compacted, about 16 KB at most past the first issue), plus `issue_count` with
+ * the total. Zod reports one issue per failing array element, so the whole list
+ * let a 1.5 MB request answer 68 MB. `unit-bounded-issues-guard` keeps every
+ * response on it.
  */
 export function boundedIssues<T>(
   issues: readonly T[] | undefined,
@@ -123,7 +137,7 @@ export function boundedIssues<T>(
   const all = issues ?? [];
   const kept: T[] = [];
   let bytes = 0;
-  for (const issue of all.slice(0, limit)) {
+  for (const issue of errorsFirst(all).slice(0, limit)) {
     const compact = compactIssue(issue) as T;
     bytes += JSON.stringify(compact)?.length ?? 0;
     if (kept.length > 0 && bytes > RESPONSE_ISSUE_BYTES) break;
@@ -199,9 +213,9 @@ const OPENAPI_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'pat
  * `GET /v1/projects`, `/v1/accounts`, `/v1/accounts/tokens`, …) is no alias:
  * it gets `deprecated: true` and `x-kortix-replaced-by: "<METHOD> <canonical
  * path>"`, the route a client calls instead.
- * Pure + exported for unit tests. Returns a shallow-cloned doc.
+ * Pure. Returns a shallow-cloned doc.
  */
-export function markWorkspaceAliases<T extends { paths?: object }>(doc: T): T {
+function markWorkspaceAliases<T extends { paths?: object }>(doc: T): T {
   if (!doc.paths) return doc;
   const all = doc.paths as Record<string, Record<string, unknown>>;
   const has = (method: string, routing: string) => Boolean(all[routingToOpenApiPath(routing)]?.[method.toLowerCase()]);
@@ -247,12 +261,12 @@ export function markWorkspaceAliases<T extends { paths?: object }>(doc: T): T {
 }
 
 /** `{name}` → `:name`, whole segments only. */
-export function openApiToRoutingPath(path: string): string {
+function openApiToRoutingPath(path: string): string {
   return path.replace(/(^|\/)\{([^}]+)\}/g, '$1:$2');
 }
 
 /** `:name` → `{name}`, whole segments only: `/policies:bulk-delete` is a custom verb, not a param. */
-export function routingToOpenApiPath(path: string): string {
+function routingToOpenApiPath(path: string): string {
   return path.replace(/(^|\/):([A-Za-z0-9_]+)/g, '$1{$2}');
 }
 
@@ -281,9 +295,9 @@ function renamePathParams(params: unknown, to: string): unknown {
  * `:workspaceId` everywhere, but a client generated from the older spec names
  * its arguments after the published names, so they stay. Canonical paths keep
  * `{workspaceId}`. Run after markWorkspaceAliases, which maps legacy keys to
- * canonical ones by the template name. Pure + exported for unit tests.
+ * canonical ones by the template name. Pure.
  */
-export function restoreLegacyParamNames<T extends { paths?: object }>(doc: T): T {
+function restoreLegacyParamNames<T extends { paths?: object }>(doc: T): T {
   if (!doc.paths) return doc;
   const paths: Record<string, Record<string, unknown>> = {};
   for (const [path, item] of Object.entries(doc.paths as Record<string, Record<string, unknown>>)) {
@@ -322,20 +336,20 @@ export function mountOpenApiDocs(app: OpenAPIHono<any, any, any>, version: strin
   // copy (973 KB, no ETag, no Cache-Control — pentest 2026-10-22). It cannot
   // change at runtime: routes are registered before the first request, and the
   // registry is frozen at that point. Revalidation is answered with a 304.
-  let cachedSpec: { body: string; etag: string } | undefined;
-  app.get('/v1/openapi.json', (c) => {
+  let cachedSpec: { document: EncodedDocument; etag: string } | undefined;
+  app.get('/v1/openapi.json', async (c) => {
     if (!cachedSpec) {
-      const body = JSON.stringify(
+      const document = encodedDocument(
         markPublicOperations(restoreLegacyParamNames(markWorkspaceAliases(filterSpecPaths(buildSpec(version))))),
       );
-      cachedSpec = { body, etag: computeEtag(body) };
+      cachedSpec = { document, etag: computeEtag(document.body) };
     }
     c.header('ETag', cachedSpec.etag);
     c.header('Cache-Control', 'public, max-age=300, stale-while-revalidate=86400');
     if (etagMatches(c.req.header('if-none-match'), cachedSpec.etag)) {
       return c.body(null, 304);
     }
-    return c.body(cachedSpec.body, 200, { 'Content-Type': 'application/json' });
+    return sendDocument(c, cachedSpec.document);
   });
 
   function buildSpec(specVersion: string) {

@@ -159,4 +159,34 @@ describe('POST /v1/projects/:projectId/turn-stream — runtime_session pin autho
       await db.delete(sessionSandboxes).where(eq(sessionSandboxes.sandboxId, otherSession));
     }
   });
+
+  test('a stopped box, or a box of another workspace, cannot pin its session', async () => {
+    const secret = await mint(OWNER, { sessionId });
+    const pin = { kind: 'runtime_session', runtime_session_id: 'oc_refused' };
+    const box = db.update(sessionSandboxes);
+    // Sign-in refuses both tokens before the route reads the box again.
+    for (const refused of [{ status: 'stopped' as const }, { projectId: crypto.randomUUID() }]) {
+      await box.set(refused).where(eq(sessionSandboxes.sandboxId, sessionId));
+      try {
+        const res = await turnStream(secret, pin);
+        expect(res.status).toBe(401);
+        expect(await pinOf()).toBe('oc_daemon_root');
+      } finally {
+        await box.set({ status: 'active', projectId: project.project_id }).where(eq(sessionSandboxes.sandboxId, sessionId));
+      }
+    }
+  });
+
+  test('a frame reads its box and session in one statement', async () => {
+    const secret = await mint(OWNER, { sessionId });
+    const statements = async () => {
+      const res = await turnStream(secret, { kind: 'runtime_session', runtime_session_id: 'oc_daemon_root' });
+      expect(res.status).toBe(200);
+      return Number(/\bdb;[^,]*desc="n=(\d+)/.exec(res.headers.get('server-timing') ?? '')?.[1] ?? 0);
+    };
+    await statements();
+    const count = await statements();
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThanOrEqual(5);
+  });
 });

@@ -29,7 +29,7 @@ import { cn } from '../../lib/utils';
 import Loading from '../../primitives/loading';
 import { SandboxUrlDetector } from '../media/sandbox-url-detector';
 
-const PILL_CLASS = 'bg-muted/80 flex shrink-0 items-center gap-2 rounded-md  px-3 py-1.5';
+const PILL_CLASS = 'bg-muted/80 flex shrink-0 items-center gap-2 rounded-lg  px-3 py-1.5';
 const PILL_LABEL_CLASS = 'text-muted-foreground text-xs tracking-wide';
 
 /** Transcript copy — sentence case, one idea per line (kortix-brand voice-and-tone.md). */
@@ -70,6 +70,16 @@ export function CompactionSummaryBody({ summary }: { summary: string }) {
   );
 }
 
+const compactNumberFormatters = new Map<string, Intl.NumberFormat>();
+function getCompactNumberFormat(locale: string): Intl.NumberFormat {
+  let formatter = compactNumberFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 0 });
+    compactNumberFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
 function CompactionMarkerImpl({
   running,
   summary,
@@ -96,7 +106,7 @@ function CompactionMarkerImpl({
   const locale = useLocale();
   const [open, setOpen] = useState(false);
   if (reset && !running) {
-    const tokens = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 0 }).format(reset.tokensBefore ?? 0);
+    const tokens = getCompactNumberFormat(locale).format(reset.tokensBefore ?? 0);
     const detail = tReset(reset.manual ? 'detailManual' : 'detail', { tokens, entries: reset.entries ?? 0 });
     return (
       <div>

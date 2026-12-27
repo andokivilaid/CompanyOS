@@ -276,7 +276,7 @@ export async function verifyParkedRuntimes(now = new Date()): Promise<{
   for (const row of rows) {
     const externalId = row.externalId;
     if (!externalId) continue;
-    if (!(config.ALLOWED_SANDBOX_PROVIDERS as readonly string[]).includes(row.provider)) continue;
+    if (!config.runsProvider(row.provider)) continue;
     const metadata = (row.metadata ?? {}) as Record<string, unknown>;
 
     try {

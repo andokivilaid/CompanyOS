@@ -7,7 +7,10 @@ let storageCalls = 0;
 /** 0 = answer the listing; else the status the next storage calls answer with. */
 let failStatus = 0;
 let storageEntries: Array<{ path: string; type: 'file' | 'dir'; size: number; mtime: number }> = [];
+// Spread the real module: a hand-listed stub loses every export added later.
+const realPlatinum = await import('../shared/platinum');
 mock.module('../shared/platinum', () => ({
+  ...realPlatinum,
   isPlatinumConfigured: () => true,
   platinumRegionControlPlane: () => undefined,
   platinumFetch: async () => {

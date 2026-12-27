@@ -121,7 +121,7 @@ export function StoredTabTrigger({
       .then(() =>
         successToast(t('removed', { name: tab.title }), {
           button: (
-            <Button size="xs" variant="outline" onClick={() => void save(before).catch(() => undefined)}>
+            <Button variant="outline" onClick={() => void save(before).catch(() => undefined)}>
               {t('undo')}
             </Button>
           ),
@@ -167,7 +167,7 @@ export function StoredTabTrigger({
         <DropdownMenu>
           <Hint label={t('options', { name: tab.title })} side="bottom">
             <DropdownMenuTrigger asChild>
-              <Button size="icon-xs" variant="ghost" aria-label={t('options', { name: tab.title })} className="-ml-3 shrink-0">
+              <Button size="icon" variant="ghost" aria-label={t('options', { name: tab.title })} className="-ml-3 shrink-0">
                 <CaretDownIcon />
               </Button>
             </DropdownMenuTrigger>
@@ -246,12 +246,12 @@ export function AddTabMenu({
         <Hint label={full ? t('full', { max: SPACE_TABS_MAX }) : t('add')} side="bottom">
           <DropdownMenuTrigger asChild>
             {label ? (
-              <Button size="sm" variant="ghost" disabled={full} className="text-muted-foreground hover:text-foreground gap-1.5 self-start">
+              <Button variant="ghost" disabled={full} className="text-muted-foreground hover:text-foreground gap-1.5 self-start">
                 <PlusIcon className="size-3.5 shrink-0" />
                 {label}
               </Button>
             ) : (
-              <Button size="icon-xs" variant="ghost" aria-label={t('add')} disabled={full} className={cn('ml-1 shrink-0', triggerClassName)}>
+              <Button size="icon" variant="ghost" aria-label={t('add')} disabled={full} className={cn('ml-1 shrink-0', triggerClassName)}>
                 <PlusIcon />
               </Button>
             )}
@@ -395,7 +395,7 @@ function TargetModal({
             </Field>
           </ModalBody>
           <ModalFooter className="sm:justify-between">
-            <Button type="button" variant="outline-ghost" onClick={onClose}>
+            <Button type="button" variant="outline" onClick={onClose}>
               {t('cancel')}
             </Button>
             <Button type="submit" disabled={!valid || pending} aria-busy={pending || undefined}>
@@ -450,7 +450,7 @@ function RenameTabModal({
             </Field>
           </ModalBody>
           <ModalFooter className="sm:justify-between">
-            <Button type="button" variant="outline-ghost" onClick={onClose}>
+            <Button type="button" variant="outline" onClick={onClose}>
               {t('cancel')}
             </Button>
             <Button type="submit" disabled={!valid || pending} aria-busy={pending || undefined}>
@@ -531,7 +531,7 @@ export function StoredTabBody({
 }) {
   const t = useTranslations('spaces.view.tabEdit');
   const removeAction = state.canEdit ? (
-    <Button variant="outline" size="sm" onClick={() => void state.save(removeTab(state.tabs, tab.id)).catch(() => undefined)}>
+    <Button variant="outline" onClick={() => void state.save(removeTab(state.tabs, tab.id)).catch(() => undefined)}>
       <XIcon />
       {t('remove')}
     </Button>
@@ -575,7 +575,7 @@ function LinkCard({ url, title }: { url: string; title: string }) {
       title={title}
       description={t('linkCard.description', { host })}
       action={
-        <Button asChild size="sm">
+        <Button asChild>
           <a href={url} target="_blank" rel="noopener noreferrer">
             <ArrowSquareOutIcon />
             {t('linkCard.open')}
@@ -593,7 +593,7 @@ function LinkFrame({ url, title }: { url: string; title: string }) {
     <div className="flex h-full min-h-0 flex-col">
       <div className="border-border flex shrink-0 items-center gap-2 border-b px-5 py-1.5">
         <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">{url}</span>
-        <Button asChild size="sm" variant="ghost">
+        <Button asChild variant="ghost">
           <a href={url} target="_blank" rel="noopener noreferrer">
             <ArrowSquareOutIcon />
             {t('openLink')}

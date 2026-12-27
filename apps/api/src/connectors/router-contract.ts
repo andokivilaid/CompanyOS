@@ -16,11 +16,21 @@ import type { ConnectorAuthDiscovery } from './auth-discovery';
 import type { ConnectorAuth } from './call';
 import type { GatewayDeps } from './gateway';
 import type { PolicyArgCondition } from '@kortix/manifest-schema';
+import type { BotCapability } from '@kortix/api-contract';
+import type { ConfigWriterRef } from '../projects/surface';
+import type { Actor } from '../iam/actor';
+import type { SyncResult } from './sync';
 export interface ConnectorPrincipal {
   userId: string;
   accountId: string;
   projectId: string;
   sessionId: string | null;
+  /**
+   * Set only on the run of an approved held call (held-call-run.ts): a person
+   * approved this exact call. The `kortix` connector passes it to the API, where
+   * it lets one HUMAN_ONLY action through (iam/authorize.ts).
+   */
+  approvedExecutionId?: string | null;
   /** The presented account token's id, when the caller used one. With
    *  `sessionId`, identifies the agent session a Kortix App assertion names. */
   tokenId?: string | null;
@@ -36,12 +46,15 @@ export interface ConnectorPrincipal {
    *  created. */
   channelConnectorSlugs?: string[];
   /** The stored agent grant of every ancestor on this session's spawn line,
-   *  nearest parent first (`sessionConnectorLineage`). A spawned session — a
-   *  subagent, a fork, a colleague — inherits what the line above it could
-   *  reach, so a delegate of a session that holds a connector can call it too
-   *  (KRTX-4643). An inherited call runs under the same policy set the
+   *  nearest parent first (`sessionConnectorLineage`). A built-in, fork or
+   *  inline child runs as its parent's agent and inherits the entries of that
+   *  agent; a child that runs as a different named agent uses only its own
+   *  grant (KRTX-4643). An inherited call runs under the same policy set the
    *  ancestor's own calls run under (`callPolicySetOf`). */
   inheritedGrants?: (AgentGrant | null)[];
+  /** Bots v1: capabilities this session's agent is not given although their
+   *  workspace flag is on (`sessionWithheldCapabilities`). Empty: no limit. */
+  withheldCapabilities?: readonly BotCapability[];
   /**
    * The account THIS call asked to run as (`account` in the call body), by
    * connection label or id. A per-request value, carried on the principal
@@ -59,6 +72,12 @@ export interface ConnectorPrincipal {
    * a private session, never on `userId` (the launcher). Absent = legacy.
    */
   agentPrincipal?: { onBehalfOfUserId: string | null; agentId?: string | null } | null;
+  /**
+   * The person the request acts for, as the auth middleware read it (null: no
+   * person behind it, such as a trigger run). Absent: not known. The agent
+   * boundary reads it for a call to another agent, as the HTTP gate does.
+   */
+  requestOnBehalfOfUserId?: string | null;
   /**
    * Resolve a connector's secret as no person: only values shared with the
    * whole project. For unattended reads whose results reach sessions other
@@ -87,7 +106,7 @@ export interface CatalogAccount {
   owner_type: string;
   is_default: boolean;
 }
-import type { RulesMatrix } from './agent-rules-matrix';
+import type { ConnectorAgentReach, RulesMatrix } from './agent-rules-matrix';
 
 export interface CatalogConnector {
   slug: string;
@@ -95,6 +114,8 @@ export interface CatalogConnector {
   provider: string;
   /** Channel provider only: native platform backing this connection. */
   platform?: string | null;
+  /** App connector only: the workspace App that serves it. */
+  app?: string | null;
   iconUrl?: string | null;
   status: string;
   actions: CatalogAction[];
@@ -152,13 +173,18 @@ export interface AdminConnectorView extends CatalogConnector {
   auth_needed: boolean;
 }
 
-export interface SyncResult {
+/**
+ * A sync as its answer to a person holds it (`readableSync`). `file?: never`: a
+ * sync's own result (`SyncResult`, sync.ts) names the file of each error and
+ * does not type-check here, so no route can answer it unread.
+ */
+export interface ReadableSync {
   synced: number;
-  errors: Array<{ slug: string; error: string }>;
+  errors: Array<{ slug: string; error: string; file?: never }>;
 }
 
 export type CrudOutcome =
-  | { ok: true; sync?: SyncResult }
+  | { ok: true; sync?: ReadableSync }
   // `body` overrides the default `{ error }` envelope when the failure carries a
   // machine-readable contract (today: the `feature_disabled` 403).
   | { ok: false; error: string; status: number; body?: Record<string, unknown> };
@@ -197,7 +223,7 @@ export interface ListCatalogOptions {
   includeSchemas?: boolean;
   /**
    * Add each action's stored `outputSchema` (null when the connector publishes
-   * none: managed Composio and Pipedream). Default false, so the sandbox
+   * none: managed Composio). Default false, so the sandbox
    * catalog payload does not grow; `kortix connectors types` sets it.
    */
   includeOutputSchemas?: boolean;
@@ -239,24 +265,30 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     accountId: string,
     draft: Record<string, unknown>,
     actorUserId?: string,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
   discoverConnectorAuth?(
     projectId: string,
     draft: Record<string, unknown>,
   ): Promise<ConnectorAuthDiscovery>;
   /** Remove a connector from kortix.yaml + drop its rows. */
-  deleteConnector?(projectId: string, slug: string): Promise<CrudOutcome>;
+  deleteConnector?(projectId: string, slug: string, writer?: ConfigWriterRef): Promise<CrudOutcome>;
   /** Set a connector's server-side static or OAuth2 credential. */
   setConnectorCredential?(
     projectId: string,
     slug: string,
     input: UpdateConnectionCredentialInput,
+    /** Who reads the answer: the errors of the sync it runs are theirs to read (`readableSync`). */
+    caller: () => Promise<Actor | null | undefined>,
   ): Promise<CrudOutcome & { account?: string | null; oauth2ExpiresAt?: number }>;
   /** Bind or unbind a brokered project secret as the connector credential. */
   setConnectorSecretBinding?(
     projectId: string,
     slug: string,
     secretIdentifier: string | null,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
   /** `userId` is accepted for back-compat but unused — a connector has exactly
    *  one (shared) credential since `per_user` was removed 2026-07-05. */
@@ -269,6 +301,8 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     accountId: string,
     slug: string,
     mode: 'shared',
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
   /** @deprecated Retired. Its route is an inert 200 no-op and never calls this. */
   setAuthorizationStrategy?(
@@ -276,6 +310,8 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     accountId: string,
     slug: string,
     authorizationStrategy: 'project' | 'user',
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
   /** Toggle a connector's `sensitive` flag (gate reads too) in kortix.yaml + re-sync. */
   setSensitive?(
@@ -283,6 +319,8 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     accountId: string,
     slug: string,
     sensitive: boolean,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
   /** Rename a connector (display label) in kortix.yaml + re-sync. */
   setConnectorName?(
@@ -290,6 +328,8 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     accountId: string,
     slug: string,
     name: string,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
   /** Read a connector's [[connectors.policies]] (per-tool/per-pattern permissions). */
   getConnectorPolicies?(
@@ -317,6 +357,8 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     description: string | null | undefined,
     /** Replace the set's rules in the same commit (a template). */
     policies?: Array<{ match: string; action: PolicyAction }>,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome & { created?: boolean }>;
   /** Rename a policy set and every agent reference to it, in one commit. */
   renameConnectorPolicySet?(
@@ -325,15 +367,22 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     slug: string,
     from: string,
     to: string,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
   /** Every declared agent × every connector: granted and its rule set (`agent-rules-matrix.ts`). */
   getRulesMatrix?(projectId: string): Promise<RulesMatrix | null>;
+  /** One connector's shared accounts, their allowlists, and the accounts each
+   *  named agent may use in every session of the agent (`agent-rules-matrix.ts`). */
+  getConnectorAgentReach?(projectId: string, slug: string, agents: readonly string[]): Promise<ConnectorAgentReach | null>;
   /** Delete a policy set; 409 `policy_set_in_use` while an agent uses it. */
   deleteConnectorPolicySet?(
     projectId: string,
     accountId: string,
     slug: string,
     name: string,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
   /** Read a connector's definition (provider + connection fields) from kortix.yaml for editing. */
   getConnectorConfig?(
@@ -376,23 +425,9 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     slug: string,
     policies: Array<{ match: string; action: string }>,
     policySet?: string | null,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
-  /** Pipedream 1-click: mint a connect token (for the frontend SDK overlay) + link.
-   *  null = not pipedream. `userId` is accepted for back-compat but unused —
-   *  the connection is always the shared project account (`per_user` removed
-   *  2026-07-05). */
-  pipedreamConnect?(
-    projectId: string,
-    slug: string,
-    userId: string,
-    redirects?: { success?: string; error?: string },
-  ): Promise<{ token?: string; app?: string; connectUrl?: string } | null>;
-  /** Pipedream 1-click: after the user finishes, persist the shared account binding. */
-  pipedreamFinalize?(
-    projectId: string,
-    slug: string,
-    userId: string,
-  ): Promise<{ connected: boolean; accountId?: string } | null>;
   /**
    * The accounts this principal may run a connector as, default first.
    *
@@ -439,7 +474,7 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     userId: string;
     sessionId: string | null;
   }): Promise<string | null>;
-  /** Provider-neutral connect routes. Prefer Composio when wired; keep Pipedream path intact. */
+  /** Provider-neutral connect routes: Composio, or an MCP server's own sign-in. */
   connectorConnect?(
     projectId: string,
     slug: string,
@@ -461,12 +496,18 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     connectionId?: string;
     connected?: boolean;
     isNoAuth?: boolean;
+    /** The connector takes a key the person saves, not a sign-in (an `api_key` MCP server). */
+    needsCredential?: boolean;
+    /** With `needsCredential`: the connector's `auth.type`. */
+    authType?: string;
   } | null>;
   connectorFinalize?(
     projectId: string,
     slug: string,
     userId: string,
-    selector?: { connectionId?: string; requestId?: string },
+    /** `since`: a connect link's mint time. An MCP account then counts as
+     *  connected only by a sign-in begun after it, never by an older token. */
+    selector?: { connectionId?: string; requestId?: string; since?: Date },
     /** Whose account the matching connect started on. Defaults to `me`. */
     owner?: ConnectorConnectOwner,
   ): Promise<{
@@ -474,6 +515,8 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     connected: boolean;
     accountId?: string;
     connectionId?: string;
+    /** The sign-in behind `connected`: the agent is told once per sign-in. */
+    signInId?: string | null;
     isNoAuth?: boolean;
     /** The authorized identity (an email, login, or name). `null` when unknown. */
     connectedAs?: string | null;
@@ -503,56 +546,6 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     projectId: string,
     input: { perCategory?: number; maxCategories?: number },
   ): Promise<unknown | null>;
-  /**
-   * Pipedream webhook: verify sig + finalize. `ok:false` = the signature (or the
-   * connector/authorization binding the id names) did not check out → 401.
-   * `ok:true, connected:false` = the signature was good but Pipedream still
-   * reports no account for that external user id → 503, never a silent 200.
-   */
-  pipedreamWebhook?(
-    externalUserId: string,
-    sig: string | null,
-  ): Promise<{ ok: boolean; connected: boolean }>;
-  /**
-   * A page of the Pipedream catalogue, filtered by query and/or category.
-   *
-   * Category filtering is served from a server-side snapshot of the whole
-   * catalogue — Pipedream's own `/apps` endpoint accepts a category parameter
-   * and ignores it, so it cannot answer this. `indexReady: false` means the
-   * snapshot is still building and `category` was ignored for this page.
-   */
-  listPipedreamApps?(input: {
-    q?: string;
-    category?: string;
-    cursor?: string;
-    limit?: number;
-  }): Promise<{
-    apps: Array<{
-      slug: string;
-      name: string;
-      description: string | null;
-      imgSrc: string | null;
-      authType: string | null;
-      categories: string[];
-      hasActions: boolean;
-      hasTriggers: boolean;
-      featuredWeight: number;
-    }>;
-    categories: Array<{ key: string; label: string; count: number }>;
-    total: number;
-    nextCursor?: string;
-    hasMore: boolean;
-    indexReady: boolean;
-    excludedNoActions: number;
-  }>;
-
-  /** The browse page: a fixed top slice of each of the largest categories,
-   *  each with the category's true total, in one request. */
-  listPipedreamSections?(input: { perCategory?: number; maxCategories?: number }): Promise<{
-    sections: Array<{ key: string; label: string; total: number; apps: unknown[] }>;
-    categories: Array<{ key: string; label: string; count: number }>;
-    indexReady: boolean;
-  }>;
   /** Browse the Discover catalogue: Kortix's apps, integrations.sh and the
    *  managed toolkits as one (`mcp-apps.ts`). */
   listDiscoverConnectors?(input: {
@@ -596,6 +589,8 @@ export interface ConnectorRouterDeps extends ConnectorRouterAuth {
     accountId: string,
     policies: ProjectPolicyView[],
     defaultMode: DefaultMode,
+    /** Who writes: a manifest read from the config volume is saved there as this writer. */
+    writer?: ConfigWriterRef,
   ): Promise<CrudOutcome>;
 }
 

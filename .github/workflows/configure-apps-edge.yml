@@ -75,11 +75,17 @@ jobs:
           set -euo pipefail
           api="https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/rulesets"
           phase="$api/phases/http_response_headers_transform/entrypoint"
-          current="$({
-            curl --fail-with-body --silent --show-error \
-              --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-              "$phase"
-          })"
+          # Advisory, as in configure-preview-edge.yml: this matters only when a
+          # zone rule sets Content-Security-Policy or X-Frame-Options. When the
+          # token cannot read or write Transform Rules, warn and go on to the
+          # custom-domain and TLS steps; an App response shows any
+          # zone-injected frame-ancestors directly.
+          if ! current="$(curl --fail-with-body --silent --show-error \
+            --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "$phase")"; then
+            echo "::warning::Cannot read zone Transform Rules with this token. Skipping the Apps-host exclusion. Check that an App response carries no zone-injected CSP or X-Frame-Options."
+            exit 0
+          fi
           jq -e '.success == true and (.result.id | type == "string")' <<<"$current"
 
           # Cloudflare response-header transforms run after Workers. Any broad
@@ -107,14 +113,15 @@ jobs:
           ' <<<"$current")"
 
           ruleset_id="$(jq -er '.result.id' <<<"$current")"
-          updated="$({
-            curl --fail-with-body --silent --show-error \
-              --request PUT \
-              --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-              --header 'Content-Type: application/json' \
-              --data "$body" \
-              "$api/$ruleset_id"
-          })"
+          if ! updated="$(curl --fail-with-body --silent --show-error \
+            --request PUT \
+            --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            --header 'Content-Type: application/json' \
+            --data "$body" \
+            "$api/$ruleset_id")"; then
+            echo "::warning::Cannot write zone Transform Rules with this token. Apps hosts are not excluded from CSP or X-Frame-Options rules."
+            exit 0
+          fi
           jq -e '
             .success == true and
             all(
@@ -181,6 +188,53 @@ jobs:
               .result[0].content == $content and
               .result[0].proxied == true
             ' <<<"$records"
+
+      # Custom domains connected to Apps (Cloudflare for SaaS, apps/domains.ts
+      # in the API): customers point a CNAME at cname.apps.kortix.com. The
+      # fallback origin is where Cloudflare sends a custom hostname's traffic;
+      # each domain's own Worker route answers before it is reached.
+      # Cloudflare for SaaS must be enabled on the zone once in the dashboard
+      # (SSL/TLS > Custom Hostnames); the fallback origin call fails until then.
+      - name: Create or verify the custom-domain CNAME target and fallback origin
+        env:
+          CNAME_TARGET: cname.apps.kortix.com
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID"
+          auth=(--header "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+          records="$(curl --fail-with-body --silent --show-error --get "${auth[@]}" \
+            --data-urlencode "name=$CNAME_TARGET" "$api/dns_records")"
+          jq -e '.success == true' <<<"$records"
+          count="$(jq '.result | length' <<<"$records")"
+          if [ "$count" = 0 ]; then
+            body="$(jq -n --arg name "$CNAME_TARGET" --arg content "$APPS_DNS_TARGET" \
+              '{type:"A", name:$name, content:$content, ttl:1, proxied:true, comment:"Kortix Apps custom-domain CNAME target"}')"
+            curl --fail-with-body --silent --show-error --request POST "${auth[@]}" \
+              --header 'Content-Type: application/json' --data "$body" "$api/dns_records" \
+              | jq -e '.success == true and .result.proxied == true'
+          else
+            jq -e --arg name "$CNAME_TARGET" '
+              (.result | length) == 1 and .result[0].name == $name and .result[0].proxied == true
+            ' <<<"$records"
+          fi
+
+          fallback="$(curl --silent --show-error "${auth[@]}" "$api/custom_hostnames/fallback_origin")"
+          if ! jq -e --arg origin "$CNAME_TARGET" '.success == true and .result.origin == $origin' <<<"$fallback" >/dev/null; then
+            curl --fail-with-body --silent --show-error --request PUT "${auth[@]}" \
+              --header 'Content-Type: application/json' \
+              --data "$(jq -n --arg origin "$CNAME_TARGET" '{origin:$origin}')" \
+              "$api/custom_hostnames/fallback_origin" | jq -e '.success == true'
+          fi
+          for attempt in $(seq 1 30); do
+            status="$(curl --fail-with-body --silent --show-error "${auth[@]}" "$api/custom_hostnames/fallback_origin" | jq -r '.result.status')"
+            echo "Fallback origin status: $status"
+            [ "$status" = active ] && exit 0
+            if [ "$attempt" = 30 ]; then
+              echo "::error::The fallback origin $CNAME_TARGET stayed $status for 5 minutes."
+              exit 1
+            fi
+            sleep 10
+          done
 
       - name: Create or verify nested wildcard certificate
         run: |
@@ -301,7 +355,13 @@ jobs:
           test "$status" = 404
           tr -d '\r' < "$headers" | grep -Eiq '^x-kortix-app-environment: dev$'
           tr -d '\r' < "$headers" | grep -Eiq '^content-security-policy:.*frame-ancestors'
-          tr -d '\r' < "$headers" | grep -Fq 'https://*.kortix.com'
+          # Exact Kortix web origins only (shared/web-origins.ts): a wildcard
+          # would let any tenant App or preview frame this App.
+          tr -d '\r' < "$headers" | grep -Fq 'https://dev.kortix.com'
+          if tr -d '\r' < "$headers" | grep -Fq 'https://*.kortix.com'; then
+            echo "::error::frame-ancestors lists https://*.kortix.com."
+            exit 1
+          fi
           if tr -d '\r' < "$headers" | grep -Eiq '^x-frame-options:'; then
             echo "::error::Apps response contains X-Frame-Options."
             exit 1

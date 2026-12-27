@@ -105,7 +105,7 @@ async function ensureConnector(kortix: ReturnType<typeof clientFor>, endUserId: 
 
   // A headless connector: an MCP server reached over HTTP with a per-user
   // bearer credential. `provider` mcp/http/openapi/graphql all take a static
-  // credential and need no OAuth (pipedream is the browser-only exception).
+  // credential and need no OAuth (Composio is the browser-only exception).
   // NB: an `mcp` connector uses `url` (openapi/postman use `spec`, http uses
   // `baseUrl`). The connector must be declared in the project's kortix.yaml for
   // per-user CONNECTIONS to reconcile against it.

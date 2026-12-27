@@ -1,6 +1,6 @@
 import { shouldShowToolPart } from '../../../internal/session-types';
 import { sessionLogOpenCall, type SessionLogMessage, type ToolCallBlock } from '@kortix/sdk';
-import { isUnpresentedFailure, shouldShowToolPartInActionsPanel } from '../../tool/tool-renderers';
+import { isUnpresentedFailure, shouldShowToolPartInActionsPanel } from '../../tool/shared/infrastructure-contexts';
 
 /**
  * Flatten a thread's messages into the ordered list of tool calls worth

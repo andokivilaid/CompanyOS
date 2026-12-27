@@ -130,8 +130,7 @@ function isWebhookIngressRequest(request, url) {
   return (
     url.pathname.startsWith('/v1/webhooks/') ||
     url.pathname.startsWith('/v1/billing/webhook/') ||
-    url.pathname.startsWith('/v1/billing/webhooks/') ||
-    url.pathname === '/v1/connectors/webhook/pipedream'
+    url.pathname.startsWith('/v1/billing/webhooks/')
   );
 }
 
@@ -302,12 +301,14 @@ export default {
           'ecs-fargate': env.GATEWAY_BACKEND_ECS_FARGATE,
           'us-east-2': env.GATEWAY_BACKEND_US_EAST_2,
           'eu-west-2': env.GATEWAY_BACKEND_EU_WEST_2,
+          'eu-central-1': env.GATEWAY_BACKEND_EU_CENTRAL_1,
         }
       : {
           eks: env.BACKEND_EKS,
           'ecs-fargate': env.BACKEND_ECS_FARGATE,
           'us-east-2': env.BACKEND_US_EAST_2,
           'eu-west-2': env.BACKEND_EU_WEST_2,
+          'eu-central-1': env.BACKEND_EU_CENTRAL_1,
         };
 
     const backendUrl = backends[active];
@@ -336,7 +337,11 @@ export default {
       return addSecurityHeaders(Response.json({ error: 'not found' }, { status: 404 }));
     }
 
-    const targetUrl = new URL(url.pathname + url.search, backendUrl);
+    // Copy the path onto the backend origin: resolving a `//host/...` path
+    // against it would send the request, and its credentials, to that host.
+    const targetUrl = new URL(backendUrl);
+    targetUrl.pathname = url.pathname;
+    targetUrl.search = url.search;
     const preflightKey = isGateway ? null : preflightCacheKey(request, url);
     const edgePreflight = await cachedPreflight(preflightKey);
     if (edgePreflight) return edgePreflight;

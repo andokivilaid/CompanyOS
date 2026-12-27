@@ -1,5 +1,6 @@
 import * as React from "react";
-import { Image, View } from "react-native";
+import { Image } from "expo-image";
+import { View } from "react-native";
 import { AVATAR_INK, avatarFill } from "@kortix/shared";
 
 import { Text } from "@/components/ui/text";
@@ -32,7 +33,9 @@ export const ProfilePicture = ({ imageUrl, size = 32, fallbackText, email }: Pro
         <Image
           source={source}
           style={{ width: points, height: points }}
-          resizeMode="cover"
+          contentFit="cover"
+          // Each upload is a new URL (useProfileEditor), so a cached photo is never stale.
+          cachePolicy="memory-disk"
           onError={() => setFailedUrl(url)}
         />
       ) : (

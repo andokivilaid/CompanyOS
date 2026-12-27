@@ -223,3 +223,26 @@ test('forwardKortixRequest owns wrapper authentication, body buffering, and resp
   expect(response.headers.get('x-upstream')).toBe('yes');
   expect(await response.text()).toBe('forwarded');
 });
+
+test('range forwarding preserves an identity byte count and cancellation without buffering', async () => {
+  const abort = new AbortController();
+  const bytes = new ReadableStream<Uint8Array<ArrayBuffer>>();
+  let forwarded: RequestInit | undefined;
+  const response = await forwardKortixRequest({
+    request: new Request('https://wrapper.local/media', { headers: { range: 'bytes=2-5' }, signal: abort.signal }),
+    upstreamUrl: 'https://api.kortix.test/v1/media',
+    token: 'synthetic-token',
+    preserveContentLength: true,
+    fetch: async (_url, init) => {
+      forwarded = init;
+      return new Response(bytes, { status: 206, headers: { 'content-range': 'bytes 2-5/10', 'content-length': '4' } });
+    },
+  });
+  expect(response.body).toBe(bytes);
+  expect(response.status).toBe(206);
+  expect(response.headers.get('content-length')).toBe('4');
+  expect(response.headers.get('content-range')).toBe('bytes 2-5/10');
+  expect(new Headers(forwarded?.headers).get('range')).toBe('bytes=2-5');
+  abort.abort();
+  expect(forwarded?.signal?.aborted).toBe(true);
+});

@@ -49,7 +49,7 @@ export default function NewQuestion() {
       <p className="mt-1 mb-5 text-sm text-muted-foreground">
         Lumen answers from this matter and cites the passage behind every claim. Each conversation runs in its own secure workspace.
       </p>
-      <div className="rounded-xl border border-border bg-card shadow-sm transition-colors focus-within:border-ring motion-reduce:transition-none">
+      <div className="rounded-2xl border border-border bg-card shadow-sm transition-colors focus-within:border-ring motion-reduce:transition-none">
         <Textarea
           rows={3}
           minHeight={96}
@@ -68,13 +68,13 @@ export default function NewQuestion() {
           className="scrollbar-thin border-0 bg-transparent px-4 pt-3.5 leading-relaxed focus:ring-0"
         />
         <div className="flex justify-end px-3 pb-3">
-          <Button size="icon-base" className="rounded-full" disabled={!prompt.trim() || pending || !ready} onClick={() => submit()} aria-label="Send">
+          <Button size="icon" className="rounded-full" disabled={!prompt.trim() || pending || !ready} onClick={() => submit()} aria-label="Send">
             {pending ? <Loading className="size-4" /> : <ArrowUpIcon className="size-4" />}
           </Button>
         </div>
       </div>
       {docs && readyDocs === 0 ? (
-        <div className="mt-4 flex items-center gap-3 rounded-xl border border-dashed border-border p-4" data-testid="assistant-empty-vault">
+        <div className="mt-4 flex items-center gap-3 rounded-2xl border border-dashed border-border p-4" data-testid="assistant-empty-vault">
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium">{docs.length === 0 ? 'Add documents to this matter' : 'Your documents are still processing'}</p>
             <p className="text-xs text-muted-foreground">
@@ -83,7 +83,7 @@ export default function NewQuestion() {
                 : 'Questions about them work once they are ready.'}
             </p>
           </div>
-          <Button asChild size="sm" variant={docs.length === 0 ? 'default' : 'ghost'}>
+          <Button asChild variant={docs.length === 0 ? 'default' : 'ghost'}>
             <Link href={`/app/matters/${matter._id}/vault`}>
               <UploadSimpleIcon className="size-4" /> {docs.length === 0 ? 'Upload' : 'Open vault'}
             </Link>

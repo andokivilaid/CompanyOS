@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createElement, type ReactNode } from 'react';
+import { Activity, createElement, type ReactNode, useLayoutEffect } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { sessionStartKey, type SessionStartResult } from '../core/rest/projects-client';
 import { noteSessionDeleted } from '../core/http/session-stopped';
 import { getCurrentRuntimeSandboxId, setCurrentRuntime } from '../core/session/current-runtime';
 import { useSession } from './runtime-hooks';
+import { useCurrentRuntime } from './use-current-runtime';
 
 /**
  * A session keeps its `sandbox_id` (the session id) while its box changes: a
@@ -21,14 +22,14 @@ import { useSession } from './runtime-hooks';
 const PROJECT_ID = 'proj_box';
 const SESSION_ID = 'kses_box';
 
-function readyOn(externalId: string): SessionStartResult {
+function readyOn(externalId: string, sessionId = SESSION_ID): SessionStartResult {
   return {
     stage: 'ready',
     agent_name: 'default',
     retriable: false,
     sandbox: {
-      sandbox_id: SESSION_ID,
-      session_id: SESSION_ID,
+      sandbox_id: sessionId,
+      session_id: sessionId,
       project_id: PROJECT_ID,
       account_id: 'acct',
       provider: 'platinum',
@@ -85,6 +86,68 @@ describe('useSession follows the session to a new box', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(getCurrentRuntimeSandboxId()).toBe('sbx_new');
+  });
+});
+
+describe('useSession in a kept session view (KRTX-5860)', () => {
+  // The web app keeps the last opened session views mounted, each in an
+  // `<Activity>`: hiding one runs its effect cleanups (the runtime is released),
+  // showing it again runs its effects again. The shown view must take the runtime
+  // back; it used to skip that because it had already switched to the same box.
+  // What each view's computer panel committed: it renders once the session reports
+  // `switched`, and reads the tab's runtime like the files, terminal and git panels.
+  let committed: string[] = [];
+  function ComputerPanel({ sessionId }: { sessionId: string }) {
+    const box = useCurrentRuntime((state) => state.sandboxId);
+    useLayoutEffect(() => {
+      committed.push(`${sessionId}:${box}`);
+    });
+    return null;
+  }
+  function SessionView({ sessionId }: { sessionId: string }) {
+    const { switched } = useSession(PROJECT_ID, sessionId, { chatEngine: false, replayStartStash: false });
+    return switched ? createElement(ComputerPanel, { sessionId }) : null;
+  }
+  function Views({ visible }: { visible: string }) {
+    return createElement(
+      'div',
+      null,
+      ['kses_a', 'kses_b'].map((id) =>
+        createElement(Activity, {
+          key: id,
+          mode: id === visible ? 'visible' : 'hidden',
+          children: createElement(SessionView, { sessionId: id }),
+        }),
+      ),
+    );
+  }
+
+  test('a session shown again takes the runtime back from the one it left', () => {
+    queryClient.setQueryData(sessionStartKey(PROJECT_ID, 'kses_a'), readyOn('sbx_a', 'kses_a'));
+    queryClient.setQueryData(sessionStartKey(PROJECT_ID, 'kses_b'), readyOn('sbx_b', 'kses_b'));
+    mount(createElement(Views, { visible: 'kses_a' }));
+    expect(getCurrentRuntimeSandboxId()).toBe('sbx_a');
+
+    const show = (visible: string) =>
+      act(() => renderer?.update(createElement(QueryClientProvider, { client: queryClient }, createElement(Views, { visible }))));
+    show('kses_b');
+    expect(getCurrentRuntimeSandboxId()).toBe('sbx_b');
+
+    show('kses_a');
+    expect(getCurrentRuntimeSandboxId()).toBe('sbx_a');
+  });
+
+  test('a session shown again never lets its panels commit the box of the session it left', () => {
+    queryClient.setQueryData(sessionStartKey(PROJECT_ID, 'kses_a'), readyOn('sbx_a', 'kses_a'));
+    queryClient.setQueryData(sessionStartKey(PROJECT_ID, 'kses_b'), readyOn('sbx_b', 'kses_b'));
+    mount(createElement(Views, { visible: 'kses_a' }));
+    const show = (visible: string) =>
+      act(() => renderer?.update(createElement(QueryClientProvider, { client: queryClient }, createElement(Views, { visible }))));
+    show('kses_b');
+    committed = [];
+    show('kses_a');
+    expect(committed.length).toBeGreaterThan(0);
+    expect(committed.filter((entry) => entry !== 'kses_a:sbx_a')).toEqual([]);
   });
 });
 

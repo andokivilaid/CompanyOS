@@ -41,6 +41,25 @@ describe('pi transient retry', () => {
     expect(isTransientModelError(failed(message))).toBe(false)
   })
 
+  // pi-ai keeps the provider's own stop reason in `rawStopReason` and writes the error text from it.
+  const stopped = (rawStopReason: string, errorMessage: string) =>
+    ({ role: 'assistant', stopReason: 'error', rawStopReason, errorMessage }) as unknown as AssistantMessage
+
+  test('an OpenAI-compatible finish_reason "error" (the upstream failed mid-reply) is transient', () => {
+    expect(isTransientModelError(stopped('error', 'Provider finish_reason: error'))).toBe(true)
+  })
+
+  test.each([
+    ['content_filter', 'Provider finish_reason: content_filter'],
+    ['incomplete.content_filter', 'Response incomplete: content_filter'],
+    ['refusal', 'The model refused to complete the request'],
+    ['sensitive', 'Provider stopped with: sensitive'],
+    // Anthropic's refusal text is the model's own explanation; it can name a transient word.
+    ['refusal', 'I cannot help with that: the request timed out a safety review.'],
+  ])('a provider safety stop (%s) is never retried: a retry would only try to get past it', (raw, message) => {
+    expect(isTransientModelError(stopped(raw, message))).toBe(false)
+  })
+
   test('only a failed message is ever retried', () => {
     const ok = { role: 'assistant', stopReason: 'stop', errorMessage: 'terminated' } as unknown as AssistantMessage
     const aborted = { role: 'assistant', stopReason: 'aborted', errorMessage: 'terminated' } as unknown as AssistantMessage

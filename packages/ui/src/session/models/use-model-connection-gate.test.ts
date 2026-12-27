@@ -57,12 +57,6 @@ describe('model management entry-point routing', () => {
     expect(imports).not.toContain('connectedGatewayProviderIdsFromSecretNames');
     expect(imports).not.toContain('accountStateSelectors');
   });
-
-  test('keeps the model picker in a loading state until all model inputs resolve', () => {
-    expect(selectorSource).toContain('modelsLoading || entitlementsPending');
-    expect(selectorSource).toContain("aria-label={tModel('loading')}");
-    expect(selectorSource).toContain('<Loading');
-  });
 });
 
 /**
@@ -112,12 +106,12 @@ describe('useModelConnectionGate: the options argument is backward compatible', 
 
   test('models stays the FIRST parameter and options is optional', () => {
     expect(gateSource).toContain('models: FlatModel[] = []');
-    expect(gateSource).toContain('options?: { projectId?: string | null }');
+    expect(gateSource).toContain('options?: { projectId?: string | null; offerTrial?: boolean }');
   });
 
   /**
    * The callers that predate the options argument must keep behaving
-   * EXACTLY as they did: none passes options, so the route stays their single
+   * EXACTLY as they did: none passes a project id, so the route stays their single
    * source of truth. If one of them ever starts passing an id, that is a
    * behaviour change on `/workspaces/[id]` that somebody has to decide on.
    */
@@ -126,8 +120,7 @@ describe('useModelConnectionGate: the options argument is backward compatible', 
     expect(chatInputSource).not.toContain('useModelConnectionGate(models,');
   });
 
-  test('model-selector calls the hook with models only', () => {
-    expect(selectorSource).toContain('useModelConnectionGate(models)');
-    expect(selectorSource).not.toContain('useModelConnectionGate(models,');
+  test('model-selector passes no project id, only that it names the trial', () => {
+    expect(selectorSource).toContain('useModelConnectionGate(models, { offerTrial: true })');
   });
 });

@@ -21,7 +21,7 @@ import { ToolRegistry } from '../shared/registry';
 import { ToolResultCard } from '../shared/result-card';
 import type { ToolProps } from '../shared/types';
 import { cn } from '../../../lib/utils';
-import { useFilePreviewStore } from '../../../internal/stores/file-preview-store';
+import { useFilePreview } from '../../../internal/stores/file-preview-store';
 import { getFilename } from '../../../internal/session-types';
 import { inputPath, toToolView } from '@kortix/sdk';
 import { PencilSimpleIcon } from '@phosphor-icons/react';
@@ -113,7 +113,7 @@ export function EditTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
   // Selector, not the whole store: an unselected `useFilePreviewStore()` makes
   // every edit row a subscriber of `isOpen` / `filePath` / `lineNumber`, so
   // opening ONE preview re-rendered every edit row in the session.
-  const openPreview = useFilePreviewStore((s) => s.openPreview);
+  const { openPreview } = useFilePreview();
   const handleSubtitleClick = useCallback(() => {
     if (filePath) openPreview(filePath);
   }, [filePath, openPreview]);

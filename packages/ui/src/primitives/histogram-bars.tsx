@@ -153,7 +153,7 @@ export function HistogramBars({
         style={{ transform: `translateX(${x}px)` }}
         className={cn(
           'pointer-events-none absolute top-full left-0 z-20 mt-1.5 w-60',
-          'bg-popover text-popover-foreground border-border rounded-lg border p-3 shadow-md',
+          'bg-popover text-popover-foreground border-border rounded-xl border p-3 shadow-md',
           'ease-default duration-(--duration-normal)',
           sliding ? 'transition-[transform,opacity,translate]' : 'transition-[opacity,translate]',
           'motion-reduce:transition-opacity',

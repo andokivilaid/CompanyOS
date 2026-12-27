@@ -276,25 +276,6 @@ async function reconcileOneAccountIdentity(
     WHERE account_id=${accountId}::uuid AND principal_type='user' AND principal_id=${sourceUserId}::uuid
   `);
   await db.execute(sql`
-    UPDATE kortix.iam_policies SET principal_id=${targetUserId}::uuid, updated_at=now()
-    WHERE account_id=${accountId}::uuid AND principal_type='member' AND principal_id=${sourceUserId}::uuid
-  `);
-  await db.execute(sql`
-    INSERT INTO kortix.iam_resource_grants
-      (grant_id, account_id, project_id, resource_type, resource_id, principal_type,
-       principal_id, effect, expires_at, granted_by, created_at, updated_at)
-    SELECT gen_random_uuid(), account_id, project_id, resource_type, resource_id, principal_type,
-      ${targetUserId}::uuid, effect, expires_at, granted_by, created_at, updated_at
-    FROM kortix.iam_resource_grants
-    WHERE account_id=${accountId}::uuid AND principal_type='member' AND principal_id=${sourceUserId}::uuid
-    ON CONFLICT DO NOTHING
-  `);
-  await db.execute(sql`
-    DELETE FROM kortix.iam_resource_grants
-    WHERE account_id=${accountId}::uuid AND principal_type='member' AND principal_id=${sourceUserId}::uuid
-  `);
-
-  await db.execute(sql`
     INSERT INTO kortix.project_session_grants (session_id, principal_type, principal_id, created_at)
     SELECT grant_row.session_id, grant_row.principal_type, ${targetUserId}::uuid, grant_row.created_at
     FROM kortix.project_session_grants grant_row

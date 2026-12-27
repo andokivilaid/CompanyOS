@@ -150,7 +150,8 @@ describe('authorizeGitProxy — CLI PAT', () => {
     expect(res).toMatchObject({
       ok: false,
       status: 403,
-      message: 'session workspace does not allow repository access',
+      // Git prints it on the refused push: it names the missing grant.
+      message: expect.stringMatching(/^session workspace does not allow repository access: .*project\.gitops\.read/),
     });
   });
 
@@ -322,7 +323,7 @@ describe('authorizeGitProxy — sandbox token', () => {
     expect(res).toMatchObject({
       ok: false,
       status: 403,
-      message: 'sandbox workspace does not allow Git access',
+      message: expect.stringMatching(/^sandbox workspace does not allow Git access: .*project\.gitops\.read/),
     });
   });
 

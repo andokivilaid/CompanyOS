@@ -1,3 +1,4 @@
+import { cliCommand } from '../__tests__/support/cli-command.ts';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ test('loops ls prints next and last fired as "YYYY-MM-DD HH:MM UTC", and an em d
   const home = mkdtempSync(join(tmpdir(), 'kortix-loops-'));
   try {
     const base = `http://127.0.0.1:${server.port}`;
-    const child = Bun.spawn(['bun', join(import.meta.dir, '..', 'index.ts'), 'loops', 'ls', '--session', sid], {
+    const child = Bun.spawn([...cliCommand, 'loops', 'ls', '--session', sid], {
       cwd: home, stdout: 'pipe', stderr: 'pipe', env: {
         PATH: process.env.PATH ?? '', HOME: home, CI: '1', KORTIX_DISABLE_SANDBOX_ENV_FILE: '1',
         KORTIX_CONFIG_FILE: join(home, 'config.json'), KORTIX_DEFAULT_API_BASE: base,

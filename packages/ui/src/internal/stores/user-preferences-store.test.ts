@@ -75,3 +75,20 @@ describe('conversationDensity', () => {
     expect(useUserPreferencesStore.getState().preferences.conversationDensity).toBe('normal');
   });
 });
+
+describe('desktopTabs', () => {
+  beforeEach(() => {
+    useUserPreferencesStore.setState({ preferences: { ...defaults } });
+  });
+
+  it('is on by default since the desktop_tabs flag graduated', () => {
+    expect(useUserPreferencesStore.getState().preferences.desktopTabs).toBe(true);
+  });
+
+  it('turns off and back on with setDesktopTabs', () => {
+    useUserPreferencesStore.getState().setDesktopTabs(false);
+    expect(useUserPreferencesStore.getState().preferences.desktopTabs).toBe(false);
+    useUserPreferencesStore.getState().setDesktopTabs(true);
+    expect(useUserPreferencesStore.getState().preferences.desktopTabs).toBe(true);
+  });
+});

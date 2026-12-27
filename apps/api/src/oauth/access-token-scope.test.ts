@@ -25,6 +25,8 @@ describe('oauthScopeAllowsPath', () => {
     ['PUT', '/v1/workspaces/ws/iam/sso/provider'],
     ['DELETE', '/v1/accounts/acc/iam/sso/provider'],
     ['POST', '/v1/workspaces/ws/iam/sso/mappings'],
+    ['PUT', '/v1/admin/api/instance-admins/u1'],
+    ['DELETE', '/v1/admin/api/instance-admins/u1'],
   ])('a kortix token may not %s %s', (method, path) => {
     expect(oauthScopeAllowsPath(KORTIX, path, method)).toBe(false);
   });

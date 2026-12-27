@@ -7,8 +7,7 @@ import { useReducedMotion } from '../../internal/hooks/use-reduced-motion';
 import { useState } from 'react';
 
 import { BellMark } from '../../internal/notifications/notification-bell';
-import { HubLink } from '../../internal/account-hub/account-hub-location';
-import { hubTarget, type HubTarget } from '../../internal/stores/account-panel-store';
+import { UiLink } from '../../providers/ui-provider';
 import { Button } from '../../primitives/button';
 import { FadedScrollArea } from '../../primitives/faded-scroll-area';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '../../primitives/hover-card';
@@ -28,16 +27,6 @@ import { cn } from '../../internal/lib/utils';
  * Hover opens the people card of the session header's participant stack:
  * who asked and when, with one way to review.
  *
- * ## One button, not two
- *
- * The destination needs the project's `account_id`, which arrives on its own
- * query — so for the first paint there is a count but no href. That used to be
- * two fully written-out `<Button>` branches that had to be kept byte-identical
- * by hand. `asChild` already models exactly this: hand it a `HubLink` when
- * there is somewhere to go, and let it render its own `<button>` when there is
- * not. Same box, same size, click inert until the account id lands — never a
- * broken destination.
- *
  * ## Motion
  *
  * A request arriving is rare and it is the whole point of the control, so the
@@ -47,20 +36,20 @@ import { cn } from '../../internal/lib/utils';
  */
 export function AccessRequestsBell({
   requests,
-  to,
+  href: reviewPage,
   className,
 }: {
   /** The project's pending access requests, newest last as the API returns them. */
   requests: ProjectAccessRequest[];
-  /** The account hub's Access › Projects pane, scoped to this project.
-   *  `null` while `account_id` is still loading — the bell renders inert. */
-  to: HubTarget | null;
+  /** The Review page, where the requests are decided. Null where the host serves none: the bell renders inert. */
+  href: string | null;
   className?: string;
 }) {
   const t = useTranslations('hardcodedUi.i18nComplete');
   const locale = useLocale();
   const reduceMotion = useReducedMotion();
   const [open, setOpen] = useState(false);
+  const href = reviewPage && requests[0] ? `${reviewPage}?${new URLSearchParams({ id: `join:${requests[0].request_id}` })}` : null;
   const count = requests.length;
   const label = `${count} pending access request${count === 1 ? '' : 's'}`;
   const body = <BellMark count={count} needsYou icon={UserPlusIcon} />;
@@ -83,17 +72,17 @@ export function AccessRequestsBell({
           }}
           className={cn('absolute top-2 right-2 z-20', className)}
         >
-          <HoverCard open={open} onOpenChange={setOpen} openDelay={300} closeDelay={100}>
+          <HoverCard open={open} onOpenChange={setOpen}>
             <HoverCardTrigger asChild>
               <Button
-                asChild={Boolean(to)}
+                asChild={Boolean(href)}
                 type="button"
                 variant="ghost"
                 size="icon"
                 className="relative shrink-0"
                 aria-label={label}
               >
-                {to ? <HubLink to={to}>{body}</HubLink> : body}
+                {href ? <UiLink href={href}>{body}</UiLink> : body}
               </Button>
             </HoverCardTrigger>
             {/* The participant stack's card: a label and count, then rows in a
@@ -112,7 +101,7 @@ export function AccessRequestsBell({
               </div>
               <FadedScrollArea fadeColor="from-popover" fadeSize="6" className="max-h-64 overscroll-contain">
                 <ul className="p-1 pt-0">
-                  {/* Plain rows: the review happens in the account hub. */}
+                  {/* Plain rows: they are decided in Review. */}
                   {requests.map((request) => (
                     <li key={request.request_id}>
                       <div className="text-foreground flex min-h-9 items-center gap-2.5 px-2 py-1 text-sm">
@@ -129,12 +118,12 @@ export function AccessRequestsBell({
                   ))}
                 </ul>
               </FadedScrollArea>
-              {to ? (
+              {href ? (
                 <div className="border-border border-t p-1">
-                  <Button asChild variant="ghost" size="sm" className="w-full justify-center">
-                    <HubLink to={to} onClick={() => setOpen(false)}>
+                  <Button asChild variant="ghost" className="w-full justify-center">
+                    <UiLink href={href} onClick={() => setOpen(false)}>
                       {t.raw('textaff0766a5290')}
-                    </HubLink>
+                    </UiLink>
                   </Button>
                 </div>
               ) : null}

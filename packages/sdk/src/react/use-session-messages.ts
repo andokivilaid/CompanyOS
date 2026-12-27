@@ -89,7 +89,9 @@ export function usePacedStoreValue<T>(
   throttleMs: number,
 ): T {
   const current = () => read(useSyncStore.getState());
-  const [state, setState] = useState(() => ({ key, value: current() }));
+  const [state, setState] = useState<{ key: string; hasValue: boolean; value: T }>(() =>
+    throttleMs ? { key, hasValue: true, value: current() } : { key, hasValue: false, value: undefined as T },
+  );
 
   useEffect(() => {
     if (!throttleMs) return;
@@ -103,14 +105,16 @@ export function usePacedStoreValue<T>(
       if (value === shown) return;
       shown = value;
       lastShownAt = now();
-      setState({ key, value });
+      setState({ key, hasValue: true, value });
     };
     // A new key (or the switch to paced mode) shows its value at once, and
     // does not count as a paced show: the first CHANGE after it is a leading
     // edge too.
     const initial = current();
     shown = initial;
-    setState((prev) => (prev.key === key && prev.value === initial ? prev : { key, value: initial }));
+    setState((prev) =>
+      prev.hasValue && prev.key === key && prev.value === initial ? prev : { key, hasValue: true, value: initial },
+    );
     // A store change only arms the window: `read` runs in `flush`, once per window,
     // never once per event (KRTX-2880: a streaming turn changes the store per delta,
     // and `read` costs the transcript's length). An unchanged value sets no state.
@@ -127,6 +131,7 @@ export function usePacedStoreValue<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, throttleMs]);
 
+  if (!throttleMs) return undefined as T;
   // Never hand back another key's value while the effect catches up.
-  return state.key === key ? state.value : current();
+  return state.hasValue && state.key === key ? state.value : current();
 }

@@ -10,13 +10,13 @@
 // null (reading 'getItem')`. This module runs on every route (the root-layout
 // RouteChangeTracker), so an unguarded access would crash analytics on the
 // marketing site for those browsers.
-import { useEffect, useState } from 'react';
+import { track } from '@/lib/track';
+import { isDesktop } from '@kortix/ui/internal/lib/desktop';
 import {
   safeSessionGetItem,
   safeSessionSetItem,
 } from '@kortix/ui/internal/lib/storage/managed-storage';
-import { isDesktop } from '@kortix/ui/internal/lib/desktop';
-import { track } from '@/lib/track';
+import { useEffect, useState } from 'react';
 import { analyticsLocation, isAnalyticsExcludedPath } from './url-policy';
 
 // Extend the Window interface to include dataLayer
@@ -356,6 +356,18 @@ export function trackLogin(method: AuthMethod) {
  * Track cta_signup event when user clicks signup CTA on homepage
  */
 export function trackCtaSignup() {
+  pushCtaSignup();
+}
+
+/**
+ * `trackCtaSignup` for a page that names its buttons: `source` says which one was
+ * pressed (`story-go-home-end`), so PostHog can split clicks by button.
+ */
+export function trackCtaSignupFrom(source: string) {
+  pushCtaSignup(source);
+}
+
+function pushCtaSignup(source?: string) {
   if (typeof window === 'undefined') return;
 
   initDataLayer();
@@ -371,5 +383,6 @@ export function trackCtaSignup() {
   }
 
   // The same event for PostHog, with the page path as its location.
-  track('cta_signup_clicked', { location: window.location.pathname });
+  const location = window.location.pathname;
+  track('cta_signup_clicked', source ? { location, source } : { location });
 }

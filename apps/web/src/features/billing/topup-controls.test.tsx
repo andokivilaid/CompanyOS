@@ -49,6 +49,15 @@ describe('TopupControls', () => {
     );
   });
 
+  // KRTX-5777: the out-of-credits card's Enable auto top-up opens the dialog
+  // on these settings, not on the closed summary line.
+  test('autoTopupOpen opens the auto top-up settings', () => {
+    const markup = renderToStaticMarkup(
+      <TopupControls state={account(true)} variant="hero" autoTopupOpen />,
+    );
+    expect(markup).toContain('auto-topup-control');
+  });
+
   test('a member gets the fallback and no purchase control', () => {
     const markup = render(account(false));
     expect(markup).toBe('<p>ask-an-owner</p>');

@@ -128,13 +128,13 @@ export default function VaultPage() {
               </p>
             </div>
             <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => input.current?.click()}>
+              <Button variant="outline" onClick={() => input.current?.click()}>
                 <UploadSimpleIcon className="size-4" /> Upload
               </Button>
-              <Button variant="outline" size="sm" disabled={ready.length === 0} onClick={() => router.push(`/app/matters/${matter._id}/assistant`)}>
+              <Button variant="outline" disabled={ready.length === 0} onClick={() => router.push(`/app/matters/${matter._id}/assistant`)}>
                 <ChatCircleTextIcon className="size-4" /> Ask
               </Button>
-              <Button size="sm" disabled={ready.length === 0 || starting} onClick={review}>
+              <Button disabled={ready.length === 0 || starting} onClick={review}>
                 {starting ? <Loading className="size-4" /> : <TableIcon className="size-4" />} Review all
               </Button>
             </div>
@@ -153,7 +153,7 @@ export default function VaultPage() {
           </div>
 
           {term.length >= 2 && (
-            <section aria-label="Search results" className="rounded-xl border border-border bg-card">
+            <section aria-label="Search results" className="rounded-2xl border border-border bg-card">
               {hits === undefined ? (
                 <div className="space-y-2 p-3">
                   {Array.from({ length: 3 }, (_, i) => (
@@ -231,7 +231,7 @@ export default function VaultPage() {
               setDragging(false);
               void upload(Array.from(e.dataTransfer.files));
             }}
-            className={cn('rounded-xl border border-dashed border-border bg-card transition-colors', dragging && 'border-brand bg-brand/5')}
+            className={cn('rounded-2xl border border-dashed border-border bg-card transition-colors', dragging && 'border-brand bg-brand/5')}
           >
             {docs === undefined ? (
               <div className="space-y-2 p-4">
@@ -298,7 +298,7 @@ export default function VaultPage() {
                           {versions.length > 1 ? (
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
-                                <Button variant="outline" size="sm" className="h-6 gap-1 rounded-full px-2 font-mono text-[11px]" data-testid="version-picker">
+                                <Button variant="outline" className="h-6 gap-1 rounded-full px-2 font-mono text-[11px]" data-testid="version-picker">
                                   V{d.version} <CaretDownIcon className="size-3" />
                                 </Button>
                               </DropdownMenuTrigger>
@@ -341,7 +341,7 @@ export default function VaultPage() {
                         <TableCell onClick={(e) => e.stopPropagation()}>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${d.filename}`} data-testid="doc-actions">
+                              <Button variant="ghost" size="icon" aria-label={`Actions for ${d.filename}`} data-testid="doc-actions">
                                 <DotsThreeIcon className="size-4 text-muted-foreground" weight="bold" />
                               </Button>
                             </DropdownMenuTrigger>

@@ -8,6 +8,8 @@ import {
 } from '../../projects/secrets';
 import { recordAuditEvent } from '../../shared/audit';
 import { type CodexAccountLogin, loadCodexAccountLogin } from '../../secrets/account-resource';
+import { logger } from '../../lib/logger';
+import { MODEL_REFUSED } from '../../secrets/account-routing';
 import { writeRotatedAccountLogin } from './rotating-login-write';
 import {
   CodexRefreshError,
@@ -319,6 +321,31 @@ export async function refreshRefusedCodexAccountLogin(
     const winner = after?.value && !after.needsReauthAt ? parseCodexAuth(after.value) : null;
     return winner?.access && winner.access !== stored.access ? { access: winner.access, accountId: winner.accountId } : null;
   }
+}
+
+/**
+ * OpenAI answered that this account does not run the requested model (its plan
+ * ended, or never had it): store its sentence, which the account list shows and
+ * which ranks the account last for `MODEL_REFUSED_HOLD_SECONDS`. The next answer
+ * OpenAI serves on it clears the reason (`recordSubscriptionUsage`). Only when
+ * the stored token is still the refused one: a reconnect or refresh since wins.
+ */
+export async function markCodexAccountModelRefused(accountId: string, secretId: string, failedKeySha256: string, message: string): Promise<boolean> {
+  const stored = await loadCodexAccountLogin(accountId, secretId);
+  const access = stored?.value ? parseCodexAuth(stored.value)?.access : undefined;
+  if (!stored || !access || sha256(access) !== failedKeySha256) return false;
+  const [marked] = await db.update(accountSecretResources)
+    .set({ verifyStatus: MODEL_REFUSED, verifyMessage: message.slice(0, 500), verifiedAt: sql`now()` })
+    // Millisecond precision, as in `markNeedsReauth`: the precision a JavaScript `Date` read carries.
+    .where(and(
+      eq(accountSecretResources.accountId, accountId),
+      eq(accountSecretResources.secretId, secretId),
+      sql`date_trunc('milliseconds', ${accountSecretResources.updatedAt}) = ${stored.updatedAt.toISOString()}::timestamptz`,
+    ))
+    .returning({ secretId: accountSecretResources.secretId });
+  if (!marked) return false;
+  logger.warn('[codex] OpenAI refused a model on a ChatGPT account; it ranks last for a while', { secretId });
+  return true;
 }
 
 function sha256(value: string): string {

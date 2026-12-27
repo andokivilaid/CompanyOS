@@ -5,17 +5,14 @@ import { blocksOf } from '@/lib/testing/session-log';
 import {
   DISCLOSURE_UNCAPPED_HEIGHT,
   SHIMMER,
-  activityIconKey,
   burstView,
   disclosureBodyMaxHeight,
   isStalePending,
   isToolRunning,
-  isScrollPinnedToEnd,
   parseErrorContent,
   permissionLabel,
   resolveDisclosureOpen,
   samePartsList,
-  scrollFades,
   shimmerBandCenter,
   shimmerSpread,
   toolDisplayName,
@@ -153,27 +150,6 @@ describe('burstView', () => {
       });
     const view = burstView(blocksOf([answered(), answered()]), false, false);
     expect(view.steps.map((s) => s.kind)).toEqual(['block', 'block']);
-  });
-});
-
-describe('activityIconKey', () => {
-  test('maps tool names to the web icon families', () => {
-    expect(activityIconKey(call('read', 'completed'))).toBe('read');
-    expect(activityIconKey(call('write', 'completed'))).toBe('edit');
-    expect(activityIconKey(call('edit', 'completed'))).toBe('edit');
-    expect(activityIconKey(call('apply_patch', 'completed'))).toBe('edit');
-    expect(activityIconKey(call('bash', 'completed'))).toBe('shell');
-    expect(activityIconKey(call('glob', 'completed'))).toBe('search');
-    expect(activityIconKey(call('grep', 'completed'))).toBe('search');
-    expect(activityIconKey(call('list', 'completed'))).toBe('list');
-    expect(activityIconKey(call('web-search', 'completed'))).toBe('web');
-    expect(activityIconKey(call('webfetch', 'completed'))).toBe('web');
-    expect(activityIconKey(call('scrape-webpage', 'completed'))).toBe('web');
-    expect(activityIconKey(call('task', 'completed'))).toBe('delegate');
-    expect(activityIconKey(call('skill', 'completed'))).toBe('skill');
-    expect(activityIconKey(call('oc-read', 'completed'))).toBe('read');
-    expect(activityIconKey(call('linear/create_issue', 'completed'))).toBe('generic');
-    expect(activityIconKey(blocksOf([reasoning('x')])[0]!)).toBe('generic');
   });
 });
 
@@ -320,23 +296,5 @@ describe('disclosure body max height', () => {
     expect(disclosureBodyMaxHeight(-0.2, 480)).toBe(0);
     expect(disclosureBodyMaxHeight(1.3, 480)).toBe(DISCLOSURE_UNCAPPED_HEIGHT);
     expect(disclosureBodyMaxHeight(0.5, -10)).toBe(0);
-  });
-});
-
-// ─── Scroll fades ───────────────────────────────────────────────────────────
-
-describe('scroll fades', () => {
-  test('scroll fades: none when content fits, end only at the top, both mid-way, start only at the end', () => {
-    expect(scrollFades(0, 100, 199)).toEqual({ start: false, end: false });
-    expect(scrollFades(0, 400, 199)).toEqual({ start: false, end: true });
-    expect(scrollFades(100, 400, 199)).toEqual({ start: true, end: true });
-    expect(scrollFades(201, 400, 199)).toEqual({ start: true, end: false });
-  });
-
-  test('pinned to the newest text until the reader scrolls up, and again once back at the end', () => {
-    expect(isScrollPinnedToEnd(0, 100, 199)).toBe(true);
-    expect(isScrollPinnedToEnd(201, 400, 199)).toBe(true);
-    expect(isScrollPinnedToEnd(190, 400, 199)).toBe(true);
-    expect(isScrollPinnedToEnd(50, 400, 199)).toBe(false);
   });
 });

@@ -72,6 +72,19 @@ test('project(id) handle binds the id and hits the right endpoint', async () => 
   expect(last().method).toBe('GET');
 });
 
+test('project(id).events binds the project id: list, emit, types', async () => {
+  const events = kortix.project('PID123').events;
+  await events.list({ after: '77.3', types: ['sales.*'] }).catch(() => undefined);
+  expect(last().url).toContain('/workspaces/PID123/events?after=77.3&type=sales.*');
+  await events.emit({ type: 'deal.stage.changed', data: { stage: 'won' } }).catch(() => undefined);
+  expect(last().method).toBe('POST');
+  expect(last().body).toEqual({ type: 'deal.stage.changed', data: { stage: 'won' } });
+  await events.types().catch(() => undefined);
+  expect(last().url).toContain('/workspaces/PID123/events/types');
+  expect(typeof events.get).toBe('function');
+  expect(typeof events.tail).toBe('function');
+});
+
 test('project(id).apps binds the project id on every capability call', async () => {
   const apps = kortix.project('PID123').apps;
   await apps.token('A1').catch(() => undefined);
@@ -82,6 +95,20 @@ test('project(id).apps binds the project id on every capability call', async () 
     expect(retired in apps).toBe(false);
   }
   expect('backends' in kortix.project('PID123')).toBe(false);
+});
+
+test('project(id).apps.domains binds the project id: list, add, get, verify, remove', async () => {
+  const domains = kortix.project('PID123').apps.domains;
+  await domains.list('A1').catch(() => undefined);
+  expect(last()).toMatchObject({ method: 'GET', url: 'http://test.local/workspaces/PID123/apps/A1/domains' });
+  await domains.add('A1', 'app.shop.example').catch(() => undefined);
+  expect(last()).toMatchObject({ method: 'POST', url: 'http://test.local/workspaces/PID123/apps/A1/domains', body: { hostname: 'app.shop.example' } });
+  await domains.get('A1', 'D1').catch(() => undefined);
+  expect(last()).toMatchObject({ method: 'GET', url: 'http://test.local/workspaces/PID123/apps/A1/domains/D1' });
+  await domains.verify('A1', 'D1').catch(() => undefined);
+  expect(last()).toMatchObject({ method: 'POST', url: 'http://test.local/workspaces/PID123/apps/A1/domains/D1/verify' });
+  await domains.remove('A1', 'D1').catch(() => undefined);
+  expect(last()).toMatchObject({ method: 'DELETE', url: 'http://test.local/workspaces/PID123/apps/A1/domains/D1' });
 });
 
 test('project(id).apps exposes the complete App lifecycle with the project id bound', async () => {
@@ -426,6 +453,14 @@ test('project(id).gateway.routing binds policy CRUD and preview to the project',
 
   await kortix.project('PID123').gateway.routing.reset();
   expect(last().method).toBe('DELETE');
+
+  await kortix.project('PID123').gateway.routing.setAgent('reviewer', { models: [], fallbackOn: 'transient' });
+  expect(last().url).toContain('/workspaces/PID123/gateway/routing-policy/agents/reviewer');
+  expect(last().method).toBe('PUT');
+
+  await kortix.project('PID123').gateway.routing.resetAgent('reviewer');
+  expect(last().url).toContain('/workspaces/PID123/gateway/routing-policy/agents/reviewer');
+  expect(last().method).toBe('DELETE');
 });
 
 test('project(id).channels covers slack and email', async () => {
@@ -434,6 +469,28 @@ test('project(id).channels covers slack and email', async () => {
 
   await kortix.project('PID123').channels.email.mode();
   expect(last().url).toContain('/workspaces/PID123/channels/email/mode');
+
+  await kortix.project('PID123').channels.health();
+  expect(last()).toMatchObject({ method: 'GET', url: 'http://test.local/workspaces/PID123/channels/health' });
+});
+
+test('project(id).channels.phone binds the project id on every number call', async () => {
+  const phone = kortix.project('PID123').channels.phone;
+  const base = 'http://test.local/workspaces/PID123/channels/phone';
+  await phone.available({ area_code: '415' });
+  expect(last()).toMatchObject({ method: 'GET', url: `${base}/available?area_code=415` });
+  await phone.numbers.list();
+  expect(last()).toMatchObject({ method: 'GET', url: `${base}/numbers` });
+  await phone.numbers.add({ phone_number: '+15550100001', share: 'project' });
+  expect(last()).toMatchObject({
+    method: 'POST',
+    url: `${base}/numbers`,
+    body: { phone_number: '+15550100001', share: 'project' },
+  });
+  await phone.numbers.update('C1', { inbound_calls: 'voicemail' });
+  expect(last()).toMatchObject({ method: 'PATCH', url: `${base}/numbers/C1`, body: { inbound_calls: 'voicemail' } });
+  await phone.numbers.remove('C1');
+  expect(last()).toMatchObject({ method: 'DELETE', url: `${base}/numbers/C1` });
 });
 
 test('project(id).channels.telegram binds the project id on every call', async () => {
@@ -519,6 +576,15 @@ test('project(id).setAgentScope binds the project id + agent name', async () => 
   expect(last().method).toBe('PUT');
 });
 
+test('project(id).agentFileScope reads and saves the caller’s file scope for one agent', async () => {
+  await kortix.project('PID123').agentFileScope.get('researcher');
+  expect(last().url).toContain('/workspaces/PID123/agents/researcher/file-scope');
+  expect(last().method).toBe('GET');
+  await kortix.project('PID123').agentFileScope.set('researcher', ['notes']);
+  expect(last().url).toContain('/workspaces/PID123/agents/researcher/file-scope');
+  expect(last().method).toBe('PUT');
+});
+
 test('kortix.github covers install/list/link/repo endpoints (account-scoped, not project-scoped)', async () => {
   await kortix.github.getInstallation('ACC1');
   expect(last().url).toContain('/workspaces/github/installation?account_id=ACC1');
@@ -541,7 +607,7 @@ test('kortix.sandboxShares hits /p/share (sandbox-scoped, not project-scoped)', 
 });
 
 // ── wave 4: account-invite lifecycle, resource-grants CRUD, group-grant
-// attach/detach, connector extras (pipedream/policies/oauth), and the
+// attach/detach, connector extras (connect/policies/oauth), and the
 // remaining project-level admin toggles ────────────────────────────────────
 
 test('kortix.accounts covers cancel/resend invite (account-scoped)', async () => {
@@ -644,7 +710,7 @@ test('project(id).claudeSubscription covers status, sign-in, token and disconnec
 
 });
 
-test('project(id).connectors covers credential-mode/sensitive/policies/pipedream', async () => {
+test('project(id).connectors covers credential-mode/sensitive/policies/connect', async () => {
   await kortix.project('PID123').connectors.auth.discover({
     slug: 'hubspot',
     provider: 'postman',
@@ -700,9 +766,6 @@ test('project(id).connectors covers credential-mode/sensitive/policies/pipedream
   expect(last().url).toContain('/connectors/workspaces/PID123/connectors/gmail/policy-sets/readers');
   expect(last().method).toBe('DELETE');
 
-  await kortix.project('PID123').connectors.pipedream.listApps('gmail');
-  expect(last().url).toContain('/connectors/workspaces/PID123/pipedream/apps?q=gmail');
-
   await kortix.project('PID123').connectors.discover.list('notion');
   expect(last().url).toContain('/connectors/workspaces/PID123/discover/connectors?q=notion');
 
@@ -724,11 +787,11 @@ test('project(id).connectors covers credential-mode/sensitive/policies/pipedream
   expect(last().url).toContain('/connectors/workspaces/PID123/discover/install');
   expect(last().method).toBe('POST');
 
-  await kortix.project('PID123').connectors.pipedream.connect('gmail-1');
+  await kortix.project('PID123').connectors.connect('gmail-1');
   expect(last().url).toContain('/connectors/workspaces/PID123/connectors/gmail-1/connect');
   expect(last().method).toBe('POST');
 
-  await kortix.project('PID123').connectors.pipedream.finalize('gmail-1');
+  await kortix.project('PID123').connectors.finalize('gmail-1');
   expect(last().url).toContain('/connectors/workspaces/PID123/connectors/gmail-1/connect/finalize');
   expect(last().method).toBe('POST');
 
@@ -744,6 +807,14 @@ test('project(id).connectors covers credential-mode/sensitive/policies/pipedream
 test('project(id).connectors exposes the connection lifecycle', async () => {
   await kortix.project('PID123').connectors.connections.list();
   expect(last().url).toContain('/workspaces/PID123/connections');
+
+  await kortix.project('PID123').connectors.connections.connect('connection-1');
+  expect(last().url).toBe('http://test.local/workspaces/PID123/connections/connection-1/connect');
+  expect(last().method).toBe('POST');
+
+  await kortix.project('PID123').connectors.connections.finalize('connection-1');
+  expect(last().url).toBe('http://test.local/workspaces/PID123/connections/connection-1/connect/finalize');
+  expect(last().method).toBe('POST');
 
   await kortix.project('PID123').connectors.connections.reconcile({
     connector_alias: 'gmail',
@@ -785,7 +856,7 @@ test('project(id) covers experimental-feature toggle, sandbox provider pin, and 
   expect(last().url).toContain('/workspaces/PID123/default-agent');
   expect(last().method).toBe('PUT');
 
-  await kortix.project('PID123').sandbox.setProvider('daytona');
+  await kortix.project('PID123').sandbox.setProvider('platinum');
   expect(last().url).toContain('/workspaces/PID123/sandbox-provider');
   expect(last().method).toBe('PATCH');
 
@@ -859,12 +930,6 @@ test('session(...).log reads one page of the stored session log', async () => {
   // The stub answers no page shape, so the read rejects after the request.
   await expect(kortix.session('PID123', 'SID456').log({ thread: 'ses_c', limit: 5 })).rejects.toThrow('not a session log page');
   expect(last().url).toContain('/workspaces/PID123/sessions/SID456/log?thread=ses_c&limit=5');
-});
-
-test('session(...).transcript hits the compact transcript endpoint with limit/chars', async () => {
-  await kortix.session('PID123', 'SID456').transcript({ limit: 10, chars: 200 });
-  expect(last().url).toContain('/workspaces/PID123/sessions/SID456/transcript?limit=10&chars=200');
-  expect(last().method).toBe('GET');
 });
 
 // The TUI's Repository screen reads a non-default branch's history: the facade
@@ -1284,13 +1349,46 @@ test('send applies persisted session defaults when the OpenCode pin came from a 
     (call) => call.url.endsWith('/workspaces/PROJ/sessions/SESS-INHERITED/prompts') && call.method === 'POST',
   );
   expect(promptCall?.body).toMatchObject({
-    overrides: { agent: 'kortix', model: { providerID: 'kortix', modelID: 'glm-5.3-flash' } },
+    overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3-flash' } },
     parts: [{ type: 'text', text: 'hello from inherited state' }],
     // Minted here with no transcript to place it against: the server places it.
     remint_on_delivery: true,
   });
   expect(promptCall?.body.message_id).toMatch(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
   expect(typeof promptCall?.body.client_message_id).toBe('string');
+  // The saved agent runs without being named: a named agent is a switch (KRTX-5912).
+  expect(promptCall?.body.overrides.agent).toBeUndefined();
+});
+
+test('send after switchAgent names no agent: the session runs its saved agent, never the one cached before the switch', async () => {
+  let savedAgent = 'kortix';
+  globalThis.fetch = mock(async (input: unknown, init?: RequestInit) => {
+    const url = requestUrl(input);
+    const request = input instanceof Request ? input : null;
+    const bodyText = request ? await request.clone().text() : String(init?.body ?? '');
+    const body = bodyText ? JSON.parse(bodyText) : undefined;
+    calls.push({ url, method: request?.method ?? init?.method ?? 'GET', body });
+    if (url.includes('/sessions/SESS-SWITCH/start')) return jsonResponse(sessionStartPayload('sb-switch', 'shared-snapshot-pin'));
+    if (url.endsWith('/workspaces/PROJ/sessions/SESS-SWITCH/agent')) {
+      const previous = savedAgent;
+      savedAgent = body.agent_name;
+      return jsonResponse({ agent_name: savedAgent, previous_agent: previous, applied_live: true });
+    }
+    if (url.endsWith('/workspaces/PROJ/sessions/SESS-SWITCH')) {
+      return jsonResponse({ session_id: 'SESS-SWITCH', agent_name: savedAgent, metadata: { model: 'kortix/glm-5.3-flash' } });
+    }
+    return jsonResponse({ ok: true });
+  }) as unknown as typeof fetch;
+
+  const handle = createKortix({ backendUrl: 'http://test.local', getToken: async () => 'tok' }).session('PROJ', 'SESS-SWITCH');
+  handle.setAgent('kortix');
+  await handle.send('before the switch');
+  await handle.switchAgent('reviewer');
+  await handle.send('after the switch');
+
+  const prompts = calls.filter((call) => call.url.endsWith('/workspaces/PROJ/sessions/SESS-SWITCH/prompts') && call.method === 'POST');
+  expect(prompts.map((call) => call.body.overrides.agent)).toEqual(['kortix', undefined]);
+  expect(savedAgent).toBe('reviewer');
 });
 
 test('changeModel invalidates the persisted default before the next send', async () => {
@@ -1406,7 +1504,8 @@ test('per-call and handle prompt choices override persisted session defaults', a
     (call) => call.url.endsWith('/workspaces/PROJ/sessions/SESS-OVERRIDES/prompts') && call.method === 'POST',
   );
   expect(prompts.map((call) => call.body.overrides)).toEqual([
-    { model: { providerID: 'persisted', modelID: 'model' }, agent: 'persisted-agent' },
+    // The persisted agent is not named: the server runs it, and a named agent is a switch (KRTX-5912).
+    { model: { providerID: 'persisted', modelID: 'model' } },
     { model: { providerID: 'sticky', modelID: 'model' }, agent: 'sticky-agent' },
     { model: { providerID: 'per-call', modelID: 'model' }, agent: 'per-call-agent' },
   ]);
@@ -1458,7 +1557,7 @@ test('a failed persisted-default read is retried by the next send', async () => 
   );
   expect(prompts).toHaveLength(1);
   expect(prompts[0]?.body).toMatchObject({
-    overrides: { model: { providerID: 'persisted', modelID: 'model' }, agent: 'persisted-agent' },
+    overrides: { model: { providerID: 'persisted', modelID: 'model' } },
     parts: [{ type: 'text', text: 'second' }],
   });
 });
@@ -1755,6 +1854,7 @@ test('session(...).files hits THIS session\'s own runtime URL, not whichever ses
       return jsonResponse(sessionStartPayload('sb-files-a', 'ocs-files-a'));
     if (url.includes('/sessions/FILES-B/start'))
       return jsonResponse(sessionStartPayload('sb-files-b', 'ocs-files-b'));
+    if (url.includes('/workspace-volume/')) return jsonResponse({ code: 'no_workspace_volume' }, 404);
     if (url.includes('/file?path=')) return jsonResponse([]);
     return jsonResponse({ ok: true });
   }) as unknown as typeof fetch;
@@ -2038,11 +2138,20 @@ test('session attachments upload before runtime initialization', async () => {
   expect(last().method).toBe('POST');
 });
 
+test('project dictation reads its price and sends a clip to the workspace route', async () => {
+  await kortix.project('PID123').dictation.info();
+  expect(last().url).toContain('/workspaces/PID123/dictation');
+  expect(last().method).toBe('GET');
+  await kortix.project('PID123').dictation.transcribe(new Blob(['x'], { type: 'audio/webm' }), { surface: 'web' });
+  expect(last().url).toContain('/workspaces/PID123/dictation');
+  expect(last().method).toBe('POST');
+});
+
 test('the facade carries the connect owner through to both connect surfaces', async () => {
   // The web host and the CLI both pick the owner in the UI and hand it to the
   // facade; if the facade dropped it, every account would be created under the
   // API's default and the "Connect shared account" button would be a lie.
-  await kortix.project('PID123').connectors.pipedream.connect('slack-1', { owner: 'project' });
+  await kortix.project('PID123').connectors.connect('slack-1', { owner: 'project' });
   expect(last().url).toBe(
     'http://test.local/connectors/workspaces/PID123/connectors/slack-1/connect',
   );
@@ -2054,9 +2163,9 @@ test('the facade carries the connect owner through to both connect surfaces', as
   expect(last().body).toEqual({ slug: 'slack-1', owner: 'me' });
 });
 
-test('project-bound session retains both ids for transcript', async () => {
-  await kortix.project('BOUND_PROJECT').session('BOUND_SESSION').transcript();
-  expect(last().url).toContain('/workspaces/BOUND_PROJECT/sessions/BOUND_SESSION/transcript');
+test('project-bound session retains both ids for its log', async () => {
+  await kortix.project('BOUND_PROJECT').session('BOUND_SESSION').log().catch(() => null);
+  expect(last().url).toContain('/workspaces/BOUND_PROJECT/sessions/BOUND_SESSION/log');
 });
 
 test('project agent identities retains its bound project id', async () => {

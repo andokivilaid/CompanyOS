@@ -17,7 +17,6 @@ import {
   CheckIcon,
   CircleIcon,
   ClockIcon,
-  CopyIcon,
   DotIcon,
   EnvelopeIcon,
   EyedropperIcon,
@@ -51,6 +50,7 @@ import {
   XIcon,
   type IconProps,
 } from '@phosphor-icons/react';
+import { Copy } from '../icons';
 
 /**
  * Phosphor's own prop contract — `size`, `color`, `weight`, `mirrored`, plus
@@ -121,7 +121,7 @@ export const defaultIcons: Record<IconName, IconComponent> = {
   'chevron-down': CaretDownIcon,
   pipette: EyedropperIcon,
   x: XIcon,
-  copy: CopyIcon,
+  copy: Copy,
   menu: ListIcon,
   dot: DotIcon,
   monitor: MonitorIcon,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { HTTPException } from 'hono/http-exception';
-import { COST_READ_CODE, COST_READ_MAX_WAITING, withCostReadGuard } from './cost-read-guard';
+import { COST_READ_CODE, COST_READ_MAX_WAITING, createReadPermits, withCostReadGuard } from './cost-read-guard';
 
 function deferred() {
   let resolve!: () => void;
@@ -88,5 +88,41 @@ describe('withCostReadGuard', () => {
     gate.resolve();
     await Promise.all(held);
     expect(await withCostReadGuard(async () => 'x')).toBe('x');
+  });
+});
+
+describe('createReadPermits', () => {
+  test('runs `limit` reads at once, queues `maxWaiting` more, refuses the next with the same 429', async () => {
+    const withPermit = createReadPermits({ limit: 2, maxWaiting: 3, message: 'busy runs' });
+    const gate = deferred();
+    let active = 0;
+    let peak = 0;
+    const read = async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await gate.promise;
+      active -= 1;
+    };
+    const held = Array.from({ length: 2 + 3 }, () => withPermit(read));
+    await Promise.resolve();
+    expect(active).toBe(2);
+    const res = await refusal(withPermit(async () => 'never'));
+    expect(res.status).toBe(429);
+    expect(res.headers.get('retry-after')).toBe('5');
+    expect(await res.json()).toMatchObject({ code: COST_READ_CODE, message: 'busy runs' });
+    gate.resolve();
+    await Promise.all(held);
+    expect(peak).toBe(2);
+    expect(await withPermit(async () => 'free again')).toBe('free again');
+  });
+
+  test('each guard counts only its own reads', async () => {
+    const runs = createReadPermits({ limit: 1, maxWaiting: 0, message: 'busy runs' });
+    const gate = deferred();
+    const held = runs(() => gate.promise);
+    expect(await withCostReadGuard(async () => 'explorer read')).toBe('explorer read');
+    expect((await refusal(runs(async () => 'x'))).status).toBe(429);
+    gate.resolve();
+    await held;
   });
 });

@@ -103,7 +103,7 @@ export function PillarsBand() {
               </ul>
               <Link
                 href={href}
-                className="text-foreground hover:text-muted-foreground outline-ring duration-normal inline-flex w-fit items-center gap-1.5 rounded-sm text-sm font-medium transition-colors ease-out focus-visible:outline-2 focus-visible:outline-offset-2"
+                className="text-foreground hover:text-muted-foreground outline-ring duration-normal inline-flex w-fit items-center gap-1.5 rounded-md text-sm font-medium transition-colors ease-out focus-visible:outline-2 focus-visible:outline-offset-2"
               >
                 {tMarketing('text1445799c033a')}
                 <ArrowRightIcon className="size-3.5" aria-hidden />

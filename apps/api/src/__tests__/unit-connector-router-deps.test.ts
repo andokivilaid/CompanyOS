@@ -26,7 +26,6 @@ const REQUIRED_DEP_KEYS = [
   'listDiscoverSections',
   'getDiscoverConnector',
   'discoverConnectorAuth',
-  'listPipedreamApps',
   'getProjectPolicies',
   'setProjectPolicies',
   // Optional on GatewayDeps; without it Slack/Teams reads reach every

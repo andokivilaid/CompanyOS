@@ -3,7 +3,7 @@
 import { Button } from '../../primitives/button';
 import { errorToast } from '../../primitives/toast';
 import { useTranslations } from '../../i18n';
-import { AgentFace, AgentStatus } from './agent-surface';
+import { AgentChip, AgentStatus } from './agent-surface';
 import { peerHandleLabel } from '@kortix/shared';
 import { heldMessages, type PeerMessage } from '@kortix/sdk';
 import { usePeerMessages } from '@kortix/sdk/react';
@@ -34,16 +34,11 @@ export function HeldMessageCard({ message, pending, onApprove, onDeny }: HeldMes
     <div
       data-held-message={message.id}
       data-testid="held-message-card"
-      className="border-border bg-background flex min-w-0 gap-1.5 rounded-lg border p-3 text-sm"
+      className="border-border bg-background flex min-w-0 gap-1.5 rounded-xl border p-3 text-sm"
     >
-      <span className="flex h-5 shrink-0 items-center">
-        <AgentFace handle={handle} />
-      </span>
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-          <span className="text-foreground max-w-40 min-w-0 truncate font-medium" title={name}>
-            {name}
-          </span>
+          <AgentChip handle={handle} name={name} />
           <span className="text-muted-foreground min-w-0 flex-1">{shutdown ? t('asksStop') : t('wantsToSend')}</span>
           <AgentStatus status="needs-you" label={t('needsApproval')} />
         </div>
@@ -54,10 +49,10 @@ export function HeldMessageCard({ message, pending, onApprove, onDeny }: HeldMes
         </p>
         <div className="flex min-w-0 items-center gap-2">
           <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">{t('expires')}</span>
-          <Button type="button" size="xs" variant="secondary" disabled={pending !== null} aria-busy={pending === 'deny'} onClick={onDeny}>
+          <Button type="button" variant="secondary" disabled={pending !== null} aria-busy={pending === 'deny'} onClick={onDeny}>
             {t('deny')}
           </Button>
-          <Button type="button" size="xs" disabled={pending !== null} aria-busy={pending === 'approve'} onClick={onApprove}>
+          <Button type="button" disabled={pending !== null} aria-busy={pending === 'approve'} onClick={onApprove}>
             {t('approve')}
           </Button>
         </div>

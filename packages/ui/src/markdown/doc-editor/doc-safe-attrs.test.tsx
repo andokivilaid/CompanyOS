@@ -70,7 +70,7 @@ afterEach(async () => {
 
 /** A mounted editor pane with the doc schema. */
 async function mountPane(markdownHtml = '<p>Before.</p>') {
-  const editor = new Editor({ extensions: docExtensions({ editable: true, placeholder: () => '' }), content: markdownHtml });
+  const editor = new Editor({ extensions: docExtensions({ placeholder: () => '' }), content: markdownHtml });
   const host = browser.document.createElement('div');
   browser.document.body.appendChild(host);
   root = createRoot(host as unknown as HTMLElement, { onUncaughtError: (error) => errors.push(error), onCaughtError: () => {} });
@@ -144,7 +144,9 @@ describe('a node view that throws', () => {
       throw new Error('synthetic node view failure');
     }
     const Safe = safeNodeView(Broken);
-    const props = { node: { attrs: {} } } as unknown as ReactNodeViewProps;
+    // A node view always gets its editor: the view follows its mode.
+    const editor = new Editor({ extensions: docExtensions({ placeholder: () => '' }) });
+    const props = { node: { attrs: {} }, editor } as unknown as ReactNodeViewProps;
     const host = browser.document.createElement('div');
     browser.document.body.appendChild(host);
     root = createRoot(host as unknown as HTMLElement, { onUncaughtError: (error) => errors.push(error), onCaughtError: () => {} });
@@ -159,5 +161,6 @@ describe('a node view that throws', () => {
     expect(errors).toEqual([]);
     expect(host.textContent).toContain('Around.');
     expect(host.querySelector('[data-node-error]')).not.toBeNull();
+    editor.destroy();
   });
 });

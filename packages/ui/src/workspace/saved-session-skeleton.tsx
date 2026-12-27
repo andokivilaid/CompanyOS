@@ -85,7 +85,7 @@ export function SavedSessionSkeleton({
                 when it speaks, keeps its text off the pulsing bars. */}
             {status ? (
               <div className="absolute inset-0 flex items-center justify-center px-4">
-                <div className="bg-background border-border rounded-xl border py-4 empty:hidden">
+                <div className="bg-background border-border rounded-2xl border py-4 empty:hidden">
                   {status}
                 </div>
               </div>
@@ -97,7 +97,7 @@ export function SavedSessionSkeleton({
             <SkeletonBar
               phase={shape.composerPhase}
               phases={shape.phases}
-              className="h-28 w-full rounded-xl"
+              className="h-28 w-full rounded-2xl"
             />
           </div>
         </SessionBodyRow>

@@ -2,7 +2,8 @@ import { promptAttachments } from '@kortix/db';
 import { PROMPT_ATTACHMENT_TTL_MS } from '@kortix/shared';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../shared/db';
-import { PromptAttachmentError, type PromptAttachmentScope, storage, storageUnavailable, storageWriteFailure, chunkedMode, chunkBytes, formatBytes, filePath, chunkPath, metadata, assertOwner, assertUnexpired, selectAttachment, digest, download, STORAGE_TIMEOUT_MS, COMPLETE_BOUND_MS, FINALIZE_LEASE_MS } from './prompt-attachment-storage';
+import { checkUploadType, UPLOAD_SNIFF_BYTES, uploadTypeError } from '../shared/upload-type-policy';
+import { PromptAttachmentError, type PromptAttachmentScope, storage, storageUnavailable, storageWriteFailure, chunkedMode, chunkBytes, formatBytes, filePath, chunkPath, metadata, assertOwner, assertUnexpired, selectAttachment, digest, download, STORAGE_TIMEOUT_MS, COMPLETE_BOUND_MS, FINALIZE_LEASE_MS, storedAttachmentMime } from './prompt-attachment-storage';
 
 /** Chunked assembly holds one whole file in memory; this bounds it per process. */
 const MAX_CHUNKED_FINALIZATIONS = 2;
@@ -196,15 +197,29 @@ export async function completeChunkedPromptAttachment(
       const failedRead = reads.find((result) => result.status === 'rejected');
       if (failedRead?.status === 'rejected') throw failedRead.reason;
       if (Date.now() > assemblyDeadline) throw timedOut();
+      const typed = checkUploadType({ surface: 'chat_attachment', filename: row.filename, mime: row.mime, head: bytes.subarray(0, UPLOAD_SNIFF_BYTES) });
+      if (!typed.ok) {
+        // A retry cannot change the bytes: the attachment is over, as in direct mode.
+        await db
+          .update(promptAttachments)
+          .set({ status: 'failed', finalizeToken: null, updatedAt: new Date() })
+          .where(and(eq(promptAttachments.attachmentId, attachmentId), eq(promptAttachments.finalizeToken, token)));
+        void storage()
+          .remove(Array.from({ length: count }, (_, i) => chunkPath(row, i)))
+          .catch(() => {});
+        throw uploadTypeError(typed);
+      }
+      // The type the bytes have, not the one the client declared.
+      const mime = storedAttachmentMime(typed.mime);
       const hash = digest(bytes);
       const { error } = await storage().upload(filePath(row), bytes, {
         upsert: true,
-        contentType: row.mime,
+        contentType: mime,
       });
       if (error) throw storageWriteFailure(error, 'Attachment processing failed. Retry this file.');
       const [ready] = await db
         .update(promptAttachments)
-        .set({ status: 'ready', sha256: hash, finalizeToken: null, updatedAt: new Date() })
+        .set({ status: 'ready', mime, sha256: hash, finalizeToken: null, updatedAt: new Date() })
         .where(
           and(
             eq(promptAttachments.attachmentId, attachmentId),

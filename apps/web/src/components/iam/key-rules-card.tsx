@@ -77,21 +77,21 @@ export function KeyRulesCard({ accountId, canManage }: KeyRulesCardProps) {
   });
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-3">
       <SettingsSubsectionHeader
         title={tI18nComplete.raw('texte281baa165a7')}
         description={tI18nComplete.raw('text24d906bf39fc')}
       />
 
       {query.isLoading ? (
-        <Skeleton className="h-40 w-full rounded-md" />
+        <KeyRulesSkeleton canManage={canManage} />
       ) : query.isError || !query.data ? (
         <ErrorState
           size="sm"
           title={tI18nComplete.raw('texta9ca0174bcc8')}
           description={query.error instanceof Error ? query.error.message : undefined}
           action={
-            <Button variant="outline" size="sm" onClick={() => query.refetch()}>
+            <Button variant="outline" onClick={() => query.refetch()}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
@@ -105,6 +105,41 @@ export function KeyRulesCard({ accountId, canManage }: KeyRulesCardProps) {
         />
       )}
     </section>
+  );
+}
+
+/**
+ * The loaded form's frame while the policy loads: the three rows with their
+ * real labels and help lines, the switch and the day fields as bars, and the
+ * Save row under the card.
+ */
+function KeyRulesSkeleton({ canManage }: { canManage?: boolean }) {
+  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const days = (
+    <>
+      <Skeleton className="h-[29px] w-28 shrink-0 rounded-lg py-0" />
+      <span className="text-muted-foreground text-xs">{tI18nComplete.raw('textab51004e9d71')}</span>
+    </>
+  );
+  return (
+    <div className="space-y-3" aria-busy>
+      <SettingsRowGroup>
+        <SettingsRow label={tI18nComplete.raw('textcbb581776dc1')} description={tI18nComplete.raw('textc93b334b170e')}>
+          <Skeleton className="h-5 w-9 shrink-0 rounded-full py-0" />
+        </SettingsRow>
+        <SettingsRow label={tI18nComplete.raw('textbcb9069a33fc')} description={tI18nComplete.raw('textc7f5f12b1dc5')}>
+          {days}
+        </SettingsRow>
+        <SettingsRow label={tI18nComplete.raw('text02707e927e25')} description={tI18nComplete.raw('text329d41e4b529')}>
+          {days}
+        </SettingsRow>
+      </SettingsRowGroup>
+      {canManage ? (
+        <div className="flex justify-end">
+          <Skeleton className="h-[29px] w-14 rounded-lg py-0" />
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -195,7 +230,7 @@ function KeyRulesForm({
             inputMode="numeric"
             disabled={disabled}
             variant="popover"
-            className="h-8 w-28 tabular-nums"
+            className="w-28 tabular-nums"
             aria-label={tI18nComplete.raw('text127da196f663')}
           />
           <span className="text-muted-foreground text-xs">
@@ -213,7 +248,7 @@ function KeyRulesForm({
             inputMode="numeric"
             disabled={disabled}
             variant="popover"
-            className="h-8 w-28 tabular-nums"
+            className="w-28 tabular-nums"
             aria-label={tI18nComplete.raw('text3b05fd3cdf59')}
           />
           <span className="text-muted-foreground text-xs">
@@ -230,7 +265,6 @@ function KeyRulesForm({
               always enabled invites a pointless PATCH and reads as unsaved
               work when there is none. */}
           <Button
-            size="sm"
             onClick={save}
             disabled={!dirty || mutation.isPending}
             className="gap-1.5"

@@ -4,6 +4,7 @@ import { Button } from '../../primitives/button';
 import Loading from '../../primitives/loading';
 import { CountBadge } from '../../primitives/count-badge';
 import { parseNoticeBatch } from '../turn/subagent-notice';
+import { STALE_RUNTIME_DELIVERY_ERROR } from '@kortix/shared';
 import { useTranslations } from '../../i18n';
 import { cn } from '../../lib/utils';
 import {
@@ -140,7 +141,7 @@ function QueuedMessageText({ row }: { row: QueueRow }) {
       {expandable ? (
         <button
           type="button"
-          className="focus-visible:outline-ring flex w-full min-w-0 items-start gap-2 rounded-sm text-left focus-visible:outline-2"
+          className="focus-visible:outline-ring flex w-full min-w-0 items-start gap-2 rounded-md text-left focus-visible:outline-2"
           aria-expanded={open}
           aria-controls={contentId}
           onClick={() => setOpen((value) => !value)}
@@ -246,7 +247,7 @@ export function QueuedPromptList({
   const editingRow = (text: string) => (
     <li
       data-queued-editing
-      className="flex min-h-8 items-center gap-2 rounded-md border border-dashed px-2 py-0.5"
+      className="flex min-h-8 items-center gap-2 rounded-lg border border-dashed px-2 py-0.5"
     >
       <PencilSimpleIcon className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
       <p className="text-muted-foreground min-w-0 flex-1 truncate text-sm">{text}</p>
@@ -255,7 +256,7 @@ export function QueuedPromptList({
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon"
           className="text-muted-foreground shrink-0"
           aria-label={common('cancel')}
           onClick={onCancelEdit}
@@ -270,7 +271,6 @@ export function QueuedPromptList({
     <Button
       type="button"
       variant="ghost"
-      size="xs"
       className="h-6 gap-1 px-2 text-xs"
       disabled={resumePending}
       onClick={onResume}
@@ -283,7 +283,7 @@ export function QueuedPromptList({
   return (
     <section
       aria-label={t('queueList')}
-      className="bg-background border-border flex w-full flex-col rounded-lg border p-1"
+      className="bg-background border-border flex w-full flex-col rounded-xl border p-1"
     >
       {/* Paused with nothing listed: the pause is the whole card. With rows,
           the header below carries it instead. */}
@@ -313,7 +313,7 @@ export function QueuedPromptList({
             <Button
               type="button"
               variant="ghost"
-              size="icon-xs"
+              size="icon"
               className={cn(!collapsed ? 'rotate-180' : 'rotate-0')}
               aria-label={collapsed ? t('expandQueue') : t('collapseQueue')}
               aria-expanded={!collapsed}
@@ -343,7 +343,7 @@ export function QueuedPromptList({
                   <li
                     data-queued-prompt-id={row.id}
                     data-queued-state={row.state}
-                    className="group/queued hover:bg-hover flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-transparent px-2 py-0.5"
+                    className="group/queued hover:bg-hover flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-transparent px-2 py-0.5"
                   >
                     <div className="text-foreground min-w-0 flex-1 text-sm break-words">
                       <QueuedMessageText row={row} />
@@ -373,9 +373,25 @@ export function QueuedPromptList({
                           </p>
                         )}
                       {failed && (
-                        <p className="text-kortix-red text-xs" role="status" title={row.lastError}>
-                          {copy.raw('textcd5f943d5863')}
-                          {row.lastError ? ` — ${row.lastError}` : ''}
+                        <p className="flex flex-wrap items-baseline gap-x-2 text-xs" role="status" title={row.lastError}>
+                          <span className="text-kortix-red">
+                            {copy.raw('textcd5f943d5863')}
+                            {row.lastError
+                              ? ` · ${row.lastError === STALE_RUNTIME_DELIVERY_ERROR ? t('queuedDisconnected') : row.lastError}`
+                              : ''}
+                          </span>
+                          {/* Retry is the one thing a failed row is for: on the row, not in the menu.
+                              A session that lost its API keeps failing, so it gets none. */}
+                          {row.lastError !== STALE_RUNTIME_DELIVERY_ERROR &&
+                            actions.some((action) => action.key === 'retry') && (
+                              <button
+                                type="button"
+                                onClick={actions.find((action) => action.key === 'retry')!.run}
+                                className="text-foreground hover:text-foreground/80 cursor-pointer font-medium underline-offset-2 hover:underline focus-visible:underline"
+                              >
+                                {actionLabel.retry}
+                              </button>
+                            )}
                         </p>
                       )}
                     </div>
@@ -385,7 +401,7 @@ export function QueuedPromptList({
                           <Button
                             type="button"
                             variant="ghost"
-                            size="icon-xs"
+                            size="icon"
                             data-queued-actions
                             aria-label={t('queuedActions')}
                             className={cn(
@@ -406,7 +422,6 @@ export function QueuedPromptList({
                               <DropdownMenuItem
                                 variant={action.key === 'remove' ? 'destructive' : 'default'}
                                 onSelect={action.run}
-                                className="gap-2"
                               >
                                 {ACTION_ICON[action.key]}
                                 {actionLabel[action.key]}

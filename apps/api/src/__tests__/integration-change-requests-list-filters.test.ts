@@ -55,6 +55,7 @@ beforeAll(async () => {
       accountId: ACCOUNT,
       projectId: PROJECT,
       branchName: SESSION_A,
+      agentName: 'scout',
       createdBy: USER,
       visibility: 'private',
     },
@@ -216,6 +217,11 @@ describe('listChangeRequestsForProject', () => {
 
     const forSessionB = await listChangeRequestsForProject(PROJECT, { originSessionId: SESSION_B });
     expect(numbers(forSessionB).sort()).toEqual([4, 5]);
+  });
+
+  test('agent keeps the requests opened from a session of that agent', async () => {
+    expect(numbers(await listChangeRequestsForProject(PROJECT, { agent: 'scout' })).sort()).toEqual([1, 2, 3]);
+    expect(numbers(await listChangeRequestsForProject(PROJECT, { agent: 'nobody' }))).toEqual([]);
   });
 
   test('origin_session_id composes with status', async () => {

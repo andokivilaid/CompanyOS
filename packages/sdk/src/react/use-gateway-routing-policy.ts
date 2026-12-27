@@ -4,8 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getGatewayRoutingPolicy,
   previewGatewayRoute,
+  resetGatewayAgentFallback,
   resetGatewayRoutingPolicy,
+  setGatewayAgentFallback,
   setGatewayRoutingPolicy,
+  type GatewayFallbackChain,
   type GatewayProjectRoutingPolicy,
   type GatewayRoutePreviewInput,
 } from "../core/rest/projects-client";
@@ -26,6 +29,8 @@ export function useGatewayRoutingPolicy(projectId: string | null | undefined) {
     queryClient.invalidateQueries({ queryKey: gatewayRoutingPolicyKey(projectId) }),
     queryClient.invalidateQueries({ queryKey: qk.project.modelAccess(projectId ?? '') }),
   ]);
+  // Agent chains save on every pick: one scope sends them in the order they were made.
+  const agentScope = { id: `gateway-agent-fallback:${projectId}` };
 
   return Object.assign(query, {
     /** @deprecated True for every project: the LLM gateway is the only model path. Removed in the next major. */
@@ -39,6 +44,19 @@ export function useGatewayRoutingPolicy(projectId: string | null | undefined) {
     reset: useMutation({
       mutationKey: gatewayRoutingPolicyKey(projectId),
       mutationFn: () => resetGatewayRoutingPolicy(projectId as string),
+      onSuccess: invalidate,
+    }),
+    /** Give one agent its own fallback chain, in place of the workspace's. */
+    setAgent: useMutation({
+      scope: agentScope,
+      mutationFn: (input: { agentName: string; chain: GatewayFallbackChain }) =>
+        setGatewayAgentFallback(projectId as string, input.agentName, input.chain),
+      onSuccess: invalidate,
+    }),
+    /** Remove one agent's own chain, so it inherits the workspace's again. */
+    resetAgent: useMutation({
+      scope: agentScope,
+      mutationFn: (agentName: string) => resetGatewayAgentFallback(projectId as string, agentName),
       onSuccess: invalidate,
     }),
     preview: useMutation({

@@ -133,7 +133,7 @@ export const CONNECTOR_TOOLS = [
     name: 'upload_connector_attachment',
     title: 'Upload a connector attachment',
     description:
-      'Stage one file for a connector call and get back `ref`, the value {"$kortix_attachment": "<id>"}. Put `ref` in call_connector `args`: as an element of the action\'s `attachments` array (Microsoft Graph sendMail, SendGrid, Postmark, … : the gateway builds the provider\'s attachment item), or as the value of a string field such as `contentBytes` (it becomes the file\'s base64). Give the file as `content_base64` (small files: the bytes pass through you) or as `session_id` + `path` (a file in that session\'s sandbox, read server-side: prefer this for anything large). A staged file is single-use and expires (`expires_at`). Composio and legacy Pipedream connectors do not accept refs.',
+      'Stage one file for a connector call and get back `ref`, the value {"$kortix_attachment": "<id>"}. Put `ref` in call_connector `args`: as an element of the action\'s `attachments` array (Microsoft Graph sendMail, SendGrid, Postmark, … : the gateway builds the provider\'s attachment item), or as the value of a string field such as `contentBytes` (it becomes the file\'s base64). Give the file as `content_base64` (small files: the bytes pass through you) or as `session_id` + `path` (a file in that session\'s sandbox, read server-side: prefer this for anything large). A staged file is single-use and expires (`expires_at`). Composio connectors do not accept refs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -328,11 +328,17 @@ export function denialNext(reason: string, body: any): string | undefined {
         ? 'Retry with `account` set to one of available_accounts, or omit it for the default.'
         : 'Call connect_connector for this connector, give the human the url, then list_connectors to confirm.';
     case 'connector_not_shared':
-      return 'An account exists but is not shared with this agent or session. Do not call connect_connector: it adds a duplicate account. Give the human the hint: the account owner shares it in Settings → Connectors.';
+      return typeof body?.ask === 'string'
+        ? `An account exists but is not shared with this agent or session. Do not call connect_connector: it adds a duplicate account. Ask for it: run \`${body.ask}\`, then retry once a person approves.`
+        : 'An account exists but is not shared with this agent or session. Do not call connect_connector: it adds a duplicate account. Give the human the hint: the account owner shares it in Settings → Connectors.';
     case 'account_required':
       return 'Several accounts are connected and none is the default: retry with `account` set to one of available_accounts (or ask the human which).';
     case 'connector_not_assigned':
-      return 'The agent or token behind this call is not granted this connector. Do not start another agent for it: a spawned session inherits the spawning session\'s connectors, so every delegate is denied the same way. Fix the grant in kortix.yaml or tell the human.';
+      return typeof body?.ask === 'string'
+        ? `The agent behind this call is not granted this connector. Ask for it: run \`${body.ask}\`, then retry once a person approves. Do not start another agent for it.`
+        : 'The agent or token behind this call is not granted this connector. Do not start another agent for it. Tell the human.';
+    case 'connector_capability_withheld':
+      return 'This agent does not have the capability this connector belongs to. Do not retry and do not start another agent for it; tell the human, who can turn the capability on for the agent.';
     case 'connector_not_found':
       return 'No such connector in this project: list_connectors shows the slugs, add_connector adds one.';
     case 'action_not_found':

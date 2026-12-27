@@ -85,6 +85,10 @@ describe('agentGrantDiffers', () => {
     expect(agentGrantDiffers(grant({}), grant({}))).toBe(false);
   });
 
+  test('a switch between agents with equal lists re-mints: the name decides My Kortix handles', () => {
+    expect(agentGrantDiffers(grant({ agent: 'mykortix' }), grant({ agent: 'worker' }))).toBe(true);
+  });
+
   test('a DIFFERENT connector grant is a switch, even when secrets match', () => {
     // The leg the secrets-only lock left open: the token's connector grant is
     // written once at mint, so the switched-to agent would call the boot

@@ -1,6 +1,6 @@
 'use client';
 
-import { canManageBilling, platformConfig } from '@kortix/sdk';
+import { canManageBilling, canOfferTopup, platformConfig } from '@kortix/sdk';
 
 import {
   SidebarAlertRow,
@@ -36,19 +36,20 @@ function useBalanceWarning(accountId: string | undefined, tI18nComplete: UiTrans
 
   const handleClick = useCallback(
     () =>
-      openUpgradeDialog(
-        billingDialogArgs(
+      openUpgradeDialog({
+        ...billingDialogArgs(
           resolveBillingState(accountState),
           accountState,
           accountId,
           tI18nComplete,
         ),
-      ),
+        trigger: 'sidebar_balance',
+      }),
     [openUpgradeDialog, accountId, accountState, tI18nComplete],
   );
 
   if (!platformConfig().billingEnabled || !accountState || !canTopUp) {
-    return { severity: null as ReturnType<typeof walletSeverity>, handleClick };
+    return { severity: null as ReturnType<typeof walletSeverity>, mayTopUp: false, handleClick };
   }
 
   // Severity comes from `walletSeverity`, never from the raw balance. This
@@ -56,7 +57,7 @@ function useBalanceWarning(accountId: string | undefined, tI18nComplete: UiTrans
   // itself, which is how a fully-running account got a permanent red
   // "Out of credits" row while the project page beside it started sessions
   // without complaint.
-  return { severity: walletSeverity(accountState), handleClick };
+  return { severity: walletSeverity(accountState), mayTopUp: canOfferTopup(accountState), handleClick };
 }
 
 /**
@@ -68,12 +69,12 @@ function useBalanceWarning(accountId: string | undefined, tI18nComplete: UiTrans
  */
 export function SidebarBalanceWarning({ accountId }: { accountId?: string }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const { severity, handleClick } = useBalanceWarning(accountId, tI18nComplete);
+  const { severity, mayTopUp, handleClick } = useBalanceWarning(accountId, tI18nComplete);
   if (!severity) return null;
 
   const isBlocked = severity === 'blocked';
   const tone: SidebarAlertTone = isBlocked ? 'critical' : 'warning';
-  const copy = walletAlertCopy(severity, tI18nComplete);
+  const copy = walletAlertCopy(severity, tI18nComplete, mayTopUp);
 
   return (
     <SidebarAlertRow

@@ -4,6 +4,7 @@ export {
   bindSandboxRequestContext,
   isProxiedBaseReset,
   isSessionLogRead,
+  isWorkspaceFileRead,
 } from './access';
 export { forwardToSandbox } from './forward-to-sandbox';
 export { forwardsClientEncoding } from './upstream';

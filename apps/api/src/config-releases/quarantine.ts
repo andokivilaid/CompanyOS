@@ -16,6 +16,7 @@
  * a base commit that produces a new release ID is assignable again.
  */
 
+import { failureText } from '../shared/error-cause';
 import { configReleaseFailures, configReleases, projectSessions } from '@kortix/db';
 import { LEGACY_MY_KORTIX_AGENT_NAME, MY_KORTIX_AGENT_NAME } from '@kortix/shared';
 import { qualifiedColumn } from '../shared/sql-qualified-column';
@@ -213,7 +214,7 @@ export async function recordDaemonConfigReport(
     logger.warn('[config-releases] recording a daemon config report failed', {
       project_id: projectId,
       session_id: sessionId,
-      error: error instanceof Error ? error.message : String(error),
+      error: failureText(error),
     });
   }
 }

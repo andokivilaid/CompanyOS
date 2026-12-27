@@ -4,6 +4,9 @@ import { invalidateIamCacheForUser } from '../../iam/cache-invalidation';
 import { actorOf } from '../../iam/actor';
 import { visibleDirectory, visibleProjectRoster } from '../../iam/directory-visibility';
 import { revokeProjectRole } from '../../iam/assignments';
+import { revokePersonShares } from '../../drives/service';
+import { pathAccessSeedOf } from '../../iam/path-access';
+import { resolveFeatureFlag } from '../../feature-flags/registry';
 import { parseAssignableProjectRole, PROJECT_ROLE_INPUT_ERROR } from '../../iam/roles';
 import { auth, errors, json, lenientBody } from '../../openapi';
 import { isAccountManager, type AccountRole } from '../access';
@@ -31,6 +34,9 @@ export function registerProjectAccessRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/access',
+      operationId: 'access.members.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'List project members and their roles',
       ...auth,
@@ -38,11 +44,11 @@ export function registerProjectAccessRoutes(): void {
           params: z.object({ workspaceId: z.string() }),
         },
       responses: {
-          200: json(z.array(AccessMemberSchema), 'Access members'),
+          200: json(z.object({ members: z.array(AccessMemberSchema) }).passthrough(), 'Access members'),
           ...errors(404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -52,7 +58,7 @@ export function registerProjectAccessRoutes(): void {
       buildProjectAccessView(loaded),
       visibleDirectory(await actorOf(c, loaded.row.accountId)),
     ]);
-    return c.json(visibleProjectRoster(view, visible));
+    return c.json(visibleProjectRoster(view, visible), 200);
   },
   );
 
@@ -60,6 +66,9 @@ export function registerProjectAccessRoutes(): void {
     createRoute({
       method: 'put',
       path: '/{workspaceId}/access/{userId}',
+      operationId: 'access.members.set',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Set a member\'s role on a project',
       ...auth,
@@ -75,7 +84,7 @@ export function registerProjectAccessRoutes(): void {
           ...errors(400, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const targetUserId = c.req.param('userId');
     const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -111,7 +120,7 @@ export function registerProjectAccessRoutes(): void {
         project_role: null,
         effective_project_role: 'manager',
         has_implicit_access: true,
-      });
+      }, 200);
     }
 
     await grantProjectRole({
@@ -129,7 +138,7 @@ export function registerProjectAccessRoutes(): void {
       project_role: role,
       effective_project_role: role,
       has_implicit_access: false,
-    });
+    }, 200);
   },
   );
 
@@ -139,6 +148,9 @@ export function registerProjectAccessRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/access/{userId}',
+      operationId: 'access.members.delete',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Remove a member from a project',
       ...auth,
@@ -150,7 +162,7 @@ export function registerProjectAccessRoutes(): void {
           ...errors(404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const targetUserId = c.req.param('userId');
     const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -167,13 +179,25 @@ export function registerProjectAccessRoutes(): void {
       return c.json({ error: 'Owners and admins have implicit access to every project' }, 409);
     }
 
-    await revokeProjectRole(await actorOf(c, loaded.row.accountId), loaded.row.accountId, projectId, {
+    const writer = await actorOf(c, loaded.row.accountId);
+    // `path_access` on: a Drive share with a person counts, so their manual shares in this
+    // project go with them (Drive-style Access Plan A2.6). Off, they stay inert, as before.
+    // Their config grants go whatever the flag: only a seeded workspace (or one with the
+    // flag on) holds any, and they must not count again when the flag is on again. Before
+    // the role: the role's revoke revokes the shares of whoever no longer reaches the
+    // workspace (drives/service.ts `revokeSharesOfUnreached`), as Kortix; these name the
+    // person who removed them.
+    const pathAccess = resolveFeatureFlag(loaded.row.metadata, 'path_access');
+    if (pathAccess || pathAccessSeedOf(loaded.row.metadata) !== null) {
+      await revokePersonShares(writer, loaded.row.accountId, projectId, targetUserId, { folderShares: pathAccess });
+    }
+    await revokeProjectRole(writer, loaded.row.accountId, projectId, {
       type: 'user',
       id: targetUserId,
     });
     invalidateIamCacheForUser(targetUserId);
 
-    return c.json({ ok: true });
+    return c.json({ ok: true }, 200);
   },
   );
 }

@@ -24,7 +24,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { isProxiableLocalhostUrl, parseLocalhostUrl } from '@kortix/sdk';
+import { isProxiableLocalhostUrl, isSessionAttachmentRef, parseLocalhostUrl } from '@kortix/sdk';
 import { safeHttpUrl } from '@kortix/shared';
 import { FilePreviewSheet, type PreviewFile } from '@/components/files/FilePreviewSheet';
 import type { SheetRef } from '@/components/kortix/sheet';
@@ -50,6 +50,7 @@ export const ToolNavigationContext = createContext(true);
 // The store lives in `stores/` so markdown can open a preview without importing
 // this file (which imports the sheet, which imports markdown: a require cycle).
 export { useToolFilePreviewStore } from '@/stores/tool-file-preview-store';
+import { useOpenSessionFile, useSessionFileSource } from '@/components/session/SessionFileScope';
 import { type FileCaption, useToolFilePreviewStore } from '@/stores/tool-file-preview-store';
 
 /**
@@ -65,16 +66,19 @@ import { type FileCaption, useToolFilePreviewStore } from '@/stores/tool-file-pr
  */
 export function ToolFilePreviewHost() {
   const path = useToolFilePreviewStore((s) => s.path);
+  const owner = useToolFilePreviewStore((s) => s.owner);
+  const name = useToolFilePreviewStore((s) => s.name);
+  const source = useSessionFileSource();
   const caption = useToolFilePreviewStore((s) => s.caption);
   const closePreview = useToolFilePreviewStore((s) => s.closePreview);
   const addToChat = useToolFilePreviewStore((s) => s.addToChat);
   const { sandboxUrl } = useSandboxContext();
   const sheetRef = useRef<SheetRef>(null);
   const file = useMemo<PreviewFile | null>(() => {
-    if (!path) return null;
-    const fullPath = path.startsWith('/') ? path : `/workspace/${path}`;
-    return { name: fullPath.split('/').pop() || fullPath, path: fullPath, ...(caption ? { caption } : {}) };
-  }, [path, caption]);
+    if (!path || owner !== (source?.key ?? null)) return null;
+    const fullPath = path.startsWith('/') || isSessionAttachmentRef(path) ? path : `/workspace/${path}`;
+    return { name: name || fullPath.split('/').pop() || fullPath, path: fullPath, ...(caption ? { caption } : {}) };
+  }, [path, caption, owner, name, source?.key]);
 
   // The store is the source of truth: a row's tap sets the path, which opens
   // the sheet; the sheet's close clears it.
@@ -87,7 +91,7 @@ export function ToolFilePreviewHost() {
       ref={sheetRef}
       file={file}
       sandboxUrl={sandboxUrl}
-      onAdd={addToChat ? (picked) => addToChat(picked.path) : undefined}
+      onAdd={addToChat && file && !isSessionAttachmentRef(file.path) ? (picked) => addToChat(picked.path) : undefined}
       onDismiss={closePreview}
     />
   );
@@ -104,13 +108,14 @@ function openBrowserTab(url: string, display: string) {
 
 export function useToolNavigation() {
   const enabled = useContext(ToolNavigationContext);
+  const openSessionFile = useOpenSessionFile();
 
   const openFile = useCallback(
     (path: string, line?: number, caption?: FileCaption) => {
       if (!enabled || !path) return;
-      useToolFilePreviewStore.getState().openPreview(path, line, caption);
+      openSessionFile(path, line, caption);
     },
-    [enabled],
+    [enabled, openSessionFile],
   );
 
   const openSession = useCallback(

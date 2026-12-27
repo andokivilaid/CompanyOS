@@ -34,7 +34,7 @@ import {
 } from './machines';
 import { releaseConfigOf } from './release-config';
 import { chooseReleaseProvider } from './volumes';
-import { AppAccountUnfundedError, AppLimitError, assertAppComputeAllowed } from './limits';
+import { AppAccountUnfundedError, AppLimitError, assertAppAccountFunded, assertAppComputeAllowed } from './limits';
 import { appRuntimeArtifactDigest } from './runtime-artifacts';
 import { appDeploymentFailureDisposition } from './deployment-failures';
 import {
@@ -48,6 +48,7 @@ import {
   teardownAppRuntimes,
 } from './images';
 import { exponentialBackoffMs } from '../shared/backoff';
+import { diagnosisOf } from './runtime-diagnosis';
 
 export const APP_RUNTIME_VERSION =
   process.env.KORTIX_APP_RUNTIME_VERSION
@@ -126,11 +127,20 @@ export function refreshHostingProvider(previous: string | null): string | null {
  * key: never after a deterministic failure, and not within
  * `REFRESH_RETRY_AFTER_MS` after any other. Before this, every cold start and
  * every keep-alive pass queued another doomed build.
+ *
+ * An account that cannot pay gets no sandbox refresh: the build would fail
+ * with `account_unfunded` at the compute gate. Funded again, the next pass queues
+ * it. Before this, an always-on App of an unfunded account queued one failed
+ * refresh every hour for as long as the account stayed unfunded.
  */
 export async function enqueueCurrentAppRuntime(
   app: typeof apps.$inferSelect,
   deployment: typeof appDeployments.$inferSelect,
   now = new Date(),
+  // The machine failed to wake: replace it even when its supervisor is current.
+  // A machine that never gets ready after a stop stays broken on every later
+  // wake; a fresh machine of the same release, with the same volume, serves.
+  options: { replaceFailedMachine?: boolean } = {},
 ): Promise<boolean> {
   // A static App still running in a sandbox moves to static hosting the same
   // way a stale supervisor is replaced: one queued redeploy of the same
@@ -140,7 +150,9 @@ export async function enqueueCurrentAppRuntime(
   const artifactId = deployment.artifactId;
   if (!artifactId) return false;
   const imageKey = appRuntimeImageKey(APP_RUNTIME_VERSION);
-  if (appRuntimeImageKey(deployment.runtimeVersion) === imageKey && !toStatic) return false;
+  if (appRuntimeImageKey(deployment.runtimeVersion) === imageKey && !toStatic && !options.replaceFailedMachine) return false;
+  // A move to static hosting runs no compute and skips that gate.
+  if (!toStatic && !(await appAccountFunded(app.accountId))) return false;
   const inserted = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${app.appId}))`);
     const [existing] = await tx.select({ deploymentId: appDeployments.deploymentId })
@@ -199,6 +211,16 @@ export async function enqueueCurrentAppRuntime(
   });
   if (inserted) triggerAppDeploymentWorker();
   return inserted;
+}
+
+async function appAccountFunded(accountId: string): Promise<boolean> {
+  try {
+    await assertAppAccountFunded(accountId);
+    return true;
+  } catch (error) {
+    if (error instanceof AppAccountUnfundedError) return false;
+    throw error;
+  }
 }
 
 class PermanentAppDeploymentError extends Error {
@@ -393,6 +415,31 @@ async function activateDeployment(input: {
   });
 }
 
+/** A new release of an App that serves a connector may declare other actions or events: read its manifest again. */
+function refreshServedConnectors(app: { projectId: string; accountId: string; slug: string; appId: string }): void {
+  void import('../connectors/app-connector-events')
+    .then(({ refreshAppConnectors }) => refreshAppConnectors(app.projectId, app.accountId, app.slug))
+    .catch((error) => logger.error('[apps] connector refresh after deploy failed', { appId: app.appId, error: String(error) }));
+}
+
+async function reportDeploymentActivation(
+  app: Parameters<typeof refreshServedConnectors>[0], auditRef: DeploymentAuditRef,
+  data: { previousDeploymentId: string | null } & ({ hosting: 'static' } | { strategy: string }),
+): Promise<void> {
+  await event(auditRef.deploymentId, 'deployment_activated', 'Deployment is serving traffic', { data });
+  await auditDeploymentOutcome(auditRef, { outcome: 'activated', previousDeploymentId: data.previousDeploymentId });
+  refreshServedConnectors(app);
+}
+
+async function retireDeploymentHistory(appId: string): Promise<void> {
+  await retireSupersededDeployments(appId).catch((error) => {
+    logger.error('[apps] deployment retention failed', {
+      appId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
+
 /** The audit reference for a deployment whose context never loaded. */
 async function deploymentAuditRefFor(claimed: ClaimedDeployment): Promise<DeploymentAuditRef | null> {
   try {
@@ -565,20 +612,29 @@ async function driveStaticDeployment(input: {
       (published.skippedFiles ? `; left out ${published.skippedFiles} entries (.git, .env*, .DS_Store)` : ''),
     { data: { ...published } },
   );
+  // The icon Kortix shows for the App (site-icon.ts). Its absence is a warning
+  // in the log the agent reads after a deploy: it is the one place it learns.
+  if (published.iconPath) {
+    await event(claimed.deploymentId, 'site_icon', `Icon: ${published.iconPath}`, { data: { path: published.iconPath } });
+  } else {
+    await event(
+      claimed.deploymentId,
+      'site_icon_missing',
+      'No icon: index.html links no rel="icon" image in the site and the site has no favicon.ico. Kortix shows a generic glyph for this App',
+      { level: 'warn' },
+    );
+  }
   const [stillLive] = await db.select({ appId: apps.appId }).from(apps)
     .where(and(eq(apps.appId, context.app.appId), isNull(apps.deletedAt)))
     .limit(1);
   if (!stillLive) throw new PermanentAppDeploymentError('App was deleted during the build', 'not_found');
-  await setDeploymentStatus(claimed.deploymentId, owner, 'checking');
+  await setDeploymentStatus(claimed.deploymentId, owner, 'checking', { iconPath: published.iconPath });
   const previous = await activateDeployment({
     appId: context.app.appId,
     deploymentId: claimed.deploymentId,
     owner,
   });
-  await event(claimed.deploymentId, 'deployment_activated', 'Deployment is serving traffic', {
-    data: { previousDeploymentId: previous, hosting: 'static' },
-  });
-  await auditDeploymentOutcome(auditRef, { outcome: 'activated', previousDeploymentId: previous });
+  await reportDeploymentActivation(context.app, auditRef, { previousDeploymentId: previous, hosting: 'static' });
   // The machines of a release this one replaced: a static App runs none.
   if (previous) {
     await teardownAppRuntimes(await releaseInstances(previous)).catch((error) => {
@@ -588,12 +644,7 @@ async function driveStaticDeployment(input: {
       });
     });
   }
-  await retireSupersededDeployments(context.app.appId).catch((error) => {
-    logger.error('[apps] deployment retention failed', {
-      appId: context.app.appId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
+  await retireDeploymentHistory(context.app.appId);
 }
 
 /** Download, verify and unpack an archive artifact. Returns its source directory (none for an OCI image). */
@@ -849,19 +900,11 @@ async function rollOutDeployment(input: {
     },
   });
   const previousDeploymentId = previous === claimed.deploymentId ? rollout.previousDeploymentId : previous;
-  await event(claimed.deploymentId, 'deployment_activated', 'Deployment is serving traffic', {
-    data: { previousDeploymentId, strategy: config.deploy.strategy },
-  });
-  await auditDeploymentOutcome(auditRef, { outcome: 'activated', previousDeploymentId });
+  await reportDeploymentActivation(app, auditRef, { previousDeploymentId, strategy: config.deploy.strategy });
   await reconcileAppMachines(app.appId, { hosting }).catch((error) => {
     logger.error('[apps] machine reconcile after deploy failed', { appId: app.appId, error: String(error) });
   });
-  await retireSupersededDeployments(app.appId).catch((error) => {
-    logger.error('[apps] deployment retention failed', {
-      appId: app.appId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
+  await retireDeploymentHistory(app.appId);
 }
 
 /** The release command: a non-zero exit fails the release before any machine changes. */
@@ -907,8 +950,11 @@ async function recordDeploymentFailure(input: {
 }): Promise<void> {
   const { claimed, owner, hosting, state, error } = input;
   const { auditRef } = state;
-  const message = error instanceof Error ? error.message : String(error);
-  const disposition = appDeploymentFailureDisposition(message);
+  const reason = error instanceof Error ? error.message : String(error);
+  const disposition = appDeploymentFailureDisposition(reason);
+  // Classified on the readiness error alone: app output in a diagnosis must not change the code.
+  const diagnosis = diagnosisOf(error);
+  const message = diagnosis ? `${reason} ${diagnosis}` : reason;
   const permanent = error instanceof PermanentAppDeploymentError || disposition.permanent;
   const errorCode = error instanceof PermanentAppDeploymentError
     ? error.code

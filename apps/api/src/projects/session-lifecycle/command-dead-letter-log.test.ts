@@ -15,6 +15,7 @@ import type { SessionLifecycleCommandRow } from './store';
 // alert, no postCreate claims to release, no session to park.
 let returning: SessionLifecycleCommandRow[] = [];
 mock.module('../../shared/db', () => ({
+  afterDbCommit: () => false,
   withDbTransaction: <T,>(action: () => Promise<T>): Promise<T> => action(),
   hasDatabase: () => true,
   db: {
@@ -94,6 +95,22 @@ describe('markCommandFailed dead-letter logging (KRTX-4017)', () => {
     }
     expect(warn).toHaveBeenCalledTimes(1);
     expect(error).not.toHaveBeenCalled();
+  });
+
+  test('a missing-session delivery warns without hiding an unreachable runtime', async () => {
+    await markCommandFailed(lease, 'that session no longer exists', {
+      retryable: false, attempts: 1, deliveryOutcome: 'target-gone',
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    await markCommandFailed(lease, 'runtime unreachable after 3 attempts', {
+      retryable: false, attempts: 1, deliveryOutcome: 'unreachable',
+    });
+    expect(error).toHaveBeenCalledTimes(1);
+    await markCommandFailed(lease, 'that session no longer exists', {
+      retryable: false, attempts: 1, deliveryOutcome: 'no-session',
+    });
+    expect(error).toHaveBeenCalledTimes(2);
   });
 
   test('a platform dead-letter is never sampled: one error per occurrence', async () => {

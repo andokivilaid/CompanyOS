@@ -7,8 +7,7 @@ import { shouldLoadOnScroll } from './catalog-paging';
  * page budget, a per-category auto-deepening chain, and a client-side reveal
  * window. All three were removed with the machinery they described: they
  * existed only so the client could accumulate enough pages to fake a category
- * filter, and the API performs that filter now
- * (`apps/api/src/connectors/pipedream-index.ts`).
+ * filter, and the API performs that filter now.
  *
  * One mechanism is left, and it is the one the user drives.
  */

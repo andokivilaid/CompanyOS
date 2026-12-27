@@ -28,7 +28,7 @@ export function DesktopCloseButton({ onClose }: { onClose: () => void }) {
       <Button
         type="button"
         variant="ghost"
-        size="icon-base"
+        size="icon"
         aria-label={t('close')}
         onClick={onClose}
         className="kx-desktop-back text-muted-foreground hover:text-foreground shrink-0 active:scale-[0.96] motion-reduce:active:scale-100 [-webkit-app-region:no-drag] [app-region:no-drag]"

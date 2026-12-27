@@ -58,6 +58,7 @@ import { Avatar } from '@/components/kortix/avatar';
 import { KortixBottomSheetModal, useSheetOpenMove, type SheetRef } from '@/components/kortix/sheet';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
+import { useToast } from '@/components/kortix/toast-provider';
 import { WorkspaceInvitations } from '@/components/projects/WorkspaceInvitations';
 import { useWebCreateHandoff } from '@/components/projects/useWebCreateHandoff';
 import { WebHandoffSheet } from '@/components/session/WebHandoffSheet';
@@ -67,7 +68,7 @@ import { useLanguage } from '@/contexts';
 import { useMyInvites } from '@/lib/invites/hooks';
 import { inviteHref } from '@/lib/invites/invite-landing';
 import { useWorkspaceStateAction, useWorkspaces } from '@/lib/projects/hooks';
-import { filterWorkspaceRows, projectHref, type WorkspaceRow } from '@/lib/projects/switcher';
+import { currentWorkspaceFirst, filterWorkspaceRows, projectHref, type WorkspaceRow } from '@/lib/projects/switcher';
 import { isOpenableWorkspaceRow } from '@/lib/projects/switcher';
 import { newWorkspaceWebUrl } from '@/lib/projects/web-project-links';
 import { useCurrentAccountStore } from '@/stores/current-account-store';
@@ -164,6 +165,7 @@ function WorkspaceList({
   openWorkspace: (row: WorkspaceRow) => void;
 }) {
   const { t } = useLanguage();
+  const toast = useToast();
   const stateAction = useWorkspaceStateAction();
   // While the sheet opens only the rows that fill it mount; the rest once it
   // is at rest (KRTX-2929). The sheet is fixed at 100%, so it never resizes.
@@ -221,13 +223,29 @@ function WorkspaceList({
             label={row.project.name}
             value={row.state === 'deleting' ? t('workspace.restore', 'Restore') : t('workspace.setUp', 'Set up')}
             disabled={stateAction.isPending}
+            // The row in flight shows the spinner in place of its chevron.
+            right={
+              stateAction.isPending && stateAction.variables?.workspaceId === row.project.project_id ? (
+                <KortixLoader size="small" />
+              ) : undefined
+            }
             onPress={() =>
               stateAction.mutate(
                 {
                   workspaceId: row.project.project_id,
                   state: row.state === 'deleting' ? 'deleting' : 'setup_required',
                 },
-                { onSuccess: () => openWorkspace(row) },
+                {
+                  onSuccess: () => openWorkspace(row),
+                  onError: () => {
+                    haptics.warning();
+                    toast.error(
+                      row.state === 'deleting'
+                        ? t('workspace.restoreFailed', "Couldn't restore this workspace")
+                        : t('workspace.setUpFailed', "Couldn't set up this workspace"),
+                    );
+                  },
+                },
               )
             }
           />
@@ -288,7 +306,10 @@ export function ProjectSwitcherSheet({
 
   // Every workspace of the user; the queries run only while the sheet is open.
   const workspaces = useWorkspaces(open);
-  const filtered = useMemo(() => filterWorkspaceRows(workspaces.rows, query), [workspaces.rows, query]);
+  const filtered = useMemo(
+    () => currentWorkspaceFirst(filterWorkspaceRows(workspaces.rows, query), currentProjectId, query),
+    [workspaces.rows, query, currentProjectId],
+  );
 
   const openWorkspace = useCallback(
     (row: WorkspaceRow) => {

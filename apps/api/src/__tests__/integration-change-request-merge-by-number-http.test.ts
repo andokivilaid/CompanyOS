@@ -23,8 +23,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { accountMembers, accounts, changeRequests, projectMembers, projects } from '@kortix/db';
+import { accountMembers, accounts, changeRequests, projectMembers, projectSessions, projects, sessionLifecycleCommands } from '@kortix/db';
 import { eq, sql } from 'drizzle-orm';
+import { setNoticeBatchHoldForTests } from '../projects/session-notice-batch';
 import { db } from '../shared/db';
 import { app } from '../index';
 import { createAccountToken } from '../repositories/account-tokens';
@@ -35,6 +36,9 @@ import { createLocalGitUpstream, type LocalGitUpstream } from './helpers/local-g
 const ACCOUNT = crypto.randomUUID();
 const PROJECT = crypto.randomUUID();
 const MANAGER = crypto.randomUUID();
+/** The sessions that opened CR #233 (merged) and CR #234 (closed): KRTX-5211. */
+const ORIGIN_233 = crypto.randomUUID();
+const ORIGIN_234 = crypto.randomUUID();
 
 const minted: string[] = [];
 let upstream: LocalGitUpstream;
@@ -88,6 +92,11 @@ beforeAll(async () => {
   await insertIntoView(db, projectMembers, [
     { accountId: ACCOUNT, projectId: PROJECT, userId: MANAGER, projectRole: 'manager' },
   ]);
+  // A merge notice stays queued for the assertions: no delivery kick during the test.
+  setNoticeBatchHoldForTests(60_000);
+  await db.insert(projectSessions).values([ORIGIN_233, ORIGIN_234].map((sessionId) => ({
+    sessionId, accountId: ACCOUNT, projectId: PROJECT, branchName: `cr-origin-${sessionId.slice(0, 8)}`, createdBy: MANAGER, metadata: {},
+  })));
   // CR #233: the prod case (the merge route got the bare number). CR #234:
   // the close/reopen/request-changes cases.
   await db.insert(changeRequests).values([
@@ -100,6 +109,7 @@ beforeAll(async () => {
       headRef: 'cr-233',
       status: 'open',
       createdBy: MANAGER,
+      originSessionId: ORIGIN_233,
     },
     {
       accountId: ACCOUNT,
@@ -110,6 +120,7 @@ beforeAll(async () => {
       headRef: 'cr-234',
       status: 'open',
       createdBy: MANAGER,
+      originSessionId: ORIGIN_234,
     },
   ]);
 });
@@ -123,6 +134,11 @@ afterAll(async () => {
   upstream.remove();
   for (const dir of seededDirs) rmSync(dir, { recursive: true, force: true });
 });
+
+async function sourcesOf(sessionId: string): Promise<string[]> {
+  const rows = await db.select({ source: sessionLifecycleCommands.source }).from(sessionLifecycleCommands).where(eq(sessionLifecycleCommands.sessionId, sessionId));
+  return rows.map((row) => row.source);
+}
 
 async function managerToken(): Promise<string> {
   const t = await createAccountToken({
@@ -148,6 +164,12 @@ describe('change-request routes accept the display number a caller can pass', ()
     // `where cr_id = '233'` here 22P02-ed AFTER the merge had already landed.
     expect(row!.status).toBe('merged');
     expect(row!.mergeCommitSha).toBeTruthy();
+  });
+
+  test('the merge tells the session that opened the CR, once, with no wake-up armed (KRTX-5211)', async () => {
+    // The route fires the notice after its response: poll for it.
+    for (let waited = 0; waited < 10_000 && (await sourcesOf(ORIGIN_233)).length === 0; waited += 100) await Bun.sleep(100);
+    expect(await sourcesOf(ORIGIN_233)).toEqual(['system:cr-merged']);
   });
 
   test('an unknown number is a clean 404, not a uuid-cast 500', async () => {
@@ -182,6 +204,8 @@ describe('change-request routes accept the display number a caller can pass', ()
       .from(changeRequests)
       .where(eq(changeRequests.number, 234));
     expect(reopened!.status).toBe('open');
+    // A close is no merge: the session that opened the CR hears nothing.
+    expect(await sourcesOf(ORIGIN_234)).toEqual([]);
   });
 
   test('request-changes by number persists the feedback note', async () => {

@@ -8,6 +8,17 @@ import type { Context } from 'hono';
  */
 export const ENDPOINT_RETIRED_CODE = 'ENDPOINT_RETIRED';
 
+/** The seven calendar routes, under a workspace: listed twice, for `/v1/workspaces` and its `/v1/projects` alias. */
+const CALENDAR_ROUTES = [
+  ['GET', '/calendar'],
+  ['POST', '/calendar'],
+  ['GET', '/calendar/people'],
+  ['GET', '/calendar/:itemId'],
+  ['PATCH', '/calendar/:itemId'],
+  ['DELETE', '/calendar/:itemId'],
+  ['POST', '/calendar/:itemId/comments'],
+] as const;
+
 /**
  * Routes the API removed (R6, 2026-10). Each one answers `410 Gone` with
  * `{ error, code: 'ENDPOINT_RETIRED' }` and runs no other code. Every row had
@@ -102,6 +113,10 @@ export const RETIRED_ROUTES: ReadonlyArray<readonly [method: string, path: strin
   ['ALL', '/v1/marketplace/*'],
   ['POST', '/v1/projects/:workspaceId/marketplace/install-session'],
   ['POST', '/v1/workspaces/:workspaceId/marketplace/install-session'],
+  // The workspace calendar (removed 2026-12-04): items, people and comments.
+  // CLIs in older sandbox images still list `kortix calendar`, and published
+  // SDKs keep the deprecated calendar calls: both get this 410.
+  ...['workspaces', 'projects'].flatMap((base) => CALENDAR_ROUTES.map(([method, path]) => [method, `/v1/${base}/:workspaceId${path}`] as const)),
 ];
 
 function gone(c: Context) {

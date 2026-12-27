@@ -16,8 +16,8 @@
  * `metadata.spawned_by_session`). That same link authorizes every later read
  * of the child from this box (`agentSessionStanding`, connectors/share.ts):
  * the session row, its stored session log (`GET …/sessions/:id/log`), a
- * follow-up prompt, a stop. No read goes through the v1 transcript route
- * (`GET …/transcript`), which P8.3 of the session-log plan removes.
+ * follow-up prompt, a stop. The v1 transcript route (`GET …/transcript`) was
+ * removed by P8.3 of the session-log plan; a daemon older than this file read it.
  *
  * The return shape is `SpawnSessionResult`, identical to the in-process path:
  * the tool part carries the child id in `metadata.sessionId` and the output
@@ -84,24 +84,34 @@
  *    `runtime_context`, always runs in the background, and its
  *    `initial_context` tells it about `send_message` and the task list.
  *  - `fork` sets `fork_from_session_id` = this session: the API copies this
- *    session's history into the child, which then runs the prompt.
+ *    session's history into the child, which then runs the prompt. The box
+ *    flushes its session-log journal first (`flushHistory`, at most
+ *    `FORK_HISTORY_FLUSH_MS`), so the copy ends with the step that called
+ *    `agent`. A fork to a named agent gets `FORK_PROMPT` as `initial_context`.
  *
  * Stop (`task_stop`): {@link cloudStopChild} stops one child of this session,
  * by id or by its handle.
  *
- * Guardrails: at most `maxLive` children run at once per parent: the ones this
- * box waits on or is creating, plus its background children the API still
- * lists as working. A child at depth `maxDepth` cannot start another separate
- * child (depth rides in `runtime_context` as `kortix.subagent.depth`). Both
- * refuse with an error that names `session: "same"` as the way out. An
- * aborted parent call stops its child.
+ * Guardrails: there is no fixed count of children per parent. A launch is
+ * never refused for a count; if the API answers a capacity or transient
+ * status (408, 429, 502, 503, 504, with `Retry-After` honoured) or a create
+ * that is still pending (202 with no session id), the call waits and retries
+ * the same idempotency key until the child exists, its signal aborts, or the
+ * wait ceiling passes; an abort or ceiling cancels a still-pending keyed create
+ * and stops its child if it already exists. A child at depth `maxDepth` cannot start another
+ * separate child (depth rides in `runtime_context` as `kortix.subagent.depth`):
+ * the depth cap is the one refusal, and it names `session: "same"` as the way
+ * out. An aborted parent call stops its child.
  */
 import { AGENT_HANDLE_KEY, TEAM_LEAD_KEY } from '@kortix/api-contract/multi-agent'
 import { SUBAGENT_NOTIFY_PARENT_KEY } from '@kortix/api-contract/runtime-relay'
 import { toV1, type SessionLog, type SessionLogPage } from '@kortix/api-contract/session-log'
 import { logger } from '@/lib/log/logger'
-import type { SpawnSessionInput, SpawnSessionResult, SubagentSession } from './extensions/subagents'
+import { FORK_PROMPT, type SpawnSessionInput, type SpawnSessionResult, type SubagentSession } from './extensions/subagents'
+import { flushSessionLogJournal } from '../shared/session-log-journal'
+import { AGENT_CHAT_CONTEXT_KEY, AGENT_CHAT_NOTE_CONTEXT_KEY, AGENT_CHAT_NOTE_MAX } from './agent-chat'
 import { FRONT_CONTEXT_KEY, FRONT_THREAD_CONTEXT_KEY } from './front'
+import { reviewLinkNote } from './interactions'
 import { WATCHER_CONTEXT_KEY } from './watcher'
 import { withWorkspaceRouteFallback } from '@/lib/kortix-api/workspace-routes'
 
@@ -152,11 +162,21 @@ export const TEAM_LEAD_CONTEXT_KEY = 'kortix.team.lead'
  * sets a `kortix.` key (apps/api `session-runtime-context.ts`).
  */
 export const AGENT_INSTRUCTIONS_CONTEXT_KEY = 'kortix.agent.instructions'
+/**
+ * `runtime_context` key: `all` on a Kortix Bot session (apps/api
+ * `bots/keys.ts`): the session sees every workspace skill, whatever `skills:`
+ * its agent grants. Only the API sets it.
+ */
+export const BOT_SKILLS_CONTEXT_KEY = 'kortix.bot.skills'
+/**
+ * `runtime_context` key: `true` on a session a Kortix Bot starts (apps/api
+ * `bots/keys.ts`): the session keeps its plan with `update_plan`. Only the API sets it.
+ */
+export const BOT_TASK_CONTEXT_KEY = 'kortix.bot.task'
 /** A name `agent({ name })` takes: what `send_message` addresses. */
 export const AGENT_HANDLE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/
 
-/** Defaults for the two guardrails; the box env can override both (config.ts). */
-export const DEFAULT_MAX_LIVE_CLOUD_SUBAGENTS = 4
+/** Default of the one guardrail (the depth cap); the box env can override it (config.ts). */
 export const DEFAULT_MAX_CLOUD_SUBAGENT_DEPTH = 2
 
 /** The API's caps on the two create fields this module fills (`@kortix/api-contract`). */
@@ -190,13 +210,18 @@ export interface CloudSubagentApi {
   /** This session's own subagent depth (0 for a root session). */
   depth: number
   maxDepth: number
-  maxLive: number
   /** Every tool the parent agent may use, set per call. A child gets at most these. Absent: the parent is not narrowed. */
   toolAllowlist?: string[]
-  /** Children this box is creating or waiting on right now. One counter per box, shared by every call. */
-  live: { count: number }
   fetchImpl?: typeof fetch
+  /** Send this session's history to the API before a fork copies it (default: the session-log journal). True when acknowledged. */
+  flushHistory?: () => Promise<boolean>
 }
+
+/**
+ * How long a fork waits for this session's history to reach the API: the journal's
+ * attachment budget (10 s) plus its acknowledgement wait (3 s), rounded up.
+ */
+export const FORK_HISTORY_FLUSH_MS = 15_000
 
 /** What a session's own `runtime_context` says about it as a subagent. */
 export interface SubagentContext {
@@ -212,8 +237,16 @@ export interface SubagentContext {
   frontThread?: boolean
   /** A space's watcher (`kortix.watcher`, watcher.ts): no tools, one JSON decision per turn. */
   watcher?: boolean
+  /** A thread of a person's chat with an agent (`kortix.agent_chat`, agent-chat.ts): its reply leads with a short overview. */
+  agentChat?: boolean
+  /** A Kortix Bot chat's note (`kortix.agent.chat_note`, agent-chat.ts): added after the agent's own prompt in place of `AGENT_CHAT_NOTE`. */
+  chatNote?: string
   /** An inline agent's instructions ({@link AGENT_INSTRUCTIONS_CONTEXT_KEY}): the base system prompt. */
   instructions?: string
+  /** A Kortix Bot session ({@link BOT_SKILLS_CONTEXT_KEY} = `all`): every workspace skill is listed. */
+  allSkills?: boolean
+  /** A task a Kortix Bot started ({@link BOT_TASK_CONTEXT_KEY} = true): it keeps its plan with `update_plan`. */
+  botTask?: boolean
 }
 
 /** Parse `KORTIX_SESSION_CONTEXT` (the API's JSON envelope of `runtime_context`). Malformed = a root session. */
@@ -232,6 +265,7 @@ export function subagentContextFrom(raw: string | undefined): SubagentContext {
   const handle = typeof record[AGENT_HANDLE_CONTEXT_KEY] === 'string' && AGENT_HANDLE.test(record[AGENT_HANDLE_CONTEXT_KEY] as string) ? (record[AGENT_HANDLE_CONTEXT_KEY] as string) : undefined
   const lead = typeof record[TEAM_LEAD_CONTEXT_KEY] === 'string' && (record[TEAM_LEAD_CONTEXT_KEY] as string).trim() ? (record[TEAM_LEAD_CONTEXT_KEY] as string).trim() : undefined
   const instructions = typeof record[AGENT_INSTRUCTIONS_CONTEXT_KEY] === 'string' ? (record[AGENT_INSTRUCTIONS_CONTEXT_KEY] as string).trim() : ''
+  const chatNote = typeof record[AGENT_CHAT_NOTE_CONTEXT_KEY] === 'string' ? (record[AGENT_CHAT_NOTE_CONTEXT_KEY] as string).trim().slice(0, AGENT_CHAT_NOTE_MAX).trim() : ''
   const named = {
     depth,
     ...(handle ? { handle } : {}),
@@ -240,7 +274,11 @@ export function subagentContextFrom(raw: string | undefined): SubagentContext {
     ...(record[FRONT_CONTEXT_KEY] === true ? { front: true } : {}),
     ...(record[FRONT_THREAD_CONTEXT_KEY] === true ? { frontThread: true } : {}),
     ...(record[WATCHER_CONTEXT_KEY] === true ? { watcher: true } : {}),
+    ...(record[AGENT_CHAT_CONTEXT_KEY] === true ? { agentChat: true } : {}),
+    ...(chatNote ? { chatNote } : {}),
     ...(instructions ? { instructions } : {}),
+    ...(record[BOT_SKILLS_CONTEXT_KEY] === 'all' ? { allSkills: true } : {}),
+    ...(record[BOT_TASK_CONTEXT_KEY] === true ? { botTask: true } : {}),
   }
   const rawTools = record[SUBAGENT_TOOLS_KEY]
   if (typeof rawTools !== 'string') return named
@@ -255,7 +293,6 @@ export function cloudSubagentApiFrom(input: {
   sandboxToken?: string
   sessionId?: string
   context?: SubagentContext
-  maxLive?: number
   maxDepth?: number
 }): CloudSubagentApi | null {
   const apiUrl = input.apiUrl?.trim()
@@ -269,9 +306,7 @@ export function cloudSubagentApiFrom(input: {
     ...(input.sessionId?.trim() ? { sessionId: input.sessionId.trim() } : {}),
     depth: input.context?.depth ?? 0,
     maxDepth: input.maxDepth ?? DEFAULT_MAX_CLOUD_SUBAGENT_DEPTH,
-    maxLive: input.maxLive ?? DEFAULT_MAX_LIVE_CLOUD_SUBAGENTS,
     ...(input.context?.tools ? { toolAllowlist: input.context.tools } : {}),
-    live: { count: 0 },
   }
 }
 
@@ -308,6 +343,59 @@ export interface CloudSubagentOptions {
   waitCeilingMs?: number
   pollIntervalMs?: number
   now?: () => number
+  /** Wait between capacity retries; tests inject a no-op. Default: `delay(ms, signal)`. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+}
+
+/** API statuses that mean real capacity is short now, not that the request was wrong. */
+const CAPACITY_RETRY_STATUSES = new Set([408, 429, 502, 503, 504])
+const CAPACITY_RETRY_BASE_MS = 1_000
+const CAPACITY_RETRY_MAX_MS = 30_000
+/** A `Retry-After` beyond this is clamped: the call retries sooner and re-reads the answer. */
+const CAPACITY_RETRY_AFTER_MAX_MS = 10 * 60_000
+
+type CapacityFetch =
+  | { kind: 'response'; response: Response }
+  | { kind: 'aborted' }
+  | { kind: 'exhausted'; status: number; body: string }
+
+function retryAfterMs(response: Response, now: () => number): number | null {
+  const raw = response.headers.get('retry-after')?.trim()
+  if (!raw) return null
+  const seconds = Number(raw)
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1_000, CAPACITY_RETRY_AFTER_MAX_MS)
+  const at = Date.parse(raw)
+  if (!Number.isFinite(at)) return null
+  return Math.min(Math.max(0, at - now()), CAPACITY_RETRY_AFTER_MAX_MS)
+}
+
+/**
+ * One API request that queues on real capacity instead of refusing: a 408,
+ * 429, 502, 503 or 504 waits (`Retry-After`, else exponential backoff) and
+ * retries by itself until it is answered, the signal aborts, `beforeCreate`
+ * says no, or the wait ceiling passes. Other answers, and every success, go
+ * straight back to the caller.
+ */
+async function fetchWithCapacityQueue(
+  input: Pick<SpawnSessionInput, 'signal' | 'waitMs' | 'beforeCreate'>,
+  opts: CloudSubagentOptions,
+  request: () => Promise<Response>,
+  sharedDeadline?: number,
+): Promise<CapacityFetch> {
+  const now = opts.now ?? Date.now
+  const sleep = opts.sleep ?? delay
+  const deadline = sharedDeadline ?? now() + (input.waitMs ?? opts.waitCeilingMs ?? WAIT_CEILING_MS)
+  for (let attempt = 1; ; attempt++) {
+    if (input.signal?.aborted) return { kind: 'aborted' }
+    if (input.beforeCreate && !(await input.beforeCreate())) return { kind: 'aborted' }
+    const response = await request()
+    if (!CAPACITY_RETRY_STATUSES.has(response.status)) return { kind: 'response', response }
+    const status = response.status
+    const body = (await response.text().catch(() => '')).slice(0, 2000)
+    const wait = retryAfterMs(response, now) ?? Math.min(CAPACITY_RETRY_BASE_MS * 2 ** (attempt - 1), CAPACITY_RETRY_MAX_MS)
+    if (now() + wait > deadline) return { kind: 'exhausted', status, body }
+    await sleep(wait, input.signal)
+  }
 }
 
 interface Http {
@@ -377,69 +465,94 @@ export async function cloudSpawnSession(
     return { ...result, continued: true }
   }
   const createBody = buildCreateBody(api, input)
-  // Reserved before the first await: parallel `agent` calls in one message all pass through here.
-  reserveLiveSlot(api)
-  try {
-    await refuseOverLiveCap(api, http)
-    let created: Response
-    try {
-      created = await http.fetchImpl(`${http.origin}/v1/workspaces/${encodeURIComponent(api.projectId)}/sessions`, {
-        method: 'POST',
-        headers: http.headers,
-        body: JSON.stringify(createBody),
-      })
-    } catch (err) {
-      return { sessionId: '', status: 'error', text: '', error: `child session create failed: ${errorText(err)}`, model }
-    }
-    if (created.status !== 201 && created.status !== 202) {
-      const body = (await created.text().catch(() => '')).slice(0, 2000)
-      // A colleague whose access waits for the person: nothing started, and that is not a failure.
-      const pending = created.status === 409 ? accessApproval(body) : null
-      if (pending) return { sessionId: '', status: 'awaiting_approval', text: pending.text, ...(pending.askId ? { askId: pending.askId } : {}), model }
-      return { sessionId: '', status: 'error', text: '', error: `child session create answered ${created.status}: ${body.slice(0, 500)}`, model }
-    }
-    const createdJson = (await created.json().catch(() => null)) as { session_id?: string; sessionId?: string } | null
-    const childId = createdJson?.session_id ?? createdJson?.sessionId ?? ''
-    if (!childId) {
-      return { sessionId: '', status: 'error', text: '', error: 'child session create returned no session_id', model }
-    }
-    // Publish the child id to the tool part NOW, so the UI links the real child while it works.
-    input.onSession?.({ sessionId: childId, model })
-    // From here the API lists the child as working, so the slot is released below.
-    if (input.background || input.teammate) return { sessionId: childId, status: 'started', text: '', model }
-    return await settleAndRead(http, childId, null, input, model, opts)
-  } finally {
-    api.live.count -= 1
+  // The API copies this session's history from its journal, which a running turn sends
+  // at most every 5 s. Without this the copy lacks the step that called `agent`, so the
+  // fork made the same call again; and a session whose first batch was not sent yet
+  // could not fork at all (409 "Source history capture is incomplete").
+  if (input.fork) {
+    const sent = await (api.flushHistory ?? (() => flushSessionLogJournal(FORK_HISTORY_FLUSH_MS)))()
+    if (!sent) logger.warn('[cloud-subagent] fork: the history was not acknowledged before the copy', { parent: api.sessionId })
   }
-}
-
-function liveCapError(api: CloudSubagentApi, running: number): Error {
-  return new Error(
-    `At most ${api.maxLive} separate subagent sessions run at once for one session, and ${running} are running. Wait for one to finish, or pass session: "same" to run this one inside this session.`,
-  )
-}
-
-/** Take one slot of this box's counter, or refuse when the box alone is at the cap. */
-function reserveLiveSlot(api: CloudSubagentApi): void {
-  if (api.live.count >= api.maxLive) throw liveCapError(api, api.live.count)
-  api.live.count += 1
-}
-
-/**
- * With a slot reserved: refuse when this box's slots plus its background
- * children the API lists as working pass the cap. The list is the truth after
- * a box restart, when the counter starts at 0. An unreadable list counts 0:
- * the counter still bounds one burst.
- */
-async function refuseOverLiveCap(api: CloudSubagentApi, http: Http): Promise<void> {
-  if (!api.sessionId) return
-  let background = 0
+  // One key for every attempt: a retry after a 408/502/504 that the API already
+  // started answers with that same child instead of creating a second one, and
+  // the API re-runs a keyed create whose earlier attempt failed with no session.
+  const idempotencyKey = crypto.randomUUID()
+  const now = opts.now ?? Date.now
+  const sleep = opts.sleep ?? delay
+  const createDeadline = now() + (input.waitMs ?? opts.waitCeilingMs ?? WAIT_CEILING_MS)
+  let pendingSeen = false
+  let created: Response | undefined
+  let createdJson: { session_id?: string; sessionId?: string; status?: string } | null = null
+  const cancelPending = async (): Promise<void> => {
+    if (!pendingSeen) return
+    const childId = await cancelPendingCreate(http, idempotencyKey)
+    if (childId) await stopChild(http, childId)
+  }
   try {
-    background = (await listChildren(api, http)).filter(isWorkingBackgroundChild).length
+    for (let pending = 0; ; pending++) {
+      const queued = await fetchWithCapacityQueue(
+        input,
+        opts,
+        () =>
+          http.fetchImpl(`${http.origin}/v1/workspaces/${encodeURIComponent(api.projectId)}/sessions`, {
+            method: 'POST',
+            headers: { ...http.headers, 'idempotency-key': idempotencyKey },
+            body: JSON.stringify(createBody),
+          }),
+        createDeadline,
+      )
+      if (queued.kind === 'aborted') {
+        await cancelPending()
+        return { sessionId: '', status: 'aborted', text: '', model }
+      }
+      if (queued.kind === 'exhausted') {
+        await cancelPending()
+        return { sessionId: '', status: 'error', text: '', error: `child session create answered ${queued.status}: ${queued.body.slice(0, 500)}`, model }
+      }
+      created = queued.response
+      if (created.status !== 202) break
+      // 202 with a session id is a created child; 202 without one is a create
+      // still queued or running under this key. Ask again with the same key.
+      const body = (await created.json().catch(() => null)) as { session_id?: string; sessionId?: string; status?: string } | null
+      if (body?.session_id || body?.sessionId) {
+        createdJson = body
+        break
+      }
+      pendingSeen = true
+      const wait = Math.min(CAPACITY_RETRY_BASE_MS * 2 ** pending, CAPACITY_RETRY_MAX_MS)
+      if (now() + wait > createDeadline) {
+        await cancelPending()
+        return { sessionId: '', status: 'error', text: '', error: `child session create is still ${body?.status ?? 'queued'} after waiting`, model }
+      }
+      await sleep(wait, input.signal)
+    }
   } catch (err) {
-    logger.warn('[pi] cloud subagent child list failed; counting only this box', { err: errorText(err) })
+    await cancelPending()
+    if (input.signal?.aborted) return { sessionId: '', status: 'aborted', text: '', model }
+    return { sessionId: '', status: 'error', text: '', error: `child session create failed: ${errorText(err)}`, model }
   }
-  if (api.live.count + background > api.maxLive) throw liveCapError(api, api.live.count - 1 + background)
+  if (!created) return { sessionId: '', status: 'error', text: '', error: 'child session create got no response', model }
+  if (created.status !== 201 && created.status !== 202) {
+    const body = await created.text().catch(() => '')
+    // A colleague whose access waits for the person: nothing started, and that is not a failure.
+    const pending = created.status === 409 ? accessApproval(body) : null
+    if (pending) return { sessionId: '', status: 'awaiting_approval', text: pending.text, ...(pending.askId ? { askId: pending.askId } : {}), model }
+    return { sessionId: '', status: 'error', text: '', error: `child session create answered ${created.status}: ${body.slice(0, 500)}`, model }
+  }
+  if (!createdJson) createdJson = (await created.json().catch(() => null)) as { session_id?: string; sessionId?: string } | null
+  const childId = createdJson?.session_id ?? createdJson?.sessionId ?? ''
+  if (!childId) {
+    return { sessionId: '', status: 'error', text: '', error: 'child session create returned no session_id', model }
+  }
+  // Publish the child id to the tool part NOW, so the UI links the real child while it works.
+  input.onSession?.({ sessionId: childId, model })
+  // The parent gave up while the create was in flight: do not leave the new child working alone.
+  if (input.signal?.aborted) {
+    await stopChild(http, childId)
+    return { sessionId: childId, status: 'aborted', text: '', model }
+  }
+  if (input.background || input.teammate) return { sessionId: childId, status: 'started', text: '', model }
+  return await settleAndRead(http, childId, null, input, model, opts)
 }
 
 /** The call's name, checked before any request. */
@@ -504,17 +617,13 @@ function isLive(row: SessionRow): boolean {
 
 const sameHandle = (value: unknown, handle: string) => typeof value === 'string' && value.toLowerCase() === handle.toLowerCase()
 
-function isWorkingBackgroundChild(row: SessionRow): boolean {
-  if (row.metadata?.[SUBAGENT_NOTIFY_PARENT_KEY] !== true) return false
-  return row.status === 'provisioning' || (row.status === 'running' && row.working?.state === 'working')
-}
-
-/** A start that waits for the person to allow its access (`COLLEAGUE_ACCESS_APPROVAL_REQUIRED`): the API's text and the ask. Null: another 409. */
+/** A start that waits for the person to allow its access (`COLLEAGUE_ACCESS_APPROVAL_REQUIRED`): the API's text with the ask's Review link, and the ask. Null: another 409. */
 function accessApproval(body: string): { text: string; askId?: string } | null {
   try {
-    const json = JSON.parse(body) as { code?: unknown; error?: unknown; ask_id?: unknown }
+    const json = JSON.parse(body) as { code?: unknown; error?: unknown; ask_id?: unknown; review_url?: unknown }
     if (json.code !== 'COLLEAGUE_ACCESS_APPROVAL_REQUIRED' || typeof json.error !== 'string') return null
-    return { text: json.error, ...(typeof json.ask_id === 'string' ? { askId: json.ask_id } : {}) }
+    const note = reviewLinkNote(typeof json.review_url === 'string' ? json.review_url : undefined)
+    return { text: json.error + note, ...(typeof json.ask_id === 'string' ? { askId: json.ask_id } : {}) }
   } catch {
     return null
   }
@@ -543,7 +652,9 @@ function buildCreateBody(api: CloudSubagentApi, input: SpawnSessionInput): Recor
   }
   const teammate = input.teammate
   const handle = checkedHandle(input)
-  const context = [note, teammate ? teammate.instructions.trim() : ''].filter(Boolean).join('\n\n')
+  // A fork to a named agent runs on that agent's prompt: the fork notice rides beside it.
+  const forkNote = named && input.fork ? FORK_PROMPT : ''
+  const context = [note, forkNote, teammate ? teammate.instructions.trim() : ''].filter(Boolean).join('\n\n')
   if (context.length > INITIAL_CONTEXT_MAX_CHARS) {
     throw new Error(`Subagent instructions are ${context.length} characters; a separate subagent session takes at most ${INITIAL_CONTEXT_MAX_CHARS}.`)
   }
@@ -605,33 +716,43 @@ async function resumeChild(
   // A background child stays one: the API delivers this turn's report too.
   const background = row.metadata?.[SUBAGENT_NOTIFY_PARENT_KEY] === true
 
-  reserveLiveSlot(api)
+  // One id for every attempt: the API dedupes a retried prompt on the same
+  // client_message_id, so a 408/502/504 after it queued does not run it twice.
+  const clientMessageId = crypto.randomUUID()
+  const clientSentAtMs = (opts.now ?? Date.now)()
+  let sent: Response
   try {
-    await refuseOverLiveCap(api, http)
-    let sent: Response
-    try {
-      sent = await http.fetchImpl(sessionUrl(http, childId, '/prompts'), {
+    const queued = await fetchWithCapacityQueue(input, opts, () =>
+      http.fetchImpl(sessionUrl(http, childId, '/prompts'), {
         method: 'POST',
         headers: http.headers,
         body: JSON.stringify({
-          client_message_id: crypto.randomUUID(),
+          client_message_id: clientMessageId,
           parts: [{ type: 'text', text: input.prompt }],
-          client_sent_at_ms: (opts.now ?? Date.now)(),
+          client_sent_at_ms: clientSentAtMs,
         }),
-      })
-    } catch (err) {
-      return { sessionId: childId, status: 'error', text: '', error: `follow-up prompt failed: ${errorText(err)}`, model }
+      }),
+    )
+    if (queued.kind === 'aborted') return { sessionId: childId, status: 'aborted', text: '', model }
+    if (queued.kind === 'exhausted') {
+      return { sessionId: childId, status: 'error', text: '', error: `follow-up prompt answered ${queued.status}: ${queued.body.slice(0, 500)}`, model }
     }
-    if (sent.status !== 200 && sent.status !== 202) {
-      const body = (await sent.text().catch(() => '')).slice(0, 500)
-      return { sessionId: childId, status: 'error', text: '', error: `follow-up prompt answered ${sent.status}: ${body}`, model }
-    }
-    input.onSession?.({ sessionId: childId, model })
-    if (background) return { sessionId: childId, status: 'started', text: '', model }
-    return await settleAndRead(http, childId, baseline, input, model, opts)
-  } finally {
-    api.live.count -= 1
+    sent = queued.response
+  } catch (err) {
+    if (input.signal?.aborted) return { sessionId: childId, status: 'aborted', text: '', model }
+    return { sessionId: childId, status: 'error', text: '', error: `follow-up prompt failed: ${errorText(err)}`, model }
   }
+  if (sent.status !== 200 && sent.status !== 202) {
+    const body = (await sent.text().catch(() => '')).slice(0, 500)
+    return { sessionId: childId, status: 'error', text: '', error: `follow-up prompt answered ${sent.status}: ${body}`, model }
+  }
+  input.onSession?.({ sessionId: childId, model })
+  if (input.signal?.aborted) {
+    await stopChild(http, childId)
+    return { sessionId: childId, status: 'aborted', text: '', model }
+  }
+  if (background) return { sessionId: childId, status: 'started', text: '', model }
+  return await settleAndRead(http, childId, baseline, input, model, opts)
 }
 
 async function settleAndRead(
@@ -816,6 +937,7 @@ async function readLogTail(http: Http, childId: string, limit: number): Promise<
 }
 
 function delay(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
   return new Promise((resolve) => {
     const onAbort = () => { clearTimeout(timer); resolve() }
     // The listener goes when the timer fires: one wait polls up to ~900 times on the same signal.
@@ -973,6 +1095,22 @@ async function readLastTurnEnd(http: Http, childId: string): Promise<ChildReport
 }
 
 /** Best effort: `POST …/sessions/:childId/stop`. The parent box token owns the child, so it may stop it. */
+/** Cancel a keyed create that is still pending under this key; returns a child id if it already exists. */
+async function cancelPendingCreate(http: Http, idempotencyKey: string): Promise<string | null> {
+  try {
+    const res = await http.fetchImpl(
+      `${http.origin}/v1/workspaces/${encodeURIComponent(http.projectId)}/session-create-commands/cancel`,
+      { method: 'POST', headers: { ...http.headers, 'idempotency-key': idempotencyKey }, body: '{}' },
+    )
+    if (!res.ok) return null
+    const body = (await res.json().catch(() => null)) as { session_id?: string | null } | null
+    return typeof body?.session_id === 'string' && body.session_id ? body.session_id : null
+  } catch (err) {
+    logger.warn('[pi] cloud subagent cancel of pending create failed', { err: errorText(err) })
+    return null
+  }
+}
+
 async function stopChild(http: Http, childId: string): Promise<void> {
   try {
     await http.fetchImpl(sessionUrl(http, childId, '/stop'), { method: 'POST', headers: http.headers, body: '{}' })

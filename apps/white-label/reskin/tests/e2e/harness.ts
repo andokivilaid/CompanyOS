@@ -49,6 +49,7 @@ export function ensureBuilt(): Promise<void> {
         env: {
           ...process.env,
           NEXT_TELEMETRY_DISABLED: '1',
+          RESKIN_E2E_BUILD: '1',
           NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=4096`.trim(),
         },
         stdout: 'pipe',

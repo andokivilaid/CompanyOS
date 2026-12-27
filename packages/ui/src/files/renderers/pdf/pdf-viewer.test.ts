@@ -32,6 +32,10 @@ describe('selectPdfZoomLevel (the guard against a global default-zoom flip)', ()
     expect(selectPdfZoomLevel(false, 1)).toBe(1);
   });
 
+  test("fitOnOpen: 'width' fills the width (a chat card's preview)", () => {
+    expect(selectPdfZoomLevel('width', 1)).toBe(ZoomMode.FitWidth);
+  });
+
   test('fitOnOpen: true switches to ZoomMode.FitPage, not a number', () => {
     const level = selectPdfZoomLevel(true, 1);
     expect(level).toBe(ZoomMode.FitPage);

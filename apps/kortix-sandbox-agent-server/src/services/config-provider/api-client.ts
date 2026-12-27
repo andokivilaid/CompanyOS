@@ -2,6 +2,7 @@ import { COMPILED_AGENT_CONFIG_GZ_CAPABILITY } from '@kortix/api-contract/compil
 import { noteControlPlaneResponse } from '@/lib/kortix-api/session-token-health'
 import {
   ACCEPTED_FORMATS,
+  CONFIG_VIEW_CAPABILITY,
   MAX_CONFIG_ARCHIVE_BYTES,
   parseConfigReleaseDescriptor,
   type ConfigReleaseDescriptor,
@@ -109,7 +110,8 @@ async function errorFromResponse(res: Response, what: string): Promise<ConfigRel
  *
  * The request carries no inputs that change which release is assigned: the
  * desired release is always the base branch's current release for this
- * session. The body only asks for the v3 format (`ACCEPTED_FORMATS`). The response is validated in full before any field is used. An
+ * session. The body asks for the v3 format (`ACCEPTED_FORMATS`) and declares what
+ * this daemon reads (`capabilities`); neither picks the release. The response is validated in full before any field is used. An
  * API that predates the spec answers `404`; the caller keeps its current
  * behaviour. A `403 feature_disabled` means an API from before config releases
  * graduated has them off for the project (`isFeatureDisabledError`).
@@ -136,7 +138,8 @@ export async function fetchConfigReleaseDescriptor(
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${api.token}` },
       // The gzip form: this daemon holds a governance over 128 KiB encoded (compiled-agent-config.ts).
-      body: JSON.stringify({ accept: ACCEPTED_FORMATS, capabilities: [COMPILED_AGENT_CONFIG_GZ_CAPABILITY], ...(opts.baseSha ? { base_sha: opts.baseSha } : {}) }),
+      // The view: this daemon purges kept releases when the session's view changes (boot-config.ts).
+      body: JSON.stringify({ accept: ACCEPTED_FORMATS, capabilities: [COMPILED_AGENT_CONFIG_GZ_CAPABILITY, CONFIG_VIEW_CAPABILITY], ...(opts.baseSha ? { base_sha: opts.baseSha } : {}) }),
       redirect: 'error',
       signal: AbortSignal.timeout(opts.timeoutMs ?? DESCRIPTOR_TIMEOUT_MS),
     })

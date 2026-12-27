@@ -36,6 +36,7 @@ describe('promptHistoryEntries', () => {
       message({ text: `${upload}` }),
       message({ text: `look at this\n\n${upload}` }),
       message({ text: 'from a trigger', origin: 'automation' }),
+      message({ text: 'Your approved call gmail.create_filter ran, but failed: upstream_403: {"error":"synthetic"}. Check its effect before you repeat it.' }),
       message({ text: serializePromptWithPastes('kaise ho', [{ id: 'p', text: 'pasted body' }]) }),
     ]);
     expect(entries).toEqual(['hi', 'look at this', 'kaise ho']);

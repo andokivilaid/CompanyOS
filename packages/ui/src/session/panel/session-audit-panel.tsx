@@ -25,7 +25,6 @@ import {
 } from '../prompts/session-approval-review';
 import {
   isPendingAction,
-  relativeTime,
   riskTone,
   statusLabel,
   statusTone,
@@ -35,7 +34,8 @@ import {
 } from './session-audit-shared';
 import { ModelSwitchEvent } from './model-switch-event';
 import { credentialVia } from './audit/audit-credential-label';
-import { useTranslations } from '../../i18n';
+import { useLocale, useTranslations } from '../../i18n';
+import { timeAgo } from '../../internal/lib/relative-time';
 import type { AuditEvent, SessionAuditAction } from '@kortix/sdk';
 import { useProjectSession } from '@kortix/sdk/react';
 import { CaretRightIcon, ShieldCheckIcon } from '@phosphor-icons/react';
@@ -55,6 +55,7 @@ export function SessionAuditPanel({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tSets = useTranslations('connectorPolicySets');
+  const locale = useLocale();
   const approvalQuery = useSessionAudit(projectId, projectSessionId);
   const { data } = approvalQuery;
   const timelineQuery = useSessionAuditTimeline(projectId, projectSessionId, {
@@ -129,7 +130,6 @@ export function SessionAuditPanel({
             description={tI18nComplete.raw('textb4415e2f9e92')}
             action={
               <Button
-                size="sm"
                 variant="outline"
                 onClick={() => {
                   void approvalQuery.refetch();
@@ -197,7 +197,7 @@ export function SessionAuditPanel({
                     {events.length}
                   </Badge>
                 </div>
-                <ul className="bg-popover overflow-hidden rounded-md border">
+                <ul className="bg-popover overflow-hidden rounded-lg border">
                   {events.map((event, index) => (
                     <li key={event.event_id} className="border-border border-b last:border-b-0">
                       <button
@@ -241,7 +241,7 @@ export function SessionAuditPanel({
                               event.source ??
                               'system'}{' '}
                             ·{' '}
-                            {relativeTime(event.occurred_at)}
+                            {timeAgo(event.occurred_at, locale)}
                           </p>
                         </div>
                         <CaretRightIcon className="text-muted-foreground size-4 shrink-0" />
@@ -252,7 +252,6 @@ export function SessionAuditPanel({
                 {timelineQuery.hasNextPage ? (
                   <div className="flex justify-center pt-1">
                     <Button
-                      size="sm"
                       variant="outline"
                       disabled={timelineQuery.isFetchingNextPage}
                       onClick={() => void timelineQuery.fetchNextPage()}
@@ -270,7 +269,7 @@ export function SessionAuditPanel({
                 <h3 className="text-muted-foreground text-xs font-medium">
                   {tI18nComplete.raw('text0e7696009337')}
                 </h3>
-                <ul className="bg-popover overflow-hidden rounded-md border">
+                <ul className="bg-popover overflow-hidden rounded-lg border">
                   {history.map((action) => (
                     <li
                       key={action.execution_id}
@@ -300,7 +299,7 @@ export function SessionAuditPanel({
                             </Badge>
                           </div>
                           <p className="text-muted-foreground mt-0.5 truncate text-xs">
-                            {action.acted_by_email ?? 'agent'} · {relativeTime(action.at)}
+                            {action.acted_by_email ?? 'agent'} · {timeAgo(action.at, locale)}
                             {setNameOf(action)
                               ? ` · ${tSets('auditSet', { set: setNameOf(action)! })}`
                               : ''}
@@ -361,7 +360,7 @@ export function SessionAuditPanel({
           <ModalBody className="max-h-[70vh] space-y-4 overflow-y-auto">
             {selectedEvent ? (
               <>
-                <div className="bg-popover grid rounded-md border sm:grid-cols-2">
+                <div className="bg-popover grid rounded-lg border sm:grid-cols-2">
                   {[
                     ['Action', selectedEvent.action],
                     ['Phase', selectedEvent.phase],
@@ -411,7 +410,7 @@ export function SessionAuditPanel({
 
 function AuditSummary({ label, value }: { label: string; value: unknown }) {
   return (
-    <div className="bg-popover overflow-hidden rounded-md border">
+    <div className="bg-popover overflow-hidden rounded-lg border">
       <div className="border-border border-b px-3 py-2">
         <p className="text-muted-foreground text-xs font-medium">{label}</p>
       </div>

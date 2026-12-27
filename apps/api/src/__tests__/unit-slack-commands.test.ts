@@ -25,6 +25,7 @@ mock.module('../channels/slack/link', () => ({
 }));
 
 mock.module('../shared/db', () => ({
+  afterDbCommit: () => false,
   withDbTransaction: <T,>(action: () => Promise<T>): Promise<T> => action(),
   db: {
     select: () => makeChain(),
@@ -154,6 +155,9 @@ mock.module('../channels/repo-preview', () => ({
 }));
 let recentSessions: unknown[] | null = [];
 mock.module('../channels/core/sessions', () => ({ listVisibleChatSessions: async () => recentSessions }));
+// The agent change asks whether the person may run the agent (core/settings.ts); here they may.
+const realScopedAgents = await import('../channels/scoped-agents');
+mock.module('../channels/scoped-agents', () => ({ ...realScopedAgents, userMayLaunchProjectAgent: async () => true }));
 
 const { config } = await import('../config');
 const { handleSlashCommand } = await import('../channels/slack/commands');

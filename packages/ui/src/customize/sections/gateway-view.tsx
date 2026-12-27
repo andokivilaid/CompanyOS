@@ -73,7 +73,7 @@ import { useTranslations } from '../../i18n';
  * double-indents the page.
  */
 
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useUiPathname, useUiSearchParams, useUiShallowNavigate } from '../../providers/ui-provider';
 import { Tabs, TabsList, TabsTrigger } from '../../primitives/tabs';
@@ -91,12 +91,25 @@ import { FadedScrollArea } from '../../primitives/faded-scroll-area';
 import { ModelSelector } from '../../session/models/model-selector';
 import type { ResourceScope } from '../shared/agent-resource-scope';
 import { CapabilityPageShell } from '../shared/capability-page-shell';
-import { GatewayAccessTab } from './gateway-access-tab';
-import { CustomProviderPanel } from './llm-provider/custom-provider-panel';
+import { DataBoundaryModelsNotice } from './llm-provider/data-boundary-notice';
 import { ModelsTab } from './llm-provider/models-tab';
-import { GatewayLogs } from './view/gateway/gateway-logs';
-import { GatewayOverview } from './view/gateway/gateway-overview';
-import { GatewayRouting } from './view/gateway/gateway-routing';
+import { ProjectDefaultEffortPicker } from './project-default-effort-picker';
+
+const GatewayAccessTab = lazy(() =>
+  import('./gateway-access-tab').then((m) => ({ default: m.GatewayAccessTab })),
+);
+const CustomProviderPanel = lazy(() =>
+  import('./llm-provider/custom-provider-panel').then((m) => ({ default: m.CustomProviderPanel })),
+);
+const GatewayLogs = lazy(() =>
+  import('./view/gateway/gateway-logs').then((m) => ({ default: m.GatewayLogs })),
+);
+const GatewayOverview = lazy(() =>
+  import('./view/gateway/gateway-overview').then((m) => ({ default: m.GatewayOverview })),
+);
+const GatewayRouting = lazy(() =>
+  import('./view/gateway/gateway-routing').then((m) => ({ default: m.GatewayRouting })),
+);
 import { useSettingsNav } from '../../internal/layout/settings-nav-context';
 import { PROJECT_ACTIONS } from '../../internal/lib/project-actions';
 import { useProjectCan } from '../../internal/lib/use-project-can';
@@ -222,9 +235,10 @@ export function LlmTabStrip({
   const localizedTabs = useLocalizedUiCatalog(tabs);
   return (
     <Tabs value={value} onValueChange={onValueChange}>
-      <TabsList>
+      {/* The Triggers page's filter tabs: secondary, sm, text-xs triggers. */}
+      <TabsList type="secondary" size="sm" className="justify-start">
         {localizedTabs.map((t) => (
-          <TabsTrigger key={t.id} value={t.id}>
+          <TabsTrigger key={t.id} value={t.id} className="text-xs">
             {t.label}
           </TabsTrigger>
         ))}
@@ -318,6 +332,11 @@ export function LlmSections({
 
   return (
     <>
+      {/* Setting up a provider while the EU data boundary is on: every
+          provider works, and where its data goes depends on its setup. */}
+      {(tab === 'providers' || tab === 'custom') && (
+        <DataBoundaryModelsNotice projectId={projectId} className="mb-4" />
+      )}
       {tab === 'providers' && providersVariant === 'accordion' && (
         <ProviderAccordion
           projectId={projectId}
@@ -343,25 +362,41 @@ export function LlmSections({
           provider modal's own "Models" tab. Flattened to a sibling here so it
           keeps a home now that `ProviderConnect` has no tabs of its own. */}
       {tab === 'models' && <ModelsTab projectId={projectId} canWrite={canWrite} />}
-      {tab === 'custom' && <CustomProviderPanel projectId={projectId} canWrite={canWrite} />}
+      {tab === 'custom' && (
+        <Suspense fallback={null}>
+          <CustomProviderPanel projectId={projectId} canWrite={canWrite} />
+        </Suspense>
+      )}
       {tab === 'gateway' && (
-        <GatewayAccessTab
-          projectId={projectId}
-          canWrite={canWrite}
-          onViewModels={() => onTabChange('models')}
-        />
+        <Suspense fallback={null}>
+          <GatewayAccessTab
+            projectId={projectId}
+            canWrite={canWrite}
+            onViewModels={() => onTabChange('models')}
+          />
+        </Suspense>
       )}
       {tab === 'routing' && (
-        <GatewayRouting
-          projectId={projectId}
-          canWrite={canWrite}
-          projectDefaultPending={modelDefaults.isUpdating}
-        />
+        <Suspense fallback={null}>
+          <GatewayRouting
+            projectId={projectId}
+            canWrite={canWrite}
+            projectDefaultPending={modelDefaults.isUpdating}
+          />
+        </Suspense>
       )}
       {/* Stats + the spend cap. `canWrite` reaches the budget controls that
           used to live one tab over. */}
-      {tab === 'overview' && <GatewayOverview projectId={projectId} canWrite={canWrite} />}
-      {tab === 'logs' && <GatewayLogs projectId={projectId} />}
+      {tab === 'overview' && (
+        <Suspense fallback={null}>
+          <GatewayOverview projectId={projectId} canWrite={canWrite} />
+        </Suspense>
+      )}
+      {tab === 'logs' && (
+        <Suspense fallback={null}>
+          <GatewayLogs projectId={projectId} />
+        </Suspense>
+      )}
     </>
   );
 }
@@ -405,6 +440,9 @@ export function LlmManagementView({
   // user cannot trigger a forbidden write.
   const canWrite =
     useProjectCan(projectId, PROJECT_ACTIONS.PROJECT_MODEL_WRITE).allowed === true;
+  // The default effort's route asks for `project.settings.write`.
+  const canWriteEffort =
+    useProjectCan(projectId, PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE).allowed === true;
 
   // Follow an external deep-link (e.g. openCustomize('llm-providers')) to its
   // tab. Page tab clicks update the URL without a server navigation.
@@ -457,9 +495,19 @@ export function LlmManagementView({
         // that all of the project's agents share, and the line says so.
         agentScoped ? tAgentScope('modelsDescription') : MODELS_PAGE_DESCRIPTION
       }
-      // The workspace default is a page-level setting: it sits in the header
-      // beside the title, so the tab strip below gets the full width.
-      action={canWrite && !agentScoped ? <ProjectDefaultPicker projectId={projectId} /> : undefined}
+      // The workspace defaults are page-level settings: the default model and
+      // the default reasoning effort sit in the header beside the title, so the
+      // tab strip below gets the full width. Each control gates on its own
+      // grant: the model on `project.model.write`, the effort on
+      // `project.settings.write` (its route's).
+      action={
+        agentScoped || (!canWrite && !canWriteEffort) ? undefined : (
+          <div className="flex shrink-0 items-center gap-2">
+            {canWrite ? <ProjectDefaultPicker projectId={projectId} /> : null}
+            {canWriteEffort ? <ProjectDefaultEffortPicker projectId={projectId} /> : null}
+          </div>
+        )
+      }
       filters={
         <>
           {agentScoped ? (

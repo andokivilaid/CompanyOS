@@ -4,7 +4,7 @@ import { getSlackInstallation, listConnectors, listProjectSecrets } from '@korti
 import { contract, FRESHNESS, qk } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 
-import { buildRows } from '../../customize/sections/view/secrets-view';
+import { buildRows } from '../../customize/sections/view/secret-rows';
 import { useTranslations } from '../../i18n';
 import { setupSteps, slackNeeded, type SetupStep } from './setup-steps';
 

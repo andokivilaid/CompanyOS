@@ -4,9 +4,6 @@
  * webhooks make billing close the instant a provider reports a box stopped,
  * instead of up to a sweep-interval later.
  *
- *  - Daytona: org-level webhook, events `sandbox.created` / `sandbox.state.updated`
- *    (payload carries `id`, `newState`). Deliveries are signed Svix-style
- *    (`webhook-id` / `webhook-timestamp` / `webhook-signature`, secret `whsec_…`).
  *  - Platinum: events `sandbox.created` / `sandbox.state_updated` / `sandbox.deleted`,
  *    each HMAC-SHA-256 signed with the per-webhook secret shown once at
  *    registration (`POST /v1/webhooks`). Its replay guard keys on a hash of the
@@ -15,8 +12,7 @@
  *
  * Signature header/format specifics for each provider are confirmed against a
  * live delivery at deploy time — see verify* below. Until the matching secret is
- * configured Platinum ingress is not registered (Daytona stays inert with 503),
- * and the reaper alone keeps billing
+ * configured Platinum ingress is not registered, and the reaper alone keeps billing
  * correct, so enabling webhooks is purely an upgrade in latency, never a
  * correctness dependency.
  */
@@ -29,7 +25,6 @@ import {
   reconcileSandboxRemovedByExternalId,
 } from '../../projects/sandbox-reaper';
 import { bindIntegrationPrincipal } from '../../shared/audit-scope';
-import { readStandardWebhookHeaders, verifyStandardWebhook } from '../../lib/webhooks/standard-webhooks';
 
 export type SandboxLifecycleOutcome = 'stopped' | 'removed' | 'noop';
 
@@ -127,27 +122,6 @@ interface SandboxWebhookProvider {
   dedupId: (ctx: SandboxWebhookDelivery) => string | null;
 }
 
-const DAYTONA_WEBHOOK: SandboxWebhookProvider = {
-  name: 'daytona',
-  secret: () => config.DAYTONA_WEBHOOK_SECRET,
-  verify: (rawBody, secret, getHeader) => {
-    // Daytona signs with Svix (Standard Webhooks). The helper also rejects a
-    // timestamp more than 5 minutes off, so a captured delivery cannot be replayed.
-    const headers = readStandardWebhookHeaders(getHeader);
-    return verifyStandardWebhook({ rawBody, secret, headers });
-  },
-  readFields: (event) => ({
-    externalId: event?.id ?? event?.data?.id ?? event?.sandboxId,
-    eventType: event?.event ?? event?.type ?? '',
-    newState: event?.newState ?? event?.state ?? event?.data?.state,
-  }),
-  // A payload that names no sandbox id is acknowledged before any key is claimed.
-  dedupId: ({ fields, event, getHeader }) =>
-    fields.externalId
-      ? `daytona:${getHeader('webhook-id') ?? `${fields.externalId}:${fields.newState}:${event?.updatedAt ?? ''}`}`
-      : null,
-};
-
 const PLATINUM_WEBHOOK: SandboxWebhookProvider = {
   name: 'platinum',
   secret: () => config.PLATINUM_WEBHOOK_SECRET,
@@ -221,10 +195,6 @@ async function handleSandboxWebhook(
   const res = await applySandboxLifecycle(fields.externalId, outcome);
   return { status: 200, body: { ok: true, externalId: fields.externalId, ...res } };
 }
-
-/** Daytona webhook handler. `headers` is a case-insensitive getter. */
-export const handleDaytonaWebhook = (rawBody: string, getHeader: GetHeader): Promise<WebhookResult> =>
-  handleSandboxWebhook(DAYTONA_WEBHOOK, rawBody, getHeader);
 
 /** Platinum webhook handler. */
 export const handlePlatinumWebhook = (rawBody: string, getHeader: GetHeader): Promise<WebhookResult> =>

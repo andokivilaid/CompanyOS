@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
 /**
  * A signup must not land on somebody else's project.
@@ -19,6 +19,7 @@ const NEW_USER_ID = '44444444-4444-4444-4444-444444444444';
 
 let userCreatedAt = new Date().toISOString();
 let exchangeError: { message: string; status?: number } | null = null;
+let billingEnabled = false;
 
 mock.module('@/lib/supabase/server', () => ({
   createClient: async () => ({
@@ -43,8 +44,8 @@ mock.module('@/lib/supabase/server', () => ({
 mock.module('@/lib/public-env-server', () => ({
   getServerPublicEnv: () => ({
     APP_URL: 'https://dev.kortix.com',
-    BACKEND_URL: '',
-    BILLING_ENABLED: false,
+    BACKEND_URL: billingEnabled ? 'https://api.example.test' : '',
+    BILLING_ENABLED: billingEnabled,
   }),
 }));
 
@@ -101,5 +102,39 @@ describe('auth callback destination for a brand-new account', () => {
 
     expect(destination).toStartWith(FOREIGN_PROJECT);
     expect(destination).toContain('auth_event=login');
+  });
+});
+
+describe('auth callback destination with billing on', () => {
+  const realFetch = globalThis.fetch;
+  const answerAccountState = (body: unknown) => {
+    globalThis.fetch = (async () => Response.json(body)) as unknown as typeof fetch;
+  };
+  beforeEach(() => {
+    userCreatedAt = new Date().toISOString();
+    exchangeError = null;
+    billingEnabled = true;
+  });
+  afterEach(() => {
+    billingEnabled = false;
+    globalThis.fetch = realFetch;
+  });
+
+  // The body of `buildWorkspacelessAccountState` (apps/api): no plan, tier or credits.
+  const NO_WORKSPACE = {
+    billing_state: 'no_account',
+    has_active_subscription: false,
+    subscription: { status: 'no_subscription' },
+    can_manage_billing: false,
+  };
+
+  test('a person with no workspace lands on the chooser, with no hop through billing', async () => {
+    answerAccountState(NO_WORKSPACE);
+    expect(await destinationFor('/workspaces')).toBe('/workspaces?auth_event=signup&auth_method=google');
+  });
+
+  test('a workspace with no plan and no credits still lands on billing', async () => {
+    answerAccountState({ plan: { key: 'none' }, tier: { name: 'none' }, credits: { can_run: false } });
+    expect(await destinationFor('/workspaces')).toStartWith('/settings/billing?');
   });
 });

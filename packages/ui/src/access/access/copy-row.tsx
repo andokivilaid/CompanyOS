@@ -13,7 +13,8 @@ import Hint from '../../primitives/hint';
 import { errorToast, successToast } from '../../primitives/toast';
 import { useCopy } from '../../internal/hooks/use-copy';
 import { cn } from '../../internal/lib/utils';
-import { CheckIcon, CopyIcon } from '@phosphor-icons/react';
+import { CheckIcon } from '@phosphor-icons/react';
+import { Copy } from '../../icons/copy';
 import { AnimatePresence, m } from 'motion/react';
 import type { ReactNode } from 'react';
 
@@ -48,6 +49,8 @@ export interface CopyRowProps {
    * a person reads out or compares (the Workspace ID).
    */
   wrap?: boolean;
+  /** One control high (29px), for a settings row: the value and its button stand level with the fields around them. */
+  compact?: boolean;
   className?: string;
 }
 
@@ -58,6 +61,7 @@ export function CopyRow({
   successMessage,
   actions,
   wrap = false,
+  compact = false,
   className,
 }: CopyRowProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
@@ -71,7 +75,12 @@ export function CopyRow({
   return (
     <div className={cn('space-y-1.5', className)}>
       {label ? <span className="text-muted-foreground text-xs font-medium">{label}</span> : null}
-      <div className="bg-popover flex items-center gap-2 rounded-md border px-3 py-2">
+      <div
+        className={cn(
+          'bg-popover flex items-center rounded-lg border',
+          compact ? 'min-h-[29px] gap-1 pr-0.5 pl-2.5' : 'gap-2 px-3 py-2',
+        )}
+      >
         <code
           className={cn(
             'text-foreground min-w-0 flex-1 font-mono text-xs',
@@ -85,7 +94,7 @@ export function CopyRow({
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
+            size={compact ? 'icon-xs' : 'icon'}
             aria-label={copyLabel}
             onClick={() => void copy(value)}
             className="text-muted-foreground hover:text-foreground shrink-0"
@@ -103,7 +112,7 @@ export function CopyRow({
                   {copied ? (
                     <CheckIcon className="text-kortix-green size-3.5" />
                   ) : (
-                    <CopyIcon className="size-3.5" />
+                    <Copy className="size-3.5" />
                   )}
                 </m.span>
               </AnimatePresence>

@@ -1,13 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAssistantMessageEventStream, type AssistantMessageEvent, type Message } from '@earendil-works/pi-ai'
 import runtimeVersions from '../../../../packages/shared/src/runtime-versions.json' with { type: 'json' }
 import { claudeModelFor, processDied, relayFallbackStep } from '@/harness/pi/claude/provider'
-import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_INTEGRITY, ensureClaudeExecutable, installedClaudeExecutable } from '@/harness/pi/claude/install'
-import { CLAUDE_GATEWAY_PLACEHOLDER_TOKEN, claudeEnv, claudeLoginKey, ClaudeLoginMissing } from '@/harness/pi/claude/sdk'
+import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_INTEGRITY, ensureClaudeExecutable, installedClaudeExecutable, olderThanPin } from '@/harness/pi/claude/install'
+import { CLAUDE_GATEWAY_PLACEHOLDER_TOKEN } from '@/lib/claude-gateway'
+import { claudeEnv, claudeLoginKey, ClaudeLoginMissing } from '@/harness/pi/claude/sdk'
+import { hasConversation } from '@/harness/pi/claude/sessions'
 import { ClaudeReply } from '@/harness/pi/claude/stream'
 import { catchUp, checkpoints, collectResults, decide, groups, type SessionRecord } from '@/harness/pi/claude/sync'
 
@@ -213,7 +215,7 @@ describe('Claude Code on a box whose image lacks it', () => {
   test('installs only the pinned package the lockfile records', () => {
     const lock = readFileSync(join(import.meta.dir, '../../bun.lock'), 'utf8')
     for (const target of ['x64', 'arm64'] as const) {
-      expect(lock).toContain(`"@anthropic-ai/claude-agent-sdk-linux-${target}@${CLAUDE_AGENT_SDK_VERSION}", "", { "os": "linux", "cpu": "${target}" }, "${CLAUDE_CODE_INTEGRITY[target]}"`)
+      expect(lock).toContain(`"@anthropic-ai/claude-agent-sdk-linux-${target}@${CLAUDE_AGENT_SDK_VERSION}", "", { "os": "linux", "cpu": "${target}", "libc": "glibc" }, "${CLAUDE_CODE_INTEGRITY[target]}"`)
     }
   })
 
@@ -231,7 +233,36 @@ describe('Claude Code on a box whose image lacks it', () => {
   })
 })
 
+describe('Claude Code on a box whose image carries an older one', () => {
+  test('only a binary of an older SDK package is replaced', () => {
+    const image = (version: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'kortixd-claude-image-'))
+      mkdirSync(join(dir, 'pkg'))
+      writeFileSync(join(dir, 'pkg', 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-agent-sdk-linux-x64', version }))
+      writeFileSync(join(dir, 'pkg', 'claude'), '')
+      // The image links its binary, as claudeCodeInstallLines does.
+      symlinkSync(join(dir, 'pkg', 'claude'), join(dir, 'claude'))
+      return join(dir, 'claude')
+    }
+    expect(olderThanPin(image('0.3.99'))).toBe(true)
+    expect(olderThanPin(image(CLAUDE_AGENT_SDK_VERSION))).toBe(false)
+    expect(olderThanPin(image('99.0.0'))).toBe(false)
+    expect(olderThanPin('/usr/local/bin/claude')).toBe(false)
+  })
+})
+
 describe('a Claude Code process that died', () => {
+  test('a transcript with only metadata is not a conversation to resume', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'kortixd-claude-transcript-')), 'session.jsonl')
+    expect(hasConversation(file)).toBe(false)
+    const metadata = '{"type":"api-request-route","provider":"customEndpoint","sessionId":"s"}\n'
+    writeFileSync(file, metadata)
+    expect(hasConversation(file)).toBe(false)
+    // The first message may start anywhere, across a read boundary too.
+    writeFileSync(file, `${metadata}${' '.repeat(64 * 1024 - metadata.length - 30)}{"parentUuid":null,"type":"user","message":{}}\n`)
+    expect(hasConversation(file)).toBe(true)
+  })
+
   test('reads as a stop the person can continue from, not the raw signal', () => {
     const killed = processDied(new Error('Claude Code process terminated by signal SIGKILL'))
     expect(killed?.message).toBe('Claude Code stopped unexpectedly (it was killed, most likely because the sandbox ran out of memory). Your session is intact: send a message to continue.')
@@ -292,5 +323,13 @@ describe('the fallback step after a Claude usage limit', () => {
     ]), out)
     expect(served).toBe(false)
     expect(await drained(out)).toEqual([])
+  })
+})
+
+describe('Claude rate-limit result without advisory events', () => {
+  test('a failed HTTP 429 result permits fallback before output', () => {
+    const out = createAssistantMessageEventStream()
+    const reply = new ClaudeReply(out, claudeModelFor('opus'), [], () => true)
+    expect(reply.limitedBeforeOutput({ type: 'result', subtype: 'success', is_error: true, duration_ms: 0, duration_api_ms: 0, num_turns: 1, stop_reason: null, total_cost_usd: 0, modelUsage: {}, permission_denials: [], uuid: '00000000-0000-4000-8000-000000000000', session_id: 'synthetic', result: 'Usage limit reached', api_error_status: 429, usage: { output_tokens_details: { thinking_tokens: 0 }, input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 }, service_tier: 'standard', cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 }, inference_geo: '', iterations: [], speed: 'standard', fallback_credit: { status: { type: 'not_applied', reason: 'not_enabled' } } } })).toBe(true)
   })
 })

@@ -56,6 +56,15 @@ export interface ManifestHealth {
   issues: ReportedManifestIssue[];
 }
 
+/**
+ * An issue's message without the names it lists from other files (the
+ * validator's `Did you mean`, `Declared:` and `sets:`), for a reader some
+ * config file is closed to.
+ */
+export function withoutListedNames(message: string): string {
+  return message.replace(/ Did you mean "[^"]*"\?/g, '').replace(/ Declared: .*\.$/, '').replace(/ \(sets: [^)]*\)/g, '');
+}
+
 /** A health with no issues to report: every state but `ok` / `issues`. */
 export function manifestHealthWithout(
   state: Exclude<ManifestHealthState, 'ok' | 'issues'>,

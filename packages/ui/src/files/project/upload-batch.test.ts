@@ -34,8 +34,8 @@ describe('size guard — refuses before any bytes move', () => {
   });
 
   test('extension-less workspace files are not blocked — only size is checked', () => {
-    // Deliberately NOT `isAllowedFile`: its extension allowlist would refuse
-    // Dockerfile / Makefile / LICENSE, which a coding workspace is full of.
+    // The client checks no file type: the API's upload type policy does, and
+    // it accepts Dockerfile / Makefile / LICENSE as text.
     expect(uploadRejectionReason(candidate('Dockerfile', 2048))).toBeNull();
     expect(uploadRejectionReason(candidate('LICENSE', 1024))).toBeNull();
   });

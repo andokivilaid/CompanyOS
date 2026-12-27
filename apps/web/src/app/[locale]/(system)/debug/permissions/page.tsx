@@ -82,7 +82,7 @@ export default function DebugPermissionsPage() {
                 setScenario(key);
                 setAnswered(new Set());
               }}
-              className={`rounded-md border px-2.5 py-1 text-xs ${
+              className={`rounded-lg border px-2.5 py-1 text-xs ${
                 scenario === key
                   ? 'border-foreground bg-foreground text-background'
                   : 'border-border text-muted-foreground hover:text-foreground'
@@ -102,7 +102,7 @@ export default function DebugPermissionsPage() {
           }}
         />
 
-        <div className="border-border bg-popover rounded-md border px-3 py-2">
+        <div className="border-border bg-popover rounded-lg border px-3 py-2">
           <span className="text-muted-foreground text-xs">
             {tI18nComplete.raw('textda0e101a67e7')}
           </span>

@@ -1,8 +1,8 @@
 /**
  * One-click OAuth for a direct connector whose server publishes its own
  * authorization metadata (the MCP authorization chain, RFC 9728 + RFC 8414 +
- * RFC 7591): discover the authorization server, register Kortix as a client,
- * then start a device authorization (a code to enter, no page to return to)
+ * RFC 7591 or a Client ID Metadata Document): discover the authorization
+ * server, register Kortix as a client, then start a device authorization (a code to enter, no page to return to)
  * when the server has one, else the Authorization Code + PKCE redirect.
  *
  * `oauth2AutoConnectPlan` and `buildOAuth2ClientRegistrationInput` are the pure
@@ -35,18 +35,32 @@ export type OAuth2AutoConnectPlan =
   /** The server answered without credentials: it needs no OAuth connection. */
   | { kind: 'no_authorization' }
   /** Everything is discoverable: register dynamically (or take Kortix's own
-   *  client, `kortix_client`), then authorize. */
+   *  client, `kortix_client`, or its Client ID Metadata Document,
+   *  `client_id_metadata_document`), then authorize. */
   | {
       kind: 'register';
       label: string;
-      /** Absent when Kortix signs in with its own OAuth client. */
+      /** Absent when Kortix signs in with its own OAuth client or its Client
+       *  ID Metadata Document. */
       registrationEndpoint?: string;
       scopes: string[];
     }
   /** Endpoints are known but the server has no dynamic registration. */
-  | { kind: 'client_id_required'; label: string; scopes: string[] }
+  | {
+      kind: 'client_id_required';
+      label: string;
+      scopes: string[];
+      /** Why the server refuses Kortix's registration, when it says (Figma). */
+      reason?: string;
+    }
   /** Nothing usable was discovered: the fields must be filled in by hand. */
   | { kind: 'manual'; reason: string };
+
+/** Kortix signs in with a client it already has: its own OAuth client for a
+ *  catalogue app, or its Client ID Metadata Document URL. No registration. */
+function signsInWithoutRegistration(discovery: OAuth2ResourceDiscovery): boolean {
+  return discovery.kortix_client === true || discovery.client_id_metadata_document === true;
+}
 
 function resourceLabel(discovery: OAuth2ResourceDiscovery): string {
   if (discovery.resource_name) return `Connect ${discovery.resource_name}`;
@@ -71,9 +85,14 @@ export function oauth2AutoConnectPlan(
     };
   }
   const label = resourceLabel(discovery);
-  if (discovery.kortix_client) return { kind: 'register', label, scopes: discovery.scopes };
+  if (signsInWithoutRegistration(discovery)) return { kind: 'register', label, scopes: discovery.scopes };
   if (!discovery.registration_endpoint) {
-    return { kind: 'client_id_required', label, scopes: discovery.scopes };
+    return {
+      kind: 'client_id_required',
+      label,
+      scopes: discovery.scopes,
+      ...(discovery.registration_refused ? { reason: discovery.registration_refused } : {}),
+    };
   }
   return {
     kind: 'register',
@@ -86,12 +105,13 @@ export function oauth2AutoConnectPlan(
 export function buildOAuth2ClientRegistrationInput(
   discovery: OAuth2ResourceDiscovery,
 ): OAuth2ClientRegistrationInput {
-  if (!discovery.registration_endpoint && !discovery.kortix_client) {
+  if (!discovery.registration_endpoint && !signsInWithoutRegistration(discovery)) {
     throw new Error('This authorization server does not support dynamic client registration');
   }
   const metadata = discovery.metadata ?? {};
   return {
-    // Without it the API signs in with Kortix's own client for this server.
+    // Without it the API signs in with Kortix's own client for this server,
+    // or with Kortix's Client ID Metadata Document.
     ...(discovery.registration_endpoint
       ? { registration_endpoint: discovery.registration_endpoint }
       : {}),
@@ -173,17 +193,18 @@ export async function startConnectionOAuth2SignIn(
   const plan = oauth2AutoConnectPlan(discovery);
   if (plan.kind === 'no_authorization') return { kind: 'none' };
   if (plan.kind !== 'register') {
+    // A plan that knows why (no metadata, a refused registration) says so.
+    const reason = plan.kind === 'manual' || plan.kind === 'client_id_required' ? plan.reason : undefined;
     return {
       kind: 'unavailable',
-      reason:
-        plan.kind === 'manual'
-          ? plan.reason
-          : 'This server has no one-click sign-in. Enter a credential instead.',
+      reason: reason ?? 'This server has no one-click sign-in. Enter a credential instead.',
     };
   }
   await deps.register(projectId, connectionId, buildOAuth2ClientRegistrationInput(discovery));
   const scopes = discovery.scopes.length ? { scopes: discovery.scopes } : {};
-  if (options.preferDevice !== false && discovery.metadata?.device_authorization_url) {
+  // Kortix's Client ID Metadata Document lists no device grant: the browser.
+  const deviceCapable = discovery.metadata?.device_authorization_url && !discovery.client_id_metadata_document;
+  if (options.preferDevice !== false && deviceCapable) {
     try {
       const device = await deps.device(projectId, connectionId, scopes);
       return {

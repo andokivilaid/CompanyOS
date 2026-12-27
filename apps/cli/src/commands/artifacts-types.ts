@@ -11,7 +11,8 @@ export async function artifactsTypes({ pid, f, a0, out }: ArtifactsRun): Promise
     if (!t) return fail(`unknown type "${a0}". One of ${TYPES.join(', ')}.`);
     if (f.json) return out(t, '');
     if (f.starter) return out(null, t.starter);
-    process.stdout.write(`${C.bold}${t.name}${C.reset} (${t.type}): ${t.description}\n\nFormat:\n${t.format.split('\n').map((l) => `  - ${l}`).join('\n')}\n\nStarter:\n\n${t.starter}`);
+    const starter = t.starter ? `\n\nStarter:\n\n${t.starter}` : '\n';
+    process.stdout.write(`${C.bold}${t.name}${C.reset} (${t.type}): ${t.description}\n\nFormat:\n${t.format.split('\n').map((l) => `  - ${l}`).join('\n')}${starter}`);
     return 0;
   }
   if (f.json) return out(types, '');

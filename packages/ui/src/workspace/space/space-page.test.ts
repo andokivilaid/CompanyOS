@@ -39,7 +39,7 @@ mock.module('@kortix/sdk/react', () => ({
 }));
 const can = await import('../../internal/lib/use-project-can');
 mock.module('../../internal/lib/use-project-can', () => ({ ...can, useProjectCan: () => ({ allowed: true }) }));
-mock.module('../../customize/use-configure-thread', () => ({ useConfigureThread: () => ({ start: () => {}, pending: false }) }));
+mock.module('../../customize/use-configure-thread', () => ({ useConfigureThread: () => ({ compose: () => {}, pending: false, composer: null }) }));
 const provider = await import('../../providers/ui-provider');
 mock.module('../../providers/ui-provider', () => ({
   ...provider,
@@ -49,10 +49,10 @@ mock.module('../../providers/ui-provider', () => ({
 }));
 
 const { SpacePage, visibleSpaceTabs } = await import('./space-page');
-const Host = provider.UiProvider as unknown as FC<{ components: Parameters<typeof provider.UiProvider>[0]['components'] }>;
+const Host = provider.UiProvider as unknown as FC<Pick<Parameters<typeof provider.UiProvider>[0], 'components' | 'config'>>;
 
-function render(slug = 'sales') {
-  const page = createElement(Host, { components: {} }, createElement(SpacePage, { projectId: 'p1', slug }));
+function render(slug = 'sales', standaloneGoalsEnabled = true) {
+  const page = createElement(Host, { components: {}, config: { standaloneGoalsEnabled } }, createElement(SpacePage, { projectId: 'p1', slug }));
   return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, page));
 }
 
@@ -98,6 +98,13 @@ test('an unknown ?tab= falls back to the first tab', () => {
   expect(render()).toContain('Objective q4');
 });
 
+test('a saved Goals tab is not discoverable when the standalone UI is off', () => {
+  tabParam = 'goals';
+  const html = render('sales', false);
+  expect(html).not.toContain('>Goals<');
+  expect(html).not.toContain('Objective q4');
+});
+
 test('a tab of a feature that is off is hidden', () => {
   const space: ManifestSpace = { name: 'sales', tabs: [{ type: 'goals' }, { type: 'apps' }, { type: 'artifact', artifact: 'a1' }] };
   expect(visibleSpaceTabs(space, { goals: false, artifacts: false }).map((entry) => entry.key)).toEqual(['apps']);
@@ -111,7 +118,7 @@ test('a tab of a feature that is off is hidden', () => {
 test('the header shows only the configured items', () => {
   spaces = [{ name: 'sales', label: 'Sales', header: ['agents'] }];
   const html = render();
-  expect(html).toContain('aria-label="Agents in this space"');
+  expect(html).toContain('aria-label="Agents in this channel"');
   expect(html).not.toContain('New session');
   expect(html).not.toContain('Ask My Kortix');
   spaces = [{ name: 'sales', label: 'Sales' }];
@@ -119,5 +126,5 @@ test('the header shows only the configured items', () => {
 });
 
 test('a space that is not in the config says so', () => {
-  expect(render('gone')).toContain('This space is gone');
+  expect(render('gone')).toContain('This channel is gone');
 });

@@ -1,37 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { cliCommand } from './support/cli-command.ts';
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
-const MODELS_MODULE = join(CLI_ROOT, 'src', 'commands', 'models.ts');
 const ORIGINAL_ENV = { ...process.env };
 const PROJECT = 'proj_models';
-
-/**
- * `kortix models` is dispatched from src/index.ts. Until that wiring lands the
- * root entry answers "unknown command", which would make every assertion below
- * about a routing gap instead of about the command. So the tests spawn a
- * generated entry that calls `runModels` as a REAL process — same argv parsing,
- * same exit code, same HTTP, same stdout/stderr split — and switch to the root
- * entry automatically the moment `models` is a known command there.
- */
-async function resolveEntry(): Promise<{ cmd: string[]; usesRootEntry: boolean }> {
-  const probe = Bun.spawnSync({
-    cmd: [process.execPath, CLI_ENTRY, 'models', '--help'],
-    env: { ...process.env, KORTIX_NO_UPDATE_CHECK: '1', NO_COLOR: '1' },
-  });
-  if (probe.exitCode === 0) return { cmd: [CLI_ENTRY, 'models'], usesRootEntry: true };
-  const shim = join(tmp, 'models-entry.ts');
-  writeFileSync(
-    shim,
-    `import { runModels } from ${JSON.stringify(MODELS_MODULE)};\n` +
-      'process.exit(await runModels(process.argv.slice(2)));\n',
-    'utf8',
-  );
-  return { cmd: [shim], usesRootEntry: false };
-}
 
 let tmp: string;
 let server: ReturnType<typeof Bun.serve> | null = null;
@@ -144,8 +118,6 @@ function startServer(
 
 /** `args` always starts with 'models' so the calls read like the real CLI. */
 async function runCli(args: string[], configFile?: string) {
-  const entry = await resolveEntry();
-  const rest = args[0] === 'models' ? args.slice(1) : args;
   const env: Record<string, string | undefined> = {
     ...process.env,
     KORTIX_NO_UPDATE_CHECK: '1',
@@ -165,7 +137,7 @@ async function runCli(args: string[], configFile?: string) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, ...entry.cmd, ...rest],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdout: 'pipe',

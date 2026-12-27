@@ -25,21 +25,15 @@ import { DEFAULT_ICON_WEIGHT } from '@kortix/ui';
 import {
   ActivityIcon as ActivityBase,
   AlarmIcon as AlarmBase,
-  AppleLogoIcon as AppleLogoBase,
   ArrowLeftIcon as ArrowLeftBase,
   ArrowRightIcon as ArrowRightBase,
   ArrowClockwiseIcon as ArrowsClockwiseBase,
   AtIcon as AtBase,
-  AtomIcon as AtomBase,
-  BookOpenIcon as BookOpenBase,
-  BrainIcon as BrainBase,
   BroadcastIcon as BroadcastBase,
-  BrowserIcon as BrowserBase,
   BugIcon as BugBase,
   CalculatorIcon as CalculatorBase,
   CalendarDotsIcon as CalendarDotsBase,
   CalendarPlusIcon as CalendarPlusBase,
-  CaretLeftIcon as CaretLeftBase,
   CaretRightIcon as CaretRightBase,
   ChartBarIcon as ChartBarBase,
   ChartLineIcon as ChartLineBase,
@@ -48,15 +42,10 @@ import {
   CheckCircleIcon as CheckCircleBase,
   ClipboardTextIcon as ClipboardTextBase,
   CloudIcon as CloudBase,
-  CodeIcon as CodeBase,
   CoffeeIcon as CoffeeBase,
-  CpuIcon as CpuBase,
   CreditCardIcon as CreditCardBase,
-  CubeIcon as CubeBase,
   CurrencyCircleDollarIcon as CurrencyCircleDollarBase,
   DatabaseIcon as DatabaseBase,
-  DesktopIcon as DesktopBase,
-  DeviceMobileIcon as DeviceMobileBase,
   EnvelopeIcon as EnvelopeBase,
   FileLockIcon as FileLockBase,
   FileSearchIcon as FileSearchBase,
@@ -66,38 +55,27 @@ import {
   FlaskIcon as FlaskBase,
   FunnelIcon as FunnelBase,
   GaugeIcon as GaugeBase,
-  GitBranchIcon as GitBranchBase,
   GitMergeIcon as GitMergeBase,
   GitPullRequestIcon as GitPullRequestBase,
-  GithubLogoIcon as GithubLogoBase,
-  GooglePlayLogoIcon as GooglePlayLogoBase,
   HandshakeIcon as HandshakeBase,
   KeyIcon as KeyBase,
-  LinuxLogoIcon as LinuxLogoBase,
   ListChecksIcon as ListChecksBase,
   MinusIcon as MinusBase,
   PaperPlaneTiltIcon as PaperPlaneTiltBase,
   PathIcon as PathBase,
   PhoneCallIcon as PhoneCallBase,
-  PlugsConnectedIcon as PlugsConnectedBase,
   PresentationIcon as PresentationBase,
   QuestionIcon as QuestionBase,
   ReceiptIcon as ReceiptBase,
   RepeatIcon as RepeatBase,
-  RobotIcon as RobotBase,
   RocketIcon as RocketBase,
-  RssIcon as RssBase,
   ScalesIcon as ScalesBase,
   ScrollIcon as ScrollBase,
   ShareNetworkIcon as ShareNetworkBase,
-  ShieldCheckIcon as ShieldCheckBase,
-  ShieldWarningIcon as ShieldWarningBase,
   SignatureIcon as SignatureBase,
   SirenIcon as SirenBase,
-  SparkleIcon as SparkleBase,
   TagIcon as TagBase,
   TargetIcon as TargetBase,
-  TerminalWindowIcon as TerminalBase,
   TicketIcon as TicketBase,
   TrendDownIcon as TrendDownBase,
   TrendUpIcon as TrendUpBase,
@@ -107,7 +85,6 @@ import {
   UsersIcon as UsersBase,
   WalletIcon as WalletBase,
   WarningIcon as WarningBase,
-  WindowsLogoIcon as WindowsLogoBase,
   WrenchIcon as WrenchBase,
 } from '@phosphor-icons/react/dist/ssr';
 
@@ -121,29 +98,15 @@ function withDefaultWeight(Base: Icon): SsrIcon {
 
 export const ActivityIcon = withDefaultWeight(ActivityBase);
 export const AlarmIcon = withDefaultWeight(AlarmBase);
-export const AppleLogoIcon = withDefaultWeight(AppleLogoBase);
 export const ArrowLeftIcon = withDefaultWeight(ArrowLeftBase);
 export const ArrowRightIcon = withDefaultWeight(ArrowRightBase);
-export const RssIcon = withDefaultWeight(RssBase);
 export const ArrowClockwiseIcon = withDefaultWeight(ArrowsClockwiseBase);
 export const AtIcon = withDefaultWeight(AtBase);
-export const AtomIcon = withDefaultWeight(AtomBase);
-export const BookOpenIcon = withDefaultWeight(BookOpenBase);
-export const BrainIcon = withDefaultWeight(BrainBase);
-export const BrowserIcon = withDefaultWeight(BrowserBase);
-export const CodeIcon = withDefaultWeight(CodeBase);
-export const CpuIcon = withDefaultWeight(CpuBase);
-export const CubeIcon = withDefaultWeight(CubeBase);
-export const DesktopIcon = withDefaultWeight(DesktopBase);
-export const GitBranchIcon = withDefaultWeight(GitBranchBase);
-export const PlugsConnectedIcon = withDefaultWeight(PlugsConnectedBase);
-export const RobotIcon = withDefaultWeight(RobotBase);
 export const BroadcastIcon = withDefaultWeight(BroadcastBase);
 export const BugIcon = withDefaultWeight(BugBase);
 export const CalculatorIcon = withDefaultWeight(CalculatorBase);
 export const CalendarDotsIcon = withDefaultWeight(CalendarDotsBase);
 export const CalendarPlusIcon = withDefaultWeight(CalendarPlusBase);
-export const CaretLeftIcon = withDefaultWeight(CaretLeftBase);
 export const CaretRightIcon = withDefaultWeight(CaretRightBase);
 export const ChartBarIcon = withDefaultWeight(ChartBarBase);
 export const ChartLineIcon = withDefaultWeight(ChartLineBase);
@@ -156,7 +119,6 @@ export const CoffeeIcon = withDefaultWeight(CoffeeBase);
 export const CreditCardIcon = withDefaultWeight(CreditCardBase);
 export const CurrencyCircleDollarIcon = withDefaultWeight(CurrencyCircleDollarBase);
 export const DatabaseIcon = withDefaultWeight(DatabaseBase);
-export const DeviceMobileIcon = withDefaultWeight(DeviceMobileBase);
 export const EnvelopeIcon = withDefaultWeight(EnvelopeBase);
 export const FileLockIcon = withDefaultWeight(FileLockBase);
 export const FileSearchIcon = withDefaultWeight(FileSearchBase);
@@ -168,11 +130,8 @@ export const FunnelIcon = withDefaultWeight(FunnelBase);
 export const GaugeIcon = withDefaultWeight(GaugeBase);
 export const GitMergeIcon = withDefaultWeight(GitMergeBase);
 export const GitPullRequestIcon = withDefaultWeight(GitPullRequestBase);
-export const GithubLogoIcon = withDefaultWeight(GithubLogoBase);
-export const GooglePlayLogoIcon = withDefaultWeight(GooglePlayLogoBase);
 export const HandshakeIcon = withDefaultWeight(HandshakeBase);
 export const KeyIcon = withDefaultWeight(KeyBase);
-export const LinuxLogoIcon = withDefaultWeight(LinuxLogoBase);
 export const ListChecksIcon = withDefaultWeight(ListChecksBase);
 export const MinusIcon = withDefaultWeight(MinusBase);
 export const PaperPlaneTiltIcon = withDefaultWeight(PaperPlaneTiltBase);
@@ -186,14 +145,10 @@ export const RocketIcon = withDefaultWeight(RocketBase);
 export const ScalesIcon = withDefaultWeight(ScalesBase);
 export const ScrollIcon = withDefaultWeight(ScrollBase);
 export const ShareNetworkIcon = withDefaultWeight(ShareNetworkBase);
-export const ShieldCheckIcon = withDefaultWeight(ShieldCheckBase);
-export const ShieldWarningIcon = withDefaultWeight(ShieldWarningBase);
 export const SignatureIcon = withDefaultWeight(SignatureBase);
 export const SirenIcon = withDefaultWeight(SirenBase);
-export const SparkleIcon = withDefaultWeight(SparkleBase);
 export const TagIcon = withDefaultWeight(TagBase);
 export const TargetIcon = withDefaultWeight(TargetBase);
-export const TerminalIcon = withDefaultWeight(TerminalBase);
 export const TicketIcon = withDefaultWeight(TicketBase);
 export const TrendDownIcon = withDefaultWeight(TrendDownBase);
 export const TrendUpIcon = withDefaultWeight(TrendUpBase);
@@ -202,6 +157,5 @@ export const UserMinusIcon = withDefaultWeight(UserMinusBase);
 export const UserPlusIcon = withDefaultWeight(UserPlusBase);
 export const UsersIcon = withDefaultWeight(UsersBase);
 export const WalletIcon = withDefaultWeight(WalletBase);
-export const WindowsLogoIcon = withDefaultWeight(WindowsLogoBase);
 export const WarningIcon = withDefaultWeight(WarningBase);
 export const WrenchIcon = withDefaultWeight(WrenchBase);

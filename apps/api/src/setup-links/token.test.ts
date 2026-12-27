@@ -22,10 +22,48 @@ afterEach(() => {
 });
 
 describe('setup-link TTLs', () => {
-  test('secret links default to 7 days so an async human can still open them', () => {
+  test.each([undefined, 'runtime', 'connector'] as const)('workspace secret scope %s defaults to 30 days and expires after its skew buffer', (scope) => {
     setSystemTime(T0);
-    const { expiresAt } = mintSecret();
+    const { token, expiresAt } = mintSetupLink(PROJECT_ID, {
+      kind: 'secret', fields: [{ name: 'TEST_KEY' }], scope,
+    });
+    expect(expiresAt).toBe(T0.getTime() + 30 * DAY_MINUTES * MINUTE_MS);
+    setSystemTime(new Date(T0.getTime() + 8 * DAY_MINUTES * MINUTE_MS));
+    expect(resolveSetupLink(token).ok).toBe(true);
+    setSystemTime(new Date(expiresAt + MINUTE_MS));
+    expect(resolveSetupLink(token).ok).toBe(true);
+    setSystemTime(new Date(expiresAt + MINUTE_MS + 1));
+    expect(resolveSetupLink(token)).toMatchObject({ ok: false, status: 410 });
+  });
+
+  test.each(['browser', 'provider'] as const)('%s secret links keep their 7-day default', (scope) => {
+    setSystemTime(T0);
+    const { expiresAt } = mintSetupLink(PROJECT_ID, {
+      kind: 'secret', fields: [{ name: 'TEST_KEY' }], scope,
+    });
     expect(expiresAt).toBe(T0.getTime() + 7 * DAY_MINUTES * MINUTE_MS);
+  });
+
+  test.each(['runtime', 'connector'] as const)('%s secret links honor explicit lifetimes without reviving old links', (scope) => {
+    setSystemTime(T0);
+    const mint = (minutes: number) => mintSetupLink(PROJECT_ID, {
+      kind: 'secret', fields: [{ name: 'TEST_KEY' }], scope,
+    }, { expiresInMinutes: minutes });
+    expect(mint(60).expiresAt).toBe(T0.getTime() + 60 * MINUTE_MS);
+    expect(mint(0).expiresAt).toBe(T0.getTime() + MINUTE_MS);
+    expect(mint(31 * DAY_MINUTES).expiresAt).toBe(T0.getTime() + 30 * DAY_MINUTES * MINUTE_MS);
+    const former = mint(7 * DAY_MINUTES);
+    setSystemTime(new Date(former.expiresAt + MINUTE_MS + 1));
+    expect(resolveSetupLink(former.token)).toMatchObject({ ok: false, status: 410 });
+  });
+
+  test('an exact expiry still wins over both the default and minutes override', () => {
+    setSystemTime(T0);
+    const expiresAt = T0.getTime() + 2 * DAY_MINUTES * MINUTE_MS;
+    const minted = mintSetupLink(PROJECT_ID, {
+      kind: 'secret', fields: [{ name: 'TEST_KEY' }],
+    }, { expiresInMinutes: 60, expiresAt });
+    expect(minted.expiresAt).toBe(expiresAt);
   });
 
   test('connector links default to 7 days', () => {

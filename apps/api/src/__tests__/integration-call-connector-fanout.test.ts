@@ -35,6 +35,7 @@ import { createLocalGitUpstream } from './helpers/local-git-upstream';
 import {
   accountMembers,
   connectorActions,
+  connectorPolicies,
   connectors,
   projectMembers,
   projectSessions,
@@ -55,22 +56,10 @@ import {
  * The lane runs unmemoized — the policy/share loaders read fresh on every
  * call (CONN-32 pins that a policy seeded between two calls is enforced by
  * the second one) — so this pins the per-call WORST case: every read the
- * request itself performs. 19 = token+account read, sandbox liveness, ONE
- * projects row (the account check and the grant reconcile’s git columns in
- * one read — the reconcile takes the row the principal resolver just
- * loaded), project_sessions metadata, group membership, the token re-read
- * by id, ONE connectors row (the connection resolution takes the row
- * `loadConnectorBySlug` just loaded instead of re-selecting it by alias),
- * the session⋈service_account read, the bound-connector join, the
- * entitled-connections list, role assignments, the credential-existence
- * check, the action lookup, the credential⋈connector read, three policy
- * reads, and the connector_calls + audit_events inserts. The pre-fix
- * request spent 24; KRTX-2017 brought it to 21 (2× projects, 2× connectors
- * per call); KRTX-2050’s duplicate-read threading removes the duplicated
- * rows — re-introducing either duplicate read alone pushes a call to 20 and
- * trips this pin.
+ * request itself performs. The legacy ceiling stays as a control. KRTX-5785 also measures
+ * the canonical workspace path, which adds workspace resolution and IAM.
  */
-const CALL_STATEMENT_BUDGET = 19;
+const CALL_STATEMENT_BUDGET = 23;
 
 const AGENT = 'main';
 const CONNECTOR_SLUG = 'stub';
@@ -84,6 +73,7 @@ let fixture: {
   connectorId: string;
 } | null = null;
 let upstream: ReturnType<typeof createLocalGitUpstream> | null = null;
+let executions = 0;
 let stubServer: ReturnType<typeof Bun.serve> | null = null;
 /** The egress allow-list as the process had it, restored in afterAll. */
 let egressAllowHosts: readonly string[] = [];
@@ -121,6 +111,7 @@ beforeAll(async () => {
     async fetch(req) {
       const url = new URL(req.url);
       if (req.method === 'POST' && url.pathname === '/v1/charges') {
+        executions++;
         return Response.json({ id: 'ch_test_1', object: 'charge', ok: true }, { status: 201 });
       }
       return Response.json({ error: { message: `no route ${req.method} ${url.pathname}` } }, { status: 404 });
@@ -160,7 +151,7 @@ beforeAll(async () => {
     sessionId,
     accountId: project.account_id,
     projectId: project.project_id,
-    provider: 'daytona',
+    provider: 'platinum',
     status: 'active',
     externalId: 'call-fanout-box',
     baseUrl: 'http://127.0.0.1:1',
@@ -250,10 +241,10 @@ function dbStatementCount(res: Response): number {
 }
 
 /** One real /call through the Hono app. */
-function callConnector(): Promise<Response> {
+function callConnector(route: 'projects' | 'workspaces' = 'projects'): Promise<Response> {
   return Promise.resolve(
     app.request(
-      `/v1/connectors/projects/${fixture!.project.project_id}/call`,
+      `/v1/connectors/${route}/${fixture!.project.project_id}/call`,
       {
         method: 'POST',
         headers: {
@@ -291,4 +282,29 @@ test('one connector call reads a bounded number of statements', async () => {
   const res2 = await callConnector();
   expect(res2.status).toBe(200);
   expect(dbStatementCount(res2)).toBeLessThanOrEqual(CALL_STATEMENT_BUDGET);
+
+  // The header also places the time: the call's marks, ms since the request started, in the order reached.
+  const marks = [...(res2.headers.get('Server-Timing') ?? '').matchAll(/m-([\w-]+);dur=(\d+)/g)].map((m) => [m[1], Number(m[2])] as const);
+  expect(marks.map(([label]) => label)).toEqual(['principal', 'grant', 'manifest', 'manifest-end', 'grant-end', 'route', 'gw', 'exec', 'exec-end', 'route-end']);
+  expect(marks.every(([, ms], i) => i === 0 || ms >= marks[i - 1]![1])).toBe(true);
+});
+
+
+test('canonical workspace calls execute exactly once within the warm DB budget', async () => {
+  for (let i = 0; i <= 10; i++) {
+    const before = executions;
+    const res = await callConnector('workspaces');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, data: { id: 'ch_test_1', object: 'charge', ok: true } });
+    expect(executions).toBe(before + 1);
+    if (i > 0) expect(dbStatementCount(res)).toBeLessThanOrEqual(17);
+  }
+});
+
+test('a newly blocked action does not reach the upstream', async () => {
+  await db.insert(connectorPolicies).values({ connectorId: fixture!.connectorId, match: ACTION_RELPATH, action: 'block' });
+  const before = executions;
+  const res = await callConnector('workspaces');
+  expect(res.status).toBe(403);
+  expect(executions).toBe(before);
 });

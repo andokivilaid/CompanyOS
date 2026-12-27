@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import type { KortixAccount } from '@/lib/projects/projects-client';
 import { markComposerFocus, takeComposerFocus } from './composer-handoff';
-import { onboardingAccountId, startDestination, welcomeOffer } from './onboarding';
+import { asksHeardFrom, onboardingAccountId, startDestination, welcomeOffer } from './onboarding';
 
 function account(account_id: string, account_role: string): KortixAccount {
   return { account_id, account_role } as KortixAccount;
@@ -143,5 +143,21 @@ describe('composer focus hand-off', () => {
     markComposerFocus('p1');
     expect(takeComposerFocus('p2')).toBe(false);
     expect(takeComposerFocus('p1')).toBe(true);
+  });
+});
+
+describe('asksHeardFrom', () => {
+  const fresh = { userId: 'u1', askedByUser: {}, hasWorkspace: false, inviteCount: 0 } as const;
+
+  test('a person who came on their own is asked, once per user on this phone', () => {
+    expect(asksHeardFrom(fresh)).toBe(true);
+    expect(asksHeardFrom({ ...fresh, askedByUser: { u1: true } })).toBe(false);
+    expect(asksHeardFrom({ ...fresh, askedByUser: { u2: true } })).toBe(true);
+  });
+
+  test('never an invited person, a person with a workspace, or nobody', () => {
+    expect(asksHeardFrom({ ...fresh, inviteCount: 1 })).toBe(false);
+    expect(asksHeardFrom({ ...fresh, hasWorkspace: true })).toBe(false);
+    expect(asksHeardFrom({ ...fresh, userId: null })).toBe(false);
   });
 });

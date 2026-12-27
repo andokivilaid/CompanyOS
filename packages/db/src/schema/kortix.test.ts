@@ -100,7 +100,7 @@ describe('kortix enums', () => {
 
   test('sandbox_provider enum lists supported providers', () => {
     expect(sandboxProviderEnum.enumName).toBe('sandbox_provider');
-    expect(sandboxProviderEnum.enumValues).toEqual(['daytona', 'platinum', 'e2b']);
+    expect(sandboxProviderEnum.enumValues).toEqual(['daytona', 'platinum', 'e2b', 'managed_pi']);
   });
 
   test('project_status enum is active or archived', () => {
@@ -644,9 +644,9 @@ describe('sandboxes table', () => {
     expect(primaryColumn(sandboxes)).toBe('sandbox_id');
   });
 
-  test('provider defaults to daytona', () => {
+  test('provider defaults to platinum', () => {
     const col = getTableConfig(sandboxes).columns.find((c) => c.name === 'provider');
-    expect(col?.default).toBe('daytona');
+    expect(col?.default).toBe('platinum');
   });
 
   test('status defaults to provisioning', () => {

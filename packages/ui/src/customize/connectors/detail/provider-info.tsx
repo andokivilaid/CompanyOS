@@ -14,7 +14,7 @@ export function providerName(appName: string, managedBy: string | null): string 
 /**
  * The info button on the Provider label that explains who manages what.
  *
- * Managed (Composio, Pipedream): Kortix holds the login through the provider,
+ * Managed (Composio): Kortix holds the login through the provider,
  * and the app runs the actions. Direct (MCP, OpenAPI, …): agents call the app
  * itself, and Kortix attaches the stored credential to each call.
  */
@@ -40,12 +40,12 @@ export function ProviderInfo({
       ];
 
   return (
-    <HoverCard openDelay={150}>
+    <HoverCard>
       <HoverCardTrigger asChild>
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon"
           className="text-muted-foreground"
           aria-label={t('providerInfoLabel')}
         >

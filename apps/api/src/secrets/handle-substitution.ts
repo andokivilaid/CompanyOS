@@ -72,7 +72,7 @@ export function requestSurfaceText(input: {
 export function classifyPresentedHandles(
   surface: string,
   sessionHandles: ReadonlyMap<string, SessionHandleFacts>,
-  rootSecret: string,
+  rootSecret: string | readonly string[],
 ): PresentedHandleRefusal[] {
   const refusals: PresentedHandleRefusal[] = [];
   for (const candidate of findHandleCandidates(surface)) {

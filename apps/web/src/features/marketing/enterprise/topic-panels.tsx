@@ -18,7 +18,7 @@ import { Window } from '@/features/marketing/kit/window';
  */
 
 const linkClass =
-  'text-foreground hover:text-muted-foreground outline-ring duration-normal inline-flex items-center gap-1.5 rounded-sm text-sm underline-offset-4 transition-colors ease-out hover:underline focus-visible:outline-2 focus-visible:outline-offset-2';
+  'text-foreground hover:text-muted-foreground outline-ring duration-normal inline-flex items-center gap-1.5 rounded-md text-sm underline-offset-4 transition-colors ease-out hover:underline focus-visible:outline-2 focus-visible:outline-offset-2';
 
 function Links({ items }: { items: readonly { label: string; href: string }[] }) {
   return (
@@ -38,7 +38,7 @@ function Links({ items }: { items: readonly { label: string; href: string }[] })
 /** A bordered list of label and value rows. */
 function Rows({ rows }: { rows: readonly { k: string; v: string }[] }) {
   return (
-    <ul className="bg-background flex flex-col divide-y rounded-lg border">
+    <ul className="bg-background flex flex-col divide-y rounded-xl border">
       {rows.map((r) => (
         <li key={r.k} className="flex flex-col gap-1 p-4">
           <span className="text-foreground text-base font-medium">{r.k}</span>
@@ -96,7 +96,7 @@ function StepsPanel() {
   const { workSteps } = localizeContent(tMarketing);
 
   return (
-    <ol className="bg-background flex flex-col divide-y rounded-lg border">
+    <ol className="bg-background flex flex-col divide-y rounded-xl border">
       {workSteps.map((s, i) => (
         <li key={s.k} className="flex items-start gap-4 px-4 py-3">
           <span className="text-muted-foreground w-4 shrink-0 pt-0.5 font-mono text-xs tabular-nums">

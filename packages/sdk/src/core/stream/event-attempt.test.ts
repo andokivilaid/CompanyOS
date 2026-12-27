@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, spyOn, test } from 'bun:test';
-import { abortableDelay } from './event-attempt';
+import { abortableDelay, connectAttempt, createEventCoalescer } from './event-attempt';
 import type { EventStreamTimers } from './event-stream';
 
 const timers: EventStreamTimers = {
@@ -82,4 +82,62 @@ test('backoff stays pending until its requested deadline', async () => {
   jest.advanceTimersByTime(1);
   await wait;
   expect(settled).toBe(true);
+});
+
+test('heartbeat watchdog clamps remaining delay when clock jumps backwards', async () => {
+  jest.useFakeTimers();
+  let fakeNow = 10_000_000;
+  const scheduledDelays: number[] = [];
+  const customTimers: EventStreamTimers = {
+    now: () => fakeNow,
+    setTimeout: (handler, ms) => {
+      scheduledDelays.push(ms ?? 0);
+      return setTimeout(handler, ms);
+    },
+    clearTimeout: (handle) => clearTimeout(handle),
+  };
+  let attemptSignal: AbortSignal | undefined;
+  const client = {
+    global: {
+      event: async ({ signal }: { signal: AbortSignal }) => {
+        attemptSignal = signal;
+        return {
+          stream: {
+            [Symbol.asyncIterator]: () => ({
+              next: () => new Promise<IteratorResult<unknown>>(() => {}),
+            }),
+          },
+        };
+      },
+    },
+  };
+  const outer = new AbortController();
+  const coalescer = createEventCoalescer(customTimers, () => {});
+  let connected = false;
+  const promise = connectAttempt({
+    client,
+    t: customTimers,
+    connectTimeoutMs: 5_000,
+    heartbeatTimeoutMs: 1_000,
+    outerSignal: outer.signal,
+    retryCount: 0,
+    setConnectionState: () => {},
+    onConnected: () => {
+      connected = true;
+    },
+    coalescer,
+  });
+  for (let i = 0; i < 6 && !connected; i++) await Promise.resolve();
+  expect(connected).toBe(true);
+  // Jump clock backwards by 1 hour after the watchdog is armed, then advance 1s.
+  fakeNow -= 3_600_000;
+  jest.advanceTimersByTime(1_000);
+  await Promise.resolve();
+  // Watchdog rescheduled once: delay must be clamped to <= heartbeatTimeoutMs (1_000), not ~3_601_000!
+  expect(scheduledDelays).toEqual([5_000, 1_000, 1_000]);
+  // After one more heartbeat window with no activity, the attempt must abort.
+  fakeNow += 1_000;
+  jest.advanceTimersByTime(1_000);
+  await promise;
+  expect(attemptSignal?.aborted).toBe(true);
 });

@@ -106,9 +106,9 @@ export function emojiHue(emoji: string): EmojiHue {
  * There is no `dark:` set — each token is a light-dark() pair and :root / .dark
  * set color-scheme, so one class covers both themes.
  *
- * `border-0` is part of the tint, not the host's business: both hosts bring a
- * 1px border of their own (EntityAvatar's base class list, Button's `outline`
- * variant) and it would sit outside the inset ring as a grey second edge. The
+ * `border-0` is part of the tint, not the host's business: a host can bring a
+ * 1px border of its own (Button's `outline` variant) and it would sit outside
+ * the inset ring as a grey second edge. EntityAvatar has no border. The
  * picker cell has no border at all, and matching it is the point.
  */
 const TINT: Record<EmojiHue, string> = {

@@ -1,19 +1,39 @@
 'use client';
 
-import { ApiError, isSessionFresh, isSessionStartError, sessionStartKey } from '@kortix/sdk';
-import { useWorkspaceSession } from '@kortix/sdk/react';
-import { useQuery } from '@tanstack/react-query';
+import { ApiError, isSessionFresh, isSessionStartError, sessionStartKey, type ProjectSession } from '@kortix/sdk';
+import { qk, useWorkspaceSession } from '@kortix/sdk/react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
+
+function findCachedSessionInLists(
+  queryClient: ReturnType<typeof useQueryClient>,
+  projectId: string,
+  sessionId: string,
+): ProjectSession | undefined {
+  const entries = queryClient.getQueriesData<unknown>({
+    queryKey: qk.project.sessionsScope(projectId),
+  });
+  for (const [, data] of entries) {
+    if (!data) continue;
+    if (Array.isArray(data)) {
+      const hit = (data as ProjectSession[]).find((s) => s?.session_id === sessionId);
+      if (hit) return hit;
+    } else if (typeof data === 'object' && 'pages' in data && Array.isArray((data as { pages: unknown[] }).pages)) {
+      for (const page of (data as { pages: Array<{ items?: ProjectSession[] }> }).pages) {
+        const hit = page?.items?.find((s) => s?.session_id === sessionId);
+        if (hit) return hit;
+      }
+    }
+  }
+  return undefined;
+}
 
 /**
  * The route owns the lifetime of every session-specific reader.
  *
  * An existing session's readers (`/start`, presence, the event streams, the
- * log, the turn, the panels) mount only once its row answered. A row that
- * answers 404 renders `fallback`, so a wrong or stale link sends no `/start`
- * and opens no subscription. The row read rides the session-open bundle the
- * access boundary already started, and the sidebar caches the row, so an
- * existing session waits on no extra request.
+ * log, the turn, the panels) mount only once its row answered — or immediately
+ * when the session is already present in a warm sidebar session-list cache.
  */
 export function MissingSessionBoundary({
   projectId,
@@ -29,9 +49,16 @@ export function MissingSessionBoundary({
   /** Painted while an existing session's row is read for the first time. */
   pending: ReactNode;
 }) {
+  const queryClient = useQueryClient();
   // A session this tab just created can 404 until its create lands; its
   // `/start` retries own that race. Read at mount: the page clears the mark.
   const [fresh] = useState(() => isSessionFresh(sessionId));
+  // If the sidebar or session list already knows this session, mount the view
+  // immediately instead of flashing a blank pending screen while the detail
+  // endpoint revalidates in the background.
+  const [knownInList] = useState(
+    () => !fresh && Boolean(findCachedSessionInLists(queryClient, projectId, sessionId)),
+  );
   const row = useWorkspaceSession(projectId, sessionId, { enabled: !fresh });
   const start = useQuery({
     queryKey: sessionStartKey(projectId, sessionId),
@@ -46,6 +73,6 @@ export function MissingSessionBoundary({
   if (startMissing || rowMissing) return fallback;
   // Any other failure (5xx, network) mounts the session on its first try: the
   // page has its own error states, and a retrying row must not hold it.
-  if (!fresh && row.isPending && row.failureCount === 0) return pending;
+  if (!fresh && !knownInList && row.isPending && row.failureCount === 0) return pending;
   return children;
 }

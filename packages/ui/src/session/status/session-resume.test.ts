@@ -270,6 +270,17 @@ describe('isWakeClassFailure', () => {
     ).toBe(false);
   });
 
+  test('a provider error on an existing box is wake-class: recover or restart, never the dead-end card', () => {
+    expect(
+      isWakeClassFailure({
+        stage: 'stopped',
+        reason: null,
+        failureCategory: 'sandbox-provider',
+        sandbox: { status: 'error', external_id: 'sbx_1', metadata: {} },
+      }),
+    ).toBe(true);
+  });
+
   test('a non-wake terminal failure stays a dead end at once', () => {
     // Capacity and git-auth failures are not fixed by restarting, so the ladder
     // must never hold their card back.
@@ -280,6 +291,16 @@ describe('isWakeClassFailure', () => {
         sandbox: { status: 'error', external_id: 'sbx_1', metadata: {} },
       }),
     ).toBe(false);
+    for (const failureCategory of ['provider-capacity', 'git-auth', null]) {
+      expect(
+        isWakeClassFailure({
+          stage: 'failed',
+          reason: null,
+          failureCategory,
+          sandbox: { status: 'error', external_id: 'sbx_1', metadata: {} },
+        }),
+      ).toBe(false);
+    }
   });
 
   test('a session with no sandbox row at all is not a wake', () => {

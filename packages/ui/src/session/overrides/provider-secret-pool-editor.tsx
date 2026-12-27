@@ -6,22 +6,38 @@ import { useId, useState } from 'react';
 import { useUiComponents, useUiLink } from '../../providers/ui-provider';
 import { useTranslations } from '../../i18n';
 import {
-  type AccountSecretResource, getProjectDetail,
+  type AccountSecretResource,
+  getProject,
 } from '@kortix/sdk';
-import { useAccountSecretResources, useModelAccess, useProjectSession, useSessionProviderSecretPools } from '@kortix/sdk/react';
+import {
+  contract,
+  qk,
+  useAccountSecretResources,
+  useModelAccess,
+  useProjectSession,
+  useSessionProviderSecretPools,
+} from '@kortix/sdk/react';
+import { PROVIDER_LABELS } from '@kortix/llm-catalog/lite';
 import { Button } from '../../primitives/button';
-import { Checkbox } from '../../primitives/checkbox';
+import { Checkbox, CHECKBOX_LIST_ROW } from '../../primitives/checkbox';
 import Loading from '../../primitives/loading';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../primitives/select';
 import { ErrorState } from '../../primitives/error-state';
 import { needsReconnection } from '../../internal/lib/account-secret-access';
-import { LLM_PROVIDER_BY_ID } from '../../internal/lib/llm-providers';
 import { Field, FieldLabel } from '../../primitives/field';
+import { DialogDepthProvider } from '../../lib/z-stack';
 import { keysForSession, normalizePoolSelection, sessionPersonalKeys, type PersonalKeysReason, type ProviderPoolDrafts } from './provider-pool-draft';
 
 function useResources(projectId: string) {
-  const project = useQuery({ queryKey: ['provider-pool-project', projectId], queryFn: () => getProjectDetail(projectId) });
-  const accountId = project.data?.project?.account_id;
+  // Reuse the warm bare project summary (~10ms) that ProjectShell already caches
+  // instead of issuing a duplicate uncached git-reading `/detail` request.
+  const project = useQuery({
+    queryKey: qk.project.summary(projectId),
+    queryFn: () => getProject(projectId),
+    enabled: !!projectId,
+    ...contract('config'),
+  });
+  const accountId = project.data?.account_id;
   const resources = useAccountSecretResources(accountId, projectId);
   return { project, resources };
 }
@@ -33,7 +49,7 @@ function usableKeys(resources: AccountSecretResource[] = []) {
 /** ChatGPT accounts are managed in place: a member cannot open Customize, and a
  *  link there would be a dead end. Hidden when ChatGPT is disabled for the project. */
 function ChatGptAccountsButton({ projectId, variant, action, disabled }: {
-  projectId: string; variant: 'secondary' | 'outline-ghost'; action: 'connect' | 'manage'; disabled?: boolean;
+  projectId: string; variant: 'secondary' | 'outline'; action: 'connect' | 'manage'; disabled?: boolean;
 }) {
   const t = useTranslations('pooledSecrets');
   const [open, setOpen] = useState(false);
@@ -41,10 +57,14 @@ function ChatGptAccountsButton({ projectId, variant, action, disabled }: {
   const { ProviderAccountsModal } = useUiComponents();
   if (!ProviderAccountsModal || (access.data?.disabledProviders ?? []).includes('codex')) return null;
   return <>
-    <Button size="sm" variant={variant} disabled={disabled} onClick={() => setOpen(true)}>
+    <Button variant={variant} disabled={disabled} onClick={() => setOpen(true)}>
       {t(action === 'connect' ? 'connectChatGpt' : 'manageChatGptAccounts')}
     </Button>
-    <ProviderAccountsModal projectId={projectId} providerId="codex" open={open} onOpenChange={setOpen} />
+    {/* Opened from inside the overrides popover, which sits above every
+        top-level dialog: one level up puts the modal above it. */}
+    <DialogDepthProvider depth={1}>
+      <ProviderAccountsModal projectId={projectId} providerId="codex" open={open} onOpenChange={setOpen} />
+    </DialogDepthProvider>
   </>;
 }
 
@@ -64,7 +84,7 @@ function NoPoolKeys({ projectId, shared = false, reason = null }: { projectId: s
     {shared && <p className="text-muted-foreground text-xs">{t(PERSONAL_KEYS_NOTE[reason ?? 'shared'])}</p>}
     <div className="flex flex-wrap items-center gap-2">
       {!shared && <ChatGptAccountsButton projectId={projectId} variant="secondary" action="connect" />}
-      {modelsHref && <Button size="sm" variant={shared ? 'secondary' : 'outline-ghost'} asChild><Link href={modelsHref}>{t('manageKeys')}</Link></Button>}
+      {modelsHref && <Button variant={shared ? 'secondary' : 'outline'} asChild><Link href={modelsHref}>{t('manageKeys')}</Link></Button>}
     </div></div>;
 }
 
@@ -89,7 +109,7 @@ function PoolChoices({ projectId, providers, providerId, onProviderChange, keys,
       <Select value={providerId} onValueChange={onProviderChange} disabled={disabled}>
         <SelectTrigger id={id}><SelectValue /></SelectTrigger>
         <SelectContent>{providers.map((provider) => <SelectItem key={provider} value={provider}>
-          {provider === 'codex' ? 'ChatGPT' : LLM_PROVIDER_BY_ID.get(provider)?.label ?? provider}
+          {provider === 'codex' ? 'ChatGPT' : PROVIDER_LABELS[provider] ?? provider}
         </SelectItem>)}</SelectContent>
       </Select>
     </Field>
@@ -98,28 +118,33 @@ function PoolChoices({ projectId, providers, providerId, onProviderChange, keys,
       : t(personalChatGpt ? 'personalChatGptDefault' : 'projectDefault')}</p>
     {unavailable.length > 0 && <div className="space-y-1" role="status">
       <p className="text-muted-foreground text-xs">{t('unavailableKeys', { count: unavailable.length })}</p>
-      <Button size="sm" variant="outline-ghost" disabled={disabled || readOnly} onClick={() => onChange(selected.filter((secretId) => available.has(secretId)))}>{t('removeUnavailable')}</Button>
+      <Button variant="outline" disabled={disabled || readOnly} onClick={() => onChange(selected.filter((secretId) => available.has(secretId)))}>{t('removeUnavailable')}</Button>
     </div>}
-    <div className="max-h-44 space-y-1 overflow-y-auto">
-      {keys.map((secret) => <label key={secret.secret_id} className="hover:bg-hover has-[:focus-visible]:ring-ring flex min-h-10 items-center gap-2 rounded-md px-2 py-2 text-sm has-[:focus-visible]:ring-2 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
-        <Checkbox checked={selectedIds.has(secret.secret_id)} disabled={disabled || readOnly || (!selectedIds.has(secret.secret_id) && selected.length >= 10)}
-          onCheckedChange={(checked) => onChange(checked === true ? [...selected, secret.secret_id] : selected.filter((value) => value !== secret.secret_id))} />
-        <span className="text-foreground min-w-0 break-words">{secret.label}</span>
-        {providerId === 'codex' && needsReconnection(secret) && (
-          <span className="text-muted-foreground ml-auto shrink-0 text-xs">{t('needsReconnection')}</span>
-        )}
-      </label>)}
+    {/* The checkbox's own label: the whole row, name included, ticks the box. */}
+    <div className="max-h-44 space-y-px overflow-y-auto">
+      {keys.map((secret) => <Checkbox key={secret.secret_id} className={CHECKBOX_LIST_ROW}
+        checked={selectedIds.has(secret.secret_id)} disabled={disabled || readOnly || (!selectedIds.has(secret.secret_id) && selected.length >= 10)}
+        onCheckedChange={(checked) => onChange(checked === true ? [...selected, secret.secret_id] : selected.filter((value) => value !== secret.secret_id))}
+        label={<span className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="min-w-0 flex-1 truncate">{secret.label}</span>
+          {secret.paused_at ? (
+            <span className="text-muted-foreground shrink-0 text-xs font-normal">{t('pausedStatus')}</span>
+          ) : null}
+          {providerId === 'codex' && needsReconnection(secret) && (
+            <span className="text-muted-foreground shrink-0 text-xs font-normal">{t('needsReconnection')}</span>
+          )}
+        </span>} />)}
     </div>
     {selected.length >= 10 && <p className="text-muted-foreground text-xs" role="status">{t('selectionLimit')}</p>}
     <div className="flex flex-wrap items-center gap-2">
-      {configured && !readOnly && <Button size="sm" variant="secondary" disabled={disabled} onClick={onReset}>{t(personalChatGpt ? 'resetPersonalChatGptDefault' : 'resetDefault')}</Button>}
+      {configured && !readOnly && <Button variant="secondary" disabled={disabled} onClick={onReset}>{t(personalChatGpt ? 'resetPersonalChatGptDefault' : 'resetDefault')}</Button>}
       {providerId === 'codex'
-        ? <ChatGptAccountsButton projectId={projectId} variant="outline-ghost" action="manage" disabled={disabled} />
+        ? <ChatGptAccountsButton projectId={projectId} variant="outline" action="manage" disabled={disabled} />
         : !modelsHref
           ? null
           : disabled
-          ? <Button size="sm" variant="outline-ghost" disabled>{t('manageKeys')}</Button>
-          : <Button size="sm" variant="outline-ghost" asChild><Link href={modelsHref}>{t('manageKeys')}</Link></Button>}
+          ? <Button variant="outline" disabled>{t('manageKeys')}</Button>
+          : <Button variant="outline" asChild><Link href={modelsHref}>{t('manageKeys')}</Link></Button>}
     </div>
   </>;
 }
@@ -138,7 +163,7 @@ function PoolEditorShell({ projectId, usable, providers, loading, error, fetchin
   const value = selection(activeProvider);
   if (loading) return <div role="status" aria-label={t('loadingKeys')}><Loading /></div>;
   if (error) return <ErrorState size="sm" title={t('keysLoadError')}
-    action={<Button size="sm" variant="secondary" disabled={fetching} onClick={retry}>{common('retry')}</Button>} />;
+    action={<Button variant="secondary" disabled={fetching} onClick={retry}>{common('retry')}</Button>} />;
   if (!providers.length) return <NoPoolKeys projectId={projectId} shared={shared} reason={reason} />;
   return <div className="space-y-3">
     <PoolChoices projectId={projectId} providers={providers} providerId={activeProvider} onProviderChange={setProviderId}

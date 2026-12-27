@@ -11,6 +11,9 @@ name: Configure Sandbox Preview Edge
 # apps/api/src/sandbox-proxy/preview-hosts.ts.
 #
 # Sibling of configure-apps-edge.yml, which does the same for `*.apps.kortix.com`.
+#
+# This workflow does not deploy the Worker's code: deploy-dev.yml does
+# (job deploy-preview-router), on every dev deploy that changes it.
 
 on:
   workflow_dispatch:
@@ -51,14 +54,16 @@ jobs:
       - name: Read credentials from AWS Secrets Manager
         uses: ./.aws-env/.github/actions/aws-env
         with:
-          # Each environment's edge secret is its own API_KEY_SECRET (the API
-          # verifies the edge signature with KORTIX_PREVIEW_EDGE_SECRET, falling
-          # back to API_KEY_SECRET; see shared/edge-signature.ts). Reading it from
-          # the blob that feeds that environment's ECS tasks keeps one copy.
+          # Each environment's edge secret is its KORTIX_PREVIEW_EDGE_SECRET, the
+          # value the API verifies with (shared/edge-signature.ts), or its
+          # API_KEY_SECRET where none is set. Reading it from the blob that feeds
+          # that environment's ECS tasks keeps one copy.
           keys: |
             CLOUDFLARE_API_TOKEN=kortix-ci-env:CLOUDFLARE_APPS_EDGE_API_TOKEN
-            DEV_EDGE_SECRET=kortix-dev-env:API_KEY_SECRET?
-            STAGING_EDGE_SECRET=kortix-staging-env:API_KEY_SECRET?
+            DEV_PREVIEW_EDGE=kortix-dev-env:KORTIX_PREVIEW_EDGE_SECRET?
+            DEV_MASTER=kortix-dev-env:API_KEY_SECRET?
+            STAGING_PREVIEW_EDGE=kortix-staging-env:KORTIX_PREVIEW_EDGE_SECRET?
+            STAGING_MASTER=kortix-staging-env:API_KEY_SECRET?
 
       - name: Validate Cloudflare configuration
         run: |
@@ -89,9 +94,14 @@ jobs:
           set -euo pipefail
           # prod is synced by the `prod-edge-secret` job below: kortix-prod-env is
           # readable only through the prod role (`environment: prod`).
+          # The Worker signs with the environment's dedicated preview edge secret
+          # (the first value of a `new,old` pair while it rotates). Only an
+          # environment without one falls back to API_KEY_SECRET (pentest M-5).
+          DEV_EDGE_SECRET="${DEV_PREVIEW_EDGE:-${DEV_MASTER:-}}"; DEV_EDGE_SECRET="${DEV_EDGE_SECRET%%,*}"
+          STAGING_EDGE_SECRET="${STAGING_PREVIEW_EDGE:-${STAGING_MASTER:-}}"; STAGING_EDGE_SECRET="${STAGING_EDGE_SECRET%%,*}"
           for name in DEV_EDGE_SECRET STAGING_EDGE_SECRET; do
             if [ -z "${!name:-}" ]; then
-              echo "::warning::$name has no API_KEY_SECRET in its env blob — that environment's previews answer 503 until it is set."
+              echo "::warning::$name has no KORTIX_PREVIEW_EDGE_SECRET or API_KEY_SECRET in its env blob — that environment's previews answer 503 until it is set."
               continue
             fi
             printf '%s' "${!name}" | npx --yes wrangler@4.34.0 secret put "$name" >/dev/null
@@ -385,11 +395,14 @@ jobs:
           role-to-assume: arn:aws:iam::935064898258:role/kortix-gha-ecs-deploy-prod
           keys: |
             CLOUDFLARE_API_TOKEN=kortix-ci-env:CLOUDFLARE_APPS_EDGE_API_TOKEN
-            PROD_EDGE_SECRET=kortix-prod-env:API_KEY_SECRET
+            PROD_PREVIEW_EDGE=kortix-prod-env:KORTIX_PREVIEW_EDGE_SECRET?
+            PROD_MASTER=kortix-prod-env:API_KEY_SECRET
       - name: Sync PROD_EDGE_SECRET
         working-directory: infra/cloudflare/workers/preview-router
         run: |
           set -euo pipefail
+          # Dedicated secret first (2026-12-06: prod has one); API_KEY_SECRET only without it.
+          PROD_EDGE_SECRET="${PROD_PREVIEW_EDGE:-$PROD_MASTER}"; PROD_EDGE_SECRET="${PROD_EDGE_SECRET%%,*}"
           printf '%s' "$PROD_EDGE_SECRET" | npx --yes wrangler@4.34.0 secret put PROD_EDGE_SECRET >/dev/null
           secrets="$(npx --yes wrangler@4.34.0 secret list --format json)"
           jq -e 'any(.[]; .name == "PROD_EDGE_SECRET")' <<<"$secrets" >/dev/null

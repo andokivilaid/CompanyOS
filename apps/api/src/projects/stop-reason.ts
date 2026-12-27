@@ -57,6 +57,9 @@ export const STOP_REASONS = [
   'runtime_admission_refused',
   /** A human stopped or deleted it. */
   'manual',
+  /** The session lost access to a folder that would not leave its running box
+   *  (drives/service.ts): the box stops, so nothing in it reads the folder. */
+  'folder_access_lost',
   /** An ops sweep parked a wedged box outside the normal reaper. Not a user
    *  action — misattributing it to `manual` would hide the backlog it clears. */
   'wedged_backlog_remediation',

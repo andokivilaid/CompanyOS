@@ -8,6 +8,7 @@ import {
   readPreviewRuntimeSecrets,
   validatePreviewRuntimeSecrets,
 } from '../src/core/preview-stack';
+import { readWorkflow } from '../src/fixtures/repo';
 
 const SHA = 'a'.repeat(40);
 
@@ -166,7 +167,7 @@ describe('ephemeral self-host preview stack', () => {
         DEV_DATABASE_URL: 'forbidden',
       }),
     ).toThrow('DEV_DATABASE_URL');
-    // Daytona is a legacy fallback: a preview never receives its key.
+    // Daytona was removed: a preview never receives its key.
     expect(() => validatePreviewRuntimeSecrets({ DAYTONA_API_KEY: 'legacy' })).toThrow('DAYTONA_API_KEY');
   });
 
@@ -177,6 +178,33 @@ describe('ephemeral self-host preview stack', () => {
 
     expect(readPreviewRuntimeSecrets({ ...source, DEV_DATABASE_URL: 'forbidden' })).toEqual(
       Object.fromEntries(PREVIEW_RUNTIME_SECRET_ALLOWLIST.map((key) => [key, `${key}-value`])),
+    );
+  });
+
+  it('refuses Stripe credentials that are not preview test-mode keys', () => {
+    expect(() =>
+      validatePreviewRuntimeSecrets({ KE2E_STRIPE_SECRET_KEY: 'sk_live_example' }),
+    ).toThrow('preview Stripe secret key must be a test-mode key');
+    expect(() =>
+      validatePreviewRuntimeSecrets({ KE2E_STRIPE_SECRET_KEY: 'sk_test_example' }),
+    ).not.toThrow();
+    expect(() =>
+      validatePreviewRuntimeSecrets({ KE2E_STRIPE_SECRET_KEY: 'rk_test_example' }),
+    ).not.toThrow();
+    expect(() =>
+      validatePreviewRuntimeSecrets({ KE2E_STRIPE_WEBHOOK_SECRET: 'not-a-webhook-secret' }),
+    ).toThrow('preview Stripe webhook secret must be a signing secret');
+    expect(() =>
+      validatePreviewRuntimeSecrets({ KE2E_STRIPE_WEBHOOK_SECRET: 'whsec_example' }),
+    ).not.toThrow();
+  });
+
+  it('sources preview Stripe test credentials from the preview secret blob, never staging', () => {
+    const workflow = readWorkflow('deploy-preview.yml');
+    expect(workflow).not.toContain('kortix-staging-env');
+    expect(workflow).toContain('KE2E_STRIPE_SECRET_KEY=kortix-preview-env:STRIPE_SECRET_KEY');
+    expect(workflow).toContain(
+      'KE2E_STRIPE_WEBHOOK_SECRET=kortix-preview-env:STRIPE_WEBHOOK_SECRET',
     );
   });
 
@@ -192,8 +220,8 @@ describe('ephemeral self-host preview stack', () => {
         frontendImage: `kortix/kortix-frontend:pr-${SHA}`,
       },
       {
-        KE2E_STRIPE_SECRET_KEY: 'stripe',
-        KE2E_STRIPE_WEBHOOK_SECRET: 'webhook',
+        KE2E_STRIPE_SECRET_KEY: 'sk_test_preview',
+        KE2E_STRIPE_WEBHOOK_SECRET: 'whsec_preview',
         KORTIX_GITHUB_APP_ID: '12345',
         KORTIX_GITHUB_APP_PRIVATE_KEY: 'line-one\nline-two',
         KORTIX_GITHUB_APP_SLUG: 'kortix-preview-test',
@@ -216,6 +244,12 @@ describe('ephemeral self-host preview stack', () => {
     expect(configured.runtimeEnv).toContain('PROMPT_ATTACHMENT_UPLOAD_MODE=chunked');
     expect(configured.runtimeEnv).toContain('KORTIX_FRONTEND_MEMORY_LIMIT=2048m');
     expect(configured.runtimeEnv).toContain('EMAIL_PROVIDER_ORDER=mailpit');
+    expect(configured.runtimeEnv).toContain('STRIPE_SECRET_KEY=sk_test_preview');
+    expect(configured.runtimeEnv).toContain('STRIPE_WEBHOOK_SECRET=whsec_preview');
+    expect(configured.runtimeEnv).not.toContain('kortix-staging-env');
+    expect(configured.testEnv).toContain('KE2E_STRIPE_SECRET_KEY=sk_test_preview');
+    expect(configured.testEnv).toContain('KE2E_STRIPE_WEBHOOK_SECRET=whsec_preview');
+    expect(configured.testEnv).not.toContain('kortix-staging-env');
     expect(configured.runtimeEnv).toContain('MANAGED_GIT_PROVIDER=github');
     expect(configured.runtimeEnv).toContain('KORTIX_GITHUB_APP_PRIVATE_KEY=line-one\\nline-two');
     expect(configured.runtimeEnv).not.toContain('E2E_RESEND_API_KEY');

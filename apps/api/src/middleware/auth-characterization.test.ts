@@ -19,7 +19,11 @@ mock.module('../repositories/service-accounts', () => ({
     ? { isValid: true, serviceAccountId: 'sa-1', accountId: 'account-1' }
     : { isValid: false, error: 'Invalid service account' },
 }));
+// Spread the real module: the in-process caller (`auth-in-process.ts`) reads
+// another export of it.
+import * as realAccountTokens from '../repositories/account-tokens';
 mock.module('../repositories/account-tokens', () => ({
+  ...realAccountTokens,
   validateAccountToken: async (token: string) => token === 'kortix_pat_valid'
     ? { isValid: true, userId: 'user-1', accountId: 'account-1', projectId: 'project-1', tokenId: 'pat-1' }
     : { isValid: false, error: 'Invalid PAT' },
@@ -56,7 +60,12 @@ mock.module('./auth-audit', () => ({
 mock.module('../lib/sentry', () => ({ ...sentry, setSentryUser: () => {} }));
 mock.module('../lib/request-context', () => ({ ...context, setContextField: () => {} }));
 mock.module('../iam/sso-sync', () => ({ ...sso, syncSsoMembership: async () => {} }));
-mock.module('../iam/actor', () => ({ buildActor: async () => null }));
+mock.module('../iam/actor', () => ({
+  buildActor: async () => null,
+  // drives/project-folder.ts and projects/lib/session-token-grant.ts import these; inert in this suite.
+  actorForToken: async () => null,
+  loadTokenBinding: Object.assign(async () => null, { invalidate: () => {}, clear: () => {} }),
+}));
 
 const { supabaseAuth, combinedAuth, apiKeyAuth } = await import('./auth');
 

@@ -241,6 +241,19 @@ withDb('repository replacement persists a validated source atomically', () => {
       await assertNothingLanded();
     });
 
+    for (const policy of [
+      { consumer: 'connector', strategyLocked: true },
+      { consumer: 'connector', strategyLocked: false },
+      { consumer: 'sandbox', strategyLocked: true },
+    ]) {
+      test(`refuses runtime copy with consumer=${policy.consumer} and lock=${policy.strategyLocked}`, async () => {
+        const { sourceId } = await seedSourceSecret('APP_TOKEN', policy);
+        await expect(replacement({ sourceProjectId: sourceId, identifiers: ['APP_TOKEN'] }))
+          .rejects.toThrow('APP_TOKEN cannot be copied with a repository replacement');
+        await assertNothingLanded();
+      });
+    }
+
     test('a non-runtime strategy is refused', async () => {
       const { sourceId } = await seedSourceSecret('TS_AUTHKEY', {
         strategy: 'egress',

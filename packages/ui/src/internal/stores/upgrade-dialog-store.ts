@@ -3,6 +3,30 @@ import { create } from 'zustand';
 
 export type UpgradeReason = 'subscription_required' | 'insufficient_credits' | 'no_account';
 
+/**
+ * The control or gate that opened the dialog. It goes into the web app's
+ * `billing_modal_shown` and `billing_modal_clicked` events, so the funnel shows
+ * which surface blocks people and which one converts. Our own names only.
+ */
+export type UpgradeTrigger =
+  | 'send_gate'
+  | 'session_blocked'
+  | 'session_gate_card'
+  | 'turn_error_card'
+  | 'new_session'
+  | 'new_session_refused'
+  | 'api_402'
+  | 'api_error'
+  | 'no_model_toast'
+  | 'model_gate'
+  | 'voice_call'
+  | 'dictation'
+  | 'download'
+  | 'sidebar_upgrade'
+  | 'sidebar_balance'
+  | 'free_pitch'
+  | 'command_palette';
+
 interface UpgradeDialogState {
   isOpen: boolean;
   reason: UpgradeReason;
@@ -21,6 +45,10 @@ interface UpgradeDialogState {
    *  its view and its copy from, so the gate that opened it and the modal can
    *  never say opposite things about the same account. */
   billingState?: BillingState;
+  /** What opened the dialog; `undefined` for a caller that names none. */
+  trigger?: UpgradeTrigger;
+  /** Open on the auto top-up settings (the top-up view only). */
+  autoTopup?: boolean;
   /** The Credits tier the person last picked in the dialog. Reopening the
    *  dialog keeps it, so it opens on the entry tier only until they pick. */
   pickedMonthlyUsd?: number;
@@ -31,6 +59,8 @@ interface UpgradeDialogState {
     accountId?: string;
     hasSubscription?: boolean;
     billingState?: BillingState;
+    trigger?: UpgradeTrigger;
+    autoTopup?: boolean;
   }) => void;
   closeUpgradeDialog: () => void;
 }
@@ -42,6 +72,8 @@ export const useUpgradeDialogStore = create<UpgradeDialogState>((set) => ({
   accountId: undefined,
   hasSubscription: undefined,
   billingState: undefined,
+  trigger: undefined,
+  autoTopup: undefined,
   pickedMonthlyUsd: undefined,
   setPickedMonthlyUsd: (monthlyUsd) => set({ pickedMonthlyUsd: monthlyUsd }),
   openUpgradeDialog: (opts) =>
@@ -52,6 +84,8 @@ export const useUpgradeDialogStore = create<UpgradeDialogState>((set) => ({
       accountId: opts.accountId,
       hasSubscription: opts.hasSubscription,
       billingState: opts.billingState,
+      trigger: opts.trigger,
+      autoTopup: opts.autoTopup,
     }),
   closeUpgradeDialog: () => set({ isOpen: false }),
 }));

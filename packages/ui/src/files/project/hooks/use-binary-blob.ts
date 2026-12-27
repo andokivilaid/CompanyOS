@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchProjectFileRaw } from '@kortix/sdk';
 import { useProjectContext } from '../context';
 import { toRepoRelative } from '../api/runtime-files';
+import { rereadMovedHeldChange } from './use-change-requests';
 
 export const binaryBlobKeys = {
   all: ['project-files', 'binary-blob'] as const,
@@ -35,13 +36,17 @@ export function useBinaryBlob(filePath: string | null): {
   error: string | null;
 } {
   const ctx = useProjectContext();
+  const qc = useQueryClient();
   const projectId = ctx?.projectId ?? '';
   const ref = ctx?.ref ?? '';
 
   const query = useQuery<Blob>({
     queryKey: filePath ? binaryBlobKeys.file(projectId, ref, filePath) : [],
     queryFn: async ({ signal }) => {
-      const blob = await fetchProjectFileRaw(projectId, toRepoRelative(filePath!), ref, signal ? { signal } : undefined);
+      const blob = await fetchProjectFileRaw(projectId, toRepoRelative(filePath!), ref, signal ? { signal } : undefined).catch((error: unknown) => {
+        rereadMovedHeldChange(qc, projectId, ref, error);
+        throw error;
+      });
       if (blob.size === 0) {
         throw new Error('File is empty (0 bytes).');
       }

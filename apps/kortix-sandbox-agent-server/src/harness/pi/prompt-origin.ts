@@ -39,7 +39,7 @@ const SESSION_REPORT_TAG = '<kortix_system type="session-report"'
 export function promptOrigin(text: string | null | undefined, opts: { synthetic?: boolean } = {}): PromptOrigin {
   const value = text ?? ''
   if (parsePeerMessagePrompt(value)) return 'peer'
-  if (REMINDER_HEAD.test(value) || value.includes(TRIGGER_EVENT_TAG)) return 'trigger'
+  if (REMINDER_HEAD.test(value) || ownWords(value).includes(TRIGGER_EVENT_TAG)) return 'trigger'
   if (NOTICE_HEAD.test(value) || (opts.synthetic === true && value.includes(SESSION_REPORT_TAG))) return 'notice'
   return 'human'
 }
@@ -49,7 +49,29 @@ const ULTRACODE = /\bultracode\b/i
 
 /** The person's own prompt names `ultracode`: this turn runs its task as a workflow. */
 export function ultracodeRequested(text: string | null | undefined): boolean {
-  return promptOrigin(text) === 'human' && ULTRACODE.test(text ?? '')
+  return promptOrigin(text) === 'human' && ULTRACODE.test(ownWords(text ?? ''))
+}
+
+/** Opens the platform context apps/api adds to a prompt (an Agent thread's first prompt quotes the chat in it). */
+const SESSION_CONTEXT_OPEN = '<kortix_system type="session-context"'
+const SYSTEM_CLOSE = '</kortix_system>'
+
+/**
+ * The prompt without its `session-context` blocks: the chat quoted there is
+ * not this message's words. An unclosed block runs to the end. A linear scan,
+ * no regex (a prompt can be long).
+ */
+function ownWords(text: string): string {
+  let out = ''
+  let from = 0
+  for (;;) {
+    const open = text.indexOf(SESSION_CONTEXT_OPEN, from)
+    if (open === -1) return out + text.slice(from)
+    out += text.slice(from, open)
+    const close = text.indexOf(SYSTEM_CLOSE, open)
+    if (close === -1) return out
+    from = close + SYSTEM_CLOSE.length
+  }
 }
 
 /** The per-turn system line an `ultracode` prompt adds (`turnExtension`). */

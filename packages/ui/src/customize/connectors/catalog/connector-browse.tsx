@@ -41,6 +41,8 @@ export interface CatalogInstall {
   /** The app slug being installed, or `null`. */
   pendingKey: string | null;
   onInstall: (entry: CatalogEntry) => void;
+  /** Opened for an agent: an app the workspace has is turned on for the agent instead. */
+  turnOn?: { agent: string; run: (entry: CatalogEntry) => void; isOn: (entry: CatalogEntry) => boolean };
 }
 
 /** The Install control is offered only where the caller may add the app. */
@@ -67,6 +69,28 @@ function CatalogAffordance({
   install: CatalogInstall;
 }) {
   const t = useTranslations('connectorPages');
+  // Opened for an agent: an app the workspace has is on for the agent, or one
+  // click turns it on. Same quiet control as Install.
+  if (connected && install.turnOn) {
+    const turnOn = install.turnOn;
+    if (turnOn.isOn(entry)) {
+      return (
+        <span className="text-muted-foreground px-3 text-sm" data-testid="catalog-on">
+          {t('onForAgent')}
+        </span>
+      );
+    }
+    return (
+      <InstallButton
+        label={t('turnOn')}
+        variant="outline"
+        className="gap-1 rounded-full"
+        aria-label={t('turnOnNamed', { name: entry.name, agent: turnOn.agent })}
+        onInstall={() => turnOn.run(entry)}
+        data-testid="catalog-turn-on"
+      />
+    );
+  }
   if (connected) {
     return (
       <Badge variant="success" size="sm" data-testid="catalog-connected">
@@ -81,7 +105,7 @@ function CatalogAffordance({
     <InstallButton
       label={channel ? t('waySetUp') : t('install')}
       variant="outline"
-      className="gap-1 rounded-full"
+      className="gap-1"
       // A page holds dozens of these; the name says which app each installs.
       aria-label={channel ? t('setUpNamed', { name: entry.name }) : t('installNamed', { name: entry.name })}
       onInstall={() => install.onInstall(entry)}
@@ -110,12 +134,15 @@ const CatalogEntryCard = memo(function CatalogEntryCard({
   connectedKeys,
   hrefFor,
   install,
+  selection,
 }: {
+  selection?: { keys: ReadonlySet<string>; onToggle: (entry: CatalogEntry) => void };
   entry: CatalogEntry;
   connectedKeys: ReadonlySet<string>;
   hrefFor: (entry: CatalogEntry) => string;
   install: CatalogInstall;
 }) {
+  const t = useTranslations('connectorPages');
   const href = hrefFor(entry);
   const connected = isCatalogEntryConnected(entry, connectedKeys);
   const shared = {
@@ -125,13 +152,18 @@ const CatalogEntryCard = memo(function CatalogEntryCard({
     subtitle: <span className="text-muted-foreground text-xs">{catalogEntryKindLabel(entry)}</span>,
     trailing: <CatalogAffordance entry={entry} connected={connected} install={install} />,
   };
+  if (selection) {
+    return <CatalogCard {...shared} trailing={undefined}
+      onClick={() => selection.onToggle(entry)}
+      select={{ checked: selection.keys.has(entry.key), onCheckedChange: () => selection.onToggle(entry), label: t('selectNamed', { name: entry.name }) }} />;
+  }
   // Only the Install control needs to sit beside the link. The "Added" badge
   // stays inside it, so a click on the badge still opens the page.
   return (
     <CatalogCard
       {...shared}
       href={href}
-      trailingInteractive={!connected && canInstallEntry(install)}
+      trailingInteractive={connected ? Boolean(install.turnOn && !install.turnOn.isOn(entry)) : canInstallEntry(install)}
     />
   );
 });
@@ -175,7 +207,6 @@ function CatalogFoot({
       {hasMore && !isLoadingMore ? (
         <Button
           variant="outline"
-          size="sm"
           onClick={loadMore}
           className="transition-transform duration-(--duration-normal) ease-out active:scale-[0.96]"
         >
@@ -216,7 +247,9 @@ export function ConnectorBrowse({
   emptyTitle,
   emptyDescription,
   suppressNoMatch = false,
+  selection,
 }: {
+  selection?: { keys: ReadonlySet<string>; onToggle: (entry: CatalogEntry) => void };
   state: CatalogState;
   connectedKeys: ReadonlySet<string>;
   /** The card's app page. */
@@ -303,6 +336,7 @@ export function ConnectorBrowse({
               connectedKeys={connectedKeys}
               hrefFor={hrefFor}
               install={install}
+              selection={selection}
             />
           ))}
           {/* Inside the grid, not under it, so the next page's cards land

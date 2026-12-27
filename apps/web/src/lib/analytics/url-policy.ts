@@ -45,7 +45,6 @@ const ANALYTICS_EXCLUDED_PREFIXES = [
   '/workspaces',
   '/admin',
   '/settings',
-  '/connections',
   '/invites',
   '/setup',
   '/workspaces/new',

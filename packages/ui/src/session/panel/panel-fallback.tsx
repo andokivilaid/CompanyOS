@@ -42,6 +42,9 @@ const SessionAuditPanel = lazy(() =>
 const SessionDesktop = lazy(() =>
   import('./session-desktop').then((m) => ({ default: m.SessionDesktop })),
 );
+const SessionCloudBrowser = lazy(() =>
+  import('./session-cloud-browser').then((m) => ({ default: m.SessionCloudBrowser })),
+);
 const SessionRemindersPanel = lazy(() =>
   import('./session-reminders-panel').then((m) => ({ default: m.SessionRemindersPanel })),
 );
@@ -77,6 +80,7 @@ export function SessionPanelFallback({
 function PanelViewModal({ projectId, projectSessionId, runtimeSessionId }: SessionPanelFallbackProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tReminders = useTranslations('reminders');
+  const tCloudBrowser = useTranslations('sessionCloudBrowser');
   const request = usePanelFallbackStore((s) => s.request);
   if (!request) return null;
   const { view, target } = request;
@@ -91,6 +95,8 @@ function PanelViewModal({ projectId, projectSessionId, runtimeSessionId }: Sessi
             ? tReminders('title')
           : view === 'desktop'
             ? 'Desktop'
+          : view === 'cloud-browser'
+            ? tCloudBrowser('title')
           : target?.changes
             ? 'Changes'
             : 'Files';
@@ -106,6 +112,12 @@ function PanelViewModal({ projectId, projectSessionId, runtimeSessionId }: Sessi
       />
     ) : view === 'desktop' ? (
       <SessionDesktop
+        projectId={projectId}
+        projectSessionId={projectSessionId}
+        onClose={closePanelFallbackView}
+      />
+    ) : view === 'cloud-browser' ? (
+      <SessionCloudBrowser
         projectId={projectId}
         projectSessionId={projectSessionId}
         onClose={closePanelFallbackView}
@@ -139,8 +151,8 @@ function PanelViewModal({ projectId, projectSessionId, runtimeSessionId }: Sessi
   return (
     <Modal open onOpenChange={(open) => !open && closePanelFallbackView()}>
       <ModalContent
-        // The browser and the desktop have their own close button in their toolbar.
-        showCloseButton={view !== 'browser' && view !== 'desktop'}
+        // The browser, the desktop and the Agent browser have their own close button in their toolbar.
+        showCloseButton={view !== 'browser' && view !== 'desktop' && view !== 'cloud-browser'}
         // A single full-bleed pane: no stacked header/body/footer spacing.
         className="flex h-[85vh] flex-col gap-0 space-y-0 overflow-hidden p-0 lg:max-h-[85vh] lg:max-w-5xl"
         data-slot="session-panel-fallback"

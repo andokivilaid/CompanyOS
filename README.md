@@ -7,32 +7,35 @@
 
 # Kortix CompanyOS
 
-**The open-source CompanyOS: the cloud-native agent harness for companies.**
+**The open-source CompanyOS: the operating system for the AI-native company.**
+
+The leading open-source alternative to Claude Cowork and ChatGPT Work.
 
 Open Source &nbsp;·&nbsp; Extensible &nbsp;·&nbsp; Multiplayer &nbsp;·&nbsp; Sovereign
 
-Always-on agents that start on events, run in parallel and share one memory of your company.
+[![TRY KORTIX CLOUD →](https://img.shields.io/badge/TRY%20KORTIX%20CLOUD%20%E2%86%92-%230099FF?style=for-the-badge)](https://kortix.com/auth?utm_source=github&utm_medium=readme&utm_campaign=readme_cta)
 
-Build custom agents on pi and ship them from one git repo. Schedules, webhooks, your tools' events
-and your team's messages start them. My Kortix routes the work, and swarms of agents run it in
-parallel, each on its own cloud computer with state that persists.
+<img src="apps/web/public/media/showcase/kortix-readme.gif" alt="The Kortix CompanyOS home page: the sovereign CompanyOS, and an agent building a revenue dashboard for a sample company in its own session" width="880" />
 
-Agents connect to 3,000+ apps, build and host the apps your company needs, and land every change
-through a review your team approves. Share agents and context across your whole team.
-Open source, any model, on your infrastructure or ours.
+</div>
 
 [![GitHub stars](https://img.shields.io/github/stars/kortix-ai/CompanyOS?style=flat&color=111111&label=Stars)](https://github.com/kortix-ai/CompanyOS/stargazers)
 [![Release](https://img.shields.io/github/v/release/kortix-ai/CompanyOS?style=flat&color=111111&label=Release)](https://github.com/kortix-ai/CompanyOS/releases/latest)
 [![Guide](https://img.shields.io/badge/Guide-kortix.com%2Fdocs-111111.svg)](https://kortix.com/docs/guide)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-111111.svg)](#contributing)
 
-[Website](https://kortix.com) · [Guide](https://kortix.com/docs/guide) · [Cloud](https://kortix.com/auth) · [AI Transformation](https://kortix.com/services) · [Manifesto](MANIFESTO.md)
+[Website](https://kortix.com) · [Guide](https://kortix.com/docs/guide) · [AI Transformation](https://kortix.com/services) · [Manifesto](MANIFESTO.md)
 
-<br />
+Connect every data source, orchestrate agents, and keep their skills, memory and connectors in one
+place, shared across your whole team.
 
-<img src="apps/web/public/media/showcase/kortix-readme.gif" alt="The Kortix CompanyOS home page: the sovereign CompanyOS, and an agent building a revenue dashboard for a sample company in its own session" width="880" />
+Build custom agents on pi and ship them from your workspace's Git repo. Schedules, webhooks, your tools' events
+and your team's messages start them. My Kortix routes the work, and swarms of agents run it in
+parallel, each on its own cloud computer with state that persists.
 
-</div>
+Agents connect to 3,000+ apps, build and host the apps your company needs, and land every change
+through a review your team approves. Open source, any model (BYOK), managed in our cloud or
+self-hosted on your infra.
 
 ---
 
@@ -59,7 +62,7 @@ supplies everything around the agent loop that one session cannot.
   You, in the web app             Slack · Teams · email        Events
         │                         threads                      schedules · webhooks
         ▼                              │                       app + connector events
- ┌─────────────┐                       │                       change requests · loops
+ ┌─────────────┐                       │                       change requests
  │  My Kortix  │ answers at once,      │                              │
  │             │ never blocks          │                       ┌──────┴──────┐
  └──────┬──────┘                       │                       │  Triggers   │ filter in code,
@@ -90,7 +93,7 @@ One system, from the message that starts the work to the change that lands it.
 | Layer | What it does | Guide |
 | --- | --- | --- |
 | **Reach** | People work from the web, desktop and mobile apps, the terminal, Slack, Microsoft Teams and email, and from other AI tools through MCP. All of them read the same projects and sessions. | [Everywhere](https://kortix.com/docs/guide#everywhere) |
-| **Triggers** | Schedules, signed webhooks, connector events, App events and merged change requests start agents with nobody at the keyboard. A filter in code drops noise first. A loop wakes a session later, once or on repeat. | [Triggers](https://kortix.com/docs/guide#triggers) |
+| **Triggers** | Schedules, signed webhooks, connector events, App events and merged change requests start agents with nobody at the keyboard. A filter in code drops noise first. A trigger can also wake a session later, once or on repeat. | [Triggers](https://kortix.com/docs/guide#triggers) |
 | **My Kortix** | The one agent you talk to. It hands each task to the agent made for it, runs the work in the background and reports the result. | [The built-in agent](https://kortix.com/docs/guide#the-built-in-agent) |
 | **Agents** | Custom pi agents: a prompt, a model, permissions, and the skills, tools, commands and pi extensions they may use. An agent proposes changes to its own skills, and a person approves them. | [Agents](https://kortix.com/docs/guide#agents), [Skills](https://kortix.com/docs/guide#skills) |
 | **Swarms** | Background hand-offs, workflows that run many agents at once, and messages between sessions. Thousands of agents run in parallel on one config. | [Several agents at once](https://kortix.com/docs/guide#several-agents-at-once) |
@@ -186,7 +189,7 @@ The **[Guide](https://kortix.com/docs/guide)** walks you through Kortix CompanyO
 ## What runs on Kortix CompanyOS
 
 - **SciencePal**, the AI research assistant of the Hong Kong Institute of AI for Science at City University of Hong Kong, built from Kortix's open-source code.
-- **Platinum**, a sandbox cloud for AI agents, built and tested by agents on Kortix.
+- **[Platinum](https://www.platinum.dev)**, a microVM sandbox cloud for AI agents, built and tested by agents on Kortix.
 - **Kortix itself**: an intake agent triages every issue and worker agents fix it on their own machines.
 - **An AI-run hedge fund desk**, our own, on real public SEC data with simulated capital.
 - **A US telecommunications infrastructure company** whose agents design fiber routes, self-hosted in its own cloud.
@@ -221,7 +224,7 @@ pulls its images from Docker Hub, so this is a self-hosted install, not a discon
 One isolated machine per session · per-resource permissions for people and agents · roles, groups
 and an audit trail · SAML 2.0 single sign-on and SCIM 2.0 · connector credentials held server-side
 · secrets encrypted at rest with a key per project · merge deny-by-default for agents · approval
-rules you set · Kortix Cloud, your VPC or on-prem. **SOC 2 Type I verified.**
+rules you set · Kortix Cloud, your VPC or on-prem. **SOC 2 Type II verified.**
 [Security →](https://kortix.com/security)
 
 ---
@@ -237,9 +240,9 @@ with agents, builds your custom apps and trains your team, all on Kortix Company
 ## White-label
 
 Kortix stays open source. A free white-label license lets you run it under your own name and logo,
-in your own structure, and as a hosted service for your customers. The one requirement: use
-[Platinum](https://www.platinum.dev) as your exclusive compute provider for everything it offers,
-at rates we commit to keep competitive. Sign online and you are licensed on the spot:
+in your own structure, and as a hosted service for your customers. It requires
+[Platinum](https://www.platinum.dev) as your exclusive compute provider for everything it offers.
+Sign online and you are licensed on the spot. The agreement sets every term:
 **[WHITE-LABEL-LICENSE.md](WHITE-LABEL-LICENSE.md)**. Custom terms:
 [marko@kortix.ai](mailto:marko@kortix.ai).
 
@@ -257,17 +260,16 @@ pnpm build          # build all packages
 pnpm nuke           # tear down the local Docker environment
 ```
 
-### Local development with E2B (no Platinum key / no tunnel)
+### Local development with E2B (no Platinum key)
 
 Agent sessions can run on [E2B](https://e2b.dev) sandboxes instead of Platinum:
 
 1. Copy `apps/api/.env.local.example` → `apps/api/.env.local`.
 2. Set `ALLOWED_SANDBOX_PROVIDERS=e2b`, `E2B_API_KEY` (from the E2B dashboard),
    and the local Supabase / secret values listed in the example.
-3. Optional: `cd apps/sandbox && npx e2b template build`, then set
-   `E2B_TEMPLATE=kortix-sandbox`.
-4. `pnpm install && pnpm dev` — cloudflared is skipped when the default
-   provider is `e2b`.
+3. Leave `E2B_TEMPLATE` empty. The API snapshot builder builds the template.
+4. Install `cloudflared`, then `pnpm install && pnpm dev`. E2B sandboxes call
+   back to the API, so the script starts a quick tunnel for `KORTIX_URL`.
 
 See **Local development with E2B** in `AGENTS.md` for the full env var table.
 

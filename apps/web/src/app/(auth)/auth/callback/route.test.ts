@@ -1,9 +1,10 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
+import { encodeSignupSource } from '@kortix/shared/signup-source';
 import { NextRequest } from 'next/server';
 
 // Only the Supabase transport is replaced; redirect and identity policy run for real.
 mock.module('server-only', () => ({}));
-const user = { id: '11111111-1111-4111-8111-111111111111', created_at: '2020-01-01', app_metadata: {}, user_metadata: {} };
+const user: { id: string; created_at: string; app_metadata: object; user_metadata: object } = { id: '11111111-1111-4111-8111-111111111111', created_at: '2020-01-01', app_metadata: {}, user_metadata: {} };
 type AuthResult = { data: { user?: typeof user }; error: { message?: string; code?: string; status?: number } | null };
 const verifyOtp = mock(async (_args: unknown): Promise<AuthResult> => ({ data: { user }, error: null }));
 const exchangeCodeForSession = mock(async (_code: string): Promise<AuthResult> => ({ data: { user }, error: null }));
@@ -12,9 +13,16 @@ mock.module('@/lib/supabase/server', () => ({ createClient: async () => ({ auth:
   verifyOtp, exchangeCodeForSession, updateUser,
   getSession: async () => ({ data: { session: null } }),
 } }) }));
-const { GET } = await import('./route');
+const { GET, POST } = await import('./route');
 const { AUTH_BOUNCE_COOKIE } = await import('@kortix/ui/internal/lib/onboarding/landing-destination');
 const request = (query: string, cookie = '') => new NextRequest(`http://localhost:13000/auth/callback?${query}`, { headers: { cookie } });
+// The email-link page's button: a same-origin form POST.
+const post = (fields: string, cookie = '', origin = 'http://localhost:13000') =>
+  new NextRequest('http://localhost:13000/auth/callback', {
+    method: 'POST',
+    body: new URLSearchParams(fields),
+    headers: { cookie, origin, host: 'localhost:13000', 'content-type': 'application/x-www-form-urlencoded' },
+  });
 const location = (response: Response) => {
   const url = response.headers.get('location');
   if (!url) throw new Error('expected a redirect response');
@@ -25,9 +33,48 @@ beforeEach(() => {
   verifyOtp.mockImplementation(async () => ({ data: { user }, error: null }));
   exchangeCodeForSession.mockImplementation(async () => ({ data: { user }, error: null }));
 });
-for (const type of ['signup', 'invite', 'magiclink', 'recovery', 'email_change', 'email']) {
-  test(`verifies ${type} token hash through identity-aware success`, async () => {
-    const response = await GET(request(`token_hash=synthetic&type=${type}&returnUrl=/workspaces/other`, `${AUTH_BOUNCE_COOKIE}=22222222-2222-4222-8222-222222222222:ignored`));
+// A mail scanner opens every emailed link before its recipient. A GET never
+// spends the token hash: it goes to the page whose button POSTs it.
+for (const query of [
+  'token_hash=synthetic&type=magiclink&returnUrl=/workspaces/other',
+  'token=synthetic&type=signup&returnUrl=/invites/synthetic&terms_accepted=true',
+  'token_hash=synthetic&type=signup&code=other',
+  'desktop=true&token_hash=synthetic&type=signup',
+  'mobile_callback=1&state=synthetic&token_hash=synthetic&type=signup',
+]) {
+  test(`a GET with a token hash spends nothing and opens the email-link page: ${query}`, async () => {
+    const response = await GET(request(query));
+    expect(verifyOtp).not.toHaveBeenCalled();
+    expect(exchangeCodeForSession).not.toHaveBeenCalled();
+    const page = location(response);
+    expect(page.pathname).toBe('/auth/email-link');
+    expect(page.searchParams.get('token_hash')).toBe('synthetic');
+    const target = new URL(page.searchParams.get('redirect_to') ?? '');
+    expect(target.pathname).toBe('/auth/callback');
+    for (const key of ['token_hash', 'token', 'type', 'code']) expect(target.searchParams.has(key)).toBe(false);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+}
+test('the desktop hand-off (kortix://auth/callback?…&e=…) keeps the recipient hash on the page, not in the callback', async () => {
+  const page = location(await GET(request('token_hash=synthetic&type=magiclink&returnUrl=/workspaces&e=0123456789abcdef')));
+  expect(verifyOtp).not.toHaveBeenCalled();
+  expect(page.pathname).toBe('/auth/email-link');
+  expect(page.searchParams.get('e')).toBe('0123456789abcdef');
+  const target = new URL(page.searchParams.get('redirect_to') ?? '');
+  expect(target.searchParams.has('e')).toBe(false);
+  expect(target.searchParams.get('returnUrl')).toBe('/workspaces');
+});
+test('a GET keeps the callback parameters for the page to POST back', async () => {
+  const page = location(await GET(request('token_hash=synthetic&type=signup&returnUrl=/invites/synthetic&terms_accepted=true')));
+  const target = new URL(page.searchParams.get('redirect_to') ?? '');
+  expect(page.searchParams.get('type')).toBe('signup');
+  expect(target.searchParams.get('returnUrl')).toBe('/invites/synthetic');
+  expect(target.searchParams.get('terms_accepted')).toBe('true');
+});
+for (const type of ['signup', 'invite', 'magiclink', 'email_change', 'email']) {
+  test(`the page's POST verifies a ${type} token hash through identity-aware success`, async () => {
+    const response = await POST(post(`token_hash=synthetic&type=${type}&returnUrl=/workspaces/other`, `${AUTH_BOUNCE_COOKIE}=22222222-2222-4222-8222-222222222222:ignored`));
+    expect(response.status).toBe(303);
     expect(verifyOtp).toHaveBeenCalledWith({ token_hash: 'synthetic', type });
     expect(exchangeCodeForSession).not.toHaveBeenCalled();
     expect(location(response).pathname).toBe('/workspaces/start');
@@ -35,23 +82,42 @@ for (const type of ['signup', 'invite', 'magiclink', 'recovery', 'email_change',
     expect(response.headers.get('set-cookie')).toContain(`${AUTH_BOUNCE_COOKIE}=`);
   });
 }
-test('legacy token uses the same path, keeps invites and stamps terms', async () => {
-  const response = await GET(request('token=synthetic&type=signup&returnUrl=/invites/synthetic&terms_accepted=true'));
+test('a verified recovery link opens the new-password form', async () => {
+  const response = await POST(post('token_hash=synthetic&type=recovery&returnUrl=/workspaces/other'));
+  expect(verifyOtp).toHaveBeenCalledWith({ token_hash: 'synthetic', type: 'recovery' });
+  expect(location(response).pathname).toBe('/auth/reset-password');
+  expect(location(response).searchParams.get('verified')).toBe('1');
+});
+test('the POST keeps invites and stamps terms', async () => {
+  const response = await POST(post('token_hash=synthetic&type=signup&returnUrl=/invites/synthetic&terms_accepted=true'));
   expect(verifyOtp).toHaveBeenCalledWith({ token_hash: 'synthetic', type: 'signup' });
   expect(location(response).pathname).toBe('/invites/synthetic');
   expect(updateUser).toHaveBeenCalled();
 });
+test('a cross-site POST spends nothing', async () => {
+  const response = await POST(post('token_hash=synthetic&type=magiclink', '', 'https://evil.example.test'));
+  expect(response.status).toBe(303);
+  expect(verifyOtp).not.toHaveBeenCalled();
+  expect(location(response).pathname).toBe('/auth');
+});
+test('a POST cannot smuggle an OAuth code or a native bounce', async () => {
+  const response = await POST(post('code=synthetic&desktop=true&mobile_callback=1&state=s'));
+  expect(verifyOtp).not.toHaveBeenCalled();
+  expect(exchangeCodeForSession).not.toHaveBeenCalled();
+  expect(location(response).searchParams.get('error')).toBe('missing_token');
+});
 for (const type of ['', 'sms', 'phone_change', 'untrusted']) {
   test(`rejects unsupported OTP type ${type}`, async () => {
-    const response = await GET(request(`token_hash=synthetic&type=${type}`));
+    for (const response of [await GET(request(`token_hash=synthetic&type=${type}`)), await POST(post(`token_hash=synthetic&type=${type}`))]) {
+      expect(location(response).pathname).toBe('/auth');
+      expect(location(response).search).not.toContain('synthetic');
+    }
     expect(verifyOtp).not.toHaveBeenCalled();
-    expect(location(response).pathname).toBe('/auth');
-    expect(location(response).search).not.toContain('synthetic');
   });
 }
 test('expired OTP uses resend destination without leaking token', async () => {
   verifyOtp.mockImplementation(async () => ({ data: {}, error: { message: 'expired', code: 'otp_expired' } }));
-  const response = await GET(request('token_hash=synthetic&type=email&returnUrl=/invites/synthetic'));
+  const response = await POST(post('token_hash=synthetic&type=email&returnUrl=/invites/synthetic'));
   expect(location(response).searchParams.get('expired')).toBe('true');
   expect(location(response).searchParams.get('returnUrl')).toBe('/invites/synthetic');
   expect(location(response).searchParams.has('token_hash')).toBe(false);
@@ -60,14 +126,6 @@ test('PKCE resume is unchanged', async () => {
   exchangeCodeForSession.mockImplementation(async () => ({ data: {}, error: { code: 'pkce_code_verifier_not_found' } }));
   expect(location(await GET(request('code=synthetic'))).searchParams.get('pkce_code')).toBe('synthetic');
 });
-for (const query of ['desktop=true', 'mobile_callback=1&state=synthetic']) {
-  test(`native bounce stays ahead of verification: ${query}`, async () => {
-    const response = await GET(request(`${query}&token_hash=synthetic&type=signup`));
-    expect(response.headers.get('content-type')).toContain('text/html');
-    expect(verifyOtp).not.toHaveBeenCalled();
-    expect(exchangeCodeForSession).not.toHaveBeenCalled();
-  });
-}
 test('code success keeps explicit recovery destination', async () => {
   expect(location(await GET(request('code=synthetic&returnUrl=/auth/reset-password'))).pathname).toBe('/auth/reset-password');
 });
@@ -87,4 +145,44 @@ test('provider error with CR/LF logs one line and keeps the redirect', async () 
   } finally {
     console.warn = original;
   }
+});
+// An email account is created when the link is sent; its first sign-in is the sign-up.
+const MINUTE = 60_000;
+for (const [name, createdAgoMs, metadata, event] of [
+  ['first sign-in, 20 minutes after the link was sent', 20 * MINUTE, {}, 'signup'],
+  ['second sign-in of a new account', 20 * MINUTE, { terms_accepted_at: '2026-01-01T00:00:00Z' }, 'login'],
+  ['sign-in of an old account that never got a stamp', 30 * 24 * 60 * MINUTE, {}, 'login'],
+] as const) {
+  test(`the ${name} is a ${event}`, async () => {
+    verifyOtp.mockImplementation(async () => ({
+      data: { user: { ...user, created_at: new Date(Date.now() - createdAgoMs).toISOString(), user_metadata: metadata } },
+      error: null,
+    }));
+    const landing = location(await POST(post('token_hash=synthetic&type=magiclink&returnUrl=/workspaces&terms_accepted=true')));
+    expect(landing.searchParams.get('auth_event')).toBe(event);
+    expect(landing.searchParams.get('auth_method')).toBe('email');
+  });
+}
+
+// Where a new person came from crosses Google in the callback URL and is written once.
+const cameFrom = { referrer: 'www.google.com', landing_path: '/stories/go-home', utm_source: 'google' };
+const newGoogleUser = (metadata: object) => {
+  const created = { ...user, created_at: new Date().toISOString(), app_metadata: { provider: 'google' }, user_metadata: metadata };
+  exchangeCodeForSession.mockImplementation(async () => ({ data: { user: created }, error: null }));
+};
+test('a Google sign-up stores where the person came from', async () => {
+  newGoogleUser({ name: 'Synthetic' });
+  const response = await GET(request(`code=synthetic&signup_source=${encodeSignupSource(cameFrom)}`));
+  expect(updateUser).toHaveBeenCalledTimes(1);
+  expect(updateUser).toHaveBeenCalledWith({ data: { name: 'Synthetic', signup_source: cameFrom } });
+  expect(location(response).searchParams.get('auth_event')).toBe('signup');
+  expect(location(response).searchParams.has('signup_source')).toBe(false);
+});
+test('a login, a known source and a malformed one write nothing', async () => {
+  await GET(request(`code=synthetic&signup_source=${encodeSignupSource(cameFrom)}`));
+  newGoogleUser({ signup_source: { referrer: 'direct' } });
+  await GET(request(`code=synthetic&signup_source=${encodeSignupSource(cameFrom)}`));
+  newGoogleUser({});
+  await GET(request('code=synthetic&signup_source=%7Bbroken'));
+  expect(updateUser).not.toHaveBeenCalled();
 });

@@ -29,11 +29,23 @@ mock.module('./backend', () => ({
   },
 }));
 mock.module('./preview-auth', () => ({
-  extractPreviewToken: (req: Request, url: URL) =>
-    req.headers.get('Authorization')?.replace('Bearer ', '') || url.searchParams.get('token'),
+  // Header only, like the real extractor: a token in the URL is never a credential.
+  extractPreviewToken: (req: Request) => req.headers.get('Authorization')?.replace('Bearer ', '') || null,
   authenticatePreviewPrincipalDetailed: async (token: string | null) => {
     principalCalls.push(token);
     return token === 'good' ? { userId: 'user-1', sessionId: null } : null;
+  },
+  authenticatePreviewPrincipalResult: async (token: string | null) => {
+    principalCalls.push(token);
+    return token === 'good' ? { principal: { userId: 'user-1', sessionId: null } } : { refusal: 'unauthorized' };
+  },
+}));
+// The path-form upgrade's computer credential (ws-proxy-computer-link.test.ts
+// proves it); a preview origin never takes it, and no case here reaches it.
+mock.module('./computer-link-socket', () => ({
+  computerCredentialOf: () => null,
+  prepareComputerLinkUpgrade: async () => {
+    throw new Error('not expected: a preview origin takes no computer credential');
   },
 }));
 let wsUpstreamResolutions = 0;
@@ -70,6 +82,16 @@ mock.module('../shared/session-public-shares', () => ({
   touchPublicShare: async () => {},
 }));
 
+// The shared list of opened ports (a database table): record what an open notes.
+const notes: Array<{ sandboxLabel: string; externalId: string; port: number; opener: string }> = [];
+mock.module('./preview-ports-in-use', () => ({
+  NEW_PREVIEW_PORTS_PER_WEEK: 8,
+  listOpenedPreviewPorts: async () => [],
+  notePreviewPortInUse: async (open: { sandboxLabel: string; externalId: string; port: number; opener: string }) => {
+    notes.push(open);
+    return true;
+  },
+}));
 const { handlePreviewOriginRequest } = await import('./preview-origin');
 const { preparePreviewHostWsUpgrade } = await import('./ws-proxy');
 const { mintPreviewSession } = await import('./preview-session');
@@ -126,7 +148,7 @@ describe('preview origin auth gate', () => {
   });
 
   test('an unknown preview with a credential answers 404, not 401', async () => {
-    const [req, url] = request('/learn?token=good', {}, 'p8081-sbx-missing.localhost:8008');
+    const [req, url] = request('/learn', { headers: { Authorization: 'Bearer good' } }, 'p8081-sbx-missing.localhost:8008');
     const res = await handlePreviewOriginRequest(req, url);
     expect(res?.status).toBe(404);
     expect(labelLookups).toEqual(['sbx-missing']);
@@ -143,27 +165,50 @@ describe('preview origin auth gate', () => {
     expect(cookies.some((c) => c.includes('Partitioned'))).toBe(true);
   });
 
-  test('a token in the URL is exchanged for a cookie and bounced off the address bar', async () => {
+  test('the bounce never leaves the preview, whatever the path starts with', async () => {
+    for (const path of ['//evil.example/x', '///evil.example/x', '/\\evil.example/x']) {
+      const [req, url] = request(`${path}?token=stray`, {
+        headers: { 'sec-fetch-dest': 'document', Authorization: 'Bearer good' },
+      });
+      const res = await handlePreviewOriginRequest(req, url);
+      expect(res?.status).toBe(302);
+      expect(res?.headers.get('location')).toBe('/evil.example/x');
+    }
+  });
+
+  // CASA ADA 2.1.1: a session token in a URL is never a credential.
+  test('a token in the URL opens nothing and is never forwarded', async () => {
     const [req, url] = request('/learn?token=good&keep=1', {
       headers: { 'sec-fetch-dest': 'document' },
     });
     const res = await handlePreviewOriginRequest(req, url);
+    expect(res?.status).toBe(401);
+    expect(res!.headers.getSetCookie()).toEqual([]);
+    expect(principalCalls).toEqual([]);
+    expect(forwarded).toBe(0);
+  });
+
+  test('a stray token in the URL is bounced off the address bar', async () => {
+    const [req, url] = request('/learn?token=stray&keep=1', {
+      headers: { 'sec-fetch-dest': 'document', Authorization: 'Bearer good' },
+    });
+    const res = await handlePreviewOriginRequest(req, url);
     expect(res?.status).toBe(302);
-    // The credential is gone; everything else the app was asked for survives.
+    // The stray token is gone; everything else the app was asked for survives.
     expect(res?.headers.get('location')).toBe('/learn?keep=1');
     expect(res!.headers.getSetCookie().length).toBe(2);
     expect(forwarded).toBe(0);
   });
 
-  test('a sub-resource with a token is served directly, not redirected', async () => {
-    const [req, url] = request('/app.js?token=good', { headers: { 'sec-fetch-dest': 'script' } });
+  test('a sub-resource with a header credential is served directly, not redirected', async () => {
+    const [req, url] = request('/app.js?token=stray', { headers: { 'sec-fetch-dest': 'script', Authorization: 'Bearer good' } });
     const res = await handlePreviewOriginRequest(req, url);
     expect(res?.status).toBe(200);
     expect(forwarded).toBe(1);
   });
 
   test('an invalid token is refused', async () => {
-    const [req, url] = request('/learn?token=nope');
+    const [req, url] = request('/learn', { headers: { Authorization: 'Bearer nope' } });
     const res = await handlePreviewOriginRequest(req, url);
     expect(res?.status).toBe(401);
     expect(principalCalls).toEqual(['nope']);
@@ -188,8 +233,8 @@ describe('preview origin auth gate', () => {
     process.env.KORTIX_PREVIEW_ALLOW_DIRECT_EDGE = 'true';
     try {
       const [req, url] = request(
-        '/learn?token=good',
-        {},
+        '/learn',
+        { headers: { Authorization: 'Bearer good' } },
         `dev-p8081-${'sbx-known'}.p.acme.com`,
       );
       const res = await handlePreviewOriginRequest(req, url);
@@ -209,8 +254,8 @@ describe('preview origin auth gate', () => {
     process.env.KORTIX_PREVIEW_ALLOW_DIRECT_EDGE = 'true';
     try {
       const [req, url] = request(
-        '/learn?token=good',
-        { headers: { 'x-kortix-preview-host': 'dev-p8081-sbx-known.p.acme.com' } },
+        '/learn',
+        { headers: { Authorization: 'Bearer good', 'x-kortix-preview-host': 'dev-p8081-sbx-known.p.acme.com' } },
         'api.acme.com',
       );
       expect(await handlePreviewOriginRequest(req, url)).toBeNull();
@@ -230,8 +275,8 @@ describe('preview origin auth gate', () => {
     configState.KORTIX_PREVIEW_BASE_DOMAIN = 'p.kortix.com';
     try {
       const [req, url] = request(
-        '/learn?token=good',
-        { headers: { 'x-kortix-preview-host': 'dev-p8081-sbx-known.p.kortix.com', ...headers } },
+        '/learn',
+        { headers: { Authorization: 'Bearer good', 'x-kortix-preview-host': 'dev-p8081-sbx-known.p.kortix.com', ...headers } },
         'dev-api.kortix.com',
       );
       const res = await handlePreviewOriginRequest(req, url);
@@ -249,8 +294,8 @@ describe('a claimed local preview host', () => {
     // Pentest: a local `*.localhost` target skips the signature, so a claimed
     // one made any caller's request "verified".
     const [req, url] = request(
-      '/learn?token=good',
-      { headers: { 'x-kortix-preview-host': 'p8081-sbx-known.localhost' } },
+      '/learn',
+      { headers: { Authorization: 'Bearer good', 'x-kortix-preview-host': 'p8081-sbx-known.localhost' } },
       'dev-api.kortix.com',
     );
     expect(await handlePreviewOriginRequest(req, url)).toBeNull();
@@ -290,7 +335,7 @@ describe('what a browser is shown instead of JSON', () => {
   });
 
   test('a preview that no longer exists says so, and offers no sign-in', async () => {
-    const [req, url] = request('/?token=good', { headers: { 'sec-fetch-dest': 'document' } }, 'p8081-sbx-missing.localhost:8008');
+    const [req, url] = request('/', { headers: { 'sec-fetch-dest': 'document', Authorization: 'Bearer good' } }, 'p8081-sbx-missing.localhost:8008');
     const res = await handlePreviewOriginRequest(req, url);
     expect(res?.status).toBe(404);
     const html = await res!.text();
@@ -441,10 +486,10 @@ describe('the ambient cookie cannot be used for a cross-site write', () => {
   });
 });
 
-describe('the one-shot token never lingers in the address bar', () => {
+describe('a credential-shaped parameter never lingers in the address bar', () => {
   test('a navigation that still carries ?token is bounced clean even WITH a cookie', async () => {
-    // The client appends the token on every render, so a remounting iframe
-    // re-lands the JWT in location.search where same-origin agent code reads it.
+    // An old client appended the token on every render, so a remounting iframe
+    // re-landed the JWT in location.search where same-origin agent code reads it.
     const cookie = mintCookieFor('sbx-known', 8081);
     const [req, url] = request('/page?token=good&keep=1', {
       headers: { 'sec-fetch-dest': 'document', Cookie: cookie },
@@ -516,7 +561,7 @@ describe('every preview request is attributed in the audit log', () => {
   });
 
   test('a refused credential on a known preview is recorded against that sandbox', async () => {
-    const [req, url] = request('/learn?token=nope');
+    const [req, url] = request('/learn', { headers: { Authorization: 'Bearer nope' } });
 
     const scope = await scopeAfter(req, url);
 
@@ -538,6 +583,16 @@ describe('a WebSocket to a preview origin', () => {
     const res = await preparePreviewHostWsUpgrade(req, url);
     expect(res.ok).toBe(true);
     expect(wsUpstreamResolutions).toBe(1);
+  });
+
+  test("the daemon's /kortix/link on its own origin is refused 403: only a computer may link", async () => {
+    const [req, url] = request(
+      '/kortix/link?ticket=x',
+      { headers: { cookie: mintCookieFor('sbx-known', 8000), 'sec-fetch-site': 'same-origin' } },
+      'p8000-sbx-known.localhost:8008',
+    );
+    expect(await preparePreviewHostWsUpgrade(req, url)).toEqual({ ok: false, status: 403, message: 'only a computer may link' });
+    expect(wsUpstreamResolutions).toBe(0);
   });
 
   test('a cross-site handshake is refused, even with a valid cookie', async () => {
@@ -676,8 +731,8 @@ describe('a public share on its own origin', () => {
     shares = {
       [publicShareToken('s-dead')]: { ok: false, status: 410, error: 'Share link revoked' },
     };
-    const [req, url] = request(`/page?public_share=${publicShareToken('s-dead')}&token=good`, {
-      headers: { 'sec-fetch-dest': 'document' },
+    const [req, url] = request(`/page?public_share=${publicShareToken('s-dead')}`, {
+      headers: { 'sec-fetch-dest': 'document', Authorization: 'Bearer good' },
     });
     const res = await handlePreviewOriginRequest(req, url);
     expect(res?.status).toBe(302);
@@ -747,5 +802,47 @@ describe('preview navigation tickets', () => {
     expect((await previewTicket.request('http://api.local/', { method: 'POST', headers: { Authorization: 'Bearer bad', 'Content-Type': 'application/json' }, body: JSON.stringify({ preview_url: `http://${HOST}/` }) })).status).toBe(401);
     expect((await handlePreviewOriginRequest(...request('/?preview_ticket=forged')))?.status).toBe(401);
     expect(forwarded).toBe(0);
+  });
+});
+
+describe('the ports whose certificate the self-host TLS gate issues', () => {
+  test('a member opening a preview marks its port in use; a refused open does not', async () => {
+    notes.length = 0;
+    const [refusedReq, refusedUrl] = request('/', { headers: { Authorization: 'Bearer bad' } }, 'p8090-sbx-known.localhost:8008');
+    expect((await handlePreviewOriginRequest(refusedReq, refusedUrl))?.status).toBe(401);
+    expect(notes).toEqual([]);
+
+    const [req, url] = request('/', { headers: { Authorization: 'Bearer good' } }, 'p8090-sbx-known.localhost:8008');
+    expect((await handlePreviewOriginRequest(req, url))?.status).not.toBe(401);
+    expect(notes).toEqual([{ sandboxLabel: 'sbx-known', externalId: 'sbx_KNOWN', port: 8090, opener: 'user:user-1' }]);
+  });
+});
+
+
+describe('a password change voids the person\'s preview cookies minted before it (CASA 2.2.2)', () => {
+  const PERSON = '00000000-0000-4000-a000-0000000000c1';
+  const base = { sandboxLabel: 'sbx-known', sandboxId: 'sbx_KNOWN', port: 3000, callerSessionId: null, sandboxAuthored: false };
+
+  test('a person\'s cookie minted before the change is void, one minted after is not, a failed read keeps it', async () => {
+    const { previewSessionVoided } = await import('./preview-origin');
+    const { __setPasswordChangeLoaderForTests } = await import('../shared/password-change');
+    const now = Math.floor(Date.now() / 1000);
+    const session = (iat: number, principalKind?: 'user' | 'account') =>
+      ({ ...base, kind: 'principal', userId: PERSON, principalKind, iat, exp: iat + 3600 }) as never;
+    try {
+      __setPasswordChangeLoaderForTests(async () => new Date(now * 1000));
+      expect(await previewSessionVoided(session(now - 60))).toBe(true);
+      expect(await previewSessionVoided(session(now - 60, 'user'))).toBe(true);
+      expect(await previewSessionVoided(session(now))).toBe(false);
+      // A Kortix API key's cookie is not a person's sign-in.
+      expect(await previewSessionVoided(session(now - 60, 'account'))).toBe(false);
+
+      __setPasswordChangeLoaderForTests(async () => {
+        throw new Error('database down');
+      });
+      expect(await previewSessionVoided(session(now - 60))).toBe(false);
+    } finally {
+      __setPasswordChangeLoaderForTests(null);
+    }
   });
 });

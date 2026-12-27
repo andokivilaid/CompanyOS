@@ -31,6 +31,7 @@
  * rejected on another even if a browser were to send it there.
  */
 import { createHmac, timingSafeEqual } from 'crypto';
+import type { Credential } from '../iam/actor';
 import { config } from '../config';
 
 export const PREVIEW_COOKIE = '__kortix_preview';
@@ -51,6 +52,18 @@ interface PreviewSessionBase {
   sandboxId: string;
   port: number;
   exp: number;
+  /**
+   * When it was minted (epoch seconds). A person's cookie or ticket minted
+   * before their last password change is void (`preview-origin.ts`). Absent
+   * on credentials minted before 2026-12-11: `exp` minus the TTL stands in.
+   */
+  iat?: number;
+  /**
+   * A WebSocket ticket's single-use id (`ws-ticket.ts`). Without it two tickets
+   * minted in the same second for the same caller and port are one string,
+   * and the second socket would be refused as a replay. Absent elsewhere.
+   */
+  jti?: string;
 }
 
 /** What a preview principal id refers to. */
@@ -60,6 +73,8 @@ export type PreviewSession =
   | (PreviewSessionBase & {
       kind: 'principal';
       userId: string;
+      /** Original credential reference for live write-action checks; absent on old cookies. */
+      credential?: Credential;
       /**
        * What `userId` is: a user, a service account, or an account (a Kortix
        * API key). Recorded so an audit row never writes an account id as a
@@ -68,6 +83,12 @@ export type PreviewSession =
       principalKind?: PreviewPrincipalKind;
       callerSessionId: string | null;
       sandboxAuthored: boolean;
+      /**
+       * Minted for a browser session at `aal2`: the only credential that may
+       * use the platform-admin override (CASA ASVS 3.3.1). Absent on cookies
+       * minted before it existed: they get no override.
+       */
+      adminMfaVerified?: boolean;
     })
   | (PreviewSessionBase & {
       kind: 'public_share';
@@ -91,11 +112,12 @@ function base64urlDecode(s: string): Buffer {
   return Buffer.from(padded.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
 }
 
-type PreviewCredentialPurpose = 'session' | 'ticket';
+type PreviewCredentialPurpose = 'session' | 'ticket' | 'ws-ticket';
 
 /**
  * Domain-separated from every other use of API_KEY_SECRET, so a preview cookie
- * can never be replayed as a navigation ticket, API key hash or actor context.
+ * can never be replayed as a navigation ticket, API key hash or actor context,
+ * and a WebSocket ticket never becomes a 4-hour preview cookie.
  */
 function signingKey(purpose: PreviewCredentialPurpose): Buffer {
   return createHmac('sha256', config.API_KEY_SECRET).update(`preview-${purpose}:v1`).digest();
@@ -105,10 +127,11 @@ function signingKey(purpose: PreviewCredentialPurpose): Buffer {
  * `Omit` over a union collapses to the shared keys, which would silently drop
  * `userId` / `shareId` from the mint payload. Distribute it instead.
  */
-type Unexpired<T> = T extends unknown ? Omit<T, 'exp'> : never;
+type Unexpired<T> = T extends unknown ? Omit<T, 'exp' | 'iat'> : never;
 
 export function mintPreviewSession(session: Unexpired<PreviewSession>, ttlSeconds: number, purpose: PreviewCredentialPurpose = 'session'): string {
-  const payload = { ...session, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
+  const now = Math.floor(Date.now() / 1000);
+  const payload = { ...session, iat: now, exp: now + ttlSeconds };
   const payloadB64 = base64urlEncode(Buffer.from(JSON.stringify(payload), 'utf8'));
   const mac = base64urlEncode(createHmac('sha256', signingKey(purpose)).update(payloadB64).digest());
   return `${payloadB64}.${mac}`;

@@ -7,15 +7,14 @@ import { Button } from '@kortix/ui/button';
 import { Input } from '@kortix/ui/input';
 import { Label } from '@kortix/ui/label';
 import Loading from '@kortix/ui/loading';
-import { Modal, ModalBody, ModalContent, ModalDescription, ModalFooter, ModalHeader, ModalTitle } from '@kortix/ui/modal';
-import { RadioGroup } from '@kortix/ui/radio-group';
+import { Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, ModalTitle } from '@kortix/ui/modal';
 
 import { Skeleton } from '@kortix/ui/skeleton';
 import { successToast } from '@kortix/ui/toast';
 
 import { ErrorState } from '@kortix/ui/error-state';
 
-import { ShareOption, SubjectPicker } from '@kortix/ui/access/sharing-picker';
+import { AudienceChoice, PrincipalPicker } from '@kortix/ui/access';
 
 import { useTranslations } from '@/i18n/use-translations';
 
@@ -41,19 +40,16 @@ export function AppAccessModal({
   onOpenChange: (open: boolean) => void;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const tSharing = useTranslations('accessSharing');
   return (
     <Modal open={open} onOpenChange={(value) => !access.update.isPending && onOpenChange(value)}>
       <ModalContent className="lg:max-w-md">
         <ModalHeader>
-          <ModalTitle>{tI18nComplete.raw('text869903a43092')}</ModalTitle>
-          <ModalDescription>
-            {tI18nComplete.raw('text2395784386a5')} {app.name}
-            {tI18nComplete.raw('text56000ae371ac')}
-          </ModalDescription>
+          <ModalTitle>{tSharing('whoCanOpenName', { name: app.name })}</ModalTitle>
         </ModalHeader>
         {access.policy.isLoading ? (
           <ModalBody>
-            <Skeleton className="h-48 w-full rounded-md" />
+            <Skeleton className="h-48 w-full rounded-lg" />
           </ModalBody>
         ) : access.policy.isError ? (
           <>
@@ -63,14 +59,14 @@ export function AppAccessModal({
                 title={tI18nComplete.raw('textac7f89823c42')}
                 description={(access.policy.error as Error).message}
                 action={
-                  <Button size="sm" variant="outline" onClick={() => access.policy.refetch()}>
+                  <Button variant="outline" onClick={() => access.policy.refetch()}>
                     {tI18nComplete.raw('text942087cc2d41')}
                   </Button>
                 }
               />
             </ModalBody>
             <ModalFooter>
-              <Button variant="outline-ghost" size="sm" onClick={() => onOpenChange(false)}>
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
                 {tI18nComplete.raw('text7d9eb7acb13e')}
               </Button>
             </ModalFooter>
@@ -104,6 +100,7 @@ function AppAccessForm({
   onSaved: () => void;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const tSharing = useTranslations('accessSharing');
   const appCopy = localizedAppCopy(tI18nComplete);
   const [mode, setMode] = useState<AppAccessMode>(policy.mode);
   const [memberIds, setMemberIds] = useState<string[]>(policy.member_ids);
@@ -136,35 +133,33 @@ function AppAccessForm({
   return (
     <>
       <ModalBody className="max-h-[65vh] space-y-4 overflow-y-auto">
-        <RadioGroup
+        <AudienceChoice<AppAccessMode>
+          label={tSharing('whoCanOpen')}
+          labelHidden
           value={mode}
-          onValueChange={(value) => setMode(value as AppAccessMode)}
-          className="space-y-2"
+          onChange={setMode}
+          disabled={update.isPending}
+          options={(Object.keys(appCopy.access) as AppAccessMode[]).map((value) => ({
+            value,
+            label: appCopy.access[value].label,
+            description: appCopy.access[value].desc,
+          }))}
         >
-          {(Object.keys(appCopy.access) as AppAccessMode[]).map((value) => (
-            <ShareOption
-              key={value}
-              value={value}
-              label={
-                appCopy.access[value].label
-              }
-              desc={
-                appCopy.access[value].desc
-              }
+          {mode === 'restricted' ? (
+            <PrincipalPicker
+              scope={{ kind: 'project', projectId }}
+              selection="multi"
+              kinds={['member', 'group']}
+              value={{ memberIds, groupIds, inviteEmails: [] }}
+              onChange={(next) => {
+                setMemberIds(next.memberIds);
+                setGroupIds(next.groupIds);
+              }}
+              disabled={update.isPending}
+              autoFocus={false}
             />
-          ))}
-        </RadioGroup>
-        {mode === 'restricted' ? (
-          <SubjectPicker
-            projectId={projectId}
-            memberIds={memberIds}
-            groupIds={groupIds}
-            onChange={(members, groups) => {
-              setMemberIds(members);
-              setGroupIds(groups);
-            }}
-          />
-        ) : null}
+          ) : null}
+        </AudienceChoice>
         {mode === 'restricted' || mode === 'private' ? (
           <AppAgentsWithAccess projectId={projectId} appId={appId} />
         ) : null}
@@ -190,47 +185,38 @@ function AppAccessForm({
             />
           </div>
         ) : null}
-        <div className="space-y-2">
-          <Label id="app-viewer-identity-label">{tI18nComplete.raw('text5562d6d4c826')}</Label>
-          {hasSignedInViewer ? (
-            <RadioGroup
-              aria-labelledby="app-viewer-identity-label"
-              value={viewerScope}
-              onValueChange={(value) => setViewerScope(value as AppViewerTokenScope)}
-              className="space-y-2"
-            >
-              {(Object.keys(appCopy.viewerScope) as AppViewerTokenScope[]).map((value) => (
-                <ShareOption
-                  key={value}
-                  value={value}
-                  label={
-                    appCopy.viewerScope[value].label
-                  }
-                  desc={
-                    appCopy.viewerScope[value].desc
-                  }
-                />
-              ))}
-            </RadioGroup>
-          ) : (
+        {hasSignedInViewer ? (
+          <AudienceChoice<AppViewerTokenScope>
+            label={tI18nComplete.raw('text5562d6d4c826')}
+            value={viewerScope}
+            onChange={setViewerScope}
+            disabled={update.isPending}
+            options={(Object.keys(appCopy.viewerScope) as AppViewerTokenScope[]).map((value) => ({
+              value,
+              label: appCopy.viewerScope[value].label,
+              description: appCopy.viewerScope[value].desc,
+            }))}
+          />
+        ) : (
+          <div className="space-y-2">
+            <Label>{tI18nComplete.raw('text5562d6d4c826')}</Label>
             <p className="text-muted-foreground text-xs">
               {mode === 'public'
                 ? tI18nComplete.raw('textd3e9c765c2a3')
                 : tI18nComplete.raw('text44332adbd9d2')}
             </p>
-          )}
-        </div>
+          </div>
+        )}
       </ModalBody>
-      <ModalFooter className="sm:justify-between">
-        <Button variant="outline-ghost" size="sm" onClick={onSaved} disabled={update.isPending}>
+      <ModalFooter>
+        <Button variant="outline" onClick={onSaved} disabled={update.isPending}>
           {tI18nComplete.raw('text19766ed6ccb2')}
         </Button>
         <Button
-          size="sm"
           onClick={save}
           disabled={update.isPending || incomplete || passwordMissing}
         >
-          {update.isPending ? <Loading className="size-4 shrink-0" /> : null}
+          {update.isPending ? <Loading /> : null}
           {tI18nComplete.raw('text1509f561f241')}
         </Button>
       </ModalFooter>
@@ -258,7 +244,7 @@ function AppAgentsWithAccess({ projectId, appId }: { projectId: string; appId: s
     <div className="space-y-2" data-testid="app-agents-with-access">
       <Label>{t('appAgentsTitle')}</Label>
       {agentsQuery.isLoading ? (
-        <Skeleton className="h-10 w-full rounded-md" />
+        <Skeleton className="h-10 w-full rounded-lg" />
       ) : agentsQuery.isError ? (
         <p className="text-muted-foreground text-xs">{(agentsQuery.error as Error).message}</p>
       ) : (agentsQuery.data ?? []).length === 0 ? (
@@ -268,7 +254,7 @@ function AppAgentsWithAccess({ projectId, appId }: { projectId: string; appId: s
           {(agentsQuery.data ?? []).map((agent) => (
             <li
               key={agent.agent_name}
-              className="bg-popover flex items-center gap-2.5 rounded-md border px-3 py-2"
+              className="bg-popover flex items-center gap-2.5 rounded-lg border px-3 py-2"
             >
               <AgentMark slug={agent.agent_name} />
               <div className="min-w-0 flex-1">

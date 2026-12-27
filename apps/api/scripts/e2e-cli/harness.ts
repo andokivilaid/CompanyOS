@@ -22,7 +22,6 @@ const SUPABASE = (process.env.E2E_SUPABASE_URL ?? 'http://127.0.0.1:54321').repl
 export const SERVICE_KEY = process.env.E2E_SERVICE_ROLE_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 export const ANON_KEY = process.env.E2E_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
 export const FIXTURE_SLUG = `agent-http-${Date.now().toString(36)}`;
-export const PIPEDREAM_SLUG = `agent-github-${Date.now().toString(36)}`;
 
 export let passed = 0;
 export let failed = 0;

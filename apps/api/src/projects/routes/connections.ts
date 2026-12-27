@@ -1,6 +1,6 @@
 /** Connector connections: list, roster, and create (own and project-shared). */
 import { createRoute, z } from '@hono/zod-openapi';
-import { ConnectionMetadataSchema, ReconcileConnectionInputSchema } from '@kortix/api-contract';
+import { CONNECTOR_SLUG_RE, ConnectionMetadataSchema, ReconcileConnectionInputSchema } from '@kortix/api-contract';
 import { connectorConnections, connectors, projectSessionConnectorBindings } from '@kortix/db';
 import { and, eq, isNull } from 'drizzle-orm';
 import { ensureProjectComputer } from '../../connectors/sync';
@@ -29,6 +29,8 @@ import { requestAgentPrincipalReach } from '../lib/personal-resources';
 import { readJsonObject } from '../../shared/http-body';
 import { canonicalConnectorAlias } from '../lib/session-connector-bindings';
 import { connectionIdsWithCredentials } from '../../connectors/credentials';
+import { isRetiredProvider } from '../../connectors/retired-provider';
+import { provisionKortixAgentAccountIfOwn } from '../../connectors/kortix-agent/provision';
 import {
   ConnectionViewSchema,
   computerConnectionFields,
@@ -37,6 +39,7 @@ import {
   serializeConnection,
 } from '../lib/connection-view';
 import { workspaceIdParam } from '../../shared/route-params';
+import { assertNoAccountDataBoundary } from '../../accounts/data-boundary-core';
 
 /**
  * The owner/admin roster shape is narrower than Connection.
@@ -55,6 +58,42 @@ const ConnectionRosterEntrySchema = z
     status: z.enum(['active', 'revoked', 'error']),
   })
   .openapi('ConnectionRosterEntry');
+
+/** The roster names every member's private connections: a person's view, never a sandbox session's. */
+const SESSION_BOUND_ROSTER = {
+  error: 'A session cannot list every member\'s connections. Use the connection list, or ask a person in the workspace.',
+  code: 'session_bound_caller',
+} as const;
+
+async function connectorForCreate(projectId: string, accountId: string, connectorAlias: string) {
+  const [connector] = await db
+    .select({
+      connectorId: connectors.connectorId,
+      providerType: connectors.providerType,
+      config: connectors.config,
+    })
+    .from(connectors)
+    .where(
+      and(
+        eq(connectors.projectId, projectId),
+        eq(connectors.accountId, accountId),
+        eq(connectors.slug, connectorAlias),
+      ),
+    )
+    .limit(1);
+  if (!connector || isRetiredProvider(connector.providerType)) return { error: 'Connector not found', status: 404 } as const;
+  if (connector.providerType === 'channel') {
+    return { error: 'Channel connections are reconciled from verified channel installations', status: 409 } as const;
+  }
+  if (connector.providerType === 'computer') {
+    return { error: 'Computer accounts are added by pairing a computer (POST /projects/{projectId}/computers)', status: 409 } as const;
+  }
+  // Composio runs in the United States (accounts/data-boundary.ts).
+  if (connector.providerType === 'composio') {
+    await assertNoAccountDataBoundary(accountId, 'connectors');
+  }
+  return { connector };
+}
 
 function mayReadConnection(
   connection: {
@@ -152,6 +191,9 @@ export function registerConnectionsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/connections',
+      operationId: 'connections.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['connectors'],
       summary: 'List connections',
       ...auth,
@@ -161,7 +203,7 @@ export function registerConnectionsRoutes(): void {
         ...errors(403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -216,7 +258,8 @@ export function registerConnectionsRoutes(): void {
         }),
         agentId: actor.agentPrincipal?.agentId ?? null,
       });
-      const listed = rows.map((connection) => {
+      // An account of a retired provider's leftover connector is not listed.
+      const listed = rows.filter((row) => !isRetiredProvider(row.providerType)).map((connection) => {
         const audience = audienceOf(connection.connectionId);
         return {
           connection,
@@ -271,7 +314,7 @@ export function registerConnectionsRoutes(): void {
               credentialed.has(item.connection.connectionId),
             ),
           })),
-      });
+      }, 200);
     },
   );
 
@@ -279,6 +322,9 @@ export function registerConnectionsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/connections/all',
+      operationId: 'connections.list_all',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['connectors'],
       summary: "List every member's connections",
       ...auth,
@@ -291,10 +337,13 @@ export function registerConnectionsRoutes(): void {
         ...errors(403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
+      // A session-bound token (a sandbox connector PAT) may only see what its session
+      // was given: another member's private connection ids are not its to enumerate.
+      if (callerKortixSessionId(c) !== null) return c.json(SESSION_BOUND_ROSTER, 403);
       // A read-only roster of EVERY member's connection for this project: WHO has
       // connected which connector, and whether it still works. Manage-gated
       // (owner/manager), and deliberately NARROWER than the caller-scoped list —
@@ -339,7 +388,7 @@ export function registerConnectionsRoutes(): void {
           owner_id: row.ownerId,
           status: row.status,
         })),
-      });
+      }, 200);
     },
   );
 
@@ -347,6 +396,9 @@ export function registerConnectionsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/connections/me',
+      operationId: 'connections.me.set',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['connectors'],
       summary: "Create or reconcile the calling member's connection",
       ...auth,
@@ -357,7 +409,7 @@ export function registerConnectionsRoutes(): void {
             'application/json': {
               schema: z
                 .object({
-                  connector_alias: z.string().regex(/^[a-z][a-z0-9_-]{0,127}$/),
+                  connector_alias: z.string().regex(CONNECTOR_SLUG_RE),
                   label: z.string().trim().min(1).max(255),
                   metadata: ConnectionMetadataSchema.optional(),
                 })
@@ -372,7 +424,7 @@ export function registerConnectionsRoutes(): void {
         ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -391,33 +443,9 @@ export function registerConnectionsRoutes(): void {
       if (!connectorAlias || !label) {
         return c.json({ error: 'connector_alias and label are required' }, 400);
       }
-      const [connector] = await db
-        .select({
-          connectorId: connectors.connectorId,
-          providerType: connectors.providerType,
-        })
-        .from(connectors)
-        .where(
-          and(
-            eq(connectors.projectId, projectId),
-            eq(connectors.accountId, loaded.row.accountId),
-            eq(connectors.slug, connectorAlias),
-          ),
-        )
-        .limit(1);
-      if (!connector) return c.json({ error: 'Connector not found' }, 404);
-      if (connector.providerType === 'channel') {
-        return c.json(
-          { error: 'Channel connections are reconciled from verified channel installations' },
-          409,
-        );
-      }
-      if (connector.providerType === 'computer') {
-        return c.json(
-          { error: 'Computer accounts are added by pairing a computer (POST /projects/{projectId}/computers)' },
-          409,
-        );
-      }
+      const result = await connectorForCreate(projectId, loaded.row.accountId, connectorAlias);
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      const { connector } = result;
       // No connector-level gate: every connector can hold both a shared project
       // account and each member's own private one. Refusing here is what left a
       // former `user`-strategy connector with no connect flow at all.
@@ -434,7 +462,8 @@ export function registerConnectionsRoutes(): void {
         createdBy: loaded.userId,
       });
       if (!connection) return c.json({ error: 'Connection could not be reconciled' }, 409);
-      return c.json(serializeConnection({ ...connection, connectorAlias }), created ? 201 : 200);
+      const minted = await provisionKortixAgentAccountIfOwn({ projectId, connectorId: connector.connectorId, connectionId: connection.connectionId, providerType: connector.providerType, config: connector.config });
+      return c.json({ ...serializeConnection({ ...connection, connectorAlias }), ...(minted ? { authorized: true } : {}) }, created ? 201 : 200);
     },
   );
 
@@ -442,6 +471,9 @@ export function registerConnectionsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/connections',
+      operationId: 'connections.set',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['connectors'],
       summary: 'Create or reconcile a connection',
       ...auth,
@@ -459,7 +491,7 @@ export function registerConnectionsRoutes(): void {
         ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -507,33 +539,9 @@ export function registerConnectionsRoutes(): void {
       } else if (!ownerId || !label) {
         return c.json({ error: 'owner_id and label are required' }, 400);
       }
-      const [connector] = await db
-        .select({
-          connectorId: connectors.connectorId,
-          providerType: connectors.providerType,
-        })
-        .from(connectors)
-        .where(
-          and(
-            eq(connectors.projectId, projectId),
-            eq(connectors.accountId, loaded.row.accountId),
-            eq(connectors.slug, connectorAlias),
-          ),
-        )
-        .limit(1);
-      if (!connector) return c.json({ error: 'Connector not found' }, 404);
-      if (connector.providerType === 'channel') {
-        return c.json(
-          { error: 'Channel connections are reconciled from verified channel installations' },
-          409,
-        );
-      }
-      if (connector.providerType === 'computer') {
-        return c.json(
-          { error: 'Computer accounts are added by pairing a computer (POST /projects/{projectId}/computers)' },
-          409,
-        );
-      }
+      const result = await connectorForCreate(projectId, loaded.row.accountId, connectorAlias);
+      if ('error' in result) return c.json({ error: result.error }, result.status);
+      const { connector } = result;
       const normalizedOwnerId = ownerType === 'project' ? null : ownerId;
       if (
         !connectionIsReachable({
@@ -566,7 +574,9 @@ export function registerConnectionsRoutes(): void {
         createdBy: loaded.userId,
       });
       if (!connection) return c.json({ error: 'Connection could not be reconciled' }, 409);
-      const view = serializeConnection({ ...connection, connectorAlias });
+      // A Kortix agent-identity account needs no sign-in: Kortix mints it now.
+      const minted = await provisionKortixAgentAccountIfOwn({ projectId, connectorId: connector.connectorId, connectionId: connection.connectionId, providerType: connector.providerType, config: connector.config });
+      const view = { ...serializeConnection({ ...connection, connectorAlias }), ...(minted ? { authorized: true } : {}) };
       return c.json(view, created ? 201 : 200);
     },
   );

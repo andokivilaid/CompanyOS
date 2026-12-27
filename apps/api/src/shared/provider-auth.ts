@@ -1,17 +1,12 @@
 // Provider auth-failure classification and outage escalation (KRTX-4792).
-//
-// Own module, not shared/daytona.ts: every adapter and several test files
-// mock shared/daytona wholesale (it wraps the SDK client), and a consumer
-// that imports its classifier from a mocked module receives `undefined`.
 import { logger } from '../lib/logger';
 import { captureException } from '../lib/sentry';
 
 /**
  * The matched HTTP 401/403 status of a provider auth failure — a dead or
- * revoked provider credential — whichever provider threw it: the Daytona SDK's
- * own 401 error ("DaytonaAuthenticationError: Invalid credentials",
- * statusCode 401) and the Platinum adapter's `PlatinumHttpError` (`.status`)
- * both carry one of these fields. Undefined when the error carries none, so
+ * revoked provider credential — whichever provider threw it: an SDK error's
+ * `statusCode` or `response.status`, or the Platinum adapter's
+ * `PlatinumHttpError` (`.status`). Undefined when the error carries none, so
  * the number is safe to emit in telemetry while the message text (which embeds
  * sandbox paths and upstream bodies) never is. Never a transient provider
  * hiccup, and a message that merely mentions credentials never misclassifies:
@@ -35,16 +30,15 @@ export function isProviderAuthFailure(err: unknown): boolean {
 }
 
 /**
- * Daytona's response when the ORG (shared across every environment) is
+ * A provider's response when the ORG (shared across every environment) is
  * suspended for credit exhaustion: a permanent fault a retry can never fix.
  * Matched on the message alone because the API answers it without a distinct
- * auth status (2026-11 outage: it preceded the 401s by 11 days).
+ * auth status (the 2026-11 Daytona outage: it preceded the 401s by 11 days).
  */
 const ORG_OUT_OF_CREDITS_SUBSTRING = 'out of credits';
 
 /** The human remediation per provider — the escalated message's whole point. */
 const PROVIDER_REMEDIATION: Record<string, string> = {
-  daytona: 'fix or rotate DAYTONA_API_KEY, or top up the Daytona org',
   platinum: 'fix or rotate PLATINUM_API_KEY',
 };
 
@@ -69,7 +63,7 @@ const lastAuthOutageEscalationAt = new Map<string, number>();
  * pages on) and logs ONE error-level line naming the remediation, rate-
  * limited to one per window. The caller passes the provider the failing call
  * targeted, so the page names the right key — a Platinum 401 at a
- * provider-agnostic call site must not page the Daytona remediation.
+ * provider-agnostic call site must not page another provider's remediation.
  * Anything that is not an auth/credits failure is a no-op, so call sites can
  * pass every caught error through. Returns whether it escalated (for tests).
  */

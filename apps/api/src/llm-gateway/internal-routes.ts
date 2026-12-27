@@ -24,10 +24,11 @@ import { unavailableCatalog } from './models/picker-catalog';
 import { servableProjectCatalog } from './models/servable-catalog';
 import { codexConversationHeaders, resolveCandidates } from './resolution/resolve-candidates';
 import { MAX_ACCOUNT_SECRET_REST_SECONDS, coolDownAccountSecret } from '../secrets/account-resource';
-import { refreshRefusedCodexAccountLogin } from './credentials/codex';
+import { markCodexAccountModelRefused, refreshRefusedCodexAccountLogin } from './credentials/codex';
 import { SubscriptionUsageSchema, recordSubscriptionUsage } from './subscription-usage';
-import { claudeCredentialsForGateway, markClaudeAccountRefused } from '../claude-subscription/accounts';
+import { claudeCredentialsForGateway, markClaudeAccountForbidden, markClaudeAccountRefused } from '../claude-subscription/accounts';
 import { refreshRefusedOpencodeLogin } from './credentials/opencode-console';
+import { refreshRefusedGooglePlanLogin } from './credentials/google-plan';
 import { codexDescriptor } from './resolution/descriptors';
 import { resolveGatewayRoute } from './routing';
 
@@ -157,14 +158,16 @@ export function createInternalGatewayRoutes() {
   });
 
   // A subscription login's plan usage from a model response's headers. Keyed
-  // by the account and the secret alone, like the rest above.
+  // by the account and the secret alone, like the rest above. The provider
+  // answered on this login, so the report also clears a Claude account's 403
+  // reason (the gateway sends no report for a 403).
   app.post('/pool-usage', async (c) => {
     const parsed = z.object({
       principal: z.object({ accountId: z.string().uuid() }),
       secretId: z.string().uuid(), usage: SubscriptionUsageSchema,
     }).safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Invalid pool usage' }, 400);
-    await recordSubscriptionUsage(parsed.data.secretId, parsed.data.principal.accountId, parsed.data.usage);
+    await recordSubscriptionUsage(parsed.data.secretId, parsed.data.principal.accountId, parsed.data.usage, { served: true });
     return c.json({ ok: true });
   });
 
@@ -210,9 +213,37 @@ export function createInternalGatewayRoutes() {
     return c.json({ ok: true, marked });
   });
 
-  // The provider refused a ChatGPT or OpenCode login (401): a fresh token to retry with,
-  // or null. Only the token and its headers change; the gateway keeps the rest
-  // of the descriptor it holds.
+  // Anthropic forbade a Claude account (403), for example when its organization
+  // turned Claude Code off. Only the digest and Anthropic's words cross.
+  app.post('/claude-forbidden', async (c) => {
+    const parsed = z.object({
+      principal: z.object({ accountId: z.string().uuid() }),
+      secretId: z.string().uuid(),
+      failedKeySha256: z.string().regex(/^[0-9a-f]{64}$/),
+      message: z.string().trim().min(1).max(500),
+    }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid Claude refusal' }, 400);
+    const marked = await markClaudeAccountForbidden(parsed.data.principal.accountId, parsed.data.secretId, parsed.data.failedKeySha256, parsed.data.message);
+    return c.json({ ok: true, marked });
+  });
+
+  // OpenAI does not run the requested model on a ChatGPT account (its plan
+  // ended, for example). Only the digest and OpenAI's words cross.
+  app.post('/codex-model-refused', async (c) => {
+    const parsed = z.object({
+      principal: z.object({ accountId: z.string().uuid() }),
+      secretId: z.string().uuid(),
+      failedKeySha256: z.string().regex(/^[0-9a-f]{64}$/),
+      message: z.string().trim().min(1).max(500),
+    }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid ChatGPT model refusal' }, 400);
+    const marked = await markCodexAccountModelRefused(parsed.data.principal.accountId, parsed.data.secretId, parsed.data.failedKeySha256, parsed.data.message);
+    return c.json({ ok: true, marked });
+  });
+
+  // The provider refused a ChatGPT, OpenCode or Google AI Ultra login (401): a
+  // fresh token to retry with, or null. Only the token and its headers change;
+  // the gateway keeps the rest of the descriptor it holds.
   app.post('/refresh-credential', async (c) => {
     const parsed = z.object({
       principal: z.object({
@@ -231,6 +262,11 @@ export function createInternalGatewayRoutes() {
       sessionId: principal.sessionId ?? null, secretId, failedKeySha256,
     });
     if (opencode) return c.json({ descriptor: { apiKey: opencode.access } });
+    const google = await refreshRefusedGooglePlanLogin({
+      projectId: principal.projectId, accountId: principal.accountId, userId: principal.userId,
+      sessionId: principal.sessionId ?? null, secretId, failedKeySha256,
+    });
+    if (google) return c.json({ descriptor: { apiKey: google.access } });
     const credential = await refreshRefusedCodexAccountLogin({
       projectId: principal.projectId, accountId: principal.accountId, userId: principal.userId,
       sessionId: principal.sessionId ?? null, secretId, failedKeySha256,

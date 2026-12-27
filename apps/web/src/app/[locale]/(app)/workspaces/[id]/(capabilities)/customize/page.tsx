@@ -26,6 +26,7 @@
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect } from 'react';
 
+import { useFeatureFlag } from '@kortix/sdk/react';
 import { CapabilitiesSkeleton } from '@kortix/ui/customize/shared/capability-skeleton';
 import { capabilityTabHref, useCapabilityAccess } from '@kortix/ui/workspace';
 import { useLegacySectionRedirect } from '@/features/workspace/settings/use-account-section-redirect';
@@ -55,15 +56,22 @@ export default function ProjectCustomizePage() {
   // and landing on a tab that then 403s is worse than a beat of skeleton.
   const { settled, tabs } = useCapabilityAccess(projectId || undefined);
   const landing = tabs[0] ?? null;
+  // Agent-centric (`kortix_v2_ux`): Agents is not in Workspace settings, so
+  // land on `/settings` and let it pick the first row, as the sidebar row does.
+  const v2 = useFeatureFlag(projectId || undefined, 'kortix_v2_ux');
 
   useEffect(() => {
     if (!projectId || rawSection) return;
-    if (!settled) return;
+    if (!settled || v2.isLoading) return;
     // Denied every tab: `ProjectCustomizeNavItem` never rendered a row for
     // this caller, so this is a typed URL. The project home is the honest
     // place to send them — nothing under Customize would open.
-    router.replace(landing ? capabilityTabHref(projectId, landing) : `/workspaces/${projectId}`);
-  }, [projectId, rawSection, settled, landing, router]);
+    if (!landing) {
+      router.replace(`/workspaces/${projectId}`);
+      return;
+    }
+    router.replace(v2.enabled ? `/workspaces/${projectId}/settings` : capabilityTabHref(projectId, landing));
+  }, [projectId, rawSection, settled, landing, v2.isLoading, v2.enabled, router]);
 
   if (!rawSection && projectId) return <CapabilitiesSkeleton />;
   return null;

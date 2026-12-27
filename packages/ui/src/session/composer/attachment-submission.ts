@@ -14,7 +14,7 @@ import type { AttachedFile } from './types';
 /** The controller surface one Send uses. `usePromptAttachments` satisfies it. */
 export interface AttachmentSubmissionController {
   readonly attachments: readonly PromptAttachmentItem[];
-  submit: (ids: readonly string[]) => void;
+  submit: (ids: readonly string[], options?: { keepListed?: boolean }) => void;
   retry: (id: string) => void;
   forget: (ids: readonly string[]) => void;
   reclaim: (ids: readonly string[]) => void;
@@ -170,7 +170,13 @@ export function attachmentsBlockSend(
  * Why an upload or a painted send failed, in the terms the UI words and acts on.
  * `connection` is every failure the same File can recover from on Retry.
  */
-export type AttachmentFailureReason = 'billing' | 'budget' | 'tooLarge' | 'expired' | 'connection';
+export type AttachmentFailureReason =
+  | 'billing'
+  | 'budget'
+  | 'tooLarge'
+  | 'fileType'
+  | 'expired'
+  | 'connection';
 
 export function attachmentFailureReason(error: unknown): AttachmentFailureReason {
   // Read by field, not `instanceof`: a page can hold two copies of the SDK error classes.
@@ -179,11 +185,13 @@ export function attachmentFailureReason(error: unknown): AttachmentFailureReason
   if (code === 'attachment_budget_exceeded') return 'budget';
   if (status === 413 || code === 'attachment_size_limit' || code === 'attachment_message_limit')
     return 'tooLarge';
+  // The API's upload type policy: a program, or bytes that are not what the name says.
+  if (status === 415) return 'fileType';
   if (code === 'attachment_expired' || code === 'attachment_not_found') return 'expired';
   return 'connection';
 }
 
-/** Retry sends the same File again. A refusal (billing, budget, size, expiry) answers the same way. */
+/** Retry sends the same File again. A refusal (billing, budget, size, file type, expiry) answers the same way. */
 export function attachmentFailureRetryable(reason: AttachmentFailureReason): boolean {
   return reason === 'connection';
 }
@@ -196,6 +204,7 @@ export const SENT_FAILURE_COPY = {
   billing: 'billingRequired',
   budget: 'budgetExceeded',
   tooLarge: 'tooLarge',
+  fileType: 'fileType',
   expired: 'expired',
   connection: 'checkConnection',
 } as const satisfies Record<AttachmentFailureReason, string>;
@@ -254,11 +263,15 @@ const NO_UPLOADS: AttachmentSubmission = {
  * Send never waits for an upload: the selection is handed off and the host is
  * called in the same tick. Returns `null`, handing nothing off, only when a
  * selected upload failed. The Send control states that reason, so no toast.
+ *
+ * `keepListed` is for a composer that keeps the draft on screen while its host
+ * waits for the uploads: its tiles go on drawing their progress.
  */
 export function captureAttachmentSubmission(
   files: readonly AttachedFile[],
   controller: AttachmentSubmissionController,
   holdUnload: <T>(work: Promise<T>) => Promise<T> = holdUntilSent,
+  keepListed = false,
 ): AttachmentSubmission | null {
   const submittedIds = files.flatMap((file) => attachedFileUploadId(file) ?? []);
   if (submittedIds.length === 0) return NO_UPLOADS;
@@ -268,7 +281,7 @@ export function captureAttachmentSubmission(
   const readyAtSend = submittedIds.every(
     (id) => controller.attachments.find((item) => item.id === id)?.status === 'ready',
   );
-  controller.submit(submittedIds);
+  controller.submit(submittedIds, { keepListed });
   // The sent message draws the composer's pictures from its first frame.
   adoptSentAttachmentPreviews(files);
   return {
@@ -278,7 +291,7 @@ export function captureAttachmentSubmission(
     retry: () => {
       for (const id of submittedIds) controller.retry(id);
     },
-    resubmit: () => controller.submit(submittedIds),
+    resubmit: () => controller.submit(submittedIds, { keepListed }),
     release: () => controller.forget(submittedIds),
   };
 }

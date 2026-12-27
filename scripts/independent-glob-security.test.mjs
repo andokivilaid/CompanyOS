@@ -12,8 +12,8 @@ const daemonPi = createRequire(realpathSync(join(piRoot, 'package.json')));
 for (const [name, consumer] of [['scanner', scanner], ['daemon pi', daemonPi]]) {
   test(`${name} caps globstar parent amplification`, () => {
     const { Minimatch } = consumer('minimatch');
-    const matcher = new Minimatch('**/../a/b/**/../c/d/**/../e/f', { optimizationLevel: 2, braceExpandMax: 2 });
-    expect(matcher.globParts.length).toBeLessThanOrEqual(2);
+    // minimatch 11.0.10 rejects the amplification before allocating doubled globParts rows.
+    expect(() => new Minimatch('**/../a/b/**/../c/d/**/../e/f', { optimizationLevel: 2, braceExpandMax: 2 })).toThrow(/too many patterns/);
     expect(new Minimatch('**/*.{ts,js}', { dot: true }).match('.hidden/a.ts')).toBe(true);
     expect(new Minimatch('**/*.ts').match('nested/a.js')).toBe(false);
   });

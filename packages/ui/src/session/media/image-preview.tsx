@@ -36,7 +36,7 @@ export function ImagePreview({ src, alt = 'Image preview', children }: ImagePrev
           <img
             src={src}
             alt={alt}
-            className="mx-auto max-h-[85vh] max-w-full rounded-md object-contain"
+            className="mx-auto max-h-[85vh] max-w-full rounded-lg object-contain"
           />
         </ModalContent>
       </Modal>

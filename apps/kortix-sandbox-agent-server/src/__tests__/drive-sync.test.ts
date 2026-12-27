@@ -208,6 +208,128 @@ describe('drive sync', () => {
   })
 })
 
+describe('drive sync of picked files (copies on a Platinum box)', () => {
+  const OWN = '/Users/person-a'
+  function copies(files: string[], opts: { readOnly?: boolean } = {}) {
+    fake.mounts = [{ driveId: DRIVE, name: 'me', mountPath: '/drives/me', readOnly: !!opts.readOnly, subdir: OWN, files }]
+    return new MountSync({
+      remote: api().drive(DRIVE),
+      localDir: join(dir, 'me'),
+      remoteDir: OWN,
+      readOnly: !!opts.readOnly,
+      statePath: join(dir, 'state', 'me.json'),
+      settleMs: 0,
+      files,
+    })
+  }
+  const touched = () => fake.calls.filter((c) => c.includes('/files'))
+
+  test('only the picked files arrive; the rest of the folder is never listed whole or read', async () => {
+    fake.write(DRIVE, `${OWN}/a.md`, 'alpha')
+    fake.write(DRIVE, `${OWN}/b.md`, 'bravo')
+    fake.write(DRIVE, `${OWN}/notes/c.md`, 'charlie')
+    fake.write(DRIVE, `${OWN}/notes/deep/d.md`, 'delta')
+    const sync = copies(['a.md', 'notes/c.md'])
+    expect((await sync.cycle()).pulled).toBe(2)
+    expect(read('a.md')).toBe('alpha')
+    expect(read('notes/c.md')).toBe('charlie')
+    expect(existsSync(local('b.md'))).toBe(false)
+    expect(existsSync(local('notes/deep'))).toBe(false)
+    // One level per folder that holds a pick, never the whole folder.
+    expect([...new Set(touched().filter((c) => c.startsWith('GET /files ')))]).toEqual([`GET /files ${OWN}`, `GET /files ${OWN}/notes`])
+    expect(touched().some((c) => c.includes('b.md') || c.includes('d.md'))).toBe(false)
+  })
+
+  test('a save to a copy goes back to the drive; a new file beside it stays in the box', async () => {
+    fake.write(DRIVE, `${OWN}/a.md`, 'one')
+    const sync = copies(['a.md'])
+    await sync.cycle()
+    edit('a.md', 'two')
+    edit('other.md', 'not picked')
+    expect((await sync.cycle()).pushed).toBe(1)
+    expect(fake.read(DRIVE, `${OWN}/a.md`)).toBe('two')
+    expect(fake.read(DRIVE, `${OWN}/other.md`)).toBeNull()
+    expect(read('other.md')).toBe('not picked')
+  })
+
+  test('a copy deleted or renamed here comes back: the drive keeps the file', async () => {
+    fake.write(DRIVE, `${OWN}/a.md`, 'keep me')
+    const sync = copies(['a.md'])
+    await sync.cycle()
+    renameSync(local('a.md'), local('renamed.md'))
+    expect(await sync.pendingLocalChanges()).toBe(0)
+    await sync.cycle()
+    expect(fake.read(DRIVE, `${OWN}/a.md`)).toBe('keep me')
+    expect(fake.read(DRIVE, `${OWN}/renamed.md`)).toBeNull()
+    expect(read('a.md')).toBe('keep me')
+    expect(writes()).toEqual([])
+  })
+
+  test('a change on both sides keeps both: the conflict copy goes up beside the picked file', async () => {
+    fake.write(DRIVE, `${OWN}/report.md`, 'base')
+    const sync = copies(['report.md'])
+    await sync.cycle()
+    fake.write(DRIVE, `${OWN}/report.md`, 'theirs')
+    edit('report.md', 'mine')
+    expect((await sync.cycle()).conflicts).toBe(1)
+    expect(read('report.md')).toBe('theirs')
+    const copy = readdirSync(join(dir, 'me')).find((n) => n.startsWith('report (conflict '))!
+    expect(fake.read(DRIVE, `${OWN}/${copy}`)).toBe('mine')
+    const again = await sync.cycle()
+    expect(again.conflicts + again.pushed + again.pulled + again.refused).toBe(0)
+  })
+
+  test('read-only copies push nothing and put a local edit back', async () => {
+    fake.write(DRIVE, `${OWN}/a.md`, 'drive')
+    const sync = copies(['a.md'], { readOnly: true })
+    await sync.cycle()
+    expect(statSync(local('a.md')).mode & 0o222).toBe(0)
+    // The agent forces it anyway.
+    chmodSync(local('a.md'), 0o644)
+    edit('a.md', 'local edit')
+    const stats = await sync.cycle()
+    expect(stats.refused).toBe(1)
+    expect(read('a.md')).toBe('drive')
+    expect(writes()).toEqual([])
+  })
+
+  test('discarding the copies removes only them, never what else the folder holds', async () => {
+    fake.write(DRIVE, `${OWN}/a.md`, 'alpha')
+    const sync = copies(['a.md'])
+    await sync.cycle()
+    // A picked folder's mount under the same folder, as on a Platinum box.
+    mkdirSync(local('projects'), { recursive: true })
+    writeFileSync(local('projects/plan.md'), 'mounted, not synced')
+    await sync.discard()
+    expect(existsSync(local('a.md'))).toBe(false)
+    expect(read('projects/plan.md')).toBe('mounted, not synced')
+  })
+
+  test('the service asks for copies, syncs only them, and never writes the notes', async () => {
+    fake.write(DRIVE, `${OWN}/a.md`, 'alpha')
+    fake.write(DRIVE, `${OWN}/b.md`, 'bravo')
+    fake.mounts = [{ driveId: DRIVE, name: 'me', mountPath: '/drives/me', readOnly: false, subdir: OWN, files: ['a.md'] }]
+    fake.notes = null as unknown as string
+    const svc = new DriveSyncService({
+      api: createHttpDriveSyncApi({ apiUrl: `${fake.url}/v1`, projectId: fake.projectId, sessionId: fake.sessionId, token: fake.token, copies: true }),
+      root: dir,
+      stateDir: join(dir, '.state'),
+      settleMs: 0,
+      watch: false,
+    })
+    expect(await svc.refreshMounts()).toBe(true)
+    await svc.syncOnce()
+    expect(fake.calls[0]).toBe('GET /mounts?copies=1')
+    expect(read('a.md')).toBe('alpha')
+    expect(existsSync(local('b.md'))).toBe(false)
+    expect(existsSync(join(dir, 'README.md'))).toBe(false)
+    // The pick is withdrawn: the copy leaves the box.
+    fake.mounts = []
+    await svc.refreshMounts()
+    expect(existsSync(local('a.md'))).toBe(false)
+  })
+})
+
 describe('drive sync service', () => {
   function service(settleMs: number) {
     return new DriveSyncService({ api: api(), root: dir, stateDir: join(dir, '.state'), settleMs })

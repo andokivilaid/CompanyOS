@@ -20,7 +20,7 @@ const fieldTriggerClasses = [
 
 export const triggerVariants = cva(
   [
-    'group/ui-trigger flex w-fit shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md border border-transparent font-normal outline-none',
+    'group/ui-trigger flex w-fit shrink-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-transparent font-normal outline-none',
     'text-foreground data-placeholder:text-muted-foreground',
     // Never `transition-all`: only the properties that actually change on hover/press.
     'transition-[background-color,border-color,color,box-shadow,transform] duration-normal ease-out',
@@ -47,9 +47,13 @@ export const triggerVariants = cva(
         transparent: 'bg-transparent hover:bg-foreground/5 motion-safe:active:scale-[0.98]',
       },
       size: {
-        sm: 'h-8 px-2.5 text-sm',
-        md: 'h-10 px-3.5 text-sm',
-        lg: 'h-11 px-4 text-base',
+        // The heights and the `px-3` of `Input` and the heights of `Button`, under the same
+        // names (`sm` 29px, the default, `md` 33px, `lg` 37px, `xl` 40px): a Select beside a
+        // text field or a button of the same size is the same box.
+        sm: 'h-8 px-3 text-sm',
+        md: 'h-9 px-3 text-sm',
+        lg: 'h-10 px-3 text-sm',
+        xl: 'h-11 px-3 text-base',
       },
     },
     defaultVariants: {
@@ -65,7 +69,8 @@ export type TriggerVariantProps = VariantProps<typeof triggerVariants>;
 export const TRIGGER_ICON_SIZE = {
   sm: 'size-4',
   md: 'size-4',
-  lg: 'size-4.5',
+  lg: 'size-4',
+  xl: 'size-4.5',
 } as const;
 
 /** The caret classes: muted, shrink-proof, and flipped while the overlay is open. */

@@ -41,8 +41,8 @@ import {
   upsertConnectionCredential,
 } from '../connectors/credentials';
 import { makeDbGatewayDeps } from '../connectors/db-deps';
-import { finalizePipedreamConnectionAuthorization } from '../connectors/pipedream';
 import {
+  isSessionChannelConnector,
   listEntitledConnectorConnections,
   resolveEffectiveSessionConnectorBindings,
   resolveSessionConnectorConnection,
@@ -985,55 +985,6 @@ describe('session connector isolation', () => {
     }
   });
 
-  test('Pipedream finalize reads and stores the account under the connection-specific identity', async () => {
-    const realFetch = globalThis.fetch;
-    let accountsUrl = '';
-    globalThis.fetch = (async (url: string) => {
-      const value = String(url);
-      if (value.includes('/v1/oauth/token')) {
-        return new Response(JSON.stringify({ access_token: 'pd-connection-test', expires_in: 3600 }), {
-          status: 200,
-        });
-      }
-      if (value.includes('/accounts?')) {
-        accountsUrl = value;
-        return new Response(
-          JSON.stringify({
-            data: [{ id: 'apn_connection_a', app: { name_slug: 'veyris', name: 'VEYRIS' } }],
-          }),
-          { status: 200 },
-        );
-      }
-      throw new Error(`Unexpected Pipedream request: ${value}`);
-    }) as typeof fetch;
-    try {
-      const result = await finalizePipedreamConnectionAuthorization({
-        projectId: PROJECT_A,
-        slug: 'veyris',
-        app: 'veyris',
-        connectorId: CONNECTOR_A,
-        connectionId: CONNECTION_A,
-        createdBy: USER,
-      });
-      expect(result).toEqual({ connected: true, accountId: 'apn_connection_a' });
-      expect(new URL(accountsUrl).searchParams.get('external_user_id')).toBe(
-        `${PROJECT_A}:veyris:${CONNECTION_A}`,
-      );
-      expect(
-        await resolveConnectionCredentialValue({ connectorId: CONNECTOR_A, connectionId: CONNECTION_A }),
-      ).toBe('apn_connection_a');
-    } finally {
-      globalThis.fetch = realFetch;
-      await upsertConnectionCredential({
-        projectId: PROJECT_A,
-        connectorId: CONNECTOR_A,
-        connectionId: CONNECTION_A,
-        value: 'workspace-a-capability',
-        createdBy: USER,
-      });
-    }
-  });
-
   test('legacy/default credential helpers never read, overwrite or delete custom connections', async () => {
     expect(await resolveCredentialValue(CONNECTOR_A, null)).toBe('default-capability');
     await upsertCredential({
@@ -1346,6 +1297,22 @@ describe('session connector isolation', () => {
     expect(owners.map((r) => r.projectId).sort()).toEqual([PROJECT_A, PROJECT_B].sort());
     await releaseEmailInbox(PROJECT_A, sharedInbox);
     await releaseEmailInbox(PROJECT_B, sharedInbox);
+  });
+
+  test("an email session binds its inbox without the agent's connectors grant; nothing else does", async () => {
+    // An inbox bound to an agent with `connectors: none` dead-lettered every
+    // create with "is not granted connector email", and the mail was dropped
+    // with no session and no notice.
+    expect(await isSessionChannelConnector(PROJECT_A, 'email', 'email')).toBe(true);
+    expect(await isSessionChannelConnector(PROJECT_A, 'kortix_email', 'email')).toBe(true);
+    // A session another source starts binds the inbox only under a grant.
+    expect(await isSessionChannelConnector(PROJECT_A, 'email', 'slack')).toBe(false);
+    expect(await isSessionChannelConnector(PROJECT_A, 'email', 'api')).toBe(false);
+    expect(await isSessionChannelConnector(PROJECT_A, 'email', undefined)).toBe(false);
+    // An email session's other connectors stay under the grant.
+    expect(await isSessionChannelConnector(PROJECT_A, 'veyris', 'email')).toBe(false);
+    // Another project's inbox connector is not this project's channel.
+    expect(await isSessionChannelConnector(PROJECT_B, 'email', 'email')).toBe(false);
   });
 });
 

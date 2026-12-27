@@ -25,7 +25,6 @@ import { cn } from '../../../lib/utils';
 import {
   CheckIcon as Check,
   CodeSimpleIcon as Code,
-  CopyIcon as Copy,
   TreeStructureIcon as Diagram,
   WarningIcon as Warning,
 } from '@phosphor-icons/react';
@@ -39,6 +38,7 @@ import {
   withViewerTheme,
 } from './mermaid-utils';
 import { Download } from '../../../internal/icons/download';
+import { Copy } from '../../../icons';
 
 type MermaidModule = typeof import('mermaid').default;
 
@@ -198,11 +198,11 @@ export function MermaidDiagram({ source, fileName, onShowSource, className }: Me
             {t('text751dfdcf3878', { value0: line })}
           </span>
         )}
-        <pre className="bg-muted/50 text-muted-foreground max-h-48 w-full max-w-lg overflow-auto rounded-md p-3 text-left font-mono text-xs whitespace-pre-wrap">
+        <pre className="bg-muted/50 text-muted-foreground max-h-48 w-full max-w-lg overflow-auto rounded-lg p-3 text-left font-mono text-xs whitespace-pre-wrap">
           {message}
         </pre>
         {onShowSource && (
-          <Button variant="outline" size="sm" className="gap-1.5" onClick={onShowSource}>
+          <Button variant="outline" className="gap-1.5" onClick={onShowSource}>
             <Code className="size-3.5" />
             {t.raw('text6ee818aa2de3')}
           </Button>
@@ -230,7 +230,7 @@ export function MermaidDiagram({ source, fileName, onShowSource, className }: Me
           >
             <Button
               variant="outline"
-              size="icon-sm"
+              size="icon"
               onClick={copySource}
               aria-label={t.raw('text9ea1fed5d2c1')}
             >
@@ -240,7 +240,7 @@ export function MermaidDiagram({ source, fileName, onShowSource, className }: Me
           <Hint label={t.raw('text91aec62280a3')} side="bottom">
             <Button
               variant="outline"
-              size="icon-sm"
+              size="icon"
               onClick={downloadSvg}
               aria-label={t.raw('text91aec62280a3')}
             >

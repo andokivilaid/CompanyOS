@@ -2,8 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { projectSessionSecretHandles, projectSessions } from '@kortix/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { config } from '../../config';
+import { masterKeysForReading } from '../../shared/master-key';
 import type { SecretEgressPolicy } from '../../secrets/strategy';
-import { mintHandle, newLookupId } from '../../secrets/strategy';
+import { mintHandle, newLookupId, remintHandle } from '../../secrets/strategy';
 import { recordAuditEvent } from '../../shared/audit';
 import { db } from '../../shared/db';
 import type { ResolvedProjectSecret } from '../secrets';
@@ -46,13 +47,15 @@ async function renewOrMintSecretHandle(
     latest && JSON.stringify(latest.policySnapshot) === JSON.stringify(egressPolicy);
   const notExpired = !latest?.expiresAt || latest.expiresAt.getTime() > Date.now();
   if (latest?.status === 'active' && policyMatches && notExpired) {
-    const handle = mintHandle({
+    // Current master key first, then the previous one during a rotation
+    // (shared/master-key.ts): a running session keeps the handle it holds.
+    const handle = remintHandle({
       lookupId: latest.lookupId,
       prefix: row.handlePrefix,
-      rootSecret: config.API_KEY_SECRET,
+      handleHash: latest.handleHash,
+      rootSecrets: masterKeysForReading(),
     });
-    const hash = createHash('sha256').update(handle).digest('hex');
-    if (hash !== latest.handleHash) {
+    if (handle === null) {
       await tx
         .update(projectSessionSecretHandles)
         .set({ status: 'revoked', revokedAt: new Date() })

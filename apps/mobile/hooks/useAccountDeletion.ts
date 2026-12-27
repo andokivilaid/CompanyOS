@@ -8,6 +8,7 @@ import {
 import { supabase } from '@/api/supabase';
 import { sessionExpiry } from '@/lib/auth/session-expiry-monitor';
 import { signOutThisDevice } from '@/lib/auth/sign-out';
+import { removeAllClips } from '@/lib/session/dictation-clips';
 
 // Backed by the `@kortix/sdk` account-lifecycle calls (/v1/account/*): deadline,
 // 401 replay and typed `ApiError` come from the SDK transport.
@@ -141,6 +142,8 @@ export function useDeleteAccountImmediately() {
             // Sign out locally — the server has already deleted the account
             sessionExpiry.disarm();
             void signOutThisDevice(supabase.auth);
+            // Dictation recordings kept for Retry are this user's voice: they go too.
+            void removeAllClips();
 
             // Clear all cached data
             queryClient.clear();

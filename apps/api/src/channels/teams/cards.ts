@@ -885,7 +885,7 @@ export const REVIEW_FEEDBACK_INPUT = 'reviewFeedback';
 
 /** The primary button per review kind, as Slack words it (review-cards.ts). */
 function reviewPrimaryLabel(kind: string | undefined): string {
-  if (kind === 'change') return 'Ship it';
+  if (kind === 'change') return 'Merge';
   if (kind === 'decision') return 'Answer';
   return 'Approve';
 }
@@ -898,6 +898,8 @@ export function buildReviewCard(opts: {
   viewUrl?: string;
   /** `change`, `decision`, or an approval. A decision has nothing to deny. */
   kind?: string;
+  /** An output is decided in Kortix, next to its files: the card only links there. */
+  linkOnly?: boolean;
 }): Record<string, unknown> {
   const riskColor = opts.risk === 'high' ? 'attention' : opts.risk === 'medium' ? 'warning' : 'good';
   const body: CardElement[] = [...headerBlock('📝', opts.title, opts.summary)];
@@ -908,6 +910,7 @@ export function buildReviewCard(opts: {
       ]),
     );
   }
+  if (opts.linkOnly) return card(body, opts.viewUrl ? [openUrlAction('Review in Kortix', opts.viewUrl)] : []);
   // `Action.Execute` returns EVERY input on the card, whichever button was
   // pressed — so one optional box serves all three verdicts. Without it
   // `applyVerdict` was always called with `feedback: null` and the agent was

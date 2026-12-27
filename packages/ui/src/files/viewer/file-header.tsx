@@ -16,6 +16,7 @@ import {
   GlobeIcon as Globe,
   ArrowCounterClockwiseIcon as RotateCcw,
   FloppyDiskIcon as Save,
+  PaperPlaneTiltIcon,
 } from '@phosphor-icons/react';
 import type { ComponentType, ReactNode, Dispatch, SetStateAction, MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -37,6 +38,8 @@ interface FileHeaderProps {
   fileDiagWarningCount: number;
   fileContent: FileContent | undefined;
   isSaving: boolean;
+  /** A save sends a suggestion (`FileSource.suggests`): the action reads "Suggest". */
+  suggests?: boolean;
   handleSave: (content: string) => Promise<void>;
   latestContentRef: MutableRefObject<string>;
   discardLabel: string;
@@ -70,6 +73,7 @@ export function FileHeader({
   fileDiagWarningCount,
   fileContent,
   isSaving,
+  suggests = false,
   handleSave,
   latestContentRef,
   discardLabel,
@@ -94,19 +98,19 @@ export function FileHeader({
     <>
       {/* Edit state indicator */}
       {!readOnly && hasUnsavedChanges && (
-        <Badge variant="warning" size="sm" className="shrink-0">
+        <Badge variant="warning">
           <StatusDot tone="warning" pulse />
           {tI18nHardcoded.raw('i18nComplete.text7117f0807129')}
         </Badge>
       )}
       {!readOnly && saveFlash && !hasUnsavedChanges && (
-        <Badge variant="success" size="sm" className="shrink-0">
+        <Badge variant="success">
           <Check className="h-3 w-3" />
           {tI18nHardcoded.raw('i18nComplete.textb5c120b316c2')}
         </Badge>
       )}
       {readOnly && (
-        <Badge variant="muted" size="sm" className="shrink-0 tracking-wider uppercase">
+        <Badge variant="muted">
           {tHardcodedUi.raw('featuresFilesComponentsFileContentRenderer.line554JsxTextViewOnly')}
         </Badge>
       )}
@@ -136,25 +140,33 @@ export function FileHeader({
         <>
           <Button
             variant="default"
-            size="sm"
-            className="h-7 gap-1.5 px-3 text-xs font-medium"
             onClick={() => {
               void handleSave(latestContentRef.current).catch(() => undefined);
             }}
             disabled={isSaving}
-            title={tHardcodedUi.raw(
-              'featuresFilesComponentsFileContentRenderer.line586JsxAttrTitleSaveS',
-            )}
+            title={
+              suggests
+                ? tHardcodedUi.raw('featuresFilesComponentsFileContentRenderer.suggestTitle')
+                : tHardcodedUi.raw('featuresFilesComponentsFileContentRenderer.line586JsxAttrTitleSaveS')
+            }
           >
-            {isSaving ? <Loading className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
-            {tI18nHardcoded.raw('i18nComplete.text1509f561f241')}
+            {isSaving ? (
+              <Loading />
+            ) : suggests ? (
+              <PaperPlaneTiltIcon className="h-3.5 w-3.5" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+            {suggests
+              ? tHardcodedUi.raw('featuresFilesComponentsFileContentRenderer.suggest')
+              : tI18nHardcoded.raw('i18nComplete.text1509f561f241')}
           </Button>
           <Hint label={discardLabel} side="bottom">
             <Button
               variant="ghost"
               size="icon"
               aria-label={discardLabel}
-              className="text-muted-foreground hover:text-foreground h-7 w-7 active:scale-[0.96]"
+              className="text-muted-foreground hover:text-foreground active:scale-[0.96]"
               onClick={handleDiscard}
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -176,7 +188,7 @@ export function FileHeader({
               isHtmlPreview ? tI18nHardcoded.raw('i18nComplete.text6ee818aa2de3') : 'Preview'
             }
             aria-pressed={isHtmlPreview}
-            className={cn('h-7 w-7 active:scale-[0.96]', isHtmlPreview && 'text-primary')}
+            className={cn('active:scale-[0.96]', isHtmlPreview && 'text-primary')}
             onClick={() => setIsHtmlPreview((v) => !v)}
           >
             {isHtmlPreview ? <Code className="h-4 w-4" /> : <Globe className="h-4 w-4" />}
@@ -203,7 +215,7 @@ export function FileHeader({
                 : tI18nHardcoded.raw('i18nComplete.text4f50bda41e87')
             }
             aria-pressed={isJsonTreeView}
-            className={cn('h-7 w-7 active:scale-[0.96]', isJsonTreeView && 'text-primary')}
+            className={cn('active:scale-[0.96]', isJsonTreeView && 'text-primary')}
             onClick={() => setIsJsonTreeView((v) => !v)}
           >
             <Braces className="h-4 w-4" />
@@ -228,7 +240,7 @@ export function FileHeader({
   if (!showHeader) return null;
 
   return (
-    <div className="border-border/50 flex h-10 shrink-0 items-center gap-2 border-b px-3 py-1.5">
+    <div className="border-border flex h-10 shrink-0 items-center gap-2 border-b px-3 py-1.5">
       <div className="flex min-w-0 flex-1 items-center gap-1">
         {Breadcrumbs && <Breadcrumbs filePath={filePath} />}
         {status}
@@ -252,7 +264,7 @@ export function FileHeader({
                 isMarkdownPreview ? tI18nHardcoded.raw('i18nComplete.text6ee818aa2de3') : 'Preview'
               }
               aria-pressed={isMarkdownPreview}
-              className={cn('h-7 w-7 active:scale-[0.96]', isMarkdownPreview && 'text-primary')}
+              className={cn('active:scale-[0.96]', isMarkdownPreview && 'text-primary')}
               onClick={() => setIsMarkdownPreview((v) => !v)}
             >
               {isMarkdownPreview ? <Code className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -265,13 +277,11 @@ export function FileHeader({
 
         <Button
           variant="outline"
-          size="sm"
-          className="h-7 gap-1.5 px-3 text-xs font-medium"
           onClick={handleDownload}
           disabled={!fileContent && !blobUrl && !rawBlob}
           aria-label={tI18nHardcoded.raw('i18nComplete.textd6eafe823591')}
         >
-          <Download className="h-3.5 w-3.5" />
+          <Download />
           {tI18nHardcoded.raw('i18nComplete.textd6eafe823591')}
         </Button>
       </div>

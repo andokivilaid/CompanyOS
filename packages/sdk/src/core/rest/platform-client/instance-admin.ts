@@ -42,12 +42,12 @@ export interface CreateInstanceRequest {
 }
 
 /**
- * @deprecated Standalone instance provisioning was retired. The supported
- * sandbox provider contract is `platinum | daytona`.
+ * @deprecated Standalone instance provisioning was retired. Platinum is the
+ * only sandbox provider: create a project session instead.
  */
 export async function createInstance(_request: CreateInstanceRequest): Promise<never> {
   throw new Error(
-    'Retired instance provisioning is unavailable. Create a project session on platinum (or the legacy daytona fallback).',
+    'Retired instance provisioning is unavailable. Create a project session on platinum.',
   );
 }
 

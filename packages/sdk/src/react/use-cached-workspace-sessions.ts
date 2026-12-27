@@ -5,7 +5,7 @@ import { useCallback, useRef, useSyncExternalStore } from 'react';
 
 import type { ProjectSession } from '../core/rest/projects-client/sessions';
 import { qk } from './query-keys';
-import { readCachedWorkspaceSessions } from './session-cache-write';
+import { isSessionCacheKey, readCachedWorkspaceSessions } from './session-cache-write';
 
 /**
  * The cached rows of `sessionIds` in this project: the rows the session lists
@@ -33,7 +33,9 @@ export function useCachedWorkspaceSessions(
         // Data changes only: observer events never change a row.
         if (event.type !== 'added' && event.type !== 'updated' && event.type !== 'removed') return;
         const key = event.query.queryKey;
-        if (prefix.every((part, index) => key[index] === part)) notify();
+        if (prefix.every((part, index) => key[index] === part) && isSessionCacheKey(projectId, event.query)) {
+          notify();
+        }
       });
     },
     [projectId, queryClient],

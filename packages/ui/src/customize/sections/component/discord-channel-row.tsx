@@ -24,6 +24,7 @@ import { errorToast, successToast } from '../../../primitives/toast';
 import { ChannelAccessPanel } from './channel-access-panel';
 import { DiscordThreadMock } from './channel-mocks';
 import { ChannelDisconnectButton, ChannelRow } from './channel-row';
+import { useChannelFailure } from '../../../internal/hooks/channels/use-channel-delivery-health';
 
 const DISCORD = CHANNELS.discord;
 
@@ -41,6 +42,7 @@ export function DiscordChannelRow({
   const tPages = useTranslations('connectorPages');
   const { data: mode } = useDiscordMode(projectId);
   const { data: install } = useDiscordInstall(projectId);
+  const failure = useChannelFailure(projectId, 'discord');
   const disconnect = useDisconnectDiscord();
   const [usersOpen, setUsersOpen] = useState(false);
   const installUrl = mode?.available ? mode.install_url : null;
@@ -52,6 +54,7 @@ export function DiscordChannelRow({
         name={DISCORD.label}
         connected={Boolean(install)}
         detail={install?.guild_name ?? null}
+        failure={failure}
         hero={{
           title: tPages('discordHeroTitle'),
           connectedTitle: tPages('channelConnectedTitle', { name: DISCORD.label }),
@@ -69,7 +72,7 @@ export function DiscordChannelRow({
             <>
               {channelsAction}
               <OpenDiscordButton guildId={install.guild_id} label={tPages('discordOpen')} />
-              <Button size="sm" variant="ghost" onClick={() => setUsersOpen(true)}>
+              <Button variant="ghost" onClick={() => setUsersOpen(true)}>
                 {t.raw('text2c3059c25723')}
                 {install.access_request_count ? <CountBadge count={install.access_request_count} tone="waiting" /> : null}
               </Button>
@@ -105,7 +108,7 @@ export function DiscordChannelRow({
 /** The connected server in Discord: the web app, or the desktop app when it handles discord.com links. */
 function OpenDiscordButton({ guildId, label }: { guildId: string; label: string }) {
   return (
-    <Button asChild size="sm" variant="ghost">
+    <Button asChild variant="ghost">
       <a href={`https://discord.com/channels/${encodeURIComponent(guildId)}`} target="_blank" rel="noreferrer">
         {label}
       </a>

@@ -3,8 +3,6 @@ import { describe, expect, test } from 'bun:test';
 
 import {
   WORKSPACE_NAME_MAX_LENGTH,
-  readNameParam,
-  withNameParam,
   suggestWorkspaceName,
   validateWorkspaceName,
   workspaceNameMessage,
@@ -82,41 +80,26 @@ describe('workspaceNameMessage', () => {
 });
 
 describe('suggestWorkspaceName', () => {
-  test('every suggestion is a valid name, so /new never opens on "Name is required"', () => {
-    for (let i = 0; i < 16; i += 1) {
-      const steps = [i / 16, ((i * 7) % 16) / 16];
-      let call = 0;
-      const name = suggestWorkspaceName(() => steps[call++ % 2]!);
-      expect(validateWorkspaceName(name)).toEqual({ ok: true, name });
+  test('names the workspace after the owner\'s first name (KRTX-5734)', () => {
+    expect(suggestWorkspaceName({ full_name: 'Ada Lovelace' })).toBe('Ada workspace');
+    expect(suggestWorkspaceName({ name: '  grace hopper ' })).toBe('Grace workspace');
+  });
+
+  test('keeps only the characters the API accepts in a name', () => {
+    expect(suggestWorkspaceName({ full_name: 'Zoë Example' })).toBe('Zoe workspace');
+    expect(suggestWorkspaceName({ full_name: "Jean-Luc O'Example" })).toBe('Jean-Luc workspace');
+  });
+
+  test('falls back to a neutral name without a usable profile name, never the email', () => {
+    for (const metadata of [undefined, {}, { full_name: '' }, { full_name: '   ' }, { name: 42 }, { full_name: '李雷' }, { full_name: '...' }]) {
+      expect(suggestWorkspaceName(metadata)).toBe('My workspace');
     }
   });
 
-  test('is two capitalised words', () => {
-    expect(suggestWorkspaceName(() => 0)).toBe('Amber Atlas');
-    expect(suggestWorkspaceName(() => 0.999)).toBe('Vivid Willow');
-  });
-});
-
-describe('the More options name handoff', () => {
-  test('carries the shown name and reads the same name back', () => {
-    const href = withNameParam('/workspaces/new', '  Bright Comet ');
-    expect(href).toBe('/workspaces/new?name=Bright+Comet');
-    expect(readNameParam(new URL(href, 'http://x').searchParams)).toBe('Bright Comet');
-  });
-
-  test('keeps the params already on the href', () => {
-    expect(withNameParam('/workspaces/new?connect=computer', 'Acme')).toBe(
-      '/workspaces/new?connect=computer&name=Acme',
-    );
-  });
-
-  test('an empty name leaves the href alone', () => {
-    expect(withNameParam('/workspaces/new', '   ')).toBe('/workspaces/new');
-  });
-
-  test('an absent or invalid name reads as null, so the page suggests its own', () => {
-    expect(readNameParam(new URLSearchParams(''))).toBeNull();
-    expect(readNameParam(new URLSearchParams('name=%3Cscript%3E'))).toBeNull();
-    expect(readNameParam(new URLSearchParams(`name=${'a'.repeat(WORKSPACE_NAME_MAX_LENGTH + 1)}`))).toBeNull();
+  test('every suggestion is a valid name, so /new never opens on "Name is required"', () => {
+    for (const metadata of [undefined, { full_name: 'Ada Lovelace' }, { full_name: 'Zoë' }, { full_name: 'x'.repeat(500) }]) {
+      const name = suggestWorkspaceName(metadata);
+      expect(validateWorkspaceName(name)).toEqual({ ok: true, name });
+    }
   });
 });

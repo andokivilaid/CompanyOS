@@ -102,12 +102,11 @@ export function createGateway(rawHooks: GatewayHooks, deps: GatewayDeps = {}) {
   const jsonResponse = (data: unknown, status = 200): Response =>
     new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 
-  /** An ingress that builds its own answer keeps the chat answer's model names (KRTX-3369). */
+  /** An ingress that builds its own answer keeps the chat answer's model names and fallback headers (KRTX-3369). */
   const withModelNames = (chat: Response, answer: Response): Response => {
-    for (const name of ['x-kortix-requested-model', 'x-kortix-model']) {
-      const value = chat.headers.get(name);
-      if (value) answer.headers.set(name, value);
-    }
+    chat.headers.forEach((value, name) => {
+      if (name.startsWith('x-kortix-')) answer.headers.set(name, value);
+    });
     return answer;
   };
 
@@ -301,6 +300,7 @@ export function createGateway(rawHooks: GatewayHooks, deps: GatewayDeps = {}) {
       recordUsage: hooks.recordUsage,
       recordTrace: hooks.recordTrace,
       claudeRefused: hooks.claudeRefused,
+      claudeForbidden: hooks.claudeForbidden,
       notePoolRateLimit: hooks.notePoolRateLimit,
       notePoolUsage: hooks.notePoolUsage,
     }, { upstream: deps.claudeCodeUpstream, logger })

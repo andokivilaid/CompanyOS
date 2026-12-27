@@ -54,7 +54,7 @@ export function EngineGrid() {
   }, [still, held]);
   const focus = held ?? (still ? null : ENGINE[tour % ENGINE.length]!.key);
   return (
-    <div className="border-border mt-16 grid grid-cols-[minmax(0,1fr)] overflow-hidden rounded-xl border lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+    <div className="border-border mt-16 grid grid-cols-[minmax(0,1fr)] overflow-hidden rounded-2xl border lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
       <div className="border-border bg-card/40 border-b lg:border-r lg:border-b-0">
         <div className="border-border text-muted-foreground border-b px-6 py-3 font-mono text-xs">kortix.yaml</div>
         <pre className="overflow-x-auto px-6 py-5 font-mono text-xs leading-6">

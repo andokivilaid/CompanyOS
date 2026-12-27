@@ -115,6 +115,7 @@ await mockGraph(
     '@/components/ui/button': { Button: host('button') },
     '@/components/ui/icon': { Icon: none },
     '@/components/ui/text': { Text: host('text') },
+    '@/components/markdown/markdown-text': { MarkdownText: host('text') },
     '@/components/ui/badge': { Badge: host('badge') },
     '@/lib/icons': {
       CaretRightIcon: none,

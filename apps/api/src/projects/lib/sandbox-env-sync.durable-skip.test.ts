@@ -61,6 +61,11 @@ mock.module('../../shared/db', () => ({
             const rows = [{ onBehalfOf: tokenPerson }];
             return { limit: async () => rows };
           }
+          if ('externalId' in columns) {
+            // The running box an out-of-band push (the scope push) targets.
+            const rows = [{ externalId: 'ext-1', config: { ...durableConfig, serviceKey: 'svc-key' }, status: 'active' }];
+            return { limit: async () => rows };
+          }
           const wantsSession = 'createdBy' in columns;
           const wantsSandboxConfig = !wantsSession && Object.keys(columns).length === 1 && 'config' in columns;
           if (wantsSandboxConfig) sandboxConfigReads += 1;
@@ -106,6 +111,10 @@ mock.module('./network-secret-boundary', () => ({
   resolveSessionNetworkBoundary: async () => [],
 }));
 
+mock.module('../../sandbox-proxy/backend', () => ({
+  resolveSandboxIngress: async () => ({ url: 'https://sandbox.test', headers: {} }),
+}));
+
 type PostedBody = { revision: unknown; refreshModels: unknown };
 let posted: PostedBody[] = [];
 
@@ -126,6 +135,7 @@ const ORIGINAL_FETCH = globalThis.fetch;
 
 const { recordDaemonBootForEnvSync } = await import('./env-sync-durable-state');
 const {
+  pushSessionScopeToSandbox,
   syncSandboxEnvForPrompt,
   __resetPromptModelSignatureCacheForTests,
   __resetBackgroundEnvRefreshForTests,
@@ -143,7 +153,7 @@ function prompt(externalId = 'ext-1') {
     serviceKey: 'svc-key',
     previewUrl: 'https://sandbox.test',
     providerHeaders: {},
-    providerName: 'daytona',
+    providerName: 'platinum',
   });
 }
 
@@ -419,5 +429,52 @@ describe('syncSandboxEnvForPrompt — another replica moved the box', () => {
     await prompt();
     expect(posted).toHaveLength(2);
     expect(posted[1]!.revision).toBe(posted[0]!.revision); // the admin's env, back on the box
+  });
+});
+
+// A person adds their own secret to a running session, then removes it (AD97,
+// session-own-secrets.ts). Each change reaches the box through the scope push,
+// outside the prompt's env sync: the durable record still names the env of the
+// last prompt. When the removal push fails, that record matches the env the
+// next prompt resolves, and the prompt would run on a box that still holds the
+// removed secret.
+describe('syncSandboxEnvForPrompt — a scope push drops the trust', () => {
+  async function addThenFailedRemoval(): Promise<void> {
+    await prompt();
+    expect(posted).toHaveLength(1);
+    snapshotEnv = { EXAMPLE: 'v1', OWN_KEY: 'own' };
+    snapshotNames = ['EXAMPLE', 'OWN_KEY'];
+    snapshotRevision = 'rev-own';
+    expect(await pushSessionScopeToSandbox({ projectId: 'proj-1', sessionId: 'sess-1' })).toEqual({ applied: true });
+    expect(posted).toHaveLength(2);
+    snapshotEnv = { EXAMPLE: 'v1' };
+    snapshotNames = ['EXAMPLE'];
+    snapshotRevision = 'rev-1';
+    const recording = globalThis.fetch;
+    (globalThis as { fetch: unknown }).fetch = async () => {
+      throw new Error('daemon unreachable');
+    };
+    try {
+      expect((await pushSessionScopeToSandbox({ projectId: 'proj-1', sessionId: 'sess-1' })).applied).toBe(false);
+    } finally {
+      (globalThis as { fetch: unknown }).fetch = recording;
+    }
+  }
+
+  test('the next prompt pushes the env without the removed secret on the replica that pushed the scope', async () => {
+    await addThenFailedRemoval();
+
+    await prompt();
+    expect(posted).toHaveLength(3);
+    expect(posted[2]!.revision).toBe(posted[0]!.revision); // the env of the first prompt: the secret is gone
+  });
+
+  test('the next prompt pushes it on a cold replica, which would otherwise skip on the durable record', async () => {
+    await addThenFailedRemoval();
+    __resetPromptModelSignatureCacheForTests();
+
+    await prompt();
+    expect(posted).toHaveLength(3);
+    expect(posted[2]!.revision).toBe(posted[0]!.revision); // the env of the first prompt: the secret is gone
   });
 });

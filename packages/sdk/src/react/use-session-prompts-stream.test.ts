@@ -32,6 +32,8 @@ let connections: FakeConnection[] = [];
 let promptReads = 0;
 /** `sent` of the list read; undefined: an older API that omits it. */
 let listedSent: unknown[] | undefined;
+/** `paired` of the list read; undefined: an older API that omits it. */
+let listedPaired: unknown[] | undefined;
 
 const at = '2026-10-06T10:00:00.000Z';
 const row = (id: string) => ({
@@ -67,10 +69,11 @@ function setup(): void {
   connections = [];
   promptReads = 0;
   listedSent = undefined;
+  listedPaired = undefined;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.endsWith('/prompts')) promptReads += 1;
-    return new Response(JSON.stringify({ prompts: [row('polled')], ...(listedSent ? { sent: listedSent } : {}), observed_at: '2026-10-06T09:00:00.000Z' }), {
+    return new Response(JSON.stringify({ prompts: [row('polled')], ...(listedSent ? { sent: listedSent } : {}), ...(listedPaired ? { paired: listedPaired } : {}), observed_at: '2026-10-06T09:00:00.000Z' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
@@ -210,6 +213,23 @@ test('while connected, the last queue frame keeps the inbox observation fresh', 
   expect(later.atMs).toBeGreaterThan(first.atMs + 2_500);
 });
 
+test('while connected, an empty drained inbox with drainedAtMs still re-notes to keep drainFloorHolds fresh', async () => {
+  await mount(20);
+  await act(async () => connections[0]!.push(hello));
+  await act(async () => connections[0]!.push(queueFrame(1, [row('a')], '2026-10-06T11:00:00.000Z')));
+  await wait(20);
+  await act(async () => connections[0]!.push(queueFrame(2, [], '2026-10-06T11:00:05.000Z')));
+  await wait(20);
+  const drained = useSessionWorkingStore.getState().inbox.s1!;
+  expect(drained.pending).toBe(0);
+  expect(drained.drainedAtMs).toBeDefined();
+  await wait(3_300);
+  const later = useSessionWorkingStore.getState().inbox.s1!;
+  expect(later.pending).toBe(0);
+  expect(later.drainedAtMs).toBe(drained.drainedAtMs);
+  expect(later.atMs).toBeGreaterThan(drained.atMs + 2_500);
+});
+
 test('sent: the list read and the queue frame carry the accepted prompts the log lacks; an older snapshot cannot replace a newer one', async () => {
   listedSent = [sentPrompt('msg_initial')];
   const queue = await mount(60_000);
@@ -234,4 +254,34 @@ test('sent: an API that omits it leaves an empty list', async () => {
   const queue = await mount(60_000);
   await wait(20);
   expect(queue().sent).toEqual([]);
+  // No `paired` either: nothing to pair.
+  expect(queue().paired).toEqual([]);
+});
+
+test('paired: the list read and the queue frame carry the recent id pairings beside sent, under the same freshness', async () => {
+  const pair = (client: string, id: string) => ({ client_message_id: client, message_id: id, wire_message_id: null });
+  listedSent = [];
+  listedPaired = [pair('c1', 'msg_one')];
+  const queue = await mount(60_000);
+  await wait(20);
+  // The log holds it: not in `sent`, still paired.
+  expect(queue().sent).toEqual([]);
+  expect(queue().paired).toEqual([pair('c1', 'msg_one')]);
+
+  await act(async () => connections[0]!.push(hello));
+  const framed = queueFrameWithSent(1, [], '2026-10-06T11:00:00.000Z');
+  await act(async () => connections[0]!.push({ ...framed, payload: { ...framed.payload, paired: [pair('c1', 'msg_one'), pair('c2', 'msg_two')] } }));
+  await wait(10);
+  expect(queue().paired.map((p) => p.client_message_id)).toEqual(['c1', 'c2']);
+
+  // An older snapshot cannot replace a newer one.
+  const stale = queueFrameWithSent(2, [], '2026-10-06T10:30:00.000Z');
+  await act(async () => connections[0]!.push({ ...stale, payload: { ...stale.payload, paired: [] } }));
+  await wait(10);
+  expect(queue().paired.map((p) => p.client_message_id)).toEqual(['c1', 'c2']);
+
+  // A newer frame from an API that omits `paired` empties it.
+  await act(async () => connections[0]!.push(queueFrameWithSent(3, [], '2026-10-06T11:30:00.000Z')));
+  await wait(10);
+  expect(queue().paired).toEqual([]);
 });

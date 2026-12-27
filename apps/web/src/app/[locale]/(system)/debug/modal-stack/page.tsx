@@ -165,7 +165,7 @@ const INSPECTOR_Z = 2147483000;
 
 function LayerInspector() {
   const snapshot = useSyncExternalStore(subscribeToBody, readOpenLayers, serverLayers);
-  if (snapshot === null) return null;
+  if (snapshot === null || typeof document === 'undefined') return null;
 
   const layers = JSON.parse(snapshot) as InspectedLayer[];
   const results = layers.map((layer, index) => {
@@ -180,7 +180,7 @@ function LayerInspector() {
     <div
       aria-hidden
       data-testid="modal-stack-inspector"
-      className="bg-popover pointer-events-none fixed right-4 bottom-4 w-72 space-y-2 rounded-md border px-4 py-3 shadow-xl"
+      className="bg-popover pointer-events-none fixed right-4 bottom-4 w-72 space-y-2 rounded-lg border px-4 py-3 shadow-md"
       style={{ zIndex: INSPECTOR_Z }}
     >
       <div className="flex items-center justify-between gap-3">
@@ -238,10 +238,10 @@ function SiblingScenario() {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" onClick={() => setOne(0, true)}>
+        <Button variant="secondary" onClick={() => setOne(0, true)}>
           Open modal 1
         </Button>
-        <Button size="sm" variant="outline" onClick={() => setOpen([true, true, true])}>
+        <Button variant="outline" onClick={() => setOpen([true, true, true])}>
           Open all three at once
         </Button>
       </CardContent>
@@ -258,7 +258,6 @@ function SiblingScenario() {
               otherIndex === index ? null : (
                 <Button
                   key={otherName}
-                  size="sm"
                   variant={open[otherIndex] ? 'outline' : 'secondary'}
                   onClick={() => setOne(otherIndex, !open[otherIndex])}
                 >
@@ -270,7 +269,7 @@ function SiblingScenario() {
             )}
             {index === 2 ? (
               <Select defaultValue="eu">
-                <SelectTrigger className="w-40" size="sm">
+                <SelectTrigger className="w-40" size="md">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -303,11 +302,10 @@ function NestedScenario() {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" onClick={() => setOuter(true)}>
+        <Button variant="secondary" onClick={() => setOuter(true)}>
           Open outer modal
         </Button>
         <Button
-          size="sm"
           variant="outline"
           onClick={() => {
             setOuter(true);
@@ -325,7 +323,7 @@ function NestedScenario() {
           treeDepth={1}
           widthLevel={0}
         >
-          <Button size="sm" variant="secondary" onClick={() => setInner(true)}>
+          <Button variant="secondary" onClick={() => setInner(true)}>
             Open middle modal
           </Button>
           <Modal open={inner} onOpenChange={setInner}>
@@ -337,7 +335,7 @@ function NestedScenario() {
             >
               <Modal>
                 <ModalTrigger asChild>
-                  <Button size="sm" variant="secondary">
+                  <Button variant="secondary">
                     Open inner modal
                   </Button>
                 </ModalTrigger>
@@ -372,7 +370,7 @@ function MixedScenario() {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap gap-2">
-        <Button size="sm" variant="secondary" onClick={() => setModal(true)}>
+        <Button variant="secondary" onClick={() => setModal(true)}>
           Open project settings
         </Button>
       </CardContent>
@@ -384,10 +382,10 @@ function MixedScenario() {
           treeDepth={1}
           widthLevel={0}
         >
-          <Button size="sm" variant="secondary" onClick={() => setSheet(true)}>
+          <Button variant="secondary" onClick={() => setSheet(true)}>
             Open details sheet
           </Button>
-          <Button size="sm" variant="destructive" onClick={() => setConfirm(true)}>
+          <Button variant="destructive" onClick={() => setConfirm(true)}>
             Delete project
           </Button>
         </DemoModalContent>
@@ -401,7 +399,7 @@ function MixedScenario() {
           </SheetHeader>
           <SheetBody>
             <DepthReadout legacyDepth={null} />
-            <Button size="sm" variant="destructive" onClick={() => setConfirm(true)}>
+            <Button variant="destructive" onClick={() => setConfirm(true)}>
               Delete project
             </Button>
           </SheetBody>

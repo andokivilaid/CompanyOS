@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import type { CostSeriesPoint } from '@kortix/sdk';
 
 import { cn } from '@kortix/ui';
@@ -53,12 +54,25 @@ export function maxDailyCost(
   return max;
 }
 
+// Hoisted per-locale `Intl.DateTimeFormat` cache: avoids constructing up to
+// 25 rows × 30 days = 750 ICU formatters on every render of the cost table.
+const dayFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getDayFormatter(locale: string): Intl.DateTimeFormat {
+  let formatter = dayFormatterCache.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'UTC',
+    });
+    dayFormatterCache.set(locale, formatter);
+  }
+  return formatter;
+}
+
 function formatDay(day: string, locale: string): string {
-  return new Date(`${day}T00:00:00Z`).toLocaleDateString(locale, {
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  });
+  return getDayFormatter(locale).format(new Date(`${day}T00:00:00Z`));
 }
 
 export interface CostDayStripProps {
@@ -70,9 +84,20 @@ export interface CostDayStripProps {
   series: readonly CostSeriesPoint[] | null | undefined;
   max: number;
   locale: string;
+  /** Optional stable row label used by memoization when `describe` is created inline. */
+  workspaceName?: string;
   /** The strip's accessible summary, from its busiest day (formatted date and
    *  USD), or `null` when the workspace had no spend in the window. */
   describe: (peak: { day: string; usd: number } | null) => string;
+}
+
+function sameDays(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 /**
@@ -82,34 +107,44 @@ export interface CostDayStripProps {
  * up to 25 rows of 30 cells, and 750 tooltip instances cost more than they
  * explain. Assistive technology gets one summary for the whole strip.
  */
-export function CostDayStrip({ days, series, max, locale, describe }: CostDayStripProps) {
-  if (days.length === 0 || series === null) return null;
-  if (!series) {
-    return <Skeleton className="h-5 w-full rounded-sm" />;
-  }
+export const CostDayStrip = memo(
+  function CostDayStrip({ days, series, max, locale, describe }: CostDayStripProps) {
+    if (days.length === 0 || series === null) return null;
+    if (!series) {
+      return <Skeleton className="h-5 w-full rounded-md" />;
+    }
 
-  const byDay = new Map(series.map((point) => [point.day, point.total_cost]));
-  const peak = series.reduce<CostSeriesPoint | null>(
-    (best, point) => (point.total_cost > (best?.total_cost ?? 0) ? point : best),
-    null,
-  );
-  const summary = describe(peak ? { day: formatDay(peak.day, locale), usd: peak.total_cost } : null);
+    const byDay = new Map(series.map((point) => [point.day, point.total_cost]));
+    const peak = series.reduce<CostSeriesPoint | null>(
+      (best, point) => (point.total_cost > (best?.total_cost ?? 0) ? point : best),
+      null,
+    );
+    const summary = describe(peak ? { day: formatDay(peak.day, locale), usd: peak.total_cost } : null);
 
-  return (
-    <div role="img" aria-label={summary} className="flex h-5 w-full gap-px overflow-hidden rounded-sm">
-      {days.map((day) => {
-        const value = byDay.get(day) ?? 0;
-        return (
-          <span
-            key={day}
-            title={`${formatDay(day, locale)} · ${formatSessionCostCredits(value, locale)}`}
-            className={cn('min-w-0 flex-1', LEVEL_CLASS[heatLevel(value, max)])}
-          />
-        );
-      })}
-    </div>
-  );
-}
+    return (
+      <div role="img" aria-label={summary} className="flex h-5 w-full gap-px overflow-hidden rounded-md">
+        {days.map((day) => {
+          const value = byDay.get(day) ?? 0;
+          return (
+            <span
+              key={day}
+              title={`${formatDay(day, locale)} · ${formatSessionCostCredits(value, locale)}`}
+              className={cn('min-w-0 flex-1', LEVEL_CLASS[heatLevel(value, max)])}
+            />
+          );
+        })}
+      </div>
+    );
+  },
+  (prev, next) =>
+    prev.series === next.series &&
+    prev.max === next.max &&
+    prev.locale === next.locale &&
+    sameDays(prev.days, next.days) &&
+    (prev.workspaceName !== undefined || next.workspaceName !== undefined
+      ? prev.workspaceName === next.workspaceName
+      : prev.describe === next.describe),
+);
 
 /** The ramp as a key: `Less ▢▢▢▢▢ More`, the words passed in by the caller. */
 export function CostDayStripLegend({ less, more }: { less: string; more: string }) {

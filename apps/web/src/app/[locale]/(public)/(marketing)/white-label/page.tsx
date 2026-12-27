@@ -23,7 +23,7 @@ export { generateMetadata };
 
 function Bullets({ title, items }: { title: string; items: readonly string[] }): ReactNode {
   return (
-    <div className="border-border bg-card flex h-full flex-col rounded-sm border p-6 sm:p-8">
+    <div className="border-border bg-card flex h-full flex-col rounded-md border p-6 sm:p-8">
       <h3 className="text-foreground text-lg leading-tight font-medium">{title}</h3>
       <ul className="mt-6 space-y-4">
         {items.map((item) => (
@@ -117,7 +117,7 @@ export default async function WhiteLabelPage(): Promise<ReactNode> {
         <SectionHeader eyebrow={steps.eyebrow} title={steps.title} description={steps.sub} />
         <div className="mt-10 grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
           <Reveal delay={0.06} className="lg:col-span-7">
-            <ol className="border-border bg-card overflow-hidden rounded-sm border">
+            <ol className="border-border bg-card overflow-hidden rounded-md border">
               {steps.items.map((item, i) => (
                 <li
                   key={item.n}

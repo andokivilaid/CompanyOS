@@ -101,10 +101,14 @@ if (!audioOnly) {
       for (const f of chunk) {
         await page.evaluate((n) => window.__film!.seek(n), f);
         // Raw CDP ignores the emulated device scale unless the clip carries it.
+        // captureBeyondViewport makes Chrome paint the whole clip for the
+        // capture: without it, a busy machine left one worker's frames with
+        // an unpainted white band at the bottom (see films.md, renderer notes).
         const { data } = await cdp.send('Page.captureScreenshot', {
           format: 'jpeg',
           quality: 95,
           clip: { x: 0, y: 0, width: size.w, height: size.h, scale },
+          captureBeyondViewport: true,
         });
         writeFileSync(join(FRAMES, `${String(f / step).padStart(5, '0')}.jpg`), Buffer.from(data, 'base64'));
         if (++done % 240 === 0) {

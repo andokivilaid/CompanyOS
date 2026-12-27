@@ -21,6 +21,7 @@ function toGitCommit(c: ProjectCommit): GitCommit {
     shortHash: c.short_hash,
     author: c.author_name,
     authorEmail: c.author_email,
+    authorKind: c.author_kind,
     date: c.committed_at || c.authored_at,
     timestamp,
     subject: c.subject,
@@ -79,9 +80,4 @@ export async function getFileCommitDiff(
     deletions: file?.deletions ?? 0,
     status: status as FileCommitDiff['status'],
   };
-}
-
-// Kept for API parity with the legacy stub — not currently used.
-export async function getFileAtCommit(): Promise<string> {
-  return '';
 }

@@ -28,6 +28,16 @@ function GenuiMap(props: GenuiComponentProps) {
   );
 }
 
+// The connector flow and the provider dialog load with the first connect card.
+const LazyConnectApps = lazy(() => import('./connect-apps').then((module) => ({ default: module.GenuiConnectApps })));
+function GenuiConnectApps(props: GenuiComponentProps) {
+  return (
+    <Suspense fallback={GenuiPending(props.node)}>
+      <LazyConnectApps {...props} />
+    </Suspense>
+  );
+}
+
 export const webGenuiComponents: GenuiComponentMap = {
   Stack: GenuiStack,
   Card: GenuiCard,
@@ -44,6 +54,7 @@ export const webGenuiComponents: GenuiComponentMap = {
   Map: GenuiMap,
   Steps: GenuiSteps,
   Checklist: GenuiChecklist,
+  ConnectApps: GenuiConnectApps,
   Badge: GenuiBadge,
   Callout: GenuiCallout,
   Image: GenuiImage,

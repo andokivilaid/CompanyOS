@@ -114,6 +114,7 @@ import { DiscordChannelRow } from '../component/discord-channel-row';
 import { SlackChannelMock, SlackConnectCard } from '../component/slack-connect-card';
 import { ChannelHeroLayoutProvider } from '../component/channel-hero-frame';
 import { EmailHero } from '../../connectors/detail/email-inboxes';
+import { PhoneHero } from '../../connectors/detail/phone-numbers';
 import { ChannelBrandMark } from '../../../session/turn/channel-brand';
 import {
   type ChannelModelKey,
@@ -161,6 +162,12 @@ import {
 import { UiLink as Link, useUiPathname, useUiRouter, useUiSearchParams } from '../../../providers/ui-provider';
 import { useEffect, useMemo, useState } from 'react';
 import { useTunnelConnections } from '@kortix/sdk/react';
+import {
+  platformFailure,
+  useChannelDeliveryHealth,
+  useChannelFailure,
+  type ChannelDeliveryHealth,
+} from '../../../internal/hooks/channels/use-channel-delivery-health';
 import { ComputerHero } from '../../connectors/detail/computer-app-page';
 import { FeatureGateScreen } from '../../shared/feature-gate-screen';
 import {
@@ -189,7 +196,10 @@ export function ChannelsSection({ projectId, platform }: { projectId: string; pl
   // no surface, and its inboxes are never read (EmailHero is not mounted).
   const emailFlag = useFeatureFlag(projectId, 'email_channel');
   const emailEnabled = emailFlag.enabled;
-  const loading = loadingInstall || loadingMode || emailFlag.isLoading;
+  // Phone numbers (Telnyx) are experimental behind `phone_channel`, like email.
+  const phoneFlag = useFeatureFlag(projectId, 'phone_channel');
+  const phoneEnabled = phoneFlag.enabled;
+  const loading = loadingInstall || loadingMode || emailFlag.isLoading || phoneFlag.isLoading;
   const tPages = useTranslations('connectorPages');
   const oauthInstallUrl = mode?.oauth_available ? mode.install_url : null;
   const canWrite =
@@ -207,9 +217,14 @@ export function ChannelsSection({ projectId, platform }: { projectId: string; pl
 
   // Every channel draws as a hero, connected or not: its own page shows one
   // platform, the Channels tab every platform, one under the other.
+  // A failing channel comes first: its alert links here, and the reason must be in view.
+  const health = useChannelDeliveryHealth(projectId).data;
   const platforms: ChannelPlatform[] = platform
     ? [platform]
-    : CHANNEL_PLATFORM_IDS.filter((pf) => pf !== 'email' || emailEnabled);
+    : failingFirst(
+        CHANNEL_PLATFORM_IDS.filter((pf) => (pf !== 'email' || emailEnabled) && (pf !== 'phone' || phoneEnabled)),
+        health,
+      );
   // The Kortix tab also holds the computer, where this deployment can pair one
   // (the machine list answers 503 where computers are off).
   const computersEnabled = useTunnelConnections({ refetchInterval: false }).isSuccess;
@@ -251,6 +266,9 @@ export function ChannelsSection({ projectId, platform }: { projectId: string; pl
       case 'email':
         // Each inbox is an account on `kortix_email`: the hero counts them, Manage lists them.
         return <EmailHero projectId={projectId} canWrite={canWrite} />;
+      case 'phone':
+        // Each number is an account on `kortix_phone`: the hero counts them, Manage lists them.
+        return <PhoneHero projectId={projectId} canWrite={canWrite} />;
       case 'telegram':
         return <TelegramChannelRow projectId={projectId} canWrite={canWrite} />;
       case 'discord': {
@@ -282,6 +300,17 @@ export function ChannelsSection({ projectId, platform }: { projectId: string; pl
     );
   }
 
+  // The Phone page with the flag off: the standard flag-off screen, with its enable action.
+  if (platform === 'phone' && !phoneFlag.isLoading && !phoneEnabled) {
+    return (
+      <FeatureGateScreen
+        featureKey="phone_channel"
+        featureName={tPages('phoneGateName')}
+        description={tPages('phoneGateDescription')}
+      />
+    );
+  }
+
   return (
     /* Full width of the Connectors shell: the heroes are split cards whose
        chat preview needs the room. No heading and no scroll container here;
@@ -289,7 +318,7 @@ export function ChannelsSection({ projectId, platform }: { projectId: string; pl
     <ChannelHeroLayoutProvider>
       <div className="w-full space-y-6">
         {loading
-          ? platforms.map((pf) => <Skeleton key={pf} className="h-72 w-full rounded-lg" />)
+          ? platforms.map((pf) => <Skeleton key={pf} className="h-72 w-full rounded-xl" />)
           : platforms.map((pf) => (
               <div key={pf} className="space-y-4">
                 {hero(pf)}
@@ -326,6 +355,7 @@ function SlackChannelRow({
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tPages = useTranslations('connectorPages');
   const disconnect = useDisconnectSlack();
+  const failure = useChannelFailure(projectId, 'slack');
 
   return (
     <ChannelRow
@@ -333,6 +363,7 @@ function SlackChannelRow({
       name="Slack"
       connected
       detail={installation.workspaceName ?? installation.workspaceId}
+      failure={failure}
       pitch={tI18nComplete.raw('text9bd1c37ed121')}
       hero={{
         title: tI18nComplete.raw('text89e9e20668f3'),
@@ -365,7 +396,7 @@ function SlackChannelRow({
 function ChannelsButton({ count, onOpen }: { count: number; onOpen: () => void }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   return (
-    <Button size="sm" variant="secondary" className="gap-1" onClick={onOpen}>
+    <Button variant="secondary" className="gap-1" onClick={onOpen}>
       {tI18nComplete('text5dae52a3f448', { count })}
       <CaretRightIcon className="size-3.5 shrink-0" />
     </Button>
@@ -490,9 +521,9 @@ function ChannelBindingsDialog({
                   setQuery('');
                 }}
               >
-                <TabsList size="xs">
+                <TabsList type="secondary" size="sm" className="justify-start">
                   {tabs.map((t) => (
-                    <TabsTrigger key={t.platform} value={t.platform} className="gap-1.5">
+                    <TabsTrigger key={t.platform} value={t.platform} className="gap-1.5 text-xs">
                       {isChannelPlatform(t.platform) ? CHANNELS[t.platform].label : t.platform}
                       <span className="text-muted-foreground tabular-nums">{t.count}</span>
                     </TabsTrigger>
@@ -509,15 +540,14 @@ function ChannelBindingsDialog({
                   placeholder={tI18nComplete.raw('text49c266baaaa7')}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  size="sm"
                 />
                 <InputGroupSearchClear onClick={() => setQuery('')} />
               </InputGroupSearch>
             ) : null}
             {bindingsQuery.isLoading ? (
               <div className="space-y-2">
-                <Skeleton className="h-12 rounded-md" />
-                <Skeleton className="h-12 rounded-md" />
+                <Skeleton className="h-12 rounded-lg" />
+                <Skeleton className="h-12 rounded-lg" />
               </div>
             ) : visible.length === 0 ? (
               <p className="text-muted-foreground px-3 py-6 text-center text-xs">
@@ -546,7 +576,7 @@ function ChannelBindingsDialog({
             )}
           </ModalBody>
           <ModalFooter className="pt-2 pb-5">
-            <Button type="button" variant="outline-ghost" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               {tI18nComplete.raw('text11a6767d5674')}
             </Button>
           </ModalFooter>
@@ -750,7 +780,7 @@ function ChannelSettingsModalContent({
         {/* The header and footer take 153px: the whole form fits from 720px tall,
             and the footer stays on screen at the 720 × 480 desktop minimum. */}
         <ModalBody className="max-h-[calc(100dvh-15rem)] space-y-5 overflow-y-auto pt-4">
-          <div className="bg-popover flex min-w-0 items-center gap-3 rounded-md border px-3 py-2.5">
+          <div className="bg-popover flex min-w-0 items-center gap-3 rounded-lg border px-3 py-2.5">
             <BindingBrandMark platform={binding.platform} />
             <div className="min-w-0">
               <p className="truncate text-sm font-medium" title={binding.channelId}>
@@ -809,7 +839,7 @@ function ChannelSettingsModalContent({
                   onValueChange={(v) => setPolicyDraft(v as ChannelBinding['conversationPolicy'])}
                   disabled={!canWrite}
                 >
-                  <SelectTrigger className="h-9 w-full">
+                  <SelectTrigger className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -830,7 +860,7 @@ function ChannelSettingsModalContent({
         <ModalFooter className="pt-2 pb-5 sm:justify-between">
           {/* The way out is back to the list, for every member; unsaved
               picks are dropped. */}
-          <Button type="button" variant="outline-ghost" className="gap-1" onClick={onBack}>
+          <Button type="button" variant="outline" className="gap-1" onClick={onBack}>
             <CaretLeftIcon className="size-3.5 shrink-0" />
             {tI18nComplete.raw('text76900f1bfd16')}
           </Button>
@@ -1059,6 +1089,7 @@ function TeamsChannelRow({
   const { data: install } = useTeamsInstall(projectId);
   const { data: mode } = useTeamsMode(projectId);
   const disconnect = useDisconnectTeams();
+  const failure = useChannelFailure(projectId, 'teams');
 
   const connected = Boolean(install);
   const installUrl = mode?.orgConsentUrl ?? null;
@@ -1090,6 +1121,7 @@ function TeamsChannelRow({
       name="Microsoft Teams"
       connected={connected}
       detail={detail}
+      failure={failure}
       pitch={tI18nComplete.raw('text9225e456b795')}
       hero={{
         title: tI18nComplete.raw('textc1bd5ca19f5f'),
@@ -1105,14 +1137,14 @@ function TeamsChannelRow({
           {!canWrite ? null : connected ? (
           <>
             {deepLinkUrl ? (
-              <Button size="sm" variant="secondary" asChild>
+              <Button variant="secondary" asChild>
                 <Link href={deepLinkUrl} target="_blank" rel="noopener noreferrer">
                   {tI18nComplete.raw('text1fece1858ee9')}
                 </Link>
               </Button>
             ) : null}
             {retryUrl ? (
-              <Button size="sm" variant="secondary" asChild>
+              <Button variant="secondary" asChild>
                 <Link href={retryUrl} target="_blank" rel="noopener noreferrer">
                   {retryLabel}
                 </Link>
@@ -1143,3 +1175,16 @@ function TeamsChannelRow({
   );
 }
 
+/** The platforms in their usual order, the ones with an open failure streak first. */
+export function failingFirst(
+  platforms: readonly ChannelPlatform[],
+  health: readonly ChannelDeliveryHealth[] | undefined,
+): ChannelPlatform[] {
+  const failing: ChannelPlatform[] = [];
+  const rest: ChannelPlatform[] = [];
+  for (const pf of platforms) {
+    if (platformFailure(health, pf)) failing.push(pf);
+    else rest.push(pf);
+  }
+  return [...failing, ...rest];
+}

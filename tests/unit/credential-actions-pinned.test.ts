@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, test } from 'vitest';
@@ -76,5 +76,27 @@ describe('credential-holding workflows pin remote actions to SHAs', () => {
     const r = run(fixture(pinnedSubpath));
     expect(r.stdout).toMatch(/credentialWorkflowViolations=0\b/);
     expect(r.status).toBe(0);
+  });
+});
+
+describe('deploy workflows pin npx package versions', () => {
+  const workflowsDir = join(root, '.github', 'workflows');
+  const npxLines = readdirSync(workflowsDir)
+    .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'))
+    .flatMap((name) =>
+      readFileSync(join(workflowsDir, name), 'utf8')
+        .split('\n')
+        .map((line, index) => ({ name, line: line.replace(/#.*$/, '').trim(), number: index + 1 }))
+        .filter(({ line }) => /(^|[\s;&|(])npx\s/.test(line)),
+    );
+
+  test('every npx invocation names an exact package version', () => {
+    const specOf = (line: string): string => {
+      const after = line.slice(line.search(/(^|[\s;&|(])npx\s/)).replace(/^[\s;&|(]*npx\s+/, '');
+      return after.split(/\s+/).find((token) => !token.startsWith('-') && !token.includes('$')) ?? '';
+    };
+    const floating = npxLines.filter(({ line }) => !/@\d+\.\d+\.\d+/.test(specOf(line)));
+    expect(npxLines.length).toBeGreaterThan(0);
+    expect(floating.map(({ name, number, line }) => `${name}:${number} ${line}`)).toEqual([]);
   });
 });

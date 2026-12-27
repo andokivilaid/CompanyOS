@@ -48,13 +48,13 @@ function AccessPanel() {
   const { roleTable } = localizeContent(tMarketing);
 
   return (
-    <ul className="bg-background flex flex-col divide-y rounded-lg border">
+    <ul className="bg-background flex flex-col divide-y rounded-xl border">
       {roleTable.map((r) => (
         <li key={r.scope} className="flex flex-col gap-2 p-4">
           <span className={caption}>{r.scope}</span>
           <div className="flex flex-wrap gap-2">
             {r.roles.map((role) => (
-              <span key={role} className="text-foreground rounded-sm border px-2 py-0.5 text-sm">
+              <span key={role} className="text-foreground rounded-md border px-2 py-0.5 text-sm">
                 {role}
               </span>
             ))}
@@ -70,7 +70,7 @@ function AuditPanel() {
   const { auditOutputs } = localizeContent(tMarketing);
 
   return (
-    <ul className="bg-background flex flex-col divide-y rounded-lg border">
+    <ul className="bg-background flex flex-col divide-y rounded-xl border">
       {auditOutputs.map((o) => (
         <li key={o.k} className="flex flex-col gap-1 p-4">
           <span className="text-foreground text-base font-medium">{o.k}</span>

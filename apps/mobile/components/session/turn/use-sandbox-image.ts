@@ -1,16 +1,21 @@
+import { useMemo } from 'react';
+import { isSessionAttachmentRef, sessionAttachmentDownloadRequest } from '@kortix/sdk';
 import { useSandboxContext } from '@/contexts/SandboxContext';
+import { useSessionFileSource } from '@/components/session/SessionFileScope';
 import { useSandboxImage as useSdkSandboxImage } from '@kortix/sdk/react';
 
-// The sandbox binding of the SDK's sandbox-image loader (`useSandboxImage` in
-// `@kortix/sdk/react`): the sandbox origin comes from SandboxContext; the HEAD
-// probe, auth headers, size gate, probe cache and the one fresh-token retry
-// live in the SDK.
 export function useSandboxImage(filePath: string, enabled: boolean) {
   const { sandboxUrl } = useSandboxContext();
-  return useSdkSandboxImage({ sandboxUrl, filePath, enabled });
+  const source = useSessionFileSource();
+  const request = useMemo(() => isSessionAttachmentRef(filePath)
+    ? () => sessionAttachmentDownloadRequest(filePath)
+    : source ? (signal: AbortSignal) => source.files.downloadRequest(filePath, signal) : undefined, [source, filePath]);
+  return useSdkSandboxImage({ sandboxUrl, filePath, enabled, request });
 }
 
-/** The open session's sandbox origin: the scope of the shared image store's path keys (`lib/files/shared-image`). */
+/** Legacy cache scope. Volume-backed images must revalidate before a read. */
 export function useSandboxUrl(): string | undefined {
-  return useSandboxContext().sandboxUrl;
+  const { sandboxUrl } = useSandboxContext();
+  const source = useSessionFileSource();
+  return source?.key ?? sandboxUrl;
 }

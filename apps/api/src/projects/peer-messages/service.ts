@@ -55,7 +55,7 @@ import { db } from '../../shared/db';
 import { trackDetached } from '../../shared/drain';
 import { isUuid } from '../../shared/validate';
 import { qualifiedColumn } from '../../shared/sql-qualified-column';
-import { buildSessionTranscriptDigest, lastAssistantAnswer } from '../lib/session-transcript';
+import { readLastTurnAnswer } from '../lib/session-last-answer';
 import { RESULT_EXCERPT_KEY, RESULT_EXCERPT_MAX_CHARS, plainExcerpt, readSessionBoards, sessionInbound, sessionTeamLead } from '../lib/session-board';
 import { projectSessionMetadataMerge } from '../lib/session-metadata-merge';
 import { sessionTitleFromMetadata } from '../lib/session-title-placeholder';
@@ -347,14 +347,17 @@ function deliveredNote(to: ReachableAgent): string {
   return `Sent to ${to.handle}. It starts a turn to read it, waking first if it is stopped.`;
 }
 
-async function expireHeld(receiverId: string): Promise<void> {
-  await db.update(sessionPeerMessages)
+/** Marks the receiver's held messages past their window expired; true when it marked one. */
+async function expireHeld(receiverId: string): Promise<boolean> {
+  const expired = await db.update(sessionPeerMessages)
     .set({ status: 'expired', decidedAt: new Date() })
     .where(and(
       eq(sessionPeerMessages.toSessionId, receiverId),
       eq(sessionPeerMessages.status, 'held'),
       lte(sessionPeerMessages.expiresAt, new Date()),
-    ));
+    ))
+    .returning({ id: sessionPeerMessages.id });
+  return expired.length > 0;
 }
 
 /** Insert a peer row, with its delivery row when it is delivered, in one transaction; then kick the drain. */
@@ -500,14 +503,16 @@ export async function sendPeerMessage(input: {
 // ── Listing and deciding ────────────────────────────────────────────────────
 
 export async function listPeerMessages(sessionId: string, direction: 'in' | 'out' | 'both'): Promise<PeerMessage[]> {
-  await expireHeld(sessionId);
   const where = direction === 'in'
     ? eq(sessionPeerMessages.toSessionId, sessionId)
     : direction === 'out'
       ? eq(sessionPeerMessages.fromSessionId, sessionId)
       : or(eq(sessionPeerMessages.toSessionId, sessionId), eq(sessionPeerMessages.fromSessionId, sessionId));
-  const rows = await db.select().from(sessionPeerMessages).where(where).orderBy(desc(sessionPeerMessages.createdAt)).limit(PEER_LIST_MAX);
-  return rows.map(serializePeerMessage);
+  const read = async () => db.select().from(sessionPeerMessages).where(where).orderBy(desc(sessionPeerMessages.createdAt)).limit(PEER_LIST_MAX);
+  const [expired, readNow] = await Promise.all([expireHeld(sessionId), read()]);
+  // Read again when a message expired meanwhile, here or in another process: a held one past its window never lists as held.
+  const stale = expired || readNow.some((row) => row.toSessionId === sessionId && row.status === 'held' && row.expiresAt !== null && row.expiresAt <= new Date());
+  return (stale ? await read() : readNow).map(serializePeerMessage);
 }
 
 /**
@@ -565,8 +570,7 @@ export async function recordResultExcerpt(sessionId: string): Promise<string | n
   try {
     const session = await loadSession(sessionId);
     if (!session) return null;
-    const transcript = await buildSessionTranscriptDigest({ session, limit: 12, maxChars: RESULT_EXCERPT_MAX_CHARS * 2 });
-    const answer = lastAssistantAnswer(transcript);
+    const answer = await readLastTurnAnswer(session.sessionId, { limit: 12, maxChars: RESULT_EXCERPT_MAX_CHARS * 2 });
     if (!answer || !answer.text) return null;
     const excerpt = plainExcerpt(answer.text).slice(0, RESULT_EXCERPT_MAX_CHARS);
     await db.update(projectSessions)
@@ -648,8 +652,7 @@ export async function firePeerIdleNotices(input: {
 export async function lastTurnAnswer(sessionId: string): Promise<{ id: string | null; text: string } | null> {
   const session = await loadSession(sessionId);
   if (!session) return null;
-  const transcript = await buildSessionTranscriptDigest({ session, limit: 24, maxChars: 40_000 });
-  const answer = lastAssistantAnswer(transcript);
+  const answer = await readLastTurnAnswer(session.sessionId, { limit: 24, maxChars: 40_000 });
   return answer && answer.text ? { id: answer.id, text: answer.text } : null;
 }
 

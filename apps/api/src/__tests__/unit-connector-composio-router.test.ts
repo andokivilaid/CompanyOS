@@ -64,7 +64,7 @@ describe('connector router provider-neutral connect routes', () => {
       deps({
         listSessionConnectRequests: async (projectId, sessionId, userId) => [
           { slug: 'gmail', name: 'Gmail', app: 'gmail', provider: 'composio', connected: false, connection_id: 'c1', owner_type: 'project', label: 'Gmail', connected_as: null },
-          { slug: `${projectId}:${sessionId}`, name: 'Slack', app: 'slack', provider: 'pipedream', connected: true, connection_id: userId, owner_type: 'member', label: 'Slack', connected_as: 'person@example.com' },
+          { slug: `${projectId}:${sessionId}`, name: 'Slack', app: 'slack', provider: 'composio', connected: true, connection_id: userId, owner_type: 'member', label: 'Slack', connected_as: 'person@example.com' },
         ],
       }),
     );
@@ -77,7 +77,7 @@ describe('connector router provider-neutral connect routes', () => {
       connectors: [
         { slug: 'gmail', name: 'Gmail', app: 'gmail', provider: 'composio', connected: false, connection_id: 'c1', owner_type: 'project', label: 'Gmail', connected_as: null },
         // The caller's user id reaches the dep, which lists only their own private rows.
-        { slug: `${PROJECT}:session-abc`, name: 'Slack', app: 'slack', provider: 'pipedream', connected: true, connection_id: 'user-1', owner_type: 'member', label: 'Slack', connected_as: 'person@example.com' },
+        { slug: `${PROJECT}:session-abc`, name: 'Slack', app: 'slack', provider: 'composio', connected: true, connection_id: 'user-1', owner_type: 'member', label: 'Slack', connected_as: 'person@example.com' },
       ],
     });
   });
@@ -189,47 +189,5 @@ describe('connector router provider-neutral connect routes', () => {
       connectionId,
     });
     expect(calls).toEqual(['connect:github:kortix://success', `finalize:github:${connectionId}:req_1`]);
-  });
-
-  test('legacy Pipedream deps remain a rollback path', async () => {
-    const app = createConnectorRouter(deps({
-      pipedreamConnect: async () => ({ app: 'github', token: 'rollback-token' }),
-      pipedreamFinalize: async () => ({ connected: true, accountId: 'pd-account' }),
-    }));
-    const connect = await request(app, `/projects/${PROJECT}/connectors/github/connect`, { method: 'POST', headers: ADMIN });
-    expect(await connect.json()).toEqual({ provider: 'pipedream', app: 'github', token: 'rollback-token' });
-    const finalize = await request(app, `/projects/${PROJECT}/connectors/github/connect/finalize`, { method: 'POST', headers: ADMIN });
-    expect(await finalize.json()).toEqual({ provider: 'pipedream', connected: true, accountId: 'pd-account' });
-  });
-
-  test('legacy Pipedream connect and finalize preserve the HTTP payload and forwarding shape', async () => {
-    const calls: unknown[] = [];
-    const app = createConnectorRouter(deps({
-      pipedreamConnect: async (...args) => {
-        calls.push(['connect', ...args]);
-        return { token: 'synthetic-token', app: 'gmail', connectUrl: 'https://example.test/connect', expiresAt: '2030-01-01T00:00:00Z' };
-      },
-      pipedreamFinalize: async (...args) => {
-        calls.push(['finalize', ...args]);
-        return { connected: false };
-      },
-    }));
-    const connect = await request(app, `/projects/${PROJECT}/connectors/gmail/connect`, {
-      method: 'POST', headers: { ...ADMIN, 'content-type': 'application/json' },
-      body: JSON.stringify({ success_redirect_uri: 'kortix://done', error_redirect_uri: 'kortix://error' }),
-    });
-    expect(connect.status).toBe(200);
-    expect(await connect.json()).toEqual({ provider: 'pipedream', token: 'synthetic-token', app: 'gmail', connectUrl: 'https://example.test/connect', expiresAt: '2030-01-01T00:00:00Z' });
-
-    const finalize = await request(app, `/projects/${PROJECT}/connectors/gmail/connect/finalize`, {
-      method: 'POST', headers: { ...ADMIN, 'content-type': 'application/json' },
-      body: JSON.stringify({ connection_id: '11111111-1111-4111-8111-111111111111', request_id: 'req-1' }),
-    });
-    expect(finalize.status).toBe(200);
-    expect(await finalize.json()).toEqual({ provider: 'pipedream', connected: false });
-    expect(calls).toEqual([
-      ['connect', PROJECT, 'gmail', 'user-1', { success: 'kortix://done', error: 'kortix://error' }],
-      ['finalize', PROJECT, 'gmail', 'user-1'],
-    ]);
   });
 });

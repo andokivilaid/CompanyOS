@@ -10,7 +10,7 @@ import { useModelConnectionGate } from './use-model-connection-gate';
  * on that provider, where the key is added, replaced or checked. Renders on a
  * project route only (`useModelConnectionGate`).
  */
-export function ProviderKeySlot({ providerId, className = 'mt-2 pl-7' }: { providerId: string; className?: string }) {
+export function ProviderKeySlot({ providerId, className = 'mt-2' }: { providerId: string; className?: string }) {
   const t = useTranslations('pooledSecrets');
   const { canConnectProvider, openConnectProvider, modal } = useModelConnectionGate();
   if (!canConnectProvider) return null;
@@ -18,7 +18,7 @@ export function ProviderKeySlot({ providerId, className = 'mt-2 pl-7' }: { provi
   return (
     <div className={className}>
       {modal}
-      <Button size="sm" className="active:scale-[0.96]" onClick={() => openConnectProvider('providers', providerId)}>
+      <Button className="active:scale-[0.96]" onClick={() => openConnectProvider('providers', providerId)}>
         {t('openProviderInModels', { provider: name })}
       </Button>
     </div>

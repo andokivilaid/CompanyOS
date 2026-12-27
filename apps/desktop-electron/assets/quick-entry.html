@@ -246,13 +246,18 @@
       let attachments = [];
       let nextId = 1;
 
+      let lastHeight = 0;
       const hasContent = () => Boolean(prompt.value.trim()) || attachments.length > 0;
       // Grow with the text up to max-height, then scroll; the window follows.
       const fit = () => {
         prompt.style.height = '20px';
         prompt.style.height = `${Math.min(prompt.scrollHeight - 10, 200)}px`;
         send.disabled = !hasContent();
-        bar.resize(Math.ceil(document.documentElement.getBoundingClientRect().height));
+        const nextHeight = Math.ceil(document.documentElement.getBoundingClientRect().height);
+        if (nextHeight !== lastHeight) {
+          lastHeight = nextHeight;
+          bar.resize(nextHeight);
+        }
       };
 
       const renderFiles = () => {

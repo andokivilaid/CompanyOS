@@ -119,10 +119,9 @@ describe('callOutput()', () => {
     });
   });
 
-  test('openapi, http, pipedream: data itself', () => {
+  test('openapi, http: data itself', () => {
     expect(callOutput('openapi', { id: 1 })).toEqual({ output: { id: 1 } });
     expect(callOutput('http', 'plain')).toEqual({ output: 'plain' });
-    expect(callOutput('pipedream', [1, 2])).toEqual({ output: [1, 2] });
   });
 });
 
@@ -199,14 +198,19 @@ describe('handleCall() upstream status and deadline', () => {
     const res = await handleCall(
       gatewayDeps(async () => ({ status: 200, body: '{}' }), {
         callTimeoutMs: 50,
-        loadConnectorBySlug: async () => ({ ...CONNECTOR, provider: 'pipedream', hasAuth: true }),
-        loadAction: async () => action({ kind: 'pipedream', app: 'crm', actionKey: 'crm-list' }),
-        resolveCredential: async () => 'apn_1',
-        executePipedream: () => new Promise(() => {}),
+        loadConnectorBySlug: async () => ({
+          ...CONNECTOR,
+          provider: 'composio',
+          hasAuth: true,
+          connectionId: '00000000-0000-4000-8000-000000000001',
+          connectionMetadata: { connected_account_id: 'ca_1' },
+        }),
+        loadAction: async () => action({ kind: 'composio', toolkit: 'crm', toolSlug: 'CRM_LIST' }),
+        executeComposio: () => new Promise(() => {}),
       }),
       INPUT,
     );
-    expect(res).toMatchObject({ status: 'error', binding: 'pipedream' });
+    expect(res).toMatchObject({ status: 'error', binding: 'composio' });
     if (res.status === 'error') expect(res.reason).toStartWith('upstream_timeout: ');
   });
 });

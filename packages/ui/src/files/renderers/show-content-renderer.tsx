@@ -22,6 +22,10 @@ import { useTranslations } from '../../i18n';
  *
  *  URL / localhost
  *    → hero link card or proxied iframe
+ *
+ *  Embedded child transcript (`useFilePreview().owner`)
+ *    → file reads use that session's source, read-only (useSessionFileSource);
+ *      a stored attachment copy keeps its platform read
  */
 
 import { TextWithPaths } from '../../internal/components/clickable-path';
@@ -37,9 +41,14 @@ import Loading from '../../primitives/loading';
 import { TextShimmer } from '../../primitives/text-shimmer';
 import { framePolicy } from '../viewer/preview-policy';
 import { useBinaryBlob } from '../runtime/hooks/use-binary-blob';
+import { useMediaStream, useStoredMediaStream } from '../runtime/hooks/use-media-stream';
 import { useSharedImage } from '../runtime/hooks/use-shared-image';
 import { sessionDriveMountPath } from '../../internal/files/session-drive-files';
+import { useWorkspaceVolumeSource } from '../../internal/files/session-workspace-volume';
 import { useFileContent } from '../runtime/hooks/use-file-content';
+import { NO_OWNER, useSessionFileSource } from '../runtime/session-file-source';
+import { useFilePreview } from '../../internal/stores/file-preview-store';
+import type { FileSource } from '../viewer/file-source';
 import { useHeicBlob } from '../../internal/hooks/use-heic-url';
 import { useLocalizedUiCatalog } from '../../i18n/ui-catalog/use-localized-ui-catalog';
 import { safeHttpUrl } from '@kortix/shared';
@@ -151,15 +160,15 @@ function ShowLinkCard({ url, title, description }: { url: string; title: string;
       target="_blank"
       rel="noopener noreferrer"
       data-testid="show-link-card"
-      className="group border-border bg-card hover:bg-hover flex w-full max-w-xl items-start gap-3 rounded-lg border p-4 transition-colors"
+      className="group border-border bg-card hover:bg-hover flex w-full max-w-xl items-start gap-3 rounded-xl border p-4 transition-colors"
     >
-      <span className="bg-muted flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md">
+      <span className="bg-muted flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg">
         {favicon && !faviconFailed ? (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
             src={favicon}
             alt=""
-            className="size-5 rounded-sm"
+            className="size-5 rounded-md"
             onError={() => setFaviconFailed(true)}
           />
         ) : (
@@ -201,6 +210,13 @@ function isLocalSandboxFilePath(value: string): boolean {
 /** Types loaded via useBinaryBlob (/file/raw, direct binary fetch) */
 const BLOB_TYPES = new Set(['image', 'video', 'audio', 'docx', 'pptx', 'xlsx']);
 
+/** `path`'s text from `owned` (an embedded child's computer), else from the active runtime. One read either way. */
+function useShowText(path: string | null, source: FileSource, owned: boolean) {
+  const active = useFileContent(owned ? null : path, { enabled: !owned && !!path });
+  const own = source.useFileContent(owned ? path : null);
+  return owned ? own : active;
+}
+
 /**
  * Where a show's binary viewer reads its bytes from, or null for no blob read.
  *
@@ -209,11 +225,8 @@ const BLOB_TYPES = new Set(['image', 'video', 'audio', 'docx', 'pptx', 'xlsx']);
  * joins only when such a copy exists, because its sandbox read is a base64
  * text read while a stored copy is bytes.
  *
- * NEVER HTML. An `html` or `html-file` show renders through the sandbox's
- * static server on its own isolated preview origin. A blob made from a stored
- * copy would be same-origin with the app, so agent-authored script would run
- * with the user's session. Keeping HTML out of this function is what keeps it
- * out of the app origin.
+ * HTML does not use this attachment shortcut. The renderer below picks the
+ * file's source and always frames document bytes with an opaque origin.
  *
  * For every type it DOES serve, a stored copy adds no exposure: those viewers
  * already turn the sandbox's bytes into a same-origin blob, and the copy is
@@ -251,7 +264,7 @@ function LoadError({ message }: { message: string }) {
 function FileCard({ title, fileName, path }: { title?: string; fileName: string; path: string }) {
   return (
     <div className="flex items-center gap-4 px-5 py-5">
-      <div className="bg-muted/20 flex size-12 items-center justify-center rounded-xl">
+      <div className="bg-muted/20 flex size-12 items-center justify-center rounded-2xl">
         <FileText className="text-muted-foreground size-6" />
       </div>
       <div className="min-w-0 flex-1">
@@ -278,8 +291,7 @@ export interface ShowContentProps {
    * history recorded one. The server copies every file an agent showed while
    * the box is up, so a card from a stopped session can render its bytes
    * instead of waiting on the sandbox. Only binary viewers and PDF read it:
-   * HTML stays on the sandbox's isolated preview origin, because a same-origin
-   * blob would run agent-authored script inside the app.
+   * HTML uses the file source and an opaque-origin frame, not this saved copy.
    */
   attachment?: string;
   /**
@@ -429,6 +441,11 @@ export function ShowContentRenderer({
   // Data loading hooks — called unconditionally (React rules), gated by path
   // ═════════════════════════════════════════════════════════════════════════
 
+  // An embedded child's card (its transcript beside the parent) reads its own
+  // session's computer, read-only, never the active one at the same path.
+  const { owner } = useFilePreview();
+  const ownerSource = useSessionFileSource(owner ?? NO_OWNER);
+
   // Binary blob: ONE hook for image, video, audio, pdf, docx, pptx
   // Uses /file/raw endpoint (direct binary fetch via authenticatedFetch),
   // NOT the SDK text-read endpoint. More reliable for binary content.
@@ -437,16 +454,31 @@ export function ShowContentRenderer({
   // its sandbox read is a base64 text read, but a stored copy is bytes.
   const storedCopy = isSessionAttachmentRef(attachment) ? (attachment as string) : null;
   const blobFilePath = showBlobSource({ effectiveType, attachment, sandboxPath });
+  // A stored copy names its own session, so it keeps its platform read.
+  const blobOwner = storedCopy ? undefined : owner;
   // HEIC conversion — converts the raw blob to renderable JPEG
   const isHeic = isImage && isHeicFile(fileName);
   // Every other image draws from the page's shared image store (R38): by its
   // sha256 when another surface already loaded those bytes, else read once.
-  const sharedImage = useSharedImage(isImage && !isHeic ? blobFilePath : null, isImage && !isHeic ? sha256 : null);
-  const binary = useBinaryBlob(isImage && !isHeic ? null : blobFilePath);
+  const sharedImage = useSharedImage(isImage && !isHeic ? blobFilePath : null, isImage && !isHeic ? sha256 : null, { owner: blobOwner });
+  // A saved copy always wins: its stream and its Blob fallback both read
+  // private storage, never the stopped computer. Live workspace media follows its owning session.
+  const storedStream = useStoredMediaStream(isVideo || isAudio ? storedCopy : null);
+  const liveStream = useMediaStream((isVideo || isAudio) && !storedCopy ? sandboxPath : null, owner ?? undefined);
+  const mediaStream = storedCopy ? storedStream : liveStream;
+  const binaryPath = mediaStream.active || (isImage && !isHeic) ? null : blobFilePath;
+  const activeBinary = useBinaryBlob(blobOwner ? null : binaryPath);
+  const ownedBinary = ownerSource.useBinaryBlob(blobOwner ? binaryPath : null);
+  const binary = blobOwner ? ownedBinary : activeBinary;
   const { blob: rawBlob } = binary;
-  const blobUrl = isImage && !isHeic ? sharedImage.url : binary.blobUrl;
-  const blobLoading = isImage && !isHeic ? sharedImage.loading : binary.isLoading;
-  const blobError = isImage && !isHeic ? sharedImage.error : binary.error;
+  const onMediaError = mediaStream.active ? mediaStream.onError : undefined;
+  const blobUrl = mediaStream.active ? mediaStream.url : isImage && !isHeic ? sharedImage.url : binary.blobUrl;
+  const blobLoading = mediaStream.active
+    ? !mediaStream.url
+    : isImage && !isHeic
+      ? sharedImage.loading
+      : binary.isLoading;
+  const blobError = mediaStream.active ? null : isImage && !isHeic ? sharedImage.error : binary.error;
 
   const { url: heicImageUrl, isConverting: heicConverting } = useHeicBlob(
     isHeic ? rawBlob : null,
@@ -459,13 +491,22 @@ export function ShowContentRenderer({
     data: pdfData,
     isLoading: pdfLoading,
     error: pdfError,
-  } = useFileContent(pdfLoadPath, { enabled: !!pdfLoadPath });
+  } = useShowText(pdfLoadPath, ownerSource, !!owner);
 
   // CSV/TSV: text content via SDK
   const csvLoadPath = isCsv && !content && sandboxPath ? sandboxPath : null;
-  const { data: csvData, isLoading: csvLoading } = useFileContent(csvLoadPath, {
-    enabled: !!csvLoadPath,
-  });
+  const { data: csvData, isLoading: csvLoading } = useShowText(csvLoadPath, ownerSource, !!owner);
+
+  // Only legacy sessions need the static server. Volume pages inline their assets.
+  const htmlPath = isHtmlFile || (isHtml && !content) ? sandboxPath : null;
+  const htmlVolume = useWorkspaceVolumeSource(false, htmlPath, owner);
+  const htmlStatic =
+    htmlPath && htmlVolume === 'other' && !sessionDriveMountPath(htmlPath) ? htmlPath : null;
+  // Wait for classification before fetching: on a legacy session a parallel
+  // body read would start an unnecessary sandbox request before the iframe.
+  const htmlBytesPath = htmlPath && !htmlStatic ? htmlPath : null;
+  const { data: htmlData, error: htmlError } = useShowText(htmlVolume === 'pending' ? null : htmlBytesPath, ownerSource, !!owner);
+  const inlineHtml = (isHtml && content) || (htmlBytesPath ? (htmlData?.content ?? '') : '');
 
   // HTML blob URL (inline content, no SDK call).
   //
@@ -487,8 +528,8 @@ export function ShowContentRenderer({
   useEffect(() => {
     // No reset needed on the way out of the HTML branch: the previous run's
     // cleanup below already nulled whatever it had minted.
-    if (!isHtml || !content) return;
-    const objectUrl = URL.createObjectURL(new Blob([content], { type: 'text/html' }));
+    if (!inlineHtml) return;
+    const objectUrl = URL.createObjectURL(new Blob([inlineHtml], { type: 'text/html' }));
     setHtmlBlobUrl(objectUrl);
     return () => {
       URL.revokeObjectURL(objectUrl);
@@ -497,7 +538,7 @@ export function ShowContentRenderer({
       // observed when this effect is tearing down for good.
       setHtmlBlobUrl((current) => (current === objectUrl ? null : current));
     };
-  }, [isHtml, content]);
+  }, [inlineHtml]);
 
   // Error fallback for FileContentRenderer (used for generic 'file' type)
   const fileErrorFallback = useCallback(
@@ -505,7 +546,7 @@ export function ShowContentRenderer({
       const name = fp.split('/').pop() || fp;
       return (
         <div className="flex h-full items-center gap-4 px-5 py-5">
-          <div className="bg-muted/20 flex size-12 items-center justify-center rounded-xl">
+          <div className="bg-muted/20 flex size-12 items-center justify-center rounded-2xl">
             <FileText className="text-muted-foreground size-6" />
           </div>
           <div className="min-w-0 flex-1">
@@ -548,6 +589,7 @@ export function ShowContentRenderer({
     }
     // CSV backed by useFileContent (text).
     if (isCsv && path) return csvLoading ? 'loading' : 'ready';
+    if (htmlBytesPath) return htmlError ? 'error' : htmlData ? 'ready' : 'loading';
     // Everything else (url link, code/markdown/text/html/error, localhost/html
     // iframe, fallback) renders without a fetch we track.
     return 'ready';
@@ -571,6 +613,9 @@ export function ShowContentRenderer({
     pdfError,
     pdfLoading,
     csvLoading,
+    htmlBytesPath,
+    htmlData,
+    htmlError,
   ]);
 
   useEffect(() => {
@@ -585,11 +630,12 @@ export function ShowContentRenderer({
   }
 
   // ═════════════════════════════════════════════════════════════════════════
-  // HTML file path → render via static file server (port 3211) as proxied iframe
+  // Legacy HTML file path → render via static file server (port 3211) as proxied iframe
   // Handles: type='file' with .html/.htm extension, OR type='html' with path only
   // ═════════════════════════════════════════════════════════════════════════
-  if ((isHtmlFile || (isHtml && !content)) && sandboxPath && LocalhostPreview) {
-    const staticUrl = buildStaticFileLocalUrl(sandboxPath);
+  if (htmlBytesPath && htmlError) return <LoadError message={String(htmlError)} />;
+  if (htmlStatic && LocalhostPreview) {
+    const staticUrl = buildStaticFileLocalUrl(htmlStatic);
     return <LocalhostPreview url={staticUrl} label={title || fileName || undefined} />;
   }
 
@@ -682,7 +728,7 @@ export function ShowContentRenderer({
     if (blobUrl) {
       return framed(
         <div className={mediaH}>
-          <VideoRenderer url={blobUrl} />
+          <VideoRenderer url={blobUrl} onError={onMediaError} />
         </div>,
       );
     }
@@ -703,13 +749,13 @@ export function ShowContentRenderer({
             fill ? 'h-full' : 'py-10',
           )}
         >
-          <div className="bg-muted/50 flex h-14 w-14 items-center justify-center rounded-2xl">
+          <div className="bg-muted/50 flex h-14 w-14 items-center justify-center rounded-3xl">
             <Music className="text-muted-foreground size-6" />
           </div>
           {(title || fileName) && (
             <p className="text-muted-foreground text-xs">{title || fileName}</p>
           )}
-          <audio controls src={blobUrl} className="w-full max-w-sm" preload="metadata" />
+          <audio controls src={blobUrl} className="w-full max-w-sm" preload="metadata" onError={onMediaError} />
         </div>
       );
     }
@@ -918,6 +964,7 @@ export function ShowContentRenderer({
         {alwaysFramed(
           <Suspense fallback={<RendererFallback className="h-full" />}>
             <FileContentRenderer
+              source={owner ? ownerSource : undefined}
               filePath={sandboxPath!}
               showHeader={false}
               // A show is a presentation of the file, not a place to edit it —
@@ -978,7 +1025,7 @@ export function ShowContentRenderer({
   // ═════════════════════════════════════════════════════════════════════════
   // HTML — sandboxed iframe
   // ═════════════════════════════════════════════════════════════════════════
-  if (isHtml && content) {
+  if ((isHtml && content) || htmlBytesPath) {
     // The blob URL lands one commit after mount (see the effect above), so this
     // branch owns BOTH states. Rendering the frame's box either way keeps the
     // layout still and, more importantly, keeps the fall-through cascade below
@@ -1374,7 +1421,7 @@ export function ShowCarousel({
                     )}
                     aria-current={i === currentIndex ? 'true' : undefined}
                     className={cn(
-                      'shrink-0 rounded-md px-2 py-1 text-xs font-medium',
+                      'shrink-0 rounded-lg px-2 py-1 text-xs font-medium',
                       'transition-[background-color,color,transform] active:scale-[0.96]',
                       i === currentIndex
                         ? 'bg-foreground/10 text-foreground'

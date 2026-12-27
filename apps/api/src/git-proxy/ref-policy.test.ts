@@ -8,7 +8,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { MANIFEST_WRITE_ACTIONS } from '../projects/change-request-policy';
-import { evaluateRefUpdates, principalLabel, type GitPrincipal } from './ref-policy';
+import { duplicateRefDenials, evaluateRefUpdates, principalLabel, servedConfigPushDenials, type GitPrincipal, unreadDefaultBranchDenials } from './ref-policy';
 import type { RefUpdate } from './receive-pack';
 
 const ZERO = '0'.repeat(40);
@@ -109,16 +109,45 @@ describe('session principal', () => {
     const [other] = evaluateRefUpdates(session, ctx, [update('refs/heads/dev')]);
     expect(other!.requires).toEqual(['project.gitops.ref.any']);
   });
+
+  test('a push to the default branch needs the actions a trigger on a capability event needs', () => {
+    // A trigger on `change_request.merged` or `handler.failed` landed straight
+    // on main skips the merge gate, which asks for these (requiredManifestActions).
+    const [denial] = evaluateRefUpdates(session, ctx, [update('refs/heads/main')]);
+    expect(denial!.requires).toEqual(expect.arrayContaining(['project.gitops.read', 'project.trigger.read']));
+  });
 });
 
 describe('user principal', () => {
   test.each([
-    ['the default branch', 'refs/heads/main'],
     ['a feature branch', 'refs/heads/feature'],
+    ['a long-lived trunk that is not the default branch', 'refs/heads/dev'],
     ['a tag', 'refs/tags/v1.0.0'],
     ['a session branch', `refs/heads/${SESSION_ID}`],
   ])('may push %s — a human at a laptop keeps ordinary git', (_label, ref) => {
     expect(evaluateRefUpdates(user, ctx, [update(ref)])).toEqual([]);
+  });
+
+  test('a push to the default branch needs the reads that gate the capability events, resolved against the role', () => {
+    // It lands kortix.yaml with no merge gate, and a trigger there can hear
+    // change-request merges and failed runs. A custom role grants exactly what
+    // it lists, so push does not imply these reads.
+    for (const pushed of [update('refs/heads/main'), create('refs/heads/main'), update('refs/heads/main', B, A)]) {
+      const [denial] = evaluateRefUpdates(user, ctx, [pushed]);
+      expect(denial!.requires).toEqual(['project.gitops.read', 'project.trigger.read']);
+      expect(denial!.reason).toContain('project.gitops.read');
+      expect(denial!.reason).toContain('project.trigger.read');
+      expect(denial!.reason).not.toContain('\n');
+    }
+    // The whole manifest-write list is not asked of a person: the proxy cannot read the pack.
+    const [denial] = evaluateRefUpdates(user, ctx, [update('refs/heads/main')]);
+    expect(denial!.requires).not.toContain('project.agent.write');
+    // The default branch is read from the project.
+    expect(evaluateRefUpdates(user, { defaultBranch: 'dev' }, [update('refs/heads/main')])).toEqual([]);
+    expect(evaluateRefUpdates(user, { defaultBranch: 'dev' }, [update('refs/heads/dev')])[0]!.requires).toEqual([
+      'project.gitops.read',
+      'project.trigger.read',
+    ]);
   });
 
   test('deleting a non-default branch is stated as needing the delete scope', () => {
@@ -148,7 +177,7 @@ describe('user principal', () => {
   test('force-push is NOT judged here — it is not decidable without the pack', () => {
     // Ancestry lives in objects the proxy has not received. The upstream
     // ruleset owns this; the policy must not pretend to answer it.
-    expect(evaluateRefUpdates(user, ctx, [update('refs/heads/main', B, A)])).toEqual([]);
+    expect(evaluateRefUpdates(user, ctx, [update('refs/heads/feature', B, A)])).toEqual([]);
   });
 });
 
@@ -205,5 +234,129 @@ describe('principalLabel', () => {
     expect(principalLabel(user)).toBe('user:user-1');
     expect(principalLabel({ kind: 'user', userId: null })).toBe('user');
     expect(principalLabel(internal)).toBe('internal');
+  });
+});
+
+describe('servedConfigPushDenials: a push to a workspace served from its config volume', () => {
+  const own = `refs/heads/${SESSION_ID}`;
+  const main = 'refs/heads/main';
+  const paths = (entries: Record<string, string[]>) => ({ kind: 'paths' as const, refused: new Map(Object.entries(entries)) });
+  const TOO_LARGE = { kind: 'too-large' as const, maxBytes: 32 * 1024 * 1024 };
+
+  test('a session-branch push that changes a config path is refused; the reason names "kortix config push", the paths, and the rebase onto the current default branch', () => {
+    const [denial, ...rest] = servedConfigPushDenials([update(own)], paths({ [own]: ['kortix.yaml'] }), ctx);
+    expect(rest).toEqual([]);
+    expect(denial).toEqual({
+      ref: own,
+      reason:
+        'served_from_config_volume: config is on the config volume; use "kortix config push", or rebase onto the current main if not your change (refused: kortix.yaml)',
+    });
+  });
+
+  test('a default-branch push that changes a config path is refused without the rebase advice', () => {
+    const [denial] = servedConfigPushDenials([update(main)], paths({ [main]: ['skills/a/SKILL.md'] }), ctx);
+    expect(denial!.reason).toBe(
+      'served_from_config_volume: config is on the config volume; change it with "kortix config push" (refused: skills/a/SKILL.md)',
+    );
+  });
+
+  test('a push that changes only content paths is not refused', () => {
+    expect(servedConfigPushDenials([update(own), update(main)], paths({ [own]: [], [main]: [] }), ctx)).toEqual([]);
+  });
+
+  test('one refused ref refuses every ref of the push, the deletion included', () => {
+    const denials = servedConfigPushDenials(
+      [update(main), create(own), remove('refs/heads/old')],
+      paths({ [main]: [], [own]: ['kortix.yaml'] }),
+      ctx,
+    );
+    expect(denials.map((d) => d.ref)).toEqual([main, own, 'refs/heads/old']);
+    expect(denials[0]!.reason).toBe('not pushed: another ref of this push was refused');
+    expect(denials[1]!.reason).toContain('served_from_config_volume');
+    expect(denials[2]!.reason).toBe('not pushed: another ref of this push was refused');
+  });
+
+  test('names at most 5 refused paths', () => {
+    const many = ['a/1', 'a/2', 'a/3', 'a/4', 'a/5', 'a/6'].map((p) => `agents/${p}.md`);
+    const [denial] = servedConfigPushDenials([update(main)], paths({ [main]: many }), ctx);
+    expect(denial!.reason).toContain('(refused: agents/a/1.md, agents/a/2.md, agents/a/3.md, agents/a/4.md, agents/a/5.md, ...)');
+    expect(denial!.reason).not.toContain('a/6');
+  });
+
+  test('names only the paths that fit the 200 characters git shows, ASCII only', () => {
+    const long = Array.from({ length: 4 }, (_, i) => `skills/${'x'.repeat(20)}-${i}/SKILL.md`);
+    const [denial] = servedConfigPushDenials([update(own)], paths({ [own]: long }), ctx);
+    expect(denial!.reason.length).toBeLessThanOrEqual(200);
+    expect(denial!.reason).toMatch(/^[\x20-\x7e]+$/);
+    expect(denial!.reason).toContain(`(refused: ${long[0]}, ...)`);
+  });
+
+  describe('a push the gate could not check: refused only when it moves the default branch', () => {
+    test('over the size the gate reads, moving main: every ref is refused with its own reason, the deletion included', () => {
+      const denials = servedConfigPushDenials([update(main), update(own), remove('refs/heads/old')], TOO_LARGE, ctx);
+      expect(denials.map((d) => d.ref)).toEqual([main, own, 'refs/heads/old']);
+      for (const d of denials) {
+        expect(d.reason).toBe(
+          'served_from_config_volume: this push moves main and is over the 32 MiB the proxy checks for config changes; push the large files to another branch and merge them with a change request',
+        );
+      }
+    });
+
+    test('over the size the gate reads, main not moved (a deletion of main does not move it): forwarded', () => {
+      expect(servedConfigPushDenials([update(own)], TOO_LARGE, ctx)).toEqual([]);
+      expect(servedConfigPushDenials([update(own), remove(main)], TOO_LARGE, ctx)).toEqual([]);
+    });
+
+    test('unreadable, moving main: every ref is refused with its own reason, the deletion included; the reason says what to do', () => {
+      const denials = servedConfigPushDenials([update(main), remove('refs/heads/old')], { kind: 'unreadable' }, ctx);
+      const reason =
+        'served_from_config_volume: the proxy could not check this push of main for config changes; push again, push it in smaller parts, or merge it from another branch with a change request';
+      expect(denials).toEqual([
+        { ref: main, reason },
+        { ref: 'refs/heads/old', reason },
+      ]);
+    });
+
+    test('unreadable: the whole reason fits the 200 characters git shows for a default branch name of up to 22 characters', () => {
+      const branch = 'release-2026-candidate';
+      const [denial] = servedConfigPushDenials([update(`refs/heads/${branch}`)], { kind: 'unreadable' }, { defaultBranch: branch });
+      expect(denial!.reason.length).toBeLessThanOrEqual(200);
+      expect(denial!.reason.endsWith('or merge it from another branch with a change request')).toBe(true);
+    });
+
+    test('unreadable, main not moved: forwarded', () => {
+      expect(servedConfigPushDenials([update(own)], { kind: 'unreadable' }, ctx)).toEqual([]);
+    });
+
+    test('over the ref cap, moving main: refused with its own reason; main not moved: forwarded', () => {
+      const denials = servedConfigPushDenials([update(main), update(own)], { kind: 'too-many-refs', max: 16 }, ctx);
+      expect(denials.map((d) => d.reason)).toEqual([
+        'served_from_config_volume: this push moves main with more than 16 refs, more than the proxy checks for config changes; push main on its own',
+        'served_from_config_volume: this push moves main with more than 16 refs, more than the proxy checks for config changes; push main on its own',
+      ]);
+      expect(servedConfigPushDenials([update(own)], { kind: 'too-many-refs', max: 16 }, ctx)).toEqual([]);
+    });
+  });
+});
+
+describe('duplicateRefDenials: one ref named twice', () => {
+  test('refuses every command of a push that names one ref twice', () => {
+    const denials = duplicateRefDenials([update('refs/heads/main', A, B), update('refs/heads/main', B, A), update('refs/heads/other')]);
+    expect(denials.map((d) => d.ref)).toEqual(['refs/heads/main', 'refs/heads/main', 'refs/heads/other']);
+    for (const d of denials) expect(d.reason).toBe('this push names refs/heads/main more than once; push each ref once');
+  });
+
+  test('a push that names each ref once is not refused', () => {
+    expect(duplicateRefDenials([update('refs/heads/main'), update('refs/heads/other')])).toEqual([]);
+  });
+});
+
+describe('unreadDefaultBranchDenials: a push to a default branch that nobody reads', () => {
+  test('the default branch says why, in one line git prints whole; the rest of the push does not land either', () => {
+    const [main, other] = unreadDefaultBranchDenials([update('refs/heads/main'), create('refs/heads/other')], ctx);
+    expect(main!.reason).toStartWith('default_branch_not_read: ');
+    expect(main!.reason).toContain('turn on GitHub sync');
+    expect(main!.reason.length).toBeLessThanOrEqual(200);
+    expect(other!.reason).toBe('not pushed: main was refused');
   });
 });

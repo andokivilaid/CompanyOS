@@ -6,22 +6,26 @@
  * self-hosted image) installs the same pinned, unmodified binary here on its first
  * Claude turn: the npm tarball of the SDK's native package for this platform,
  * checked against the sha512 kortixd's lockfile records, into the runtime state dir.
+ *
+ * A running box updates kortixd in place but keeps its image's Claude Code. Claude Code resolves
+ * the aliases (`opus`, `sonnet`) itself, so an older one would run an older model than the picker
+ * names: such a box installs the pinned binary too.
  */
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { arch } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import * as tar from 'tar'
 import { logger } from '@/lib/log/logger'
 import { claudeExecutable } from './sdk'
 
-/** The `@anthropic-ai/claude-agent-sdk` release kortixd runs (package.json); it ships Claude Code 2.1.316. */
-export const CLAUDE_AGENT_SDK_VERSION = '0.3.316'
+/** The `@anthropic-ai/claude-agent-sdk` release kortixd runs (package.json); it ships Claude Code 2.1.354. */
+export const CLAUDE_AGENT_SDK_VERSION = '0.3.354'
 
 /** The lockfile's integrity of each platform package (bun.lock). A test keeps them equal. */
 export const CLAUDE_CODE_INTEGRITY: Record<'x64' | 'arm64', string> = {
-  x64: 'sha512-+csYyGkHziNp4It+ZykqTmXRZBuNrieTiBnji+zwAxNmLLCWz8xEWjNmwhaLPIMpUiaYREkDhZXt/AS6xXta5w==',
-  arm64: 'sha512-+lm9XSw/em14yMZ41fbo80kfblbylfBQc9nYS6GgLoZVvgT3wSeEbv88v+mEK/jFw9g3VCH4ZI01sjNM34o7uw==',
+  x64: 'sha512-Dv0LNd5ZGu7gWVYJfYfEvtZjcem+LZMc729cNMt3HazWuWOXDqkyTQ/j87IGvnTmf1CCe8P6T8AN1CRTREClcA==',
+  arm64: 'sha512-Jf20shB1/oHkBsJxtcLTNuQuHt70Fs6qiOXZNt7AaEII2V6Yiws4s2ImpP6BeuAqSi6AGtMcVbdfAwKps3qjhQ==',
 }
 
 const DOWNLOAD_MS = 120_000
@@ -69,14 +73,34 @@ async function install(stateDir: string, env: NodeJS.ProcessEnv): Promise<string
   return binary
 }
 
-/** The `claude` binary: the image's, else one installed here (once per daemon, then cached on disk). */
+/** Whether `binary` belongs to a Claude Agent SDK package older than the pin. A binary with no package beside it is not judged. */
+export function olderThanPin(binary: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dirname(realpathSync(binary)), 'package.json'), 'utf8')) as { name?: string; version?: string }
+    if (!pkg.name?.startsWith('@anthropic-ai/claude-agent-sdk-') || !pkg.version) return false
+    return Bun.semver.order(pkg.version, CLAUDE_AGENT_SDK_VERSION) < 0
+  } catch {
+    return false
+  }
+}
+
+/** The `claude` binary: the image's unless it is older than the pin, else one installed here (once per daemon, then cached on disk). */
 export async function ensureClaudeExecutable(stateDir: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
-  const existing = claudeExecutable(env) ?? installedClaudeExecutable(stateDir)
-  if (existing) return existing
+  const image = claudeExecutable(env)
+  if (image && (env.KORTIX_CLAUDE_PATH?.trim() || !olderThanPin(image))) return image
+  const installed = installedClaudeExecutable(stateDir)
+  if (installed) return installed
   installing ??= install(stateDir, env).finally(() => {
     installing = null
   })
-  return installing
+  try {
+    return await installing
+  } catch (err) {
+    if (!image) throw err
+    // An older Claude Code still answers: better than no turn when npm is out of reach.
+    logger.warn('[claude] could not install the pinned Claude Code; using the older one in the image', { err: String(err) })
+    return image
+  }
 }
 
 /** The binary a previous install left, if any. */

@@ -1,7 +1,15 @@
 'use client';
 
 import { cn } from '../../lib/utils';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { DisclosureInPlaceContext } from '../../lib/disclosure-in-place';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+
+/**
+ * The transcript scroll container ref, provided once by `SessionChat` so every
+ * `TurnViewport` shares ONE pooled `IntersectionObserver` per container and
+ * reads its visible band directly without walking ancestors with `getComputedStyle`.
+ */
+export const TurnScrollContainerContext = createContext<React.RefObject<HTMLElement | null> | null>(null);
 
 /**
  * Containment for a turn wrapper — and the four rules that make it safe.
@@ -147,9 +155,16 @@ export function turnOutOfView(
  * the error is always "in view" (left uncontained), never a visible turn
  * contained.
  */
-function visibleBand(el: HTMLElement): { top: number; bottom: number } {
+function visibleBand(
+  el: HTMLElement,
+  scrollContainer?: HTMLElement | null,
+): { top: number; bottom: number } {
   let top = 0;
   let bottom = window.innerHeight;
+  if (scrollContainer) {
+    const r = scrollContainer.getBoundingClientRect();
+    return { top: Math.max(top, r.top), bottom: Math.min(bottom, r.bottom) };
+  }
   for (let a = el.parentElement; a; a = a.parentElement) {
     const overflowY = getComputedStyle(a).overflowY;
     if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'hidden') {
@@ -242,14 +257,84 @@ export function turnLayoutHeight(el: HTMLElement): number {
  * write: while the turn is skipped it reports the stand-in size, which IS that
  * value.
  */
+// One shared ResizeObserver for every mounted turn instead of O(turns) instances.
+// Reads `entry.borderBoxSize` directly so resize notifications never call `getBoundingClientRect()`.
+const turnResizeCallbacks = new WeakMap<Element, (height: number) => void>();
+let sharedTurnResizeObserver: ResizeObserver | null = null;
+
+function observeTurnResize(el: Element, cb: (height: number) => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  if (!sharedTurnResizeObserver) {
+    sharedTurnResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+        turnResizeCallbacks.get(entry.target)?.(height);
+      }
+    });
+  }
+  turnResizeCallbacks.set(el, cb);
+  sharedTurnResizeObserver.observe(el);
+  return () => {
+    turnResizeCallbacks.delete(el);
+    sharedTurnResizeObserver?.unobserve(el);
+  };
+}
+
+// One shared IntersectionObserver per scroll container (or document root) instead of O(turns) instances.
+interface SharedIO {
+  observer: IntersectionObserver;
+  callbacks: WeakMap<Element, (isIntersecting: boolean) => void>;
+}
+
+const sharedIOByRoot = new WeakMap<Element, SharedIO>();
+let defaultSharedIO: SharedIO | null = null;
+
+function getSharedIO(root: Element | null): SharedIO {
+  if (root) {
+    const existing = sharedIOByRoot.get(root);
+    if (existing) return existing;
+  } else if (defaultSharedIO) {
+    return defaultSharedIO;
+  }
+  const callbacks = new WeakMap<Element, (isIntersecting: boolean) => void>();
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        callbacks.get(entry.target)?.(entry.isIntersecting);
+      }
+    },
+    root ? { root } : undefined,
+  );
+  const shared: SharedIO = { observer, callbacks };
+  if (root) sharedIOByRoot.set(root, shared);
+  else defaultSharedIO = shared;
+  return shared;
+}
+
+function observeTurnIntersection(
+  el: Element,
+  root: Element | null,
+  cb: (isIntersecting: boolean) => void,
+): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {};
+  const shared = getSharedIO(root);
+  shared.callbacks.set(el, cb);
+  shared.observer.observe(el);
+  return () => {
+    shared.callbacks.delete(el);
+    shared.observer.unobserve(el);
+  };
+}
+
 export function useTurnMeasure(ref: React.RefObject<HTMLDivElement | null>): {
   state: TurnMeasureState;
   height: number;
   /** RULE 4: containment was granted while the turn was out of view. */
   containedOffscreen: boolean;
 } {
-  // RULE 4. Whether the turn is in view right now. The scroll container clips
-  // the turn, so a root-less observer sees it leave. Starts as "in view": a
+  const scrollContainerRef = useContext(TurnScrollContainerContext);
+  // RULE 4. Whether the turn is in view right now. All turns in the same scroll
+  // container share a single pooled IntersectionObserver. Starts as "in view": a
   // turn is never contained before the observer has reported once.
   const [inView, setInView] = useState(true);
   const [containedOffscreen, setContainedOffscreen] = useState(false);
@@ -257,13 +342,8 @@ export function useTurnMeasure(ref: React.RefObject<HTMLDivElement | null>): {
     const el = ref.current;
     // Held: `content-visibility: auto` tracks relevance now; stop observing.
     if (!el || containedOffscreen || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver((entries) => {
-      const entry = entries[entries.length - 1];
-      if (entry) setInView(entry.isIntersecting);
-    });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [ref, containedOffscreen]);
+    return observeTurnIntersection(el, scrollContainerRef?.current ?? null, setInView);
+  }, [ref, scrollContainerRef, containedOffscreen]);
 
   const [measure, setMeasure] = useState<{ state: TurnMeasureState; height: number }>({
     state: 'unmeasured',
@@ -275,12 +355,12 @@ export function useTurnMeasure(ref: React.RefObject<HTMLDivElement | null>): {
     if (!el) return;
     let inner = 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    let ro: ResizeObserver | null = null;
+    let unobserve: (() => void) | null = null;
     /** The last height this effect has SEEN, published or still settling. */
     let seen = -1;
 
     const publish = () => {
-      const measured = turnLayoutHeight(el);
+      const measured = seen >= 0 ? seen : turnLayoutHeight(el);
       const state: TurnMeasureState = measured > 0 ? 'measured' : 'empty';
       setMeasure((prev) => {
         // An empty turn keeps whatever height it last had: it is uncontained
@@ -291,8 +371,7 @@ export function useTurnMeasure(ref: React.RefObject<HTMLDivElement | null>): {
         return { state, height };
       });
     };
-    const read = () => {
-      const measured = turnLayoutHeight(el);
+    const record = (measured: number) => {
       if (measured === seen) return; // still the same height — let it settle
       seen = measured;
       clearTimeout(settleTimer);
@@ -301,38 +380,42 @@ export function useTurnMeasure(ref: React.RefObject<HTMLDivElement | null>): {
 
     const outer = requestAnimationFrame(() => {
       inner = requestAnimationFrame(() => {
-        read();
-        ro = new ResizeObserver(read);
-        ro.observe(el);
+        record(turnLayoutHeight(el));
+        unobserve = observeTurnResize(el, record);
       });
     });
     return () => {
       cancelAnimationFrame(outer);
       cancelAnimationFrame(inner);
       clearTimeout(settleTimer);
-      ro?.disconnect();
+      unobserve?.();
     };
   }, [ref]);
 
   // The hold (`nextContainHold`). Dropping it needs no layout read: a guarded
   // render-phase update, so the class goes in the commit that loses the
-  // stand-in. Granting reads layout, so it is a layout effect: the geometry
-  // check and the class land in the same frame.
+  // stand-in. Granting reads layout in a deferred rAF so commit never pays a
+  // synchronous layout flush.
   const hasStandIn = turnIntrinsicSize(measure.state, measure.height, true) !== undefined;
   if (!hasStandIn && containedOffscreen) setContainedOffscreen(false);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = ref.current;
     if (!el || containedOffscreen || !hasStandIn || inView) return;
-    const box = el.getBoundingClientRect();
-    const grant = nextContainHold({
-      held: false,
-      hasStandIn,
-      outOfView: turnOutOfView(box, visibleBand(el)),
-      // Still settling: the publish re-runs this with the height it settles at.
-      heightSettled: box.height === measure.height,
+    const raf = requestAnimationFrame(() => {
+      const box = el.getBoundingClientRect();
+      const grant = nextContainHold({
+        held: false,
+        hasStandIn,
+        outOfView: turnOutOfView(box, visibleBand(el, scrollContainerRef?.current ?? null)),
+        // Still settling: the publish re-runs this with the height it settles at.
+        // Tolerance (< 0.5px) handles sub-pixel float rounding differences between
+        // ResizeObserver borderBoxSize and getBoundingClientRect().height.
+        heightSettled: Math.abs(box.height - measure.height) < 0.5,
+      });
+      if (grant) setContainedOffscreen(true);
     });
-    if (grant) setContainedOffscreen(true);
-  }, [ref, measure.height, hasStandIn, inView, containedOffscreen]);
+    return () => cancelAnimationFrame(raf);
+  }, [ref, scrollContainerRef, measure.height, hasStandIn, inView, containedOffscreen]);
 
   return { ...measure, containedOffscreen };
 }
@@ -365,7 +448,7 @@ export function TurnViewport({
       className={turnViewportClassName(state, className, height, containedOffscreen)}
       style={containIntrinsicSize ? { containIntrinsicSize } : undefined}
     >
-      {children}
+      <DisclosureInPlaceContext.Provider value>{children}</DisclosureInPlaceContext.Provider>
     </div>
   );
 }

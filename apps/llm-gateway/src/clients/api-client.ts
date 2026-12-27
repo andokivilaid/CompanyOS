@@ -30,12 +30,14 @@ export interface ApiClient {
   ) => Promise<ModelRoutePlan | null>;
   resolveUpstream: (principal: AuthedPrincipal, model: string) => Promise<UpstreamDescriptor[]>;
   notePoolRateLimit: (principal: AuthedPrincipal, secretId: string, seconds: number) => Promise<void>;
+  noteModelRefused: (principal: AuthedPrincipal, descriptor: UpstreamDescriptor, message: string) => Promise<void>;
   notePoolUsage: (principal: AuthedPrincipal, secretId: string, usage: SubscriptionUsage) => Promise<void>;
   refreshCredential: (principal: AuthedPrincipal, descriptor: UpstreamDescriptor) => Promise<UpstreamDescriptor | null>;
   claudeCredentials: NonNullable<ClaudeCodeHooks['claudeCredentials']>;
   claudeRefused: NonNullable<ClaudeCodeHooks['claudeRefused']>;
+  claudeForbidden: NonNullable<ClaudeCodeHooks['claudeForbidden']>;
   assertBillingActive: (accountId: string) => Promise<{ holdUsd?: number } | void>;
-  assertBudget: (principal: AuthedPrincipal) => Promise<void>;
+  assertBudget: (principal: AuthedPrincipal) => Promise<string | undefined>;
   recordUsage: (event: UsageEvent) => Promise<void>;
   /** The Idempotency-Key replay shared by every gateway replica (KRTX-4612). */
   getReplay: (key: string) => Promise<ReplayedResponse | null>;
@@ -223,6 +225,14 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     notePoolUsage: async (principal, secretId, usage) => {
       await post<{ ok: boolean }>('/internal/gateway/pool-usage', { principal: { accountId: principal.accountId }, secretId, usage });
     },
+    // An API older than this route answers 404: the request still moves to the
+    // next account, and the account is only not ranked last.
+    noteModelRefused: async (principal, descriptor, message) => {
+      const failedKeySha256 = new Bun.CryptoHasher('sha256').update(descriptor.apiKey).digest('hex');
+      await post<{ ok: boolean }>('/internal/gateway/codex-model-refused', {
+        principal: { accountId: principal.accountId }, secretId: descriptor.poolSecretId, failedKeySha256, message: message.slice(0, 500),
+      });
+    },
     // The token itself never crosses back: the API compares a digest to tell
     // a login another request already refreshed from the one that failed.
     refreshCredential: async (principal, descriptor) => {
@@ -241,6 +251,11 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     claudeRefused: async (principal, secretId, failedKeySha256) => {
       await post<{ ok: boolean }>('/internal/gateway/claude-refused', { principal, secretId, failedKeySha256 });
     },
+    // Its own route: an API older than this hook answers 404 and marks nothing,
+    // where a 403 sent to /claude-refused would read as a dead token.
+    claudeForbidden: async (principal, secretId, failedKeySha256, message) => {
+      await post<{ ok: boolean }>('/internal/gateway/claude-forbidden', { principal, secretId, failedKeySha256, message });
+    },
     assertBillingActive: async (accountId) => {
       const result = billingResult(await post<BillingBody>('/internal/gateway/billing', { accountId }, RETRY_SLOW));
       if (result instanceof Error) throw result;
@@ -249,7 +264,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     assertBudget: async (principal) => {
       // Admission evaluates 'block' budgets only. The API evaluates 'warn'
       // budgets after it writes the request's trace row (persistGatewayTrace).
-      const result = await post<{ exceeded: boolean; message?: string }>(
+      const result = await post<{ exceeded: boolean; message?: string; reservationId?: string }>(
         '/internal/gateway/budget-check',
         { principal },
         RETRY_SLOW,
@@ -257,6 +272,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
       if (result.exceeded) {
         throw new Error(result.message ?? 'Budget exceeded');
       }
+      return result.reservationId;
     },
 
     recordUsage: async (event) => {

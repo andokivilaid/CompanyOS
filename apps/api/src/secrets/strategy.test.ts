@@ -12,6 +12,7 @@ import {
   matchRule,
   maxStrategy,
   mintHandle,
+  myKortixDeliversHandles,
   newLookupId,
   parseEgressPolicy,
   parseHandle,
@@ -497,6 +498,37 @@ describe('resolveSecretDelivery — the agent grant', () => {
       'agent_grant_unscoped',
     );
     expect(resolve({ strategy: 'runtime', agentGrantEnv: 'all' }).emit).toBe('plaintext');
+  });
+
+  test('My Kortix: an ALL grant that acts as its person delivers egress and broker rows as handles', () => {
+    // My Kortix acts with its person's exact reach (my-kortix-agent.ts). The
+    // person's audience caps which rows reach the session before this runs.
+    for (const strategy of ['egress', 'broker'] as const) {
+      expect(resolve({ strategy, agentGrantEnv: 'all', unscopedGrantDeliversHandles: true })).toEqual({
+        emit: 'handle',
+        strategy,
+      });
+    }
+  });
+
+  test('only a My Kortix session running My Kortix gets the flag', () => {
+    expect(myKortixDeliversHandles('mykortix', 'mykortix')).toBe(true);
+    // A worker session whose turn body asks for My Kortix.
+    expect(myKortixDeliversHandles('worker', 'mykortix')).toBe(false);
+    // A My Kortix session that switched to another agent.
+    expect(myKortixDeliversHandles('mykortix', 'worker')).toBe(false);
+    expect(myKortixDeliversHandles(null, 'mykortix')).toBe(false);
+  });
+
+  test('the flag widens nothing else: a null grant, a denied row, no session and the allowlist still withhold', () => {
+    const flag = { unscopedGrantDeliversHandles: true } as const;
+    expect(reasonOf(resolve({ ...flag, strategy: 'broker', agentGrantEnv: null }))).toBe('agent_grant_unscoped');
+    expect(reasonOf(resolve({ ...flag, strategy: 'denied', agentGrantEnv: 'all' }))).toBe('denied');
+    expect(reasonOf(resolve({ ...flag, strategy: 'egress', agentGrantEnv: 'all', sessionId: null }))).toBe('no_session');
+    expect(
+      reasonOf(resolve({ ...flag, strategy: 'egress', agentGrantEnv: 'all', sessionAllowlist: ['OTHER'] })),
+    ).toBe('session_allowlist_excludes');
+    expect(reasonOf(resolve({ ...flag, strategy: 'egress', agentGrantEnv: ['OTHER'] }))).toBe('agent_grant_excludes');
   });
 });
 

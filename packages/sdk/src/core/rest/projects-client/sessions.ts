@@ -10,6 +10,7 @@ import { isSessionLogPage } from '../../session-log/guard';
 import { loadSessionLogPage, type SessionLogPage, type SessionLogPageQuery } from '../../session-log/source';
 import type { AuditEvent } from './audit';
 import type { SessionAttention, SessionBoardState, SessionInbound, SessionWorkState } from './multi-agent';
+import type { SandboxProviderName } from '../platform-client/types';
 import { type ConnectorSharing, unwrap } from './shared';
 
 // ---------------------------------------------------------------------------
@@ -109,7 +110,8 @@ export interface ProjectSession {
   project_id: string;
   branch_name: string;
   base_ref: string;
-  sandbox_provider: 'platinum' | 'daytona' | 'e2b' | null;
+  /** `'daytona'` appears only on a session created before Daytona was removed (2026-12-06). */
+  sandbox_provider: SandboxProviderName | null;
   /** Null until the session has a sandbox. */
   sandbox_id: string | null;
   sandbox_url: string | null;
@@ -169,6 +171,12 @@ export interface ProjectSession {
   /** The per-session secrets allowlist that was applied (identifiers); null = none. */
   secrets_allowlist?: string[] | null;
   sharing?: ConnectorSharing | null;
+  /**
+   * A trigger's run: who else may read it, on top of `sharing` (the trigger's
+   * `session_readers` when the run started). `humans: 'members'` is every
+   * workspace member. Null when nobody was added; absent on older servers.
+   */
+  trigger_readers?: { humans: 'none' | 'members'; agents: string[] } | null;
   is_owner?: boolean;
   /**
    * May the viewer change WHO CAN OPEN this session? The session owner's call —
@@ -350,6 +358,17 @@ export interface CreateProjectSessionInput {
    * with 404 `group_not_found`.
    */
   group_id?: string | null;
+  /**
+   * Which of your own Files folder the session sees, as paths relative to it
+   * (`['plan.md', 'notes/']`): a picked folder mounts, a picked file arrives
+   * as a copy whose saves go back to Files. `[]`: none of your files. `null`:
+   * your whole folder. Your `Memory` folder stays in every scope. Omitted: your saved default for the agent
+   * (`setAgentFileScope`), else your whole folder. Only with the workspace's
+   * `path_access` flag on; off, the API refuses a list (400
+   * `file_scope_unavailable`) and `null` changes nothing. The session's metadata `file_scope.paths`
+   * reads it back.
+   */
+  file_scope?: string[] | null;
   base_ref?: string;
   agent_name?: string;
   /** Slug of the sandbox template to boot from. Defaults to "default". */
@@ -370,7 +389,8 @@ export interface CreateProjectSessionInput {
   labels?: string[];
   /** Client-generated RFC 4122 v4 UUID for optimistic navigation. */
   session_id?: string;
-  provider?: 'platinum' | 'daytona' | 'e2b';
+  /** The sandbox provider. `'platinum'`, or `'e2b'` where the API enables it. The API refuses the deprecated `'daytona'`. */
+  provider?: SandboxProviderName;
   /** @deprecated Withdrawn — persistent machines left the product. The API ignores it. Removed in the next major. */
   persistent_machine?: boolean;
   branch_already_created?: boolean;
@@ -648,6 +668,7 @@ export async function setWorkspaceSessionSharing(
     await backendApi.put<ProjectSession>(
       `/workspaces/${projectId}/sessions/${sessionId}/sharing`,
       intent,
+      { deadlineCoversBody: true, showErrors: false },
     ),
   );
 }
@@ -832,30 +853,6 @@ export function resolvePublicShareUrl(
     }
   }
   return raw;
-}
-
-/**
- * The live transcript share among a session's shares (newest first), or null.
- * Live means not revoked and not expired at `now`. Pure: pass the `shares`
- * from `listSessionPublicShares`.
- *
- * Public transcript sharing was removed (KRTX-2358): servers that ship the
- * removal never mint transcript shares, so this returns null there. It still
- * reports a legacy row a server older than the removal hands out.
- *
- * @deprecated Removed in the next major.
- */
-export function findActiveTranscriptShare(
-  shares: readonly SessionPublicShare[],
-  now: Date = new Date(),
-): SessionPublicShare | null {
-  let found: SessionPublicShare | null = null;
-  for (const share of shares) {
-    if (share.resource_type !== 'transcript' || share.revoked_at) continue;
-    if (share.expires_at && Date.parse(share.expires_at) <= now.getTime()) continue;
-    if (!found || Date.parse(share.created_at) > Date.parse(found.created_at)) found = share;
-  }
-  return found;
 }
 
 export async function getSessionPreviewCandidates(projectId: string, sessionId: string) {
@@ -1123,168 +1120,6 @@ export async function getSessionAudit(
   );
 }
 
-/** @deprecated The v1 transcript. Read the session log instead: `getSessionLogPage` (`kortix.session(p, s).log(query)`, `GET …/log`). Removed in the next major. */
-export interface SessionTranscriptToolCall {
-  tool: string;
-  status: string | null;
-}
-
-/** @deprecated The v1 transcript. Read the session log instead: `getSessionLogPage` (`kortix.session(p, s).log(query)`, `GET …/log`). Removed in the next major. */
-export interface SessionTranscriptMessage {
-  role: string;
-  created: string | null;
-  completed: string | null;
-  text: string;
-  tools: SessionTranscriptToolCall[];
-  files: Array<{ filename: string | null; mime: string | null }>;
-  reasoning_omitted: boolean;
-  error: { name?: string; message?: string } | null;
-}
-
-/**
- * Which source answered a transcript read.
- *
- * `live` is the sandbox's own runtime endpoint. `mirror` is the durable
- * server-side copy the control plane writes at turn end, which is what lets a
- * STOPPED or waking session answer at all. `none` is the honest "nothing could
- * answer" and is the only value that accompanies `available: false`. The two
- * sources are never merged — this field says which one you got.
- *
- * @deprecated The v1 transcript. Read the session log instead: `getSessionLogPage` (`kortix.session(p, s).log(query)`, `GET …/log`). Removed in the next major.
- */
-export type SessionTranscriptSource = 'live' | 'mirror' | 'none';
-
-/** Compact server-side transcript read — text + tool calls, stripped of tool
- *  inputs/outputs, for project automation (callable with project-scoped
- *  session tokens, unlike the raw sandbox proxy).
- *
- * @deprecated The v1 transcript. Read the session log instead: `getSessionLogPage` (`kortix.session(p, s).log(query)`, `GET …/log`). Removed in the next major.
- */
-export interface SessionTranscript {
-  available: boolean;
-  reason: string | null;
-  source: SessionTranscriptSource;
-  /** The response contains the session's FIRST message. False means "this is a
-   *  tail", never "something is broken". */
-  complete: boolean;
-  /** When the mirror was last written; null for a live read. */
-  captured_at: string | null;
-  /** The runtime session this belongs to. Served by APIs since W4. */
-  runtime_session_id?: string | null;
-  message_count: number;
-  messages: SessionTranscriptMessage[];
-}
-
-/** One mirrored message in the shape the session sync store hydrates from:
- *  the runtime's own envelope, with the parts array stripped of tool
- *  inputs/outputs and file urls.
- *
- * @deprecated The v1 transcript. Read the session log instead: `getSessionLogPage` (`kortix.session(p, s).log(query)`, `GET …/log`). Removed in the next major.
- */
-export interface SessionTranscriptSyncMessage {
-  info: Record<string, unknown>;
-  parts: Array<Record<string, unknown>>;
-}
-
-/**
- * The durable transcript mirror, in sync-store shape.
- *
- * `source` is `mirror` or `none` — never `live`. A client whose sandbox is up
- * reads the runtime directly, so this endpoint deliberately does not re-proxy
- * it.
- *
- * @deprecated The v1 transcript. Read the session log instead: `getSessionLogPage` (`kortix.session(p, s).log(query)`, `GET …/log`). Removed in the next major.
- */
-export interface SessionTranscriptSyncEnvelope {
-  available: boolean;
-  reason: string | null;
-  source: SessionTranscriptSource;
-  complete: boolean;
-  captured_at: string | null;
-  /** The runtime session this belongs to. Served by APIs since W4. */
-  runtime_session_id?: string | null;
-  /** How many messages are in THIS window of the transcript. */
-  message_count: number;
-  /**
-   * Messages the mirror holds for this session, across every window.
-   * `complete === false` says a window is partial; this says by how much.
-   *
-   * Optional because an older API does not send it — a self-hosted or staging
-   * backend behind this client answers without these two fields, and reading
-   * them as required would make a correct response look malformed.
-   */
-  total?: number;
-  /** Pass as `before` to read the window OLDER than this one. Null when this
-   *  window already reaches the oldest message the mirror holds. */
-  next_cursor?: string | null;
-  messages: SessionTranscriptSyncMessage[];
-}
-
-/** @deprecated Reads the v1 transcript (`GET …/transcript`). Read the session log instead: `getSessionLogPage` (`kortix.session(p, s).log(query)`, `GET …/log`). Removed in the next major. */
-export async function getSessionTranscript(
-  projectId: string,
-  sessionId: string,
-  options?: { limit?: number; chars?: number },
-) {
-  const search = new URLSearchParams();
-  if (options?.limit != null) search.set('limit', String(options.limit));
-  if (options?.chars != null) search.set('chars', String(options.chars));
-  const qs = search.toString();
-  return unwrap(
-    await backendApi.get<SessionTranscript>(
-      `/workspaces/${projectId}/sessions/${sessionId}/transcript${qs ? `?${qs}` : ''}`,
-    ),
-  );
-}
-
-/**
- * Read the durable server-side transcript mirror for a session.
- *
- * This is the ONE read that answers while the sandbox is down. It exists so a
- * hibernated session can paint its history immediately instead of showing a
- * full-screen loader for the length of the wake (measured 5-240 s).
- *
- * Messages carry the runtime's real ids, so a client hydrates them provisionally
- * (`hydrate(..., { source: 'cache' })`) and the live runtime read SETTLES them
- * by id rather than duplicating them.
- *
- * @deprecated Reads the v1 transcript (`GET …/transcript?shape=sync`). Read the session log instead: `getSessionLogPage` (`kortix.session(p, s).log(query)`, `GET …/log`). Removed in the next major.
- */
-export async function getSessionTranscriptSync(
-  projectId: string,
-  sessionId: string,
-  options?: {
-    limit?: number;
-    signal?: AbortSignal;
-    history?: boolean;
-    /**
-     * A previous window's `next_cursor`. Returns the window of messages
-     * strictly OLDER than it, so a client can walk back through a history the
-     * mirror retains in full. A cursor naming no mirrored message answers 400
-     * rather than silently returning the newest window again.
-     */
-    before?: string | null;
-    /**
-     * A sub-agent's runtime session inside this session (`ses_…`, the id a
-     * sub-agent row opens). Returns that sub-agent's own saved transcript
-     * instead of the conversation; `available: false` when nothing was saved.
-     */
-    child?: string | null;
-  },
-) {
-  const search = new URLSearchParams({ shape: 'sync' });
-  if (options?.limit != null) search.set('limit', String(options.limit));
-  if (options?.history) search.set('history', 'true');
-  if (options?.before) search.set('before', options.before);
-  if (options?.child) search.set('child', options.child);
-  return unwrap(
-    await backendApi.get<SessionTranscriptSyncEnvelope>(
-      `/workspaces/${projectId}/sessions/${sessionId}/transcript?${search.toString()}`,
-      { showErrors: false, signal: options?.signal },
-    ),
-  );
-}
-
 /**
  * One page of one thread of the session's stored log (`kortix.session/2`): the session record,
  * every thread head, and the thread's newest `limit` messages (default 40, max 500) with
@@ -1403,8 +1238,8 @@ export async function getSessionTurn(
 // ── The session-open bundle ─────────────────────────────────────────────────
 //
 // ONE round trip for everything a session view needs to PAINT and ARM: the
-// session row, the running turns, the prompt queue, the durable transcript
-// mirror, the composer's control-plane essentials, the model defaults, and
+// session row, the running turns, the prompt queue, the transcript pointer,
+// the composer's control-plane essentials, the model defaults, and
 // the pending-approvals audit projection. It replaces 7 serial reads (6 plus
 // `/audit`) on the open path and introduces NO new truth —
 // every leg is byte-identical to the endpoint that already served it, so a
@@ -1431,12 +1266,10 @@ export type SessionOpenBundleQueue =
   | { known: true; prompts: SessionPrompt[]; held: boolean }
   | SessionOpenBundleUnknown;
 
-/** = `GET .../transcript?shape=sync`. `requested: false` answers a
- *  `transcript: 0` read: the caller asked for the pointer only, which is NOT
- *  the same as the transcript being unknown. */
+/** The transcript pointer: `requested: false`, the only answer since the v1 transcript was
+ *  removed. The saved history is the session log (`getSessionLogPage`, `GET …/log`). */
 export type SessionOpenBundleTranscript =
   | { known: true; requested: false }
-  | ({ known: true; requested: true } & SessionTranscriptSyncEnvelope)
   | SessionOpenBundleUnknown;
 
 /** Composer essentials that need no sandbox. Deliberately NOT the `/config`
@@ -1525,31 +1358,27 @@ export interface SessionOpenBundle {
    *  can paint without a sandbox. Absent from servers older than this leg. */
   runtime?: SessionOpenBundleRuntime;
   audit: SessionOpenBundleAudit;
+  log?: { known: true; page: SessionLogPage | null } | SessionOpenBundleUnknown;
 }
 
 /**
  * Read the session-open bundle.
  *
- * `transcript` is the mirrored-message window: the default matches the SDK's
- * own first-paint span, and `0` asks for the pointer only — what a client whose
- * store is already warm wants, because it needs the identity and the count to
- * TRUST what it holds, not the bytes it already has.
+ * The transcript leg is the pointer only (`transcript=0`): an API older than the
+ * v1 transcript removal would otherwise answer a v1 window nothing reads.
  */
 export async function getSessionOpenBundle(
   projectId: string,
   sessionId: string,
-  options?: { transcript?: number; signal?: AbortSignal },
+  options?: { signal?: AbortSignal },
 ): Promise<SessionOpenBundle> {
-  const search = new URLSearchParams();
-  if (options?.transcript != null) search.set('transcript', String(options.transcript));
-  const qs = search.toString();
   return unwrap(
     await backendApi.get<SessionOpenBundle>(
       // `/snapshot` is the canonical path; #6987 renamed the route while this
       // client kept requesting `/open-bundle`, so every session open 404'd the
       // bundle and silently fell back to 6-8 serial reads. (The API keeps an
       // `/open-bundle` alias for SDKs published before the rename.)
-      `/workspaces/${projectId}/sessions/${sessionId}/snapshot${qs ? `?${qs}` : ''}`,
+      `/workspaces/${projectId}/sessions/${sessionId}/snapshot?transcript=0`,
       // A 404 here is an EXPECTED race: the session exists but the control
       // plane has not marked it visible yet. `openSessionBundle` already
       // resolves `null` and every consumer falls back to its direct read
@@ -1739,6 +1568,12 @@ export interface CreateSessionPromptInput {
    * their POSTs finish in either order). Milliseconds since epoch.
    */
   clientSentAtMs?: number;
+  /**
+   * Also save `overrides.model` as the session model when the prompt is
+   * accepted (`metadata.model`, source explicit). Opt-in: a `model` override
+   * stays one prompt unless the caller (the web composer) asks to save it.
+   */
+  saveModel?: boolean;
 }
 
 /** Put one prompt in the session's server-side inbox (`POST .../prompts`).
@@ -1760,6 +1595,7 @@ export async function createSessionPrompt(
         ...(placement ? { placement } : {}),
         ...(input.delivery ? { delivery: input.delivery } : {}),
         ...(input.overrides ? { overrides: input.overrides } : {}),
+        ...(input.saveModel ? { save_model: true } : {}),
         ...(input.remintOnDelivery ? { remint_on_delivery: true } : {}),
         ...(typeof input.clientSentAtMs === 'number'
           ? { client_sent_at_ms: Math.trunc(input.clientSentAtMs) }
@@ -1774,11 +1610,16 @@ export async function createSessionPrompt(
  * `initial_prompt`: it left the inbox at delivery and is in the log once the box journals it.
  * `message_id` is the id the log will hold it under. `prompt_id` is null for an
  * `initial_prompt`. Listed by `GET …/prompts` `sent` and the `kortix.control.queue` frame.
+ * It leaves the list as soon as the log holds `message_id`. To pair a send with its placed
+ * id after that, read `paired`.
  */
 export interface SessionSentPrompt {
+  /** The placed message id: the id the log holds (or will hold) the prompt under, after any re-mint. */
   message_id: string;
   /** The id the prompt was sent under (the host's optimistic message), when it differs. Absent from an older API. */
   wire_message_id?: string | null;
+  /** The id the host named the send with (`clientMessageId`). Null for an `initial_prompt`; absent from an older API. */
+  client_message_id?: string | null;
   prompt_id: string | null;
   text: string;
   attachments: Array<{ filename: string; mime: string }>;
@@ -1789,13 +1630,26 @@ export interface SessionSentPrompt {
 /** Every prompt this session still owes the user, oldest first. Delivered
  *  prompts are omitted — they are in the transcript. `observed_at` is the
  *  SERVER's clock captured BEFORE the read: the ordering stamp this snapshot
- *  ranks with against other server observations. Absent from older servers. */
+ *  ranks with against other server observations. Absent from older servers.
+ *  `paired`: each send delivered in the last 2 min under a `clientMessageId`,
+ *  with the id the log holds it under, held or not. Ids only: never drawn.
+ *  Absent from older servers. */
 export async function listSessionPrompts(
   projectId: string,
   sessionId: string,
-): Promise<{ prompts: SessionPrompt[]; sent?: SessionSentPrompt[]; observed_at?: string }> {
+): Promise<{
+  prompts: SessionPrompt[];
+  sent?: SessionSentPrompt[];
+  paired?: Array<{ client_message_id: string; message_id: string; wire_message_id: string | null }>;
+  observed_at?: string;
+}> {
   return unwrap(
-    await backendApi.get<{ prompts: SessionPrompt[]; sent?: SessionSentPrompt[]; observed_at?: string }>(
+    await backendApi.get<{
+      prompts: SessionPrompt[];
+      sent?: SessionSentPrompt[];
+      paired?: Array<{ client_message_id: string; message_id: string; wire_message_id: string | null }>;
+      observed_at?: string;
+    }>(
       `/workspaces/${projectId}/sessions/${sessionId}/prompts`,
       // A background poll: a failed tick must not toast every second.
       { showErrors: false },
@@ -2066,6 +1920,41 @@ export async function restartWorkspaceSession(
 
 /** @deprecated Use `restartWorkspaceSession`. Kept permanently. */
 export const restartProjectSession = restartWorkspaceSession;
+
+/** What `resizeWorkspaceSession` asks for: at least one field, whole numbers of at least 1. */
+export interface SessionResizeInput {
+  /** vCPU. */
+  cpu?: number;
+  /** Memory in GB. */
+  memory?: number;
+  /** Disk in GB. The disk only grows. */
+  disk?: number;
+}
+
+/** The answer of `resizeWorkspaceSession`. Memory and disk in GB. */
+export interface SessionResizeResult {
+  size: { cpu: number; memoryGb: number; diskGb: number };
+  /** `202`: the running computer restarts at `size`; /workspace is kept. */
+  restarting?: boolean;
+  /** `200` with `false`: nothing restarted (the same size, or no computer yet: its next one gets `size`). */
+  restarted?: boolean;
+}
+
+/**
+ * Give a session's computer another size. A running computer restarts at it:
+ * files in /workspace are kept, running processes stop, and a turn that ran
+ * continues after the restart. A refusal rejects with an `ApiError`: 400
+ * `invalid_session_size`, `session_size_over_max` (past 16 vCPU / 32 GB /
+ * 100 GB) or `disk_shrink_unsupported`; 403 `session_token_other_session` (a
+ * session token resizes only its own session) or `session_size_over_cap` (an
+ * agent past 8 vCPU / 16 GB / 100 GB, or the workspace default environment's
+ * size when larger); 409 `operation_in_progress`.
+ */
+export async function resizeWorkspaceSession(projectId: string, sessionId: string, input: SessionResizeInput) {
+  return unwrap(
+    await backendApi.post<SessionResizeResult>(`/workspaces/${projectId}/sessions/${sessionId}/resize`, input),
+  );
+}
 
 /** Manual pause: stops the running sandbox in place, resumable via start(). */
 export async function stopWorkspaceSession(projectId: string, sessionId: string) {
@@ -2491,6 +2380,11 @@ export interface SessionScope {
    * this rather than reporting a plain success.
    */
   retroactive: boolean;
+  /** Whether the secrets scope change reached the running sandbox. Absent on reads. */
+  applied_live?: boolean;
+  /** A required live push failed. The running sandbox still has the previous scope. */
+  push_failed?: true;
+  push_reason?: string;
   detail: string;
 }
 
@@ -2575,6 +2469,37 @@ export async function switchWorkspaceSessionModel(
 
 /** @deprecated Use `switchWorkspaceSessionModel`. Kept permanently. */
 export const switchProjectSessionModel = switchWorkspaceSessionModel;
+
+/** `PUT …/sessions/:id/agent`: what the switch did. */
+export interface SessionAgentSwitchResult {
+  agent_name: string;
+  previous_agent: string | null;
+  /** True when the running box loaded the agent now; false when it applies at the next start. */
+  applied_live: boolean;
+  detail?: string;
+}
+
+/**
+ * Switch a session's agent and keep the conversation. The next turns run the
+ * new agent with its own prompt, tools, connectors and secrets. Refused with
+ * `409 SESSION_BUSY` while a turn runs, a message waits, or the session starts or
+ * does not answer, `409 AGENT_NOT_LOADED` when the running session keeps its
+ * config, `403` when the caller or the session's owner may not run the agent,
+ * `400` when the workspace has no such agent. A refusal changes nothing.
+ */
+export async function switchWorkspaceSessionAgent(
+  projectId: string,
+  sessionId: string,
+  agentName: string,
+): Promise<SessionAgentSwitchResult> {
+  return unwrap(
+    await backendApi.put<SessionAgentSwitchResult>(
+      `/workspaces/${projectId}/sessions/${encodeURIComponent(sessionId)}/agent`,
+      { agent_name: agentName },
+      { showErrors: false },
+    ),
+  );
+}
 
 /** Read the durable model pin. Null means this session follows its configured default. */
 export async function getWorkspaceSessionModel(

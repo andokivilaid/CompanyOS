@@ -138,7 +138,7 @@ function ProjectSwitcher({ projectId, projectName }: { projectId: string; projec
         <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">Projects</DropdownMenuLabel>
         {items.slice(0, 12).map((p) => (
           <DropdownMenuItem key={p.project_id} asChild>
-            <Link href={`/projects/${p.project_id}`} className="gap-2">
+            <Link href={`/projects/${p.project_id}`}>
               <FolderSimpleIcon className="size-4" />
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
               {p.project_id === projectId && <CheckIcon className="size-3.5" />}
@@ -147,7 +147,7 @@ function ProjectSwitcher({ projectId, projectName }: { projectId: string; projec
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuItem asChild>
-          <Link href="/" className="gap-2">
+          <Link href="/">
             <SquaresFourIcon className="size-4" /> All projects
           </Link>
         </DropdownMenuItem>
@@ -198,12 +198,12 @@ function AccountMenu() {
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
-              <Link href={account.wrapper ? '/session-costs' : '/account'} className="gap-2">
+              <Link href={account.wrapper ? '/session-costs' : '/account'}>
                 {account.wrapper ? <ReceiptIcon className="size-4" /> : <UsersIcon className="size-4" />}
                 {account.wrapper ? 'Session costs' : 'Account'}
               </Link>
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={account.signOut} className="gap-2">
+            <DropdownMenuItem onSelect={account.signOut}>
               <SignOutIcon className="size-4" /> {account.wrapper ? 'Sign out' : 'Disconnect'}
             </DropdownMenuItem>
           </DropdownMenuContent>

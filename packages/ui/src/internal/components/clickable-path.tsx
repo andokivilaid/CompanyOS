@@ -3,8 +3,7 @@
 import { toSandboxAbsolutePath } from '../files/runtime-files';
 import { cn } from '../../lib/utils';
 import { splitTextByPaths } from '../lib/utils/path-detection';
-import { useFilePreviewStore } from '../stores/file-preview-store';
-import { getActivePanelSessionId, openFileInSessionPanel } from '../stores/session-browser-store';
+import { useFilePreview } from '../stores/file-preview-store';
 import React, { useCallback, useMemo } from 'react';
 
 // ---------------------------------------------------------------------------
@@ -63,7 +62,7 @@ export function ClickablePath({
   className,
   variant = 'inline',
 }: ClickablePathProps) {
-  const openPreview = useFilePreviewStore((s) => s.openPreview);
+  const { openPreview } = useFilePreview();
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -73,13 +72,6 @@ export function ClickablePath({
       const resolved = resolveOpenablePath(filePath);
       if (!resolved) return;
 
-      // Inside a session → the panel opens the file in its detail layer.
-      // Elsewhere (no side-panel host) fall back to the app-level preview modal.
-      const sessionId = getActivePanelSessionId();
-      if (sessionId) {
-        openFileInSessionPanel(sessionId, resolved, lineNumber);
-        return;
-      }
       openPreview(resolved, lineNumber);
     },
     [filePath, lineNumber, openPreview],
@@ -99,7 +91,7 @@ export function ClickablePath({
       onClick={handleClick}
       title={title}
       className={cn(
-        'group/path inline-flex cursor-pointer items-center gap-0.5 rounded-sm text-left',
+        'group/path inline-flex cursor-pointer items-center gap-0.5 rounded-md text-left',
         'focus-visible:ring-ring transition-colors focus-visible:ring-2 focus-visible:outline-none',
         variant === 'terminal'
           ? 'text-kortix-blue decoration-kortix-blue/40 hover:decoration-kortix-blue underline decoration-dotted decoration-1 underline-offset-2'
@@ -239,6 +231,77 @@ function isOpaqueElement(el: React.ReactElement<OpaqueProbeProps>): boolean {
   return typeof className === 'string' && /(?:^|\s)language-/.test(className);
 }
 
+const URL_PREFIX_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+function wrapSingleChildWithPaths(
+  child: React.ReactNode,
+  variant: 'inline' | 'terminal',
+): React.ReactNode {
+  // String text nodes — scan for paths
+  if (typeof child === 'string') {
+    const segments = splitTextByPaths(child);
+    if (segments.length === 1 && segments[0].type === 'text') {
+      return child; // No paths found
+    }
+    return (
+      <>
+        {segments.map((seg, i) => {
+          if (seg.type === 'text') {
+            return <React.Fragment key={i}>{seg.value}</React.Fragment>;
+          }
+          return (
+            <ClickablePath
+              key={i}
+              filePath={seg.filePath!}
+              lineNumber={seg.lineNumber}
+              column={seg.column}
+              variant={variant}
+            >
+              {seg.filePath}
+            </ClickablePath>
+          );
+        })}
+      </>
+    );
+  }
+
+  // React elements — recurse into children, but skip code/pre/a subtrees.
+  if (React.isValidElement(child)) {
+    const el = child as React.ReactElement<OpaqueProbeProps>;
+    // Code and links handle their own text; rewriting their children turned
+    // a fenced block's string into a React element, and `String(children)`
+    // in MarkdownCode then rendered the literal `[object Object]`.
+    if (isOpaqueElement(el)) {
+      return child;
+    }
+    // A path already made clickable is finished. `li` wraps its children and
+    // then the nested `p`/`td` component wraps them AGAIN, so the second pass
+    // walked into the span the first pass produced and wrapped its text in a
+    // second one — a button inside a button, two click handlers on one path.
+    if (el.type === ClickablePath) {
+      return child;
+    }
+    // For custom (non-native) components, don't recurse if children is a
+    // string that looks like a URL — those components handle their own
+    // URL/path rendering.
+    if (typeof el.type !== 'string' && typeof el.props.children === 'string') {
+      if (URL_PREFIX_RE.test(el.props.children.trim())) {
+        return child;
+      }
+    }
+    // Recurse — avoid calling React.cloneElement when children are unchanged.
+    if (el.props.children) {
+      const nextChildren = wrapChildrenWithPaths(el.props.children, variant);
+      if (nextChildren === el.props.children) {
+        return child;
+      }
+      return React.cloneElement(el, undefined, nextChildren);
+    }
+  }
+
+  return child;
+}
+
 /**
  * Walk a React children tree and replace text nodes that contain file paths
  * with clickable versions. Skips children already inside <code>, <pre> or <a>.
@@ -247,68 +310,25 @@ export function wrapChildrenWithPaths(
   children: React.ReactNode,
   variant: 'inline' | 'terminal' = 'inline',
 ): React.ReactNode {
-  return React.Children.map(children, (child) => {
-    // String text nodes — scan for paths
-    if (typeof child === 'string') {
-      const segments = splitTextByPaths(child);
-      if (segments.length === 1 && segments[0].type === 'text') {
-        return child; // No paths found
-      }
-      return (
-        <>
-          {segments.map((seg, i) => {
-            if (seg.type === 'text') {
-              return <React.Fragment key={i}>{seg.value}</React.Fragment>;
-            }
-            return (
-              <ClickablePath
-                key={i}
-                filePath={seg.filePath!}
-                lineNumber={seg.lineNumber}
-                column={seg.column}
-                variant={variant}
-              >
-                {seg.filePath}
-              </ClickablePath>
-            );
-          })}
-        </>
-      );
-    }
-
-    // React elements — recurse into children, but skip code/pre/a subtrees.
-    if (React.isValidElement(child)) {
-      const el = child as React.ReactElement<OpaqueProbeProps>;
-      // Code and links handle their own text; rewriting their children turned
-      // a fenced block's string into a React element, and `String(children)`
-      // in MarkdownCode then rendered the literal `[object Object]`.
-      if (isOpaqueElement(el)) {
-        return child;
-      }
-      // A path already made clickable is finished. `li` wraps its children and
-      // then the nested `p`/`td` component wraps them AGAIN, so the second pass
-      // walked into the span the first pass produced and wrapped its text in a
-      // second one — a button inside a button, two click handlers on one path.
-      if (el.type === ClickablePath) {
-        return child;
-      }
-      // For custom (non-native) components, don't recurse if children is a
-      // string that looks like a URL — those components handle their own
-      // URL/path rendering.
-      if (typeof el.type !== 'string' && typeof el.props.children === 'string') {
-        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(el.props.children.trim())) {
-          return child;
-        }
-      }
-      // Recurse
-      if (el.props.children) {
-        return React.cloneElement(el, {
-          ...el.props,
-          children: wrapChildrenWithPaths(el.props.children, variant),
-        });
+  if (children == null || typeof children === 'boolean' || typeof children === 'number') {
+    return children;
+  }
+  if (typeof children === 'string' || React.isValidElement(children)) {
+    return wrapSingleChildWithPaths(children, variant);
+  }
+  if (Array.isArray(children)) {
+    let out: React.ReactNode[] | null = null;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      const next = wrapChildrenWithPaths(child, variant);
+      if (next !== child) {
+        if (!out) out = children.slice(0, i);
+        out.push(next);
+      } else if (out) {
+        out.push(child);
       }
     }
-
-    return child;
-  });
+    return out ?? children;
+  }
+  return React.Children.map(children, (child) => wrapSingleChildWithPaths(child, variant));
 }

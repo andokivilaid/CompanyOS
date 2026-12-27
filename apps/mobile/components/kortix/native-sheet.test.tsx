@@ -67,7 +67,7 @@ mock.module('@gorhom/bottom-sheet', () => ({
 (globalThis as Record<string, unknown>).__nativeComponentRegistry__hasComponent = (name: string) =>
   name === 'RNSFormSheetHost';
 
-const { NativeSheet, NATIVE_SHEET_AVAILABLE } = require('./native-sheet') as typeof import('./native-sheet');
+const { NativeSheet, NATIVE_SHEET_AVAILABLE, NativeSheetScreenInsets } = require('./native-sheet') as typeof import('./native-sheet');
 const { SheetScrollView, SheetFooter, useSheetDismiss } = require('./sheet-parts') as typeof import('./sheet-parts');
 const { SheetSettledContext } = require('./sheet-settled') as typeof import('./sheet-settled');
 
@@ -145,7 +145,7 @@ describe('NativeSheet', () => {
     expect(sheet().props.isOpen).toBe(true);
     expect(sheet().props.detents).toEqual([0.4, 1]);
     expect(sheet().props.initialDetentIndex).toBe(1);
-    expect(sheet().props.prefersGrabberVisible).toBe(true);
+    expect(sheet().props.prefersGrabberVisible).toBe(false);
     expect(sheet().props.preventNativeDismiss).toBe(false);
   });
 
@@ -349,6 +349,8 @@ describe('NativeSheet', () => {
     mount({ footerComponent: footer });
     call((r) => r.present());
     expect(tree.root.findAll((node) => node.type === 'verdicts')).toHaveLength(1);
+    const footerBox = tree.root.findAll((node) => node.type === 'view' && node.props.pointerEvents === 'box-none')[0];
+    expect(footerBox.props.style[0]).toEqual({ flexShrink: 0 });
     expect(tree.root.findAll((node) => node.type === 'gorhom-footer')).toHaveLength(0);
   });
 
@@ -426,6 +428,35 @@ describe('the content ends at the visible edge', () => {
   const content = () => avoider().findAll((node) => node.type === 'view')[0];
   const margin = () => (Array.isArray(content().props.style) ? Object.assign({}, ...content().props.style) : content().props.style).marginBottom;
   const layout = (height: number) => act(() => avoider().props.onLayout({ nativeEvent: { layout: { height } } }));
+
+  test('a fixed sheet bounds its viewport before the native host reports a size', () => {
+    mount({ snapPoints: ['100%'], enableDynamicSizing: false });
+    call((r) => r.present());
+    expect(avoider().props.style.height).toBe(734);
+    expect(avoider().props.style.maxHeight).toBe(734);
+  });
+
+  test('a sheet opened inside the Settings page sheet sizes from the screen insets, not the page top 0', () => {
+    // The Settings page sheet overrides the top inset to 0 for its pages. A
+    // native sheet sized from that 0 was 50pt taller than the visible sheet:
+    // its bottom bar (Fire now, Create schedule, Save) sat below the screen.
+    ref = React.createRef<Ref>();
+    act(() => {
+      tree = create(
+        React.createElement(
+          NativeSheetScreenInsets.Provider,
+          { value: { top: 50, bottom: 34, left: 0, right: 0 } },
+          React.createElement(
+            SafeAreaInsetsContext.Provider,
+            { value: { top: 0, bottom: 34 } },
+            React.createElement(NativeSheet as never, { ref, header: null, snapPoints: ['100%'], enableDynamicSizing: false }, null)
+          )
+        )
+      );
+    });
+    call((r) => r.present());
+    expect(avoider().props.style.height).toBe(734);
+  });
 
   test('a box laid out at the full detent ends the content above the part below the screen (the picker tabs)', () => {
     mount({ snapPoints: ['85%'], enableDynamicSizing: false });

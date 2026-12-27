@@ -100,11 +100,11 @@ export function RolloutModal({
           <section className="space-y-3">
             <Label>{t('tokensTitle')}</Label>
             {tokens.isLoading ? (
-              <Skeleton className="h-16 rounded-md" />
+              <Skeleton className="h-16 rounded-lg" />
             ) : shown.length === 0 ? (
               <p className="text-muted-foreground text-xs">{t('tokensEmpty')}</p>
             ) : (
-              <ul className="bg-popover divide-border divide-y rounded-md border">
+              <ul className="bg-popover divide-border divide-y rounded-lg border">
                 {shown.map((token) => (
                   <TokenRow key={token.token_id} accountId={accountId} token={token} />
                 ))}
@@ -113,7 +113,6 @@ export function RolloutModal({
             {inactive.length > 0 ? (
               <Button
                 variant="ghost"
-                size="sm"
                 className="text-muted-foreground"
                 onClick={() => setShowInactive((v) => !v)}
               >
@@ -123,13 +122,13 @@ export function RolloutModal({
           </section>
         </ModalBody>
         <ModalFooter className="sm:justify-between">
-          <Button asChild variant="ghost" size="sm" className="gap-1.5">
+          <Button asChild variant="ghost" className="gap-1.5">
             <Link href="/docs/capture/rollout" target="_blank" rel="noopener noreferrer">
               {t('guide')}
               <ArrowSquareOutIcon className="size-3.5 shrink-0" />
             </Link>
           </Button>
-          <Button size="sm" onClick={() => close(false)}>
+          <Button onClick={() => close(false)}>
             {t('done')}
           </Button>
         </ModalFooter>
@@ -169,7 +168,7 @@ function NewTokenForm({
   return (
     <section className="space-y-3">
       <Label>{t('newTitle')}</Label>
-      <div className="bg-popover divide-border divide-y rounded-md border">
+      <div className="bg-popover divide-border divide-y rounded-lg border">
         <div className="grid gap-2 px-4 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:items-center">
           <span>
             <Label htmlFor={ids.name} className="text-sm font-medium">
@@ -246,7 +245,7 @@ function NewTokenForm({
               setExpiry(value === 'null' ? null : (Number(value) as ExpiryDays))
             }
           >
-            <SelectTrigger size="sm" aria-label={t('expires')} className="w-40">
+            <SelectTrigger size="md" aria-label={t('expires')} className="w-40">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -270,7 +269,6 @@ function NewTokenForm({
       </div>
       <div className="flex justify-end">
         <Button
-          size="sm"
           disabled={!name.trim() || create.isPending}
           aria-busy={create.isPending}
           onClick={submit}
@@ -356,7 +354,7 @@ function TokenRow({ accountId, token }: { accountId: string; token: CaptureEnrol
         </p>
       </div>
       {token.state === 'active' ? (
-        <Button variant="outline-ghost" size="sm" onClick={() => setConfirm(true)}>
+        <Button variant="outline" onClick={() => setConfirm(true)}>
           {t('revoke')}
         </Button>
       ) : null}

@@ -126,7 +126,7 @@ export function ChannelAccessPanel({
             size="sm"
             title={tPages(copy.loadError)}
             action={
-              <Button variant="outline" size="sm" onClick={() => void users.refetch()}>
+              <Button variant="outline" onClick={() => void users.refetch()}>
                 {t.raw('textd8b8392e2c54')}
               </Button>
             }
@@ -204,7 +204,7 @@ export function ChannelAccessPanel({
         <AddByIdField projectId={projectId} platform={platform} />
       </ModalBody>
       <ModalFooter className="pt-2 pb-5">
-        <Button type="button" variant="outline-ghost" onClick={onDone}>
+        <Button type="button" variant="outline" onClick={onDone}>
           {t.raw('text11a6767d5674')}
         </Button>
       </ModalFooter>
@@ -259,7 +259,6 @@ function RequestRow({
       pending={busy}
       actions={
         <Button
-          size="sm"
           disabled={busy}
           aria-busy={allow.isPending}
           aria-label={tPages('channelAccessAllowAria', { name })}
@@ -352,7 +351,6 @@ function AddByIdField({ projectId, platform }: { projectId: string; platform: Ch
         <div className="flex gap-2">
           <Input
             id={inputId}
-            size="sm"
             inputMode={idInputMode}
             autoComplete="off"
             placeholder={idPlaceholder}

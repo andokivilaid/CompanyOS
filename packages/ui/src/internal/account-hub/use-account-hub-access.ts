@@ -13,6 +13,7 @@
  * `:batch` POST per page load, not two.
  */
 
+import { useMemo } from 'react';
 import { platformConfig } from '@kortix/sdk';
 import { usePermissions, type CanResult } from '../lib/use-permission';
 
@@ -133,57 +134,71 @@ export function useAccountHubAccess(accountId: string | undefined): AccountHubAc
   // `GroupsTab`/`RolesTab` render the free built-in content and disable only
   // "Create a group" / "New role" with an inline upsell. Permission decides
   // whether the pane exists; entitlement decides what it offers.
-  const sectionVisible: Record<AccountSection, boolean> = {
-    // No read leaf: `GET .../members` answers every account member, a plain
-    // member with only themselves (apps/api/src/iam/directory-visibility.ts).
-    // Their own row is where they leave the account.
-    members: true,
-    // `GET .../iam/groups` answers a plain member with no group at all, so the
-    // pane exists only with `group.read`.
-    groups: canReadGroups === true,
-    // No account-level leaf of its own: the pane lists projects through
-    // `GET /projects?account_id=` (already scoped to what the caller can
-    // read) and opens each one's access through
-    // `GET /projects/:id/access` — `project.members.read`, a PROJECT leaf
-    // that `AccessProjectsTab` probes per project. An account member with no
-    // projects simply gets an empty list, never a 403.
-    'access-projects': true,
-    // GET .../iam/roles — `ROLE_READ` (accounts/iam/custom-roles.ts:104),
-    // which lives in ADMIN_EXTRAS. This was hard-coded `true`, so every plain
-    // member saw a Roles item that could only ever fail to load.
-    roles: canReadRoles === true,
-    identity: canWriteAccount === true,
-    // Every Billing control (subscribe, top up, the Stripe portal) asserts
-    // `billing.write` (billing/http-require-billing-write.ts).
-    billing: canWriteBilling === true && billingActive,
-    // Read-only: session costs and the credit ledger, `billing.read`
-    // (router/routes/usage.ts `resolveAccountWideUsageAccountId`).
-    transactions: canReadBilling === true,
-    git: canWriteAccount === true,
-    // The account's service accounts and OAuth apps. Their lists assert
-    // `token.read`, which every member holds, but every control in the pane
-    // needs `token.create`; a person's own tokens live in /settings/tokens.
-    // Every member: a person's own access keys live here (they left
-    // `/settings` with Workspaces). The machine keys inside still need
-    // `token.create`.
-    tokens: true,
-    // GET .../audit — `AUDIT_READ`, also ADMIN_EXTRAS.
-    audit: canReadAudit === true,
-    settings: canWriteAccount === true,
-    // Branding is all mutations (upload / remove / rename); the entitlement is
-    // the OTHER axis and picks between the pane and the upsell card. The
-    // Kortix cloud (billing on) does not offer branding: the API serves no
-    // brand there and refuses the writes (apps/api/src/accounts/branding.ts).
-    branding: canWriteAccount === true && !billingActive,
-    // Reference copy — no data, no mutations, nothing to gate.
-    help: true,
-  };
+  const sectionVisible = useMemo<Record<AccountSection, boolean>>(
+    () => ({
+      // No read leaf: `GET .../members` answers every account member, a plain
+      // member with only themselves (apps/api/src/iam/directory-visibility.ts).
+      // Their own row is where they leave the account.
+      members: true,
+      // `GET .../iam/groups` answers a plain member with no group at all, so the
+      // pane exists only with `group.read`.
+      groups: canReadGroups === true,
+      // No account-level leaf of its own: the pane lists projects through
+      // `GET /projects?account_id=` (already scoped to what the caller can
+      // read) and opens each one's access through
+      // `GET /projects/:id/access` — `project.members.read`, a PROJECT leaf
+      // that `AccessProjectsTab` probes per project. An account member with no
+      // projects simply gets an empty list, never a 403.
+      'access-projects': true,
+      // GET .../iam/roles — `ROLE_READ` (accounts/iam/custom-roles.ts:104),
+      // which lives in ADMIN_EXTRAS. This was hard-coded `true`, so every plain
+      // member saw a Roles item that could only ever fail to load.
+      roles: canReadRoles === true,
+      identity: canWriteAccount === true,
+      // Every Billing control (subscribe, top up, the Stripe portal) asserts
+      // `billing.write` (billing/http-require-billing-write.ts).
+      billing: canWriteBilling === true && billingActive,
+      // Read-only: session costs and the credit ledger, `billing.read`
+      // (router/routes/usage.ts `resolveAccountWideUsageAccountId`).
+      transactions: canReadBilling === true,
+      git: canWriteAccount === true,
+      // The account's service accounts and OAuth apps. Their lists assert
+      // `token.read`, which every member holds, but every control in the pane
+      // needs `token.create`; a person's own tokens live in /settings/tokens.
+      // Every member: a person's own access keys live here (they left
+      // `/settings` with Workspaces). The machine keys inside still need
+      // `token.create`.
+      tokens: true,
+      // GET .../audit — `AUDIT_READ`, also ADMIN_EXTRAS.
+      audit: canReadAudit === true,
+      settings: canWriteAccount === true,
+      // Branding is all mutations (upload / remove / rename); the entitlement is
+      // the OTHER axis and picks between the pane and the upsell card. The
+      // Kortix cloud (billing on) does not offer branding: the API serves no
+      // brand there and refuses the writes (apps/api/src/accounts/branding.ts).
+      branding: canWriteAccount === true && !billingActive,
+      // Reference copy — no data, no mutations, nothing to gate.
+      help: true,
+    }),
+    [
+      canReadGroups,
+      canReadRoles,
+      canWriteAccount,
+      canWriteBilling,
+      canReadBilling,
+      canReadAudit,
+      billingActive,
+    ],
+  );
 
   // The first section this caller CAN see, in nav order; `help` closes it out
   // and is visible to everyone, so this always resolves.
-  const firstVisibleSection: AccountSection =
-    NAV_GROUPS.flatMap((group) => group.items).find((item) => sectionVisible[item.id])?.id ??
-    'help';
+  const firstVisibleSection: AccountSection = useMemo(
+    () =>
+      NAV_GROUPS.flatMap((group) => group.items).find((item) => sectionVisible[item.id])?.id ??
+      'help',
+    [sectionVisible],
+  );
 
   return {
     canReadMembers,

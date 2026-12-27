@@ -2,9 +2,11 @@
  * Memory: `/v1/projects/:projectId/memory/*`.
  *
  * Memory is Markdown files in the project's Drive. A layer is one folder:
- * Company (`/Company/Memory`), one channel (`/Company/Channels/<slug>/Memory`)
- * or one DM (the owner's `/Users/<person>/Memory`, its agent folder
- * `Memory/<agent>` first). A page is one `.md` file; its type comes from
+ * workspace memory (key `company`: the project folder's `/Project/Memory`,
+ * flag `config_volume` on; 404 with it off), one channel
+ * (`/Company/Channels/<slug>/Memory`) or one DM (the owner's
+ * `/Users/<person>/Memory`, its agent folder `Memory/<agent>` first). A page
+ * is one `.md` file; its type comes from
  * front-matter `type:`, else its first folder (`people/`, `decisions/`,
  * `workstreams/`, `playbooks/`), else `Notes.md` = `note`, else `other`.
  * People read and edit pages over REST; agents read and write the same files
@@ -37,7 +39,7 @@ export const MemoryFiledPageTypeSchema = z.enum(MEMORY_FILED_PAGE_TYPES);
 export type MemoryFiledPageType = z.infer<typeof MemoryFiledPageTypeSchema>;
 
 /**
- * The 4 types of a page My Kortix keeps about one person (`kortix_memory`), from front-matter `type:`:
+ * The 4 types of a page My Kortix keeps about one person (`kortix memory.me.agent.*`), from front-matter `type:`:
  * `user` (who they are), `feedback` (how they want the work done), `project` (what they work on),
  * `reference` (where something is).
  */
@@ -67,8 +69,17 @@ export type MemorySourceKind = z.infer<typeof MemorySourceKindSchema>;
  */
 export const MY_KORTIX_MEMORY_LAYER_KEY = 'mykortix';
 
-/** A layer in a route path: `company`, `mykortix` (the caller's My Kortix memory), or the space id of a channel or DM. */
-export const MemoryLayerKeySchema = z.union([z.literal('company'), z.literal(MY_KORTIX_MEMORY_LAYER_KEY), z.string().uuid()]);
+/**
+ * A layer in a route path: `company` (workspace memory), `mykortix` (the caller's My Kortix
+ * memory), the space id of a channel or DM, or a Bot's key (`bot:<bot_id>`,
+ * `bot:<bot_id>:me`; see `botMemoryLayerKey` in bots.ts).
+ */
+export const MemoryLayerKeySchema = z.union([
+  z.literal('company'),
+  z.literal(MY_KORTIX_MEMORY_LAYER_KEY),
+  z.string().uuid(),
+  z.string().regex(/^bot:[0-9a-f-]{36}(:me)?$/i),
+]);
 export type MemoryLayerKey = z.infer<typeof MemoryLayerKeySchema>;
 
 /** Who last changed a page: front-matter `updated_by`, else `system`. */
@@ -278,20 +289,25 @@ export const MemorySearchResultSchema = z.object({ hits: z.array(MemorySearchHit
 export type MemorySearchResult = z.infer<typeof MemorySearchResultSchema>;
 
 /**
- * `GET /sessions/:sessionId/memory-usage`: the pages listed to the thread's
- * agent at its first turn ("Used memory"). Files deleted since are left out;
- * `loaded_at` is null before the first turn.
+ * `GET /sessions/:sessionId/memory-usage`: actual page opens in v2 (`mode: reads`),
+ * or the immutable first-turn list in v1. Files deleted since are left out.
  */
+export const MEMORY_STORES = ['workspace', 'agent', 'me'] as const;
+export const MemoryStoreSchema = z.enum(MEMORY_STORES);
+export type MemoryStore = z.infer<typeof MemoryStoreSchema>;
+
 export const MemoryUsageSchema = z
   .object({
+    mode: z.literal('reads').optional(),
     loaded_at: z.string().nullable(),
     layers: z.array(
       z
         .object({
-          layer_key: MemoryLayerKeySchema,
+          layer_key: z.union([MemoryLayerKeySchema, z.string().regex(/^memory-(?:me|agent:[a-z0-9][a-z0-9_-]{0,127})$/)]),
+          store: z.object({ kind: MemoryStoreSchema, agent: z.string().nullable() }).optional(),
           scope: MemoryLayerScopeSchema,
           name: z.string(),
-          pages: z.array(z.object({ page_id: z.string(), type: MemoryPageTypeSchema, title: z.string() }).strict()),
+          pages: z.array(z.object({ page_id: z.string(), name: z.string().optional(), path: z.string().optional(), type: MemoryPageTypeSchema, title: z.string() }).strict()),
         })
         .strict(),
     ),
@@ -299,7 +315,7 @@ export const MemoryUsageSchema = z
   .strict();
 export type MemoryUsage = z.infer<typeof MemoryUsageSchema>;
 
-// ─── My Kortix memory (`kortix_memory`) ─────────────────────────────────────
+// ─── My Kortix memory (`kortix memory.me.agent.*`) ─────────────────────────────────────
 
 /**
  * What My Kortix remembers about one person: one fact per page, in their own
@@ -382,3 +398,62 @@ export type MyKortixMemorySaveResult = z.infer<typeof MyKortixMemorySaveResultSc
 
 export const MyKortixMemoryDeleteResultSchema = z.object({ ok: z.literal(true), name: z.string(), title: z.string() }).strict();
 export type MyKortixMemoryDeleteResult = z.infer<typeof MyKortixMemoryDeleteResultSchema>;
+
+export const MEMORY_STORE_TYPES = {
+  workspace: ['company', 'person', 'customer', 'decision', 'playbook', 'workstream', 'reference', 'note'],
+  agent: ['playbook', 'gotcha', 'note'],
+  me: ['profile', 'preferences', 'feedback', 'work', 'note'],
+} as const satisfies Record<MemoryStore, readonly string[]>;
+
+const StorePageTypeSchema = z.enum([...MEMORY_STORE_TYPES.workspace, 'gotcha', ...MEMORY_STORE_TYPES.me]);
+const StorePageStatusSchema = z.enum(['current', 'superseded']);
+export const StoreSourceSchema = z.union([
+  z.object({ session: z.string().uuid(), message: z.string().min(1).max(128).optional() }).strict(),
+  z.object({ url: z.string().max(MEMORY_LIMITS.url_chars).url().regex(/^https?:\/\//i) }).strict(),
+]);
+export const MemoryStoreEntrySchema = z.object({
+  name: MyKortixMemoryNameSchema,
+  title: z.string(),
+  description: z.string(),
+  type: StorePageTypeSchema,
+  pin: z.boolean(),
+  status: StorePageStatusSchema,
+  superseded_by: MyKortixMemoryNameSchema.optional(),
+  updated_by: z.string().nullable(),
+  updated_at: z.string(),
+  path: z.string(),
+});
+export const MemoryStorePageSchema = MemoryStoreEntrySchema.extend({
+  body: z.string(),
+  etag: z.string().nullable(),
+  sources: z.array(StoreSourceSchema),
+});
+export const MemoryStoreIndexSchema = z.object({
+  entries: z.array(MemoryStoreEntrySchema),
+  can_write: z.boolean(),
+  folder: z.string(),
+  truncated: z.boolean(),
+});
+export const MemoryStorePageInputSchema = z.object({
+  title: TitleInput.optional(),
+  description: MyKortixMemorySaveInputSchema.shape.description,
+  type: StorePageTypeSchema,
+  body: z.string(),
+  pin: z.boolean().optional(),
+  status: StorePageStatusSchema.optional(),
+  superseded_by: MyKortixMemoryNameSchema.optional(),
+  sources: z.array(StoreSourceSchema).max(10).optional(),
+  etag: z.string().min(1).max(256).optional(),
+  folder: z.string().max(256).optional(),
+}).strict();
+export const MemoryStoreSearchResultSchema = z.object({ hits: z.array(MemoryStoreEntrySchema.extend({
+  store: MemoryStoreSchema,
+  agent: z.string().nullable(),
+  snippet: z.string(),
+})) });
+export const MemoryStoreDeleteResultSchema = z.object({ ok: z.literal(true), name: MyKortixMemoryNameSchema });
+export type MemoryStoreEntry = z.infer<typeof MemoryStoreEntrySchema>;
+export type MemoryStorePage = z.infer<typeof MemoryStorePageSchema>;
+export type MemoryStoreIndex = z.infer<typeof MemoryStoreIndexSchema>;
+export type MemoryStorePageInput = z.infer<typeof MemoryStorePageInputSchema>;
+export type MemoryStoreSearchResult = z.infer<typeof MemoryStoreSearchResultSchema>;

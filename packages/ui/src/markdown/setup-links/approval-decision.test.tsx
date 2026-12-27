@@ -87,7 +87,7 @@ describe('ApprovalDecisionView', () => {
 
   test('pending: the page frames the panel in one bordered card', () => {
     const html = render({});
-    expect(html).toContain('rounded-xl border');
+    expect(html).toContain('rounded-2xl border');
     expect(html).toContain('An agent wants to merge PR #482');
     expect(html).toContain('Approve and merge');
   });
@@ -183,6 +183,14 @@ describe('ApprovalDecisionPanel headline', () => {
       }),
     });
     expect(html).toContain('Writer wants to post message');
+  });
+
+  test('a tool that is a thing, not a deed: "wants to run", and the agent by its name', () => {
+    const html = panel({
+      agentName: 'product-designer',
+      details: call({ action: 'kortix_toolbox.web_search', connector: 'kortix_toolbox', args_preview: { query: 'tea' } }),
+    });
+    expect(html).toContain('Product designer wants to run web search');
   });
 
   test('no agent name: "An agent"', () => {

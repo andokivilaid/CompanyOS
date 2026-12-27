@@ -1,4 +1,5 @@
 import {
+  ClockCounterClockwiseIcon as History,
   ShippingContainerIcon as Container,
   FlaskIcon as Flask,
   GitBranchIcon as GitBranch,
@@ -51,7 +52,7 @@ import type { CustomizeSection } from '../../internal/lib/project-actions';
  * at the key below that replaced it.
  */
 export type ProjectSettingsSectionKey =
-  'general' | 'danger-zone' | 'git' | 'sandbox' | 'review' | 'feature-flags';
+  'general' | 'danger-zone' | 'git' | 'versions' | 'sandbox' | 'review' | 'feature-flags';
 
 /**
  * **One flat list, no headings.** The sub-nav used to carry the rail's three
@@ -105,6 +106,16 @@ const STATIC_SECTIONS: readonly ProjectSettingsSection[] = [
     description: 'The repository this workspace runs from, and who can reach it.',
     gate: 'settings',
   },
+  // Config Volume Plan P5.1: every change to a config served from its
+  // config volume, as a version a person can read, restore or revert. The
+  // rail shows it only while the workspace's `config_volume` flag is on.
+  {
+    key: 'versions',
+    label: 'Versions',
+    icon: History,
+    description: 'Every change to the config: who made it, why, and the files it changed.',
+    gate: 'versions',
+  },
   {
     key: 'sandbox',
     label: 'Sandbox templates',
@@ -115,7 +126,7 @@ const STATIC_SECTIONS: readonly ProjectSettingsSection[] = [
     // built a machine from it.
     description:
       'The recipe for the machine a session runs on, and the record of every time Kortix prepared one.',
-    docsHref: '/docs/developers#sandbox-templates',
+    docsHref: '/docs/developers#environments',
     gate: 'sandbox',
   },
 ];

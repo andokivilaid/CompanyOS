@@ -1,5 +1,6 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import * as access from '../lib/access';
 import * as pending from '../lib/pending-questions';
 
@@ -32,6 +33,18 @@ mock.module('../session-lifecycle/release-runtime-question', () => ({
     return release;
   },
 }));
+// The answer runs the session's agent, so the route asks the agent gate first
+// (`http-session-agent-gate.ts`). It reads Postgres, which this suite does not
+// have: stubbed, and recorded so a test can refuse it.
+let agentRefused = false;
+let agentChecks: string[] = [];
+mock.module('../lib/http-session-agent-gate', () => ({
+  assertMayRunSessionAgent: async (_c: unknown, _loaded: unknown, _project: string, target: string) => {
+    agentChecks.push(target);
+    if (agentRefused) throw new HTTPException(403, { message: 'agent_not_accessible' });
+  },
+  mayRunSessionAgent: async () => !agentRefused,
+}));
 const realSessionLifecycle = await import('../session-lifecycle');
 mock.module('../session-lifecycle', () => ({
   ...realSessionLifecycle,
@@ -51,7 +64,21 @@ function answer() {
     body: JSON.stringify({ answers: [['Summarize synthetic reports']] }),
   });
 }
-beforeEach(() => { release = 'released'; claimed = false; replies = []; queued = []; });
+beforeEach(() => { release = 'released'; claimed = false; replies = []; queued = []; agentRefused = false; agentChecks = []; });
+
+test('the answer asks the agent gate for the session first', async () => {
+  expect((await answer()).status).toBe(200);
+  expect(agentChecks).toEqual([sessionId]);
+});
+
+test('a caller who may not run the session agent gets 403 and the question stays open', async () => {
+  // Strix CWE-863 on #13923: the answer would wake or provision a box for that agent.
+  agentRefused = true;
+  expect((await answer()).status).toBe(403);
+  expect(claimed).toBe(false);
+  expect(replies).toEqual([]);
+  expect(queued).toEqual([]);
+});
 
 test('answers a live blocking question without queueing a second turn', async () => {
   const response = await answer();

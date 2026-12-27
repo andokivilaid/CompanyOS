@@ -6,7 +6,9 @@ import { CLIPBOARD_IFRAME_ALLOW } from '@kortix/ui/internal/lib/security/iframe-
 import { framePolicy } from '@kortix/ui/file-viewer';
 import type { App } from '@kortix/sdk';
 import { useAppAccess, useProjectApps } from '@kortix/sdk/react';
+import { usePathname } from 'next/navigation';
 import { useEffect, useLayoutEffect, useState } from 'react';
+import { isPreviewPoolSurface } from '@/features/workspace/project-layout/preview-pool-route';
 
 import { ARTIFACT_FRAME_PREFIX } from '@kortix/ui/artifacts';
 
@@ -22,7 +24,7 @@ import {
 
 /** At most this many Apps load in the background; the rest load when first shown. */
 // ponytail: a fixed cap, rank by recent use if a project outgrows it.
-const PRELOAD_LIMIT = 12;
+const PRELOAD_LIMIT = 3;
 
 /** The project whose frames the pool holds. */
 let poolProject: string | null = null;
@@ -54,7 +56,7 @@ export function usePreviewPoolProject(projectId: string) {
   // A layout effect: it runs before the loaders' own (passive) effects, so a
   // prune never deletes frames the new project's loaders just created.
   useLayoutEffect(() => {
-    if (poolProject !== null && poolProject !== projectId) pruneFrames(new Set());
+    if (poolProject !== null && poolProject !== projectId) pruneFrames(new Set(), undefined, true);
     poolProject = projectId;
   }, [projectId]);
 }
@@ -65,25 +67,27 @@ export function usePreviewPoolProject(projectId: string) {
  * project shell: the frames survive every page switch inside the project.
  */
 export function AppPreviewPoolLoader({ projectId }: { projectId: string }) {
-  const apps = useProjectApps(projectId);
+  const pathname = usePathname();
+  const activeRoute = pathname === null || isPreviewPoolSurface(pathname);
+  const apps = useProjectApps(activeRoute ? projectId : undefined);
   const canAdmin = useProjectCan(projectId, PROJECT_ACTIONS.PROJECT_APP_ADMIN).allowed === true;
   const [idle, setIdle] = useState(false);
 
   useEffect(() => {
-    if (!framesKeepAlive()) return;
+    if (!activeRoute || !framesKeepAlive()) return;
     // Safari has no requestIdleCallback.
     const idleCallback = 'requestIdleCallback' in window;
     const handle = idleCallback
       ? window.requestIdleCallback(() => setIdle(true), { timeout: 2000 })
       : window.setTimeout(() => setIdle(true), 1500);
     return () => (idleCallback ? window.cancelIdleCallback(handle) : window.clearTimeout(handle));
-  }, []);
+  }, [activeRoute]);
 
   // A new release or a deleted App drops its old frame; leaving the project drops all.
   useEffect(() => {
     if (apps.data) pruneFrames(new Set(apps.data.map(frameKey)), (key) => !key.startsWith(ARTIFACT_FRAME_PREFIX));
   }, [apps.data]);
-  if (!idle || !apps.data) return null;
+  if (!activeRoute || !idle || !apps.data) return null;
   return (
     <>
       {preloadApps(apps.data, canAdmin).map((app) => (

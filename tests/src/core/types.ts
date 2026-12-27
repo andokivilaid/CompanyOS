@@ -7,9 +7,10 @@ import type { Capabilities, Env } from './env';
 
 export type Capability = keyof Capabilities;
 
-// Two assignable project roles. `user` is the legacy spelling of `member`
-// (still folded server-side); `editor` was removed on 2026-08-18 and now 400s.
-export type ProjectRole = 'user' | 'member' | 'manager';
+// Two assignable project roles. `user` and `viewer` are legacy spellings of
+// `member` (still folded server-side by `parseAssignableProjectRole`); `editor`
+// was removed on 2026-08-18 and now 400s.
+export type ProjectRole = 'user' | 'viewer' | 'member' | 'manager';
 
 /** A provisioned identity with the data flows assert against. */
 export interface Principal extends Identity {
@@ -120,15 +121,17 @@ export interface Fixtures {
    * Create an isolated user (auto-torn-down). No account exists at sign-up
    * (Workspaces D3), so by default the fixture creates one account the user
    * owns (POST /v1/accounts) and sets `accountId`. `noAccount: true` leaves
-   * the user with zero workspaces and `accountId` undefined.
+   * the user with zero workspaces and `accountId` undefined. `secondFactor:
+   * true` enrols a TOTP factor and holds an `aal2` session, the level every
+   * platform-admin route needs.
    */
-  user(opts?: { label?: string; noAccount?: boolean }): Promise<Principal>;
+  user(opts?: { label?: string; noAccount?: boolean; secondFactor?: boolean }): Promise<Principal>;
   /**
    * Create an isolated user with a SPECIFIC email (auto-torn-down). Use this to
    * become the addressee of a previously-created account/project invite — the
    * accept/decline handlers reject callers whose email doesn't match the invite.
    */
-  userWithEmail(email: string, opts?: { label?: string; noAccount?: boolean }): Promise<Principal>;
+  userWithEmail(email: string, opts?: { label?: string; noAccount?: boolean; secondFactor?: boolean }): Promise<Principal>;
   /**
    * A unique run-scoped name with the `e2e-<runId>-` prefix.
    *

@@ -81,6 +81,14 @@ describe('gateway fallback policy configuration', () => {
     expect(policies.find((p) => p.models.includes(CODEX_DEFAULT_MODEL))).toMatchObject({ fallbackModels: ids, fallbackOn: 'any-error' });
   });
 
+  test('a failed request never falls back to Ergo; Ergo itself falls back to the others', () => {
+    const policies = effectiveFallbackPolicies([], ['ergo-1.0', 'deepseek-v4.1-flash', 'glm-5.3-flash']);
+    const fallbacksOf = (id: string) => policies.find((p) => p.models.includes(id))?.fallbackModels;
+    expect(fallbacksOf('deepseek-v4.1-flash')).toEqual(['glm-5.3-flash']);
+    expect(fallbacksOf('ergo-1.0')).toEqual(['deepseek-v4.1-flash', 'glm-5.3-flash']);
+    expect(fallbacksOf(CODEX_DEFAULT_MODEL)).toEqual(['deepseek-v4.1-flash', 'glm-5.3-flash']);
+  });
+
   test('a model Platinum adds gets a fallback with no code change; one served model has no peer fallback', () => {
     expect(effectiveFallbackPolicies([], ['a', 'b', 'qwen-x']).find((p) => p.models.includes('qwen-x'))?.fallbackModels).toEqual(['a', 'b']);
     expect(effectiveFallbackPolicies([], ['a']).filter((p) => p.models.includes('a'))).toEqual([]);

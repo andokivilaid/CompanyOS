@@ -70,8 +70,8 @@ function SessionCostsDashboard() {
 
         {costs.isLoading && (
           <div className="mt-6 space-y-3">
-            <Skeleton className="h-20 rounded-xl" />
-            <Skeleton className="h-40 rounded-xl" />
+            <Skeleton className="h-20 rounded-2xl" />
+            <Skeleton className="h-40 rounded-2xl" />
           </div>
         )}
 

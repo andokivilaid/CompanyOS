@@ -24,8 +24,8 @@ export function statusElapsedFrame(
     };
   }
 
-  return {
-    ...previous,
-    elapsedMs: input.working ? Math.max(0, input.nowMs - previous.startedAtMs) : 0,
-  };
+  const elapsedMs = input.working ? Math.max(0, input.nowMs - previous.startedAtMs) : 0;
+  // The same state when nothing moved: a settled turn's mount tick must not
+  // re-render the turn (KRTX-5806).
+  return elapsedMs === previous.elapsedMs ? previous : { ...previous, elapsedMs };
 }

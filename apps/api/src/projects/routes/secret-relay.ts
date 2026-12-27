@@ -54,6 +54,9 @@ export function registerSecretRelayRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/secrets/{identifier}/relay',
+      operationId: 'secrets.relay',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'internal',
       tags: ['secrets'],
       summary: 'Stream one policy-bound HTTPS request without exposing the secret',
       description:
@@ -77,7 +80,7 @@ export function registerSecretRelayRoutes(): void {
         ...errors(400, 403, 404, 409, 413, 502, 503, 504),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       // The kill switch answers FIRST, so flipping it also fails the probe — which
       // is what puts every newly-constructed shim back on /broker.
       if (!config.KORTIX_SECRET_RELAY_STREAM_ENABLED) {
@@ -152,6 +155,7 @@ export function registerSecretRelayRoutes(): void {
         userId: loaded.userId,
         accountId: loaded.row.accountId,
         agentGrantEnv: agentGrant.env ?? 'all',
+        agentName: agentGrant.agent,
       });
       if (prepared instanceof Response) return prepared;
       return runRelayHops(prepared);

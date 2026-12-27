@@ -22,7 +22,8 @@ import {
 import { errorToast, successToast } from '../../../primitives/toast';
 import { cn } from '../../../internal/lib/utils';
 import { copyToClipboard } from '../../../internal/lib/utils/clipboard';
-import { CheckIcon, CopyIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react';
+import { CheckIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react';
+import { Copy } from '../../../icons/copy';
 import { AnimatedCopyIcon } from '../../../animated-copy-icon';
 import { type ReactNode, useState } from 'react';
 
@@ -46,7 +47,7 @@ export function PropertyList({
   rows: { label: string; value: ReactNode; hint?: string }[];
 }) {
   return (
-    <dl className="divide-border/60 divide-y">
+    <dl className="divide-border divide-y">
       {rows.map((row) => (
         <div
           key={row.label}
@@ -73,12 +74,15 @@ export function CopyBlock({
   copiedLabel = 'Copied',
   label = 'Copy',
   multiline = false,
+  wrap = false,
   className,
 }: {
   value: string;
   copiedLabel?: string;
   label?: string;
   multiline?: boolean;
+  /** One value that must read whole (a web address): it wraps anywhere instead of truncating. */
+  wrap?: boolean;
   className?: string;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
@@ -98,7 +102,7 @@ export function CopyBlock({
   return (
     <div
       className={cn(
-        'bg-secondary flex items-start gap-2 rounded-md border p-2 transition-colors',
+        'bg-secondary flex items-start gap-2 rounded-lg border p-2 transition-colors',
         copied ? 'border-kortix-green/15' : 'border-transparent',
         className,
       )}
@@ -112,7 +116,11 @@ export function CopyBlock({
           // so the sheet appears stuck the moment you point at a webhook URL.
           // One vertical scrolling surface per view; long values make the sheet
           // taller and the sheet scrolls, which is what a reader expects.
-          multiline ? 'block overflow-x-auto whitespace-pre' : 'block truncate',
+          multiline
+            ? 'block overflow-x-auto whitespace-pre'
+            : wrap
+              ? 'block whitespace-normal [overflow-wrap:anywhere]'
+              : 'block truncate',
         )}
       >
         {value}
@@ -122,10 +130,11 @@ export function CopyBlock({
         onClick={copy}
         aria-label={copied ? copiedLabel : label}
         className={cn(
-          'inline-flex size-7 shrink-0 items-center justify-center rounded-md',
+          'inline-flex size-7 shrink-0 items-center justify-center rounded-lg',
           'text-muted-foreground hover:text-foreground hover:bg-foreground/[0.06]',
           'hit-area-2 cursor-pointer transition-colors active:scale-[0.96]',
-          'outline-none focus-visible:outline-none',
+          // Keyboard focus reads like hover: the copy button never goes invisible to the keyboard.
+          'focus-visible:text-foreground focus-visible:bg-foreground/[0.06] outline-none focus-visible:outline-none',
         )}
       >
         <span className="relative inline-flex size-3.5 items-center justify-center">
@@ -133,7 +142,7 @@ export function CopyBlock({
             {copied ? (
               <CheckIcon className="text-kortix-green size-3.5" />
             ) : (
-              <CopyIcon className="size-3.5" />
+              <Copy className="size-3.5" />
             )}
           </AnimatedCopyIcon>
         </span>
@@ -419,7 +428,6 @@ export function ConditionsEditor({
       <Button
         type="button"
         variant="outline"
-        size="sm"
         className="gap-1.5"
         disabled={disabled}
         onClick={() => onChange([...rows, { path: '', operator: 'equals', value: '' }])}
@@ -478,7 +486,7 @@ export function TimezoneField({
       <Label className="text-xs">{tI18nComplete.raw('text4ceca1d52ced')}</Label>
       <Select value={value} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger
-          className={cn('w-full cursor-pointer text-sm', inline && 'h-9')}
+          className="w-full cursor-pointer text-sm"
           title={inline ? hint : undefined}
         >
           <SelectValue />

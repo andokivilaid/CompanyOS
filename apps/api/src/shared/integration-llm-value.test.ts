@@ -226,3 +226,31 @@ test('daily gateway series includes every newly priced model without changing bi
   expect(rows[0]?.estimated_usage_value).toBeCloseTo(0.005398, 10);
   expect(rows[0]?.priced_requests).toBe(3);
 });
+
+test('every priced model totals to the per-request values, at each edge of the rate rules', async () => {
+  const id = crypto.randomUUID();
+  await db.insert(projects).values({ splitPending: true, projectId: id, accountId, name: 'Rate edges', repoUrl: 'https://example.test/edges.git' });
+  const models = [
+    ['openai', 'gpt-6.1-sol'], ['openai-codex', 'gpt-6.1-terra'], ['morph_abliterated', 'morph-dsv41flash-abliterated'],
+    ['anthropic', 'claude-opus-5-5'], ['claude-agent', 'claude-sonnet-5-5'], ['claude-agent', 'claude-opus-5-6'], ['anthropic', 'claude-sonnet-5-6'],
+    // A known model behind another provider has no rate.
+    ['bedrock', 'claude-opus-5-6'],
+  ] as const;
+  // input, output, cached, cache write: both sides of the long-context limit,
+  // all-cached, cached + write just over the input, and nothing at all.
+  const tokens = [[272_000, 7, 3, 1], [272_001, 7, 3, 1], [900_001, 64_000, 899_000, 1_001], [10, 1, 10, 0], [10, 1, 10, 1], [0, 0, 0, 0]] as const;
+  const rows = models.flatMap(([provider, resolvedModel]) => tokens.flatMap(([inputTokens, outputTokens, cachedTokens, cacheWriteTokens]) =>
+    [true, false].map((ok) => ({ provider, resolvedModel, inputTokens, outputTokens, cachedTokens, cacheWriteTokens, ok }))));
+  await db.insert(gatewayRequestLogs).values(rows.map((row) => ({
+    ...row, accountId, projectId: id, requestId: crypto.randomUUID(), requestedModel: 'any', status: row.ok ? 200 : 500, billingMode: 'none',
+  })));
+  const values = rows.map((r) => (r.ok
+    ? estimateLlmValue({ provider: r.provider, model: r.resolvedModel, input: r.inputTokens, output: r.outputTokens, cached: r.cachedTokens, cacheWrite: r.cacheWriteTokens })
+    : null));
+  const priced = values.filter((value) => value !== null);
+  const [sum] = await db.select(llmValueFields).from(gatewayRequestLogs).where(eq(gatewayRequestLogs.projectId, id));
+  expect(sum?.estimated_usage_value).toBeCloseTo(priced.reduce((a, b) => a + b, 0), 9);
+  expect(sum?.priced_requests).toBe(priced.length);
+  // A failed request is neither priced nor unpriced.
+  expect(sum?.unpriced_requests).toBe(rows.filter((r) => r.ok).length - priced.length);
+});

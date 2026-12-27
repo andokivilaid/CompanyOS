@@ -3,6 +3,7 @@
 import { UnifiedMarkdown } from '@kortix/ui/markdown';
 import { ActivityBurst } from '@kortix/ui/session';
 import { useLocalizedUiCatalog } from '@kortix/ui/i18n';
+import { InteractionProvider } from '@kortix/ui/interaction-provider';
 import type { ToolCallBlock } from '@kortix/sdk';
 import { cn } from '@kortix/ui';
 import { m, useReducedMotion, type Transition } from 'motion/react';
@@ -517,7 +518,7 @@ function Block({ children, className }: { children: ReactNode; className?: strin
 function UserTurn({ prompt }: { prompt: string }): ReactNode {
   return (
     <Block className="ml-auto flex w-full max-w-[80%] justify-end">
-      <div className="bg-secondary text-foreground flex max-w-full flex-col rounded-lg px-3.5 py-2.5 text-[0.9rem] leading-[22px] font-medium wrap-break-word whitespace-pre-wrap select-none">
+      <div className="bg-secondary text-foreground flex max-w-full flex-col rounded-xl px-3.5 py-2.5 text-[0.9rem] leading-[22px] font-medium wrap-break-word whitespace-pre-wrap select-none">
         {prompt}
       </div>
     </Block>
@@ -644,17 +645,20 @@ export function StepComputer(): ReactNode {
   const session = sessions[frame.session];
 
   return (
-    <div ref={ref} className="h-full w-full">
-      <div
-        ref={followRef}
-        className={cn(
-          'flex h-full min-h-0 flex-col overflow-hidden',
-          scrolled && 'mask-t-from-80%',
-        )}
-      >
-        {frame.prompt && <UserTurn prompt={session.prompt} />}
-        <AgentTurn session={session} frame={frame} />
+    // The product's own tool rows and markdown need its runtime. It arrives with this tab.
+    <InteractionProvider>
+      <div ref={ref} className="h-full w-full">
+        <div
+          ref={followRef}
+          className={cn(
+            'flex h-full min-h-0 flex-col overflow-hidden',
+            scrolled && 'mask-t-from-80%',
+          )}
+        >
+          {frame.prompt && <UserTurn prompt={session.prompt} />}
+          <AgentTurn session={session} frame={frame} />
+        </div>
       </div>
-    </div>
+    </InteractionProvider>
   );
 }

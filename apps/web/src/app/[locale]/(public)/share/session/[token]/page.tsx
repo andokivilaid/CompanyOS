@@ -220,7 +220,7 @@ export default function PublicSessionSharePage() {
     'autoAppPublicShareSessionTokenPageJsxTextOpenAppa9aa1bb9',
   );
 
-  // `overflow-clip` is what makes `rounded-t-md` visible: without it the
+  // `overflow-clip` is what makes `rounded-t-lg` visible: without it the
   // iframe paints its square background over the corners. `clip` rather
   // than `hidden` so this never becomes a scrollable box — the scrolling
   // belongs to the child.
@@ -234,7 +234,7 @@ export default function PublicSessionSharePage() {
           <Hint label={tI18nHardcoded.raw('i18nComplete.textdc5229faa653')} side="left">
             <Button
               variant="secondary"
-              size="icon-base"
+              size="icon"
               aria-label={tI18nHardcoded.raw('i18nComplete.text897e0cf78b80')}
               className="fixed top-2 right-3 z-50 shadow-md"
               onClick={() => setFullscreen(false)}
@@ -253,7 +253,7 @@ export default function PublicSessionSharePage() {
                   <Hint label={openAppLabel} side="bottom">
                     <Button
                       variant="secondary"
-                      size="icon-base"
+                      size="icon"
                       aria-label={openAppLabel}
                       onClick={() => window.open(iframeSrc, '_blank', 'noopener,noreferrer')}
                     >
@@ -267,7 +267,7 @@ export default function PublicSessionSharePage() {
                   <Hint label={tI18nHardcoded.raw('i18nComplete.text674fe2acd0d5')} side="bottom">
                     <Button
                       variant="secondary"
-                      size="icon-base"
+                      size="icon"
                       aria-label={tI18nHardcoded.raw('i18nComplete.text674fe2acd0d5')}
                       onClick={() => setFullscreen(true)}
                     >
@@ -276,7 +276,7 @@ export default function PublicSessionSharePage() {
                   </Hint>
                 )}
                 {isFileShare && !offline && fileSrc && (
-                  <Button variant="secondary" size="sm" onClick={handleDownload}>
+                  <Button variant="secondary" onClick={handleDownload}>
                     <Download />
                     {tI18nHardcoded.raw('i18nComplete.textd6eafe823591')}
                   </Button>
@@ -286,7 +286,7 @@ export default function PublicSessionSharePage() {
                 different destination. Offline and signed out, the pane's
                 Sign in is the only way on, so the bar shows no second copy. */}
                 {offline && !hasAuth ? null : (
-                  <Button size="sm" variant="secondary" asChild>
+                  <Button variant="secondary" asChild>
                     <Link href={hasAuth ? sessionHref : authHref} prefetch>
                       {tI18nHardcoded.raw(
                         'autoAppPublicShareSessionTokenPageJsxTextOpenIn2fdbf464',
@@ -299,7 +299,7 @@ export default function PublicSessionSharePage() {
           />
         )
       }
-      sheetClassName="bg-background border-border relative h-dvh min-h-0 flex-1 overflow-clip rounded-t-md border-x border-t"
+      sheetClassName="bg-background border-border relative h-dvh min-h-0 flex-1 overflow-clip rounded-t-lg border-x border-t"
     >
       {offline ? (
         hasAuth ? (

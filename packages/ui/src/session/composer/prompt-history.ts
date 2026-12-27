@@ -1,4 +1,5 @@
 import type { SessionLogMessage } from '@kortix/sdk';
+import { parseApprovalNotice } from '@kortix/shared';
 
 import { stripKortixSystemTags } from '../../internal/lib/utils/kortix-system-tags';
 import { stripSystemPtyText } from '../thread/message-parsing';
@@ -25,6 +26,8 @@ export function promptHistoryEntries(messages: readonly SessionLogMessage[] | un
     const raw = message.blocks
       .flatMap((b) => (b.type === 'text' && !b.synthetic ? [b.text] : []))
       .join('\n');
+    // An approval's outcome is the platform's text, with the app's raw answer in it.
+    if (parseApprovalNotice(raw)) continue;
     const text = stripKortixSystemTags(stripSystemPtyText(cleanPromptText(raw).text)).trim();
     if (text) entries.push(text);
   }

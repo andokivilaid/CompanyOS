@@ -71,7 +71,7 @@ export function QuoteList({ quotes, labels, onRemove, defaultCollapsed = false }
   return (
     <section
       aria-labelledby={labelId}
-      className="bg-background border-border flex w-full flex-col rounded-lg border p-1"
+      className="bg-background border-border flex w-full flex-col rounded-xl border p-1"
     >
       <div className="flex items-center gap-2 py-0.5 pr-1 pl-2">
         <span
@@ -83,7 +83,7 @@ export function QuoteList({ quotes, labels, onRemove, defaultCollapsed = false }
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon"
           className={cn(!collapsed ? 'rotate-180' : 'rotate-0')}
           aria-label={collapsed ? labels.expand : labels.collapse}
           aria-expanded={!collapsed}
@@ -100,14 +100,14 @@ export function QuoteList({ quotes, labels, onRemove, defaultCollapsed = false }
               key={quote.id}
               data-quote-id={quote.id}
               title={quote.text}
-              className="group/quote hover:bg-hover flex min-h-8 items-center gap-x-2 rounded-md border border-transparent px-2 py-0.5"
+              className="group/quote hover:bg-hover flex min-h-8 items-center gap-x-2 rounded-lg border border-transparent px-2 py-0.5"
             >
               <p className="text-foreground min-w-0 flex-1 truncate text-sm">{quote.text}</p>
               <div className="text-muted-foreground flex shrink-0 items-center gap-0.5 opacity-0 group-focus-within/quote:opacity-100 group-hover/quote:opacity-100 pointer-coarse:opacity-100">
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-xs"
+                  size="icon"
                   aria-label={labels.remove}
                   onClick={(event) =>
                     quoteListRemove(

@@ -5,6 +5,7 @@ import { isProviderNotFound } from './status';
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { type Sandbox as E2BSandbox, Sandbox } from 'e2b';
 import { SANDBOX_VERSION, config } from '../../config';
+import { logger } from '../../lib/logger';
 import { configuredTimeoutMs, withTimeout } from '../../shared/with-timeout';
 import { sandboxFrontendBaseUrl } from '../sandbox-frontend-url';
 import { serviceKeyForExternalId } from '../service-key';
@@ -119,13 +120,19 @@ function apiOpts() {
  * handle so normal proxy traffic avoids a control-plane round trip; reconnect
  * after API restarts recovers a fresh token and explicitly resumes a paused box.
  */
+// replica-local: a live SDK handle; another replica reconnects and gets its own.
 const connectedSandboxes = new Map<string, E2BSandbox>();
 export const E2B_INGRESS_HANDLE_TTL_MS = 5_000;
+// replica-local: the age of this process's handles in connectedSandboxes.
 const connectedSandboxCachedAt = new Map<string, number>();
+// replica-local: joins concurrent connects in this process; E2B connect is idempotent.
 const connectOperations = new Map<string, { generation: object; promise: Promise<E2BSandbox> }>();
 export const E2B_RUNNING_STATUS_CACHE_TTL_MS = 3_000;
+// replica-local: 3 s cache of a provider read; another replica reads the provider.
 const runningStatusCache = new Map<string, number>();
+// replica-local: guards this process's runningStatusCache against a late read.
 const statusCacheGeneration = new Map<string, object>();
+// replica-local: joins concurrent starts in this process; the entrypoint lock in the box is the guard across replicas.
 const startOperations = new Map<string, Promise<void>>();
 
 function currentStatusGeneration(externalId: string): object {
@@ -367,7 +374,7 @@ async function ensureKortixEntrypoint(
     // re-ask a question this probe just answered.
     if (reachable) return;
     if (!(await kortixEntrypointIsRunning(sandbox))) {
-      console.error(
+      logger.error(
         `[e2b] dead resume workaround: sandbox ${sandbox.sandboxId} came back from a ` +
           `filesystem-only pause with no kortix-entrypoint process and no health answer after ` +
           `${KORTIX_RESUME_HEALTH_PROBE_ATTEMPTS}s — clearing ${KORTIX_ENTRYPOINT_LOCK} and relaunching`,
@@ -604,7 +611,7 @@ export class E2BProvider implements SandboxProvider {
     const shortfallS = Math.round((requestedAtMs + E2B_RUNTIME_BACKSTOP_MS - endAtMs) / 1000);
     const backstopS = Math.round(E2B_RUNTIME_BACKSTOP_MS / 1000);
     const message = `E2B ignored the lifecycle renewal for ${externalId}: provider endAt ${new Date(endAtMs).toISOString()} is ${shortfallS}s short of the requested ${backstopS}s backstop. The E2B team's max_length_hours caps every renewal; raise it (tiers.max_length_hours / project_limits) or this sandbox is paused mid-turn at endAt.`;
-    console.error(`[e2b] ${message}`);
+    logger.error(`[e2b] ${message}`);
     throw new E2BLifecycleRenewalIgnoredError(message, endAtMs);
   }
 

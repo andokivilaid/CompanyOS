@@ -64,7 +64,7 @@ function SourceFold({ source }: { source: string }) {
       <summary className="text-muted-foreground hover:text-foreground cursor-pointer text-xs select-none">
         OpenUI source
       </summary>
-      <pre className="bg-muted text-foreground mt-2 overflow-x-auto rounded-md px-3 py-2 font-mono text-xs">
+      <pre className="bg-muted text-foreground mt-2 overflow-x-auto rounded-lg px-3 py-2 font-mono text-xs">
         {source}
       </pre>
     </details>
@@ -81,7 +81,7 @@ function GallerySection({ sample }: { sample: GenuiSample }) {
     <section
       id={sectionId(sample)}
       data-genui-section={sample.title ?? sample.component}
-      className="bg-popover border-border scroll-mt-4 space-y-3 rounded-md border px-4 py-3"
+      className="bg-popover border-border scroll-mt-4 space-y-3 rounded-lg border px-4 py-3"
     >
       <header className="space-y-1">
         <div className="flex items-center justify-between gap-3">
@@ -131,7 +131,7 @@ function Playground({
     <section
       id="playground"
       data-genui-section="Playground"
-      className="bg-popover border-border scroll-mt-4 space-y-3 rounded-md border px-4 py-3"
+      className="bg-popover border-border scroll-mt-4 space-y-3 rounded-lg border px-4 py-3"
     >
       <header className="space-y-1">
         <h2 className="text-foreground text-sm font-medium">Playground</h2>
@@ -163,7 +163,7 @@ function Playground({
           </h3>
           <pre
             data-genui-markdown=""
-            className="bg-muted text-foreground max-h-80 overflow-auto rounded-md px-3 py-2 font-mono text-xs whitespace-pre-wrap"
+            className="bg-muted text-foreground max-h-80 overflow-auto rounded-lg px-3 py-2 font-mono text-xs whitespace-pre-wrap"
           >
             {markdown || '(empty)'}
           </pre>
@@ -200,7 +200,7 @@ function Replay({ source }: { source: string }) {
     <section
       id="replay"
       data-genui-section="Streaming replay"
-      className="bg-popover border-border scroll-mt-4 space-y-3 rounded-md border px-4 py-3"
+      className="bg-popover border-border scroll-mt-4 space-y-3 rounded-lg border px-4 py-3"
     >
       <header className="space-y-1">
         <h2 className="text-foreground text-sm font-medium">Streaming replay</h2>
@@ -213,7 +213,6 @@ function Replay({ source }: { source: string }) {
       </header>
       <div className="flex flex-wrap items-center gap-2">
         <Button
-          size="xs"
           onClick={() => {
             setCut(false);
             setShown(0);
@@ -221,11 +220,10 @@ function Replay({ source }: { source: string }) {
         >
           {shown === null ? 'Play' : 'Restart'}
         </Button>
-        <Button size="xs" variant="outline" disabled={!running} onClick={() => setCut(true)}>
+        <Button variant="outline" disabled={!running} onClick={() => setCut(true)}>
           Cut off
         </Button>
         <Button
-          size="xs"
           variant="outline"
           disabled={shown === null}
           onClick={() => {
@@ -239,7 +237,6 @@ function Replay({ source }: { source: string }) {
         {REPLAY_SPEEDS.map((option) => (
           <Button
             key={option.label}
-            size="xs"
             variant={speed === option.chars ? 'secondary' : 'ghost'}
             aria-pressed={speed === option.chars}
             onClick={() => setSpeed(option.chars)}

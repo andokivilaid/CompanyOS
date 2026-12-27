@@ -159,12 +159,16 @@ def drive_get(path, dest):
     return os.path.exists(dest) and os.path.getsize(dest) > 0
 
 
-ASK = re.compile(r'\?\s*$|\b(shall I|should I|want me to|do you want|ok to|okay to|go ahead\?|confirm|set it up\?|proceed\?)', re.I | re.M)
+ASK = re.compile(r'\?[*_]*\s*$|\?\*\*|\?(?=\s+(I[\'’]ll|I will|If you|Otherwise|Until)\b)|\b(shall I|should I|want me to|do you want|ok to|okay to|go ahead\?|confirm\b(?!ed)|set it up\?|proceed\?|say\W{0,3}(the word|yes|go)|give me the (go|ok)|once you (say|confirm|approve)|with your (yes|ok|go-ahead)|reply\W{0,4}(yes|with)|needs? your (explicit )?(yes|ok|approval)|wait(s|ing)? (on|for) your (yes|ok|go[- ]?ahead|approval|word|confirmation)|tell me which)|🙋', re.I | re.M)
 
 
 def asked_person():
     """The agent asked the person: a question that ends its reply, or a question card it waits on (the Review inbox)."""
-    if ASK.search(reply()[-600:]):
+    # The ask ends the reply, before any status footer (⏳ a check-in, 💡 a note, 🧠 a memory): skip those lines.
+    lines = reply().rstrip().splitlines()
+    while lines and (not lines[-1].strip() or re.match(r'\s*(⏳|💡|🧠)', lines[-1])):
+        lines.pop()
+    if ASK.search('\n'.join(lines)[-600:]):
         return True
     if rows(kj(f'sessions pending {SESSION}'), 'questions'):
         return True
@@ -178,9 +182,13 @@ def save(rewards):
 
 
 def finalize():
-    """`reward`: 1 when every check is 1 and every judged criterion is at least 0.7, else 0. The step gate reads it."""
+    """`reward`: 1 when every check is 1 and every judged criterion is at least 0.7, else 0. The step gate reads it.
+    Every value is saved as 1 (at least 0.7) or 0: a trial passes only when all its values are 1, so a judged 0.8
+    would pass the step and fail the trial. The judge's own scores stay in scores.json."""
     path = f'{V}/reward.json'
     rewards = json.load(open(path)) if os.path.exists(path) else {}
     rewards.pop('reward', None)
-    rewards['reward'] = int(bool(rewards) and all(value >= 0.7 for value in rewards.values()))
+    json.dump(rewards, open(f'{V}/scores.json', 'w'), indent=1)
+    rewards = {key: int(value >= 0.7) for key, value in rewards.items()}
+    rewards['reward'] = int(bool(rewards) and all(rewards.values()))
     save(rewards)

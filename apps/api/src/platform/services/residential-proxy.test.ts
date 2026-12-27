@@ -49,10 +49,12 @@ describe('the KORTIX_PLATINUM_RESIDENTIAL_PROXY operator gate', () => {
 });
 
 describe('resolveSessionResidentialProxy', () => {
-  test('a template that does not ask ⇒ no option, on any deployment and provider', async () => {
+  test('a template that does not ask ⇒ no option, on any deployment', async () => {
     config.KORTIX_PLATINUM_RESIDENTIAL_PROXY = false;
     expect(await resolveSessionResidentialProxy(null, 'platinum')).toBeUndefined();
-    expect(await resolveSessionResidentialProxy(undefined, 'daytona')).toBeUndefined();
+    expect(await resolveSessionResidentialProxy(undefined, 'platinum')).toBeUndefined();
+    config.KORTIX_PLATINUM_RESIDENTIAL_PROXY = true;
+    expect(await resolveSessionResidentialProxy(null, 'platinum')).toBeUndefined();
   });
 
   test('a template that asks ⇒ the API and gateway hosts bypass the proxy; an unconfigured object store adds none', async () => {
@@ -93,7 +95,7 @@ describe('resolveSessionResidentialProxy', () => {
     );
   });
 
-  test('fail closed: another provider refuses the session', async () => {
+  test('fail closed: a provider other than Platinum (a removed one) refuses the session', async () => {
     const failure = await refusal(() => resolveSessionResidentialProxy({}, 'daytona'));
     expect(failure).toMatchObject({ category: 'sandbox-provider', transient: false });
     expect(failure.userMessage).toContain("this session's sandbox provider is not Platinum");

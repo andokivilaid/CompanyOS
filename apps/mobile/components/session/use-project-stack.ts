@@ -3,6 +3,7 @@ import {
   PROJECT_PAGE_ROUTE,
   PROJECT_VIEW_ROUTE,
   backFromSubPage,
+  backInSettingsSheet,
 } from '@/components/session/ProjectRoutes';
 import {
   type ProjectDrawerRoute,
@@ -72,35 +73,39 @@ export function useProjectStack(
     [navigation],
   );
 
-  // Back to project home from any project route: reset the store, then pop a
-  // covering route. popTo keeps home's params and, when home is not in the
-  // stack (a deep link straight to a covering route), replaces the top with it.
-  // The view's `state` listener also resets the store; running goHome twice is
-  // harmless.
+  // Back to project home from any project route: reset the store and pop a
+  // covering route in one commit (`dispatchSync`, below). popTo keeps home's
+  // params and, when home is not in the stack (a deep link straight to a
+  // covering route), replaces the top with it. The view's `state` listener also
+  // resets the store; running goHome twice is harmless.
   const returnHome = useCallback(() => {
     goHome();
     const top = topNavigationRef.current;
     if (!top || returnHomeMove(topRouteRef.current) === 'none') return;
-    top.dispatch(StackActions.popTo(PROJECT_HOME_ROUTE, undefined, { merge: true }));
+    top.dispatchSync(StackActions.popTo(PROJECT_HOME_ROUTE, undefined, { merge: true }));
   }, [goHome]);
 
-  // The drawer's Sessions, Files, and avatar (Account): push over home,
-  // replace the covering route, pop back to it under sub-pages, or reset to
-  // [home, route], so the drawer never deepens the stack
-  // (lib/session/project-stack). Leaving the view resets the store first, so
-  // the new route never mounts while the store still shows a session (a
-  // covering route replaces itself with the view when the store is off home).
+  // The drawer's Sessions and Files: push over home, replace the covering
+  // route, pop back to it under sub-pages, or reset to [home, route], so the
+  // drawer never deepens the stack. Its avatar pushes the Settings sheet over
+  // whatever is on top
+  // (lib/session/project-stack). Leaving the view resets the store and moves
+  // the stack in one commit: the new route never mounts while the store still
+  // shows a session (a covering route replaces itself with the view when the
+  // store is off home), and the view never renders with the store on home (it
+  // would pop the top route, which by then is the one just opened). That takes
+  // `dispatchSync`: `dispatch` queues the action behind a render of its own.
   // A session row needs no stack move here: home pushes the view, an open
   // view swaps its content, and a covering route replaces itself with the view
   // (useCoveringRoute).
   const navigateProjectRoute = useCallback(
     (route: ProjectDrawerRoute, routeParams?: Record<string, string>) => {
       const top = topNavigationRef.current;
-      const stack = top ? top.getState().routes : null;
-      const move = drawerRouteMove(stack?.map((r) => r.name) ?? null, route);
+      const state = top?.getState();
+      const move = drawerRouteMove(state?.routes.map((r) => r.name) ?? null, route);
       if (move === 'none') return;
       const params = { id: projectId, ...routeParams };
-      if (!top || !stack) {
+      if (!top || !state) {
         // No focus event yet: the stack is on project home. `route` is the
         // ProjectDrawerRoute union, so this template literal matches one of
         // the typed router's declared `/projects/[id]/<route>` pathnames.
@@ -116,13 +121,14 @@ export function useProjectStack(
         return;
       }
       // replace and reset remove the view when it is in the stack.
-      if (stack.some((r) => r.name === PROJECT_VIEW_ROUTE)) goHome();
+      if (state.routes.some((r) => r.name === PROJECT_VIEW_ROUTE)) goHome();
       if (move === 'replace') {
-        top.dispatch(StackActions.replace(route, params));
+        top.dispatchSync(StackActions.replace(route, params));
         return;
       }
-      // reset: keep project home mounted (its route object keeps its key).
-      top.dispatch(CommonActions.reset(homeAndRoute(stack[0], { name: route, params })));
+      // reset: keep project home mounted (its route object keeps its key). The
+      // router ignores a payload that is not a complete state.
+      top.dispatchSync(CommonActions.reset({ ...state, ...homeAndRoute(state.routes[0], { name: route, params }) }));
     },
     [goHome, router, projectId],
   );
@@ -167,6 +173,10 @@ export function useProjectStack(
           case 'pop':
             // A sub-page: back to the screen it was opened from.
             if (topNavigationRef.current) backFromSubPage(topNavigationRef.current);
+            return true;
+          case 'sheet-back':
+            // The Settings sheet: back inside its own stack, or close it.
+            if (topNavigationRef.current) backInSettingsSheet(topNavigationRef.current);
             return true;
           case 'pop-home':
             // A page opened over a thread returns to that thread, not to home.

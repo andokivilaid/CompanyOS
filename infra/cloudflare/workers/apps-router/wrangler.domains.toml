@@ -1,0 +1,65 @@
+# The same Worker as wrangler.toml, deployed once per environment for custom
+# domains connected to Apps (`app.acme.com`; apps/domains.ts in the API):
+# kortix-apps-domains-dev, -staging, -prod and -preview. A custom domain has no
+# environment prefix, so each script fixes its own (CUSTOM_DOMAIN_ENVIRONMENT),
+# and the route's script records which environment holds a hostname.
+#
+# No script has routes here, on purpose. The API adds and removes one route
+# `<hostname>/*` per custom domain through the Cloudflare API. `wrangler deploy`
+# replaces every route of a script whose config lists routes (a PUT of the
+# whole list), so a config with routes would delete them on every deploy.
+# With none, wrangler leaves them alone (worker.test.mjs checks both).
+#
+# Deploy: npx wrangler deploy -c wrangler.domains.toml --env <env>
+# Secrets: each script needs its own environment's edge secret, for example
+# DEV_EDGE_SECRET on kortix-apps-domains-dev (the value of
+# KORTIX_APPS_EDGE_SECRET in that API environment).
+main = "worker.mjs"
+compatibility_date = "2026-08-01"
+workers_dev = false
+account_id = "9785405a992435bb0c7bd19f9b6d26d5"
+name = "kortix-apps-domains"
+
+[env.dev]
+name = "kortix-apps-domains-dev"
+workers_dev = false
+
+[env.dev.vars]
+CUSTOM_DOMAIN_ENVIRONMENT = "dev"
+DEV_API_ORIGIN = "https://dev-api.kortix.com"
+STAGING_API_ORIGIN = "https://staging-api-euc1.kortix.com"
+PROD_API_ORIGIN = "https://api.kortix.com"
+PREVIEW_API_ORIGIN = "https://dev-api.kortix.com"
+
+[env.staging]
+name = "kortix-apps-domains-staging"
+workers_dev = false
+
+[env.staging.vars]
+CUSTOM_DOMAIN_ENVIRONMENT = "staging"
+DEV_API_ORIGIN = "https://dev-api.kortix.com"
+STAGING_API_ORIGIN = "https://staging-api-euc1.kortix.com"
+PROD_API_ORIGIN = "https://api.kortix.com"
+PREVIEW_API_ORIGIN = "https://dev-api.kortix.com"
+
+[env.prod]
+name = "kortix-apps-domains-prod"
+workers_dev = false
+
+[env.prod.vars]
+CUSTOM_DOMAIN_ENVIRONMENT = "prod"
+DEV_API_ORIGIN = "https://dev-api.kortix.com"
+STAGING_API_ORIGIN = "https://staging-api-euc1.kortix.com"
+PROD_API_ORIGIN = "https://api.kortix.com"
+PREVIEW_API_ORIGIN = "https://dev-api.kortix.com"
+
+[env.preview]
+name = "kortix-apps-domains-preview"
+workers_dev = false
+
+[env.preview.vars]
+CUSTOM_DOMAIN_ENVIRONMENT = "preview"
+DEV_API_ORIGIN = "https://dev-api.kortix.com"
+STAGING_API_ORIGIN = "https://staging-api-euc1.kortix.com"
+PROD_API_ORIGIN = "https://api.kortix.com"
+PREVIEW_API_ORIGIN = "https://dev-api.kortix.com"

@@ -18,8 +18,8 @@
  *   * THE grant map is `loadObjectGrants` in the same module, memoized over
  *     `kortix.role_assignments` with the same "never cache an empty map for a
  *     closed-by-default type" rule.
- * What is left here is storage: create, list, delete, and the two cheap
- * project-wide questions the Slack and file-picker read paths ask.
+ * What is left here is storage: create, list, delete, and the cheap
+ * project-wide question the Slack read path asks (`unscopedResourceIds`).
  *
  * AGENT-ONLY, going forward. `skill` and `secret` stay in RESOURCE_GRANT_TYPES
  * purely for back-compat — pre-existing grant rows of those types must keep
@@ -58,20 +58,6 @@ export function isResourceType(v: string): v is ResourceType {
 }
 
 export type PrincipalType = 'member' | 'group';
-
-/**
- * Does this project scope ANY agent or skill? Lets read paths (file routes,
- * pickers) skip the whole denied-path computation — and the config load it
- * needs — in the common case where nothing is scoped. Two memo hits, no DB
- * round-trip on the hot path once warm.
- */
-export async function hasAnyResourceGrants(projectId: string): Promise<boolean> {
-  const [agents, skills] = await Promise.all([
-    loadObjectGrants(projectId, 'agent'),
-    loadObjectGrants(projectId, 'skill'),
-  ]);
-  return agents.size > 0 || skills.size > 0;
-}
 
 /**
  * Of `resourceIds`, the ones with NO grant (unscoped = project-wide). Used to

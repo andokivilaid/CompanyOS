@@ -19,7 +19,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 const source = readFileSync(import.meta.dir + '/SessionChatInput.tsx', 'utf8');
 const Empty = () => null;
-let suggestions: { items: { label: string; kind: string }[] } | undefined;
+let suggestions: { items: { label: string; kind: string }[]; onSelect?: (item: { label: string; kind: string }) => void } | undefined;
 const sheetRenders: Record<string, number> = {};
 const sheetProps: Record<string, any> = {};
 function memoSheet(name: string) {
@@ -145,6 +145,36 @@ test('Recent files appends to the text as typed, and Send sends the text as type
   expect(sent).toHaveLength(1);
   expect(sent[0][0]).toBe('hello world');
   expect(composer.value).toBe('');
+});
+
+test('a command its host does not take stays in the composer, and the next Send runs it (KRTX-5912)', async () => {
+  const asked: string[] = [];
+  let takes = false;
+  const onCommand = (command: Command, args?: string) => {
+    asked.push(`${command.name} ${args}`);
+    return takes;
+  };
+  await act(async () => {
+    tree = create(<SessionChatInput onSend={onSend} commands={commands} onCommand={onCommand} currentSessionId="s1" />);
+  });
+  const move = (at: number) => act(async () => composer.onSelectionChange({ nativeEvent: { selection: { start: at, end: at } } }));
+  await type('#rev');
+  await move(4);
+  await act(async () => suggestions?.onSelect?.(suggestions.items[0]));
+  const draft = `${composer.value.trim()} the synthetic diff`;
+  await type(draft);
+  await move(draft.length);
+  await act(async () => composer.onSubmit());
+  expect(asked).toEqual(['review the synthetic diff']);
+  expect(composer.value).toBe(draft);
+
+  takes = true;
+  // The next tap counts a frame later.
+  await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(null))); });
+  await act(async () => composer.onSubmit());
+  expect(asked).toHaveLength(2);
+  expect(composer.value).toBe('');
+  expect(sent).toHaveLength(0);
 });
 
 for (const trigger of ['@', '#']) {

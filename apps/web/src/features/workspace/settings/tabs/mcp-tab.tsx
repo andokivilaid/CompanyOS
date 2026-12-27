@@ -11,14 +11,14 @@
  * answers "did it work?".
  */
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { SettingsRow, SettingsRowGroup } from '@kortix/ui/settings-row';
 import { SettingsSubsectionHeader } from '@kortix/ui/settings-subsection-header';
 import { Button } from '@kortix/ui/button';
 import { Copy } from '@kortix/ui/icons';
 import { SolidCheckIcon } from '@kortix/ui/internal/icons/solid-check-icon';
-import { CLIENTS, ClientAction, mcpUrl } from '@kortix/ui/internal/layout/connect-mcp-modal';
+import { CLIENTS, ClientAction, mcpUrl, type Client } from '@kortix/ui/internal/layout/connect-mcp-modal';
 import { useCopy } from '@kortix/ui/internal/hooks/use-copy';
 import { useLocale, useTranslations } from '@/i18n/use-translations';
 import { getEnv } from '@/lib/env-config';
@@ -38,50 +38,56 @@ export function McpTab() {
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-8">
-      <SettingsTabHeader tab="mcp" />
+      <SettingsTabHeader tab="mcp" hideDescription actionInTabs />
 
+      {/* Two ways in: apps that take the address, then coding tools that Kortix sets up with one action. */}
       <section className="space-y-3">
-        <SettingsSubsectionHeader title={t('serverTitle')} description={t('serverDescription')} />
+        <SettingsSubsectionHeader title={t('pasteTitle')} />
         <SettingsRowGroup>
-          <SettingsRow
-            label={t('urlLabel')}
-            description={<span className="font-mono break-all">{url}</span>}
-          >
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="gap-1.5"
-              onClick={() => copy(url)}
-            >
-              {copied ? <SolidCheckIcon className="size-3.5" /> : <Copy className="size-3.5" />}
+          <SettingsRow label={t('urlLabel')} description={<span className="font-mono break-all">{url}</span>}>
+            <Button type="button" className="gap-1.5" onClick={() => copy(url)}>
+              {copied ? <SolidCheckIcon /> : <Copy />}
               {copied ? tConnect('copied') : tConnect('copyUrl')}
             </Button>
           </SettingsRow>
-        </SettingsRowGroup>
-      </section>
-
-      <section className="space-y-3">
-        <SettingsSubsectionHeader title={t('clientsTitle')} description={t('clientsDescription')} />
-        <SettingsRowGroup>
-          {CLIENTS.map((client) => (
-            <div key={client.id} className="flex items-center gap-3 px-4 py-3">
-              <span className="bg-muted flex size-9 shrink-0 items-center justify-center rounded-sm">
-                <client.Logo className="size-5" />
-              </span>
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <p className="text-sm font-medium">{client.name ?? tConnect('anyClient')}</p>
-                <p className="text-muted-foreground truncate text-xs">
-                  {tConnect(`via.${client.id}`)}
-                </p>
-              </div>
-              <ClientAction client={client} url={url} />
-            </div>
+          {CLIENTS.filter((client) => client.action.kind === 'url').map((client) => (
+            <ClientRow key={client.id} client={client} hint={t(`paste.${client.id}` as never)} />
           ))}
         </SettingsRowGroup>
       </section>
 
-      <ConnectedApps relativeTime={(iso) => localizedRelativeTime(iso, locale, renderedAt)} />
+      <section className="space-y-3">
+        <SettingsSubsectionHeader title={t('toolsTitle')} />
+        <SettingsRowGroup>
+          {CLIENTS.filter((client) => client.action.kind !== 'url').map((client) => (
+            <ClientRow
+              key={client.id}
+              client={client}
+              hint={tConnect(`via.${client.id}`)}
+              action={<ClientAction client={client} url={url} />}
+            />
+          ))}
+        </SettingsRowGroup>
+      </section>
+
+      <ConnectedApps hideEmpty relativeTime={(iso) => localizedRelativeTime(iso, locale, renderedAt)} />
+    </div>
+  );
+}
+
+/** One client: its mark, its name and where the address goes or what one click does. */
+function ClientRow({ client, hint, action }: { client: Client; hint: string; action?: ReactNode }) {
+  const t = useTranslations('connectMcp');
+  return (
+    <div className="flex items-center gap-3 px-4 py-3">
+      <span className="bg-muted flex size-9 shrink-0 items-center justify-center rounded-md">
+        <client.Logo className="size-5" />
+      </span>
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="text-sm font-medium">{client.name ?? t('anyClient')}</p>
+        <p className="text-muted-foreground text-xs text-pretty">{hint}</p>
+      </div>
+      {action}
     </div>
   );
 }

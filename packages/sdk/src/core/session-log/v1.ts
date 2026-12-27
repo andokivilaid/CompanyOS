@@ -75,7 +75,7 @@
  * - Output never aliases input: `fromV1` and `toV1` clone their input.
  */
 import type { KortixFilePart, KortixMessageInfo, KortixPart } from '../runtime/transcript-types';
-import { KORTIX_TRANSCRIPT_SCHEMA, isTurnErrorCode } from '../runtime/transcript-types';
+import { KORTIX_TRANSCRIPT_SCHEMA, isTurnErrorCode, type TurnErrorCode } from '../runtime/transcript-types';
 import {
   SESSION_LOG_MINOR,
   SESSION_LOG_SCHEMA,
@@ -265,10 +265,13 @@ function partOf(b: SessionLogBlock, c: Ctx): unknown {
   }
 }
 
+/** The v1 class of a `TurnErrorCode` that has exactly one; any other code is an `UnknownError`. */
+const CLASS_V1: Partial<Record<TurnErrorCode, string>> = { aborted: 'MessageAbortedError', content_filter: 'ContentFilterError' };
+
 /** A v1 error from a v2 one: a `TurnErrorCode` goes to `code` (the class name to `name`), any other code is the class name. */
 function errorV1(e: { code: string; message: string }): J {
   if (!isTurnErrorCode(e.code)) return { name: e.code, data: { message: e.message } };
-  return { name: e.code === 'aborted' ? 'MessageAbortedError' : 'UnknownError', code: e.code, data: { message: e.message } };
+  return { name: CLASS_V1[e.code] ?? 'UnknownError', code: e.code, data: { message: e.message } };
 }
 
 function assistantInfo(m: SessionLogMessage, c: Ctx, over: J = {}): J {

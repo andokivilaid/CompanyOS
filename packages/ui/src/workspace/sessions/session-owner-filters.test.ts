@@ -56,6 +56,9 @@ describe('sessionOwnerKey / sessionAccessKind', () => {
     expect(sessionAccessKind(alice)).toBe('project');
     expect(sessionAccessKind(alice2)).toBe('restricted');
     expect(sessionAccessKind(session('x', { visibility: undefined }))).toBe('private');
+    // A trigger run its trigger opens to every member is not "Only the owner".
+    expect(sessionAccessKind(session('x', { trigger_readers: { humans: 'members', agents: [] } }))).toBe('project');
+    expect(sessionAccessKind(session('x', { trigger_readers: { humans: 'none', agents: ['observer'] } }))).toBe('private');
   });
 });
 

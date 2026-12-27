@@ -1,11 +1,21 @@
 'use client';
 
-import { StepComputer } from '@/features/marketing/how-it-work/step/step-computer';
+import dynamic from 'next/dynamic';
 import { StepConnectors } from '@/features/marketing/how-it-work/step/step-connectors';
 import { StepApps } from '@/features/marketing/how-it-work/step/step-apps';
 import { StepModels } from '@/features/marketing/how-it-work/step/step-models';
 import { StepSourceOfTruth } from '@/features/marketing/how-it-work/step/step-source-of-truth';
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+
+// Tab 4 pulls `@kortix/ui/session` and `@kortix/ui/markdown` (streamdown/katex/shiki).
+// Load its chunk only when the visitor selects that tab.
+const StepComputer = dynamic(
+  () =>
+    import('@/features/marketing/how-it-work/step/step-computer').then(
+      (mod) => mod.StepComputer,
+    ),
+  { ssr: false },
+);
 
 // Copy accuracy: connector credentials are brokered server-side; a session machine is "its
 // own isolated machine", never a microVM.
@@ -110,7 +120,7 @@ export function HowItWorksTabs() {
                   aria-selected={i === selected}
                   tabIndex={i === selected ? 0 : -1}
                   onClick={() => setSelected(i)}
-                  className="outline-ring duration-moderate w-full rounded-sm text-left opacity-50 transition-opacity ease-out hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-4 aria-selected:opacity-100"
+                  className="outline-ring duration-moderate w-full rounded-md text-left opacity-50 transition-opacity ease-out hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-4 aria-selected:opacity-100"
                 >
                   <h3 className="text-foreground text-base font-medium text-pretty">
                     {item.title}
@@ -136,7 +146,7 @@ export function HowItWorksTabs() {
               className={
                 tab.bare
                   ? 'relative flex h-96 w-full min-w-0 flex-col xl:h-112'
-                  : 'bg-background flex h-96 w-full min-w-0 flex-col overflow-hidden rounded-lg border xl:h-112'
+                  : 'bg-background flex h-96 w-full min-w-0 flex-col overflow-hidden rounded-xl border xl:h-112'
               }
             >
               {tab.panel()}

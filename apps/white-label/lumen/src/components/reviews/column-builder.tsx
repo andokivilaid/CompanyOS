@@ -49,7 +49,7 @@ export function ColumnBuilder({ columns, onChange, locked = 0 }: {
     <div className="space-y-2" data-testid="column-builder">
       {columns.map((c, i) =>
         i < locked ? null : (
-          <div key={i} className="space-y-2 rounded-lg border border-border bg-background p-3" data-testid="column-row">
+          <div key={i} className="space-y-2 rounded-xl border border-border bg-background p-3" data-testid="column-row">
             <div className="flex items-center gap-2">
               <Input aria-label="Column label" placeholder="Label" value={c.label} onChange={(e) => set(i, { label: e.target.value })} className="h-8 min-w-0 flex-1 text-sm" />
               <Select value={c.format} onValueChange={(f) => set(i, { format: f as CellFormat })}>
@@ -68,7 +68,7 @@ export function ColumnBuilder({ columns, onChange, locked = 0 }: {
                 type="button"
                 size="icon"
                 variant="ghost"
-                className="size-8 shrink-0"
+                className="shrink-0"
                 aria-label={`Remove ${c.label || 'column'}`}
                 disabled={columns.length - locked <= 1}
                 onClick={() => onChange(columns.filter((_, j) => j !== i))}
@@ -87,9 +87,8 @@ export function ColumnBuilder({ columns, onChange, locked = 0 }: {
               />
               <Button
                 type="button"
-                size="sm"
                 variant="ghost"
-                className="h-8 shrink-0 text-muted-foreground"
+                className="shrink-0 text-muted-foreground"
                 disabled={!c.label.trim()}
                 title="Write the question from the label and format"
                 onClick={() => set(i, { prompt: promptFor(c.label, c.format) })}
@@ -113,7 +112,6 @@ export function ColumnBuilder({ columns, onChange, locked = 0 }: {
         <Button
           type="button"
           variant="outline"
-          size="sm"
           disabled={columns.length >= 20}
           onClick={() => onChange([...columns, blankColumn(new Set(columns.map((c) => c.key)))])}
         >
@@ -121,7 +119,7 @@ export function ColumnBuilder({ columns, onChange, locked = 0 }: {
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="outline" size="sm" disabled={columns.length >= 20}>
+            <Button type="button" variant="outline" disabled={columns.length >= 20}>
               <BooksIcon className="size-4" /> From the clause library
             </Button>
           </DropdownMenuTrigger>

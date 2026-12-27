@@ -231,7 +231,7 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="sm" className="gap-1.5 font-normal">
+        <Button type="button" variant="outline" className="gap-1.5 font-normal">
           <IconCalendar className="size-3.5 shrink-0" />
           {/* Width reservation, not decoration. `formatRangeLabel` swings
               between `Last 30 days` (12 characters) and a custom range's
@@ -284,7 +284,6 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
                   key={preset}
                   type="button"
                   variant="ghost"
-                  size="sm"
                   aria-pressed={active}
                   className={cn(
                     'h-7 w-full justify-start px-2.5 text-xs font-normal',

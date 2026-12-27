@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { BudgetReportState } from './budget-report-policy';
 import { reconcileSnapshotQuota, type SnapshotQuotaIo } from './quota-gc';
-import { DAYTONA_ORG_SNAPSHOT_LIMIT } from './quota-gc-select';
+import { platinumOrgBudget } from './quota-gc-select';
 
 // The policy itself is unit-tested in budget-report-policy.test.ts. What is
 // asserted HERE is that the GC pass actually consults it. It did not: the
@@ -11,6 +11,7 @@ import { DAYTONA_ORG_SNAPSHOT_LIMIT } from './quota-gc-select';
 
 const NOW = Date.parse('2026-09-10T00:00:00Z');
 const HOUR_MS = 60 * 60_000;
+const BUDGET = platinumOrgBudget(100);
 
 /**
  * Every snapshot is referenced, so nothing is eligible for eviction. Over the
@@ -18,10 +19,12 @@ const HOUR_MS = 60 * 60_000;
  */
 function overBudgetIo(): SnapshotQuotaIo {
   const names = Array.from(
-    { length: DAYTONA_ORG_SNAPSHOT_LIMIT + 20 },
+    { length: BUDGET.limit + 20 },
     (_unused, index) => `kortix-tpl-referenced-${index}`,
   );
   return {
+    provider: 'platinum',
+    budget: BUDGET,
     isConfigured: () => true,
     listSnapshots: async () =>
       names.map((name, index) => ({
@@ -83,6 +86,8 @@ describe('the snapshot budget alarm is edge-triggered, not per-pass', () => {
     const alarms = captureAlarms();
 
     const quiet: SnapshotQuotaIo = {
+      provider: 'platinum',
+      budget: BUDGET,
       isConfigured: () => true,
       listSnapshots: async () => [],
       loadReferencedSnapshotNames: async () => new Set<string>(),

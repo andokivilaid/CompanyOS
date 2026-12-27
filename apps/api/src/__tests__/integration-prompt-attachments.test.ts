@@ -17,6 +17,7 @@ import {
   deletePromptAttachment,
   resolvePromptAttachment,
   resolveRuntimePromptAttachmentDescriptor,
+  storePromptAttachment,
   uploadPromptAttachmentChunk,
 } from '../projects/prompt-attachments';
 import {
@@ -152,6 +153,20 @@ async function expire(id: string) {
     .set({ expiresAt: new Date(Date.now() - 1000) })
     .where(eq(promptAttachments.attachmentId, id));
 }
+
+test('bytes the server holds become one ready attachment that a prompt can carry, in both upload modes', async () => {
+  const bytes = new TextEncoder().encode('a pasted note');
+  const store = async () => {
+    const id = await storePromptAttachment(scope, { filename: 'note.txt', mime: 'text/plain;charset=utf-8', bytes });
+    const [row] = await db.select().from(promptAttachments).where(eq(promptAttachments.attachmentId, id));
+    expect(row).toMatchObject({ status: 'ready', userId: scope.userId, filename: 'note.txt', mime: 'text/plain', sizeBytes: bytes.byteLength });
+    expect(objects.get(`${row!.objectPath}/file`)).toEqual(bytes);
+    const { row: command } = await enqueue(id);
+    expect((command.payload as { parts: unknown[] }).parts).toEqual([{ type: 'file', attachment_id: id, filename: 'note.txt', mime: 'text/plain' }]);
+  };
+  await store();
+  await inChunkedMode(store);
+});
 
 test('ambiguous chunk and final-object writes retry idempotently with tracked object names', () => inChunkedMode(async () => {
   const handle = await beginPromptAttachment(scope, {

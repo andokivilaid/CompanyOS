@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 /**
  * In-app self-host GitHub App setup — the DB-backed replacement for the
  * `.env`-only managed GitHub App config (a web page can't write env vars or
@@ -255,7 +256,7 @@ export async function exchangeManifestCode(
  *  Supabase's separately-configured (and unrelated-purpose) GitHub login
  *  provider. */
 export async function exchangeGitHubOAuthCode(
-  input: { code: string; redirectUri: string },
+  input: { code: string; redirectUri: string; codeVerifier: string },
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
   const clientId = githubAppClientId();
@@ -277,6 +278,7 @@ export async function exchangeGitHubOAuthCode(
       client_secret: clientSecret,
       code: input.code,
       redirect_uri: input.redirectUri,
+      code_verifier: input.codeVerifier,
     }),
     signal: AbortSignal.timeout(15_000),
   });
@@ -321,6 +323,27 @@ export interface GitHubOAuthState {
   exp: number;
 }
 
+// The state is bound to the browser that opened the popup, and the code to a
+// PKCE verifier (GitHub's web application flow accepts S256 `code_challenge`).
+// authorize keeps the verifier in an HttpOnly, SameSite=Lax cookie scoped to
+// the callback path and signs its S256 challenge into the state as the nonce.
+// callback completes only when the browser's cookie hashes to that nonce, then
+// deletes the cookie: a state is single-use per browser and useless in any
+// other browser, and a stolen code cannot be redeemed without the verifier.
+const GITHUB_OAUTH_BINDING_COOKIE = 'kortix_gh_oauth';
+
+function pkceChallenge(verifier: string): string {
+  return createHash('sha256').update(verifier).digest('base64url');
+}
+
+/** The verifier this browser holds, when it hashes to the state's nonce. */
+function boundGitHubVerifier(cookie: string | undefined, state: GitHubOAuthState): string | null {
+  if (!cookie) return null;
+  const expected = Buffer.from(state.nonce);
+  const actual = Buffer.from(pkceChallenge(cookie));
+  return expected.length === actual.length && timingSafeEqual(expected, actual) ? cookie : null;
+}
+
 /**
  * The OAuth state rides the GitHub App's OWN state secret, not the manifest
  * flow's `SUPABASE_JWT_SECRET`-only one: `githubAppStateSecret()` resolves
@@ -356,9 +379,9 @@ function oauthStateSecret(): string {
   return secret;
 }
 
-export function signGitHubOAuthState(nowMs = Date.now()): string {
+export function signGitHubOAuthState(nonce: string, nowMs = Date.now()): string {
   const state: GitHubOAuthState = {
-    nonce: randomBytes(8).toString('hex'),
+    nonce,
     exp: nowMs + OAUTH_STATE_TTL_MS,
   };
   const body = Buffer.from(JSON.stringify(state)).toString('base64url');
@@ -484,6 +507,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'post',
     path: '/manifest-start',
+    operationId: 'platform.github_app.manifest.start',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['platform'],
     summary: 'Build a GitHub App manifest + signed state for the self-host setup flow',
     ...auth,
@@ -545,6 +571,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'get',
     path: '/manifest-callback',
+    operationId: 'platform.github_app.manifest.callback',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['platform'],
     summary:
       'GitHub manifest-flow redirect target — exchanges the code, stores App creds, redirects to install',
@@ -634,6 +663,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'get',
     path: '/install-callback',
+    operationId: 'platform.github_app.install.callback',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['platform'],
     summary:
       'GitHub App install redirect target — resolves the installation owner, stores it, redirects to the frontend',
@@ -784,6 +816,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'get',
     path: '/oauth/authorize',
+    operationId: 'platform.github_app.oauth.authorize',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['platform'],
     summary: "Start the GitHub App's own OAuth identity-proof flow",
     responses: {
@@ -801,9 +836,10 @@ githubAppSetupRouter.openapi(
       );
     }
 
+    const verifier = randomBytes(32).toString('base64url');
     let state: string;
     try {
-      state = signGitHubOAuthState();
+      state = signGitHubOAuthState(pkceChallenge(verifier));
     } catch (err) {
       console.error(
         '[github-app] oauth/authorize could not sign state',
@@ -815,13 +851,20 @@ githubAppSetupRouter.openapi(
       );
     }
 
+    const callbackUrl = new URL(`${apiBaseUrl(c)}/v1/platform/github-app/oauth/callback`);
     const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
     authorizeUrl.searchParams.set('client_id', githubAppClientId()!);
-    authorizeUrl.searchParams.set(
-      'redirect_uri',
-      `${apiBaseUrl(c)}/v1/platform/github-app/oauth/callback`,
-    );
+    authorizeUrl.searchParams.set('redirect_uri', callbackUrl.href);
     authorizeUrl.searchParams.set('state', state);
+    authorizeUrl.searchParams.set('code_challenge', pkceChallenge(verifier));
+    authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+    setCookie(c, GITHUB_OAUTH_BINDING_COOKIE, verifier, {
+      httpOnly: true,
+      secure: callbackUrl.protocol === 'https:',
+      sameSite: 'Lax',
+      path: callbackUrl.pathname,
+      maxAge: OAUTH_STATE_TTL_MS / 1000,
+    });
     return c.redirect(authorizeUrl.toString(), 302);
   },
 );
@@ -830,6 +873,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'get',
     path: '/oauth/callback',
+    operationId: 'platform.github_app.oauth.callback',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['platform'],
     summary: "GitHub OAuth redirect target — exchanges the code, hands the user token back to the popup",
     request: {
@@ -861,6 +907,16 @@ githubAppSetupRouter.openapi(
     if (!state) {
       return c.redirect(`${landingOrigin}/auth/github-connect?error=invalid_state`, 302);
     }
+    const callbackUrl = new URL(`${apiBaseUrl(c)}/v1/platform/github-app/oauth/callback`);
+    // Only the browser that opened authorize holds the verifier for this state.
+    const codeVerifier = boundGitHubVerifier(getCookie(c, GITHUB_OAUTH_BINDING_COOKIE), state);
+    if (!codeVerifier) {
+      return c.redirect(`${landingOrigin}/auth/github-connect?error=invalid_state`, 302);
+    }
+    deleteCookie(c, GITHUB_OAUTH_BINDING_COOKIE, {
+      path: callbackUrl.pathname,
+      secure: callbackUrl.protocol === 'https:',
+    });
     if (!query.code) {
       return c.redirect(`${landingOrigin}/auth/github-connect?error=missing_code`, 302);
     }
@@ -868,7 +924,8 @@ githubAppSetupRouter.openapi(
     try {
       const accessToken = await exchangeGitHubOAuthCode({
         code: query.code,
-        redirectUri: `${apiBaseUrl(c)}/v1/platform/github-app/oauth/callback`,
+        redirectUri: callbackUrl.href,
+        codeVerifier,
       });
       // The token is single-use-in-spirit and about to be handed straight to
       // window.opener by the popup page, which closes itself within ~200ms —
@@ -973,6 +1030,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'get',
     path: '/status',
+    operationId: 'platform.github_app.status.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['platform'],
     summary: 'Instance GitHub identity + git backend status',
     ...auth,
@@ -1098,6 +1158,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'post',
     path: '/app',
+    operationId: 'platform.github_app.app.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['platform'],
     summary: "Configure managed-git by pasting an existing GitHub App's credentials + installation",
     ...auth,
@@ -1290,6 +1353,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'post',
     path: '/pat',
+    operationId: 'platform.github_app.pat.set',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['platform'],
     summary:
       'Configure managed-git via a personal/fine-grained access token instead of a GitHub App',
@@ -1360,6 +1426,9 @@ githubAppSetupRouter.openapi(
   createRoute({
     method: 'delete',
     path: '/',
+    operationId: 'platform.github_app.disconnect',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'internal',
     tags: ['platform'],
     summary: 'Disconnect the stored GitHub identity and git backend',
     ...auth,

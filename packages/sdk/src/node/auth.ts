@@ -27,6 +27,7 @@ import type { Kortix } from '../core/client/kortix';
 import type { AccountIdentity } from '../core/rest/projects-client/accounts';
 import { stripTrailingSlashes } from '../platform/strings';
 import { withWorkspaceRouteFallback } from '../core/http/workspace-routes';
+import { b64url, fromB64url } from './b64url';
 
 /** The subset of `fetch` the kit needs — assignable from any fetch-shaped function. */
 export type KortixFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -145,20 +146,6 @@ const EXPIRY_SKEW_S = 30;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-function b64url(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function fromB64url(value: string): Uint8Array<ArrayBuffer> {
-  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4);
-  const s = atob(padded);
-  const out = new Uint8Array(new ArrayBuffer(s.length));
-  for (let i = 0; i < s.length; i += 1) out[i] = s.charCodeAt(i);
-  return out;
-}
-
 function randomB64url(bytes: number): string {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);
@@ -224,6 +211,23 @@ export function safeReturnTo(value: string | null | undefined): string {
     return `${resolved.pathname}${resolved.search}${resolved.hash}`;
   } catch {
     return '/';
+  }
+}
+
+/**
+ * True when the browser marks the request as coming from another site. A
+ * request without Origin or Sec-Fetch-Site (a server client) is accepted;
+ * browsers always send one of them on a cross-site request.
+ */
+function crossSiteRequest(request: Request): boolean {
+  const site = request.headers.get('sec-fetch-site');
+  if (site && site !== 'same-origin' && site !== 'none') return true;
+  const origin = request.headers.get('origin');
+  if (origin === null) return false;
+  try {
+    return origin !== new URL(request.url).origin;
+  } catch {
+    return true;
   }
 }
 
@@ -294,6 +298,8 @@ export function createKortixAuth(options: KortixAuthOptions): KortixAuth {
     for (const c of cookies) headers.append('set-cookie', c);
     return new Response(JSON.stringify(body), { status, headers });
   };
+  const crossSiteResponse = (): Response =>
+    jsonResponse({ error: 'cross_site_request', error_description: 'Cross-site requests are not accepted.' }, 403);
 
   const pathOf = (request: Request) => {
     const url = new URL(request.url);
@@ -463,17 +469,15 @@ export function createKortixAuth(options: KortixAuthOptions): KortixAuth {
   }
 
   async function handleRefresh(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    const returnTo = safeReturnTo(url.searchParams.get('return_to'));
-    const session = await readSession(request);
-    if (!session) return redirectTo(signInUrl(returnTo), [clearLine(sessionCookie)]);
-    if (isLive(session)) return redirectTo(returnTo);
-    const refreshed = await tokenRequest({ grant_type: 'refresh_token', refresh_token: session.rt });
-    if (!refreshed.ok) return redirectTo(signInUrl(returnTo), [clearLine(sessionCookie)]);
-    return redirectTo(returnTo, [await sessionCookieLine(refreshed.session)]);
+    if (crossSiteRequest(request)) return crossSiteResponse();
+    const returnTo = safeReturnTo(new URL(request.url).searchParams.get('return_to'));
+    const live = await liveSession(request);
+    if (!live) return redirectTo(signInUrl(returnTo), [clearLine(sessionCookie)]);
+    return redirectTo(returnTo, live.setCookie ? [live.setCookie] : []);
   }
 
   async function handleSignOut(request: Request): Promise<Response> {
+    if (crossSiteRequest(request)) return crossSiteResponse();
     const url = new URL(request.url);
     const returnTo = safeReturnTo(url.searchParams.get('return_to'));
     const session = await readSession(request);
@@ -495,6 +499,7 @@ export function createKortixAuth(options: KortixAuthOptions): KortixAuth {
   }
 
   async function handleProxy(request: Request, rest: string): Promise<Response> {
+    if (crossSiteRequest(request)) return crossSiteResponse();
     const live = await liveSession(request);
     if (!live) return jsonResponse({ error: 'unauthenticated', error_description: 'Sign in with Kortix first.' }, 401);
     const url = new URL(request.url);

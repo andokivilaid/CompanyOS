@@ -22,7 +22,15 @@ import {
   isHumanCaller,
   mayPublishTurn,
 } from '../../connectors/share';
-import { callerHasManagerStanding, loadSessionForSharing, loadVisibleSession, sessionIsTombstoned } from './access';
+import {
+  OVERSIGHT_CHAT_ONLY_ERROR,
+  callerHasManagerStanding,
+  loadSessionForSharing,
+  loadVisibleSession,
+  readableSession,
+  readsThroughOversightOnly,
+  sessionIsTombstoned,
+} from './access';
 import { callerKortixSessionId } from '../../middleware/caller-session';
 
 type LoadedProject = Parameters<typeof loadVisibleSession>[0];
@@ -48,6 +56,7 @@ interface SessionAccessDenial {
   ok: false;
   status: 403 | 404;
   error: string;
+  code?: 'session_read_only';
 }
 
 const NOT_FOUND: SessionAccessDenial = { ok: false, status: 404, error: 'Not found' };
@@ -59,8 +68,13 @@ export async function guardSession(
   need: SessionNeed,
 ): Promise<{ ok: true; session: VisibleSession } | SessionAccessDenial> {
   const binding = callerKortixSessionId(c);
-  const session = await loadVisibleSession(loaded, sessionId, binding, binding);
-  if (!session || sessionIsTombstoned(session.row)) return NOT_FOUND;
+  const session = await readableSession(loaded, sessionId, binding);
+  if (!session) {
+    // Oversight reads the chat only: none of these routes opens to it.
+    return (await readsThroughOversightOnly(loaded, sessionId, binding, binding))
+      ? { ok: false, status: 403, error: OVERSIGHT_CHAT_ONLY_ERROR, code: 'session_read_only' }
+      : NOT_FOUND;
+  }
   if (need === 'lifecycle' && !session.canManageLifecycle && binding !== sessionId) {
     return {
       ok: false,
@@ -151,6 +165,6 @@ export async function guardTurnRevoke(
 }
 
 /** Send a guard denial as the route's JSON error response. */
-export function sessionAccessDenied(c: Context, denial: SessionAccessDenial): Response {
-  return c.json({ error: denial.error }, denial.status);
+export function sessionAccessDenied(c: Context, denial: SessionAccessDenial) {
+  return c.json(denial.code ? { error: denial.error, code: denial.code } : { error: denial.error }, denial.status);
 }

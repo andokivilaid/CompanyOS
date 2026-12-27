@@ -9,49 +9,15 @@
 //
 // Why Electron: a prior Tauri/WKWebView shell routed EVERY navigation —
 // including cross-origin IFRAME loads — through one hook, so embedded overlays
-// (the Pipedream Connect iframe) got punted to the system browser and failed
+// (a third-party connect iframe) got punted to the system browser and failed
 // with "Must be inside iframe". Electron's will-navigate fires for the top
 // frame only, so iframes "just work", and real popups (OAuth) keep a working
 // window.opener. We expose the same `KortixDesktop` UA token + a
 // `window.__TAURI__` bridge shape (see preload.js) so the web app's desktop
 // bridge (apps/web/src/lib/desktop.ts) runs UNCHANGED.
 
-const { app, BrowserWindow, Menu, dialog, shell, ipcMain, nativeImage, nativeTheme, safeStorage, clipboard, globalShortcut } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, ipcMain, nativeImage, nativeTheme, safeStorage, clipboard, globalShortcut, session } = require('electron');
 const path = require('node:path');
-const fs = require('node:fs');
-const { setupAutoUpdates, checkForUpdatesInteractive } = require('./updater');
-const { showMessage } = require('./message-box');
-const basicAuth = require('./basic-auth');
-const { needsMainWindow, revealMainWindow, shouldAllowPreventedUnload } = require('./lifecycle-rules');
-const { createDeepLinkInbox } = require('./deep-link-inbox');
-const { menuContextForUrl, copyableUrl, TAB_MENU_IDS, HIDDEN_TAB_MENU_IDS } = require('./menu-state');
-const { PANEL_TOGGLE_COMMAND, forwardsPanelToggle } = require('./panel-shortcut');
-const { decidePopup, isAllowedPopupNavigation } = require('./popup-rules');
-const { backgroundForTheme, normalizeChoice, normalizeTheme } = require('./theme-state');
-const { MIN_HEIGHT, MIN_WIDTH, restoreWindowState } = require('./window-state');
-const { buildFrontendMenu } = require('./frontend-menu');
-const { buildAppMenuTemplate } = require('./app-menu');
-const { resolveChannel } = require('./update-channel');
-const { openInstanceChooser, focusInstanceChooser } = require('./instance-chooser');
-const { explainNetError, hostOf, normalizeInstanceUrl } = require('./instance-rules');
-const { createInstanceStore } = require('./instance-store');
-const { isConfiguredAppUrl, isTrustedAppSender } = require('./native-sender');
-const { isAppPath, isPreviewHost, isStripeHostedPage } = require('./nav-rules');
-const { rendererGoneNeedsRecovery } = require('./renderer-recovery');
-const { setupCrashTelemetry } = require('./crash-telemetry');
-const { NAVIGATION_SHORTCUTS, historyTarget } = require('./navigation');
-const {
-  DESKTOP_CHROME_JS,
-  WIN_TITLEBAR,
-  configureNativeWindowControls,
-  macTrafficLightPosition,
-  winTitleBarOverlay,
-} = require('./window-chrome');
-const { setupComputer } = require('./computer-tray');
-const { setAttentionBadge } = require('./attention-badge');
-const { setupQuickEntry } = require('./quick-entry');
-const { attachContextMenu } = require('./context-menu');
-const { SHORTCUTS, shortcutLabel } = require('./quick-entry-rules');
 
 // Name comes from the bundle (productName): "Kortix" for prod, "Kortix Dev" for
 // dev builds. Per-name data dir so dev + prod coexist without sharing a session,
@@ -65,9 +31,61 @@ app.setPath(
   process.env.KORTIX_DESKTOP_USER_DATA || path.join(app.getPath('appData'), `${app.getName()} Desktop`),
 );
 
+// Single-instance lock FIRST — before loading Sentry, updater, or startup
+// helpers — so a second launch (incl. a kortix:// deep link on Windows/Linux
+// where the URL arrives as an argv) exits immediately without paying cold-boot
+// require costs.
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  boot();
+}
+
+function boot() {
+const fs = require('node:fs');
+const { configureAutoUpdater, setupAutoUpdates, checkForUpdatesInteractive } = require('./updater');
+const { createSerializedFileWriter } = require('./state-writer');
+const { showMessage } = require('./message-box');
+const basicAuth = require('./basic-auth');
+const { needsMainWindow, revealMainWindow, shouldAllowPreventedUnload } = require('./lifecycle-rules');
+const { createDeepLinkInbox } = require('./deep-link-inbox');
+const { menuContextForUrl, copyableUrl, TAB_MENU_IDS, HIDDEN_TAB_MENU_IDS } = require('./menu-state');
+const { PANEL_TOGGLE_COMMAND, forwardsPanelToggle } = require('./panel-shortcut');
+const { decidePopup, isAllowedPopupNavigation } = require('./popup-rules');
+const { backgroundForTheme, normalizeChoice, normalizeTheme } = require('./theme-state');
+const { DEFAULT_ZOOM_FACTOR, MIN_HEIGHT, MIN_WIDTH, normalizeZoomFactor, restoreWindowState } = require('./window-state');
+const { buildFrontendMenu } = require('./frontend-menu');
+const { buildAppMenuTemplate } = require('./app-menu');
+const { resolveChannel } = require('./update-channel');
+const { openInstanceChooser, focusInstanceChooser } = require('./instance-chooser');
+const { explainNetError, hostOf, normalizeInstanceUrl } = require('./instance-rules');
+const { createInstanceStore } = require('./instance-store');
+const { isConfiguredAppUrl, isTrustedAppSender } = require('./native-sender');
+const { isAppPath, isPreviewHost, isStripeHostedPage } = require('./nav-rules');
+const { rendererGoneNeedsRecovery } = require('./renderer-recovery');
+const { ignoreClosedOutput, setupCrashTelemetry } = require('./crash-telemetry');
+const { NAVIGATION_SHORTCUTS, historyTarget } = require('./navigation');
+const {
+  DESKTOP_CHROME_CSS,
+  WIN_TITLEBAR,
+  configureNativeWindowControls,
+  macTrafficLightPosition,
+  winTitleBarOverlay,
+} = require('./window-chrome');
+const { setupComputer } = require('./computer-tray');
+const { setAttentionBadge } = require('./attention-badge');
+const { setupQuickEntry } = require('./quick-entry');
+const { installMediaPermissionPolicy } = require('./media-permission');
+const { attachContextMenu } = require('./context-menu');
+const { SHORTCUTS, shortcutLabel } = require('./quick-entry-rules');
+
+ignoreClosedOutput();
+const { kortixDesktopSentryDsn, kortixUpdateChannel } = require('../package.json');
 const reportCrash = setupCrashTelemetry({
   app,
-  dsn: process.env.KORTIX_DESKTOP_SENTRY_DSN || require('../package.json').kortixDesktopSentryDsn,
+  channel: kortixUpdateChannel,
+  dsn: process.env.KORTIX_DESKTOP_SENTRY_DSN || kortixDesktopSentryDsn,
 });
 
 /* ─── Config ──────────────────────────────────────────────────────────── */
@@ -148,12 +166,14 @@ function readWindowState() {
   }
 }
 
+const windowStateWriter = createSerializedFileWriter(statePath);
+/** Active zoom factor, restored on launch and updated by set_zoom IPC. */
+let currentZoomFactor = DEFAULT_ZOOM_FACTOR;
+/** Triggered by set_zoom to persist zoomFactor alongside window bounds. */
+let scheduleMainWindowPersist = null;
+
 function writeWindowState(state) {
-  try {
-    fs.writeFileSync(statePath(), JSON.stringify(state), 'utf8');
-  } catch {
-    /* best-effort */
-  }
+  windowStateWriter.write(JSON.stringify(state));
 }
 
 function themePath() {
@@ -163,27 +183,27 @@ function themePath() {
 // Which light and which dark palette the web app's interface theme uses. Only
 // the launch background depends on it; nativeTheme needs just the mode.
 let themeChoice = normalizeChoice();
+const themeWriter = createSerializedFileWriter(themePath);
 
 function readTheme() {
   try {
     const stored = JSON.parse(fs.readFileSync(themePath(), 'utf8'));
     themeChoice = normalizeChoice(stored.palettes);
-    return normalizeTheme(stored.theme);
+    const theme = normalizeTheme(stored.theme);
+    themeWriter.seed(JSON.stringify({ theme, palettes: themeChoice }));
+    return theme;
   } catch {
     return 'system';
   }
 }
 
 function writeTheme(theme, choice) {
-  try {
-    fs.writeFileSync(
-      themePath(),
-      JSON.stringify({ theme: normalizeTheme(theme), palettes: normalizeChoice(choice) }),
-      'utf8',
-    );
-  } catch {
-    /* best-effort */
-  }
+  themeWriter.write(JSON.stringify({ theme: normalizeTheme(theme), palettes: normalizeChoice(choice) }));
+}
+
+function flushDirtyStateSync() {
+  windowStateWriter.flushSync();
+  themeWriter.flushSync();
 }
 
 /** Window background and, on Windows, the caption-button glyphs follow the theme. */
@@ -212,8 +232,8 @@ function currentBackgroundColor() {
 // route list equal to the web middleware's DESKTOP_ALLOWED_ROUTES.
 /**
  * Should `urlStr` render inside the desktop window? (Top-frame navigations
- * only — iframes are never gated, which is the whole point: the Pipedream
- * Connect overlay loads in-app instead of failing "Must be inside iframe".)
+ * only — iframes are never gated, which is the whole point: an embedded
+ * connect overlay loads in-app instead of failing "Must be inside iframe".)
  */
 function shouldLoadInApp(urlStr) {
   let u;
@@ -293,6 +313,14 @@ const deepLinks = createDeepLinkInbox({
 });
 /** @type {BrowserWindow | null} */
 let splashWindow = null;
+
+// Wire window getters synchronously during startup (without requiring
+// electron-updater) so menu-driven "Check for Updates…" works even before
+// startPostShowWork() runs or during the instance chooser.
+configureAutoUpdater({
+  getSplashWindow: () => splashWindow,
+  getMainWindow: () => mainWindow,
+});
 /** This computer as a Kortix account (computer-tray.js). Set once the app is ready. */
 let computerShell = null;
 /** The global-shortcut prompt bar (quick-entry.js). Set once the app is ready. */
@@ -316,13 +344,40 @@ function launchSize() {
 
 function restoredWindowState() {
   const { screen } = require('electron');
-  return restoreWindowState(readWindowState(), screen.getAllDisplays(), screen.getPrimaryDisplay(), launchSize());
+  const saved = readWindowState();
+  const restored = restoreWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), launchSize());
+  return { ...restored, zoomFactor: normalizeZoomFactor(saved?.zoomFactor) };
 }
 
-function createSplash() {
+let postShowStarted = false;
+let postShowTimer = null;
+function startPostShowWork() {
+  if (postShowStarted) return;
+  postShowStarted = true;
+  if (postShowTimer) {
+    clearTimeout(postShowTimer);
+    postShowTimer = null;
+  }
+  // Kick off the background update check (no-ops on dev/unsigned builds).
+  // Getters because both windows are recreated on macOS re-activate.
+  setupAutoUpdates({
+    getSplashWindow: () => splashWindow,
+    getMainWindow: () => mainWindow,
+  });
+  // Tray + state watch. Deferred until after the window shows, so a slow status
+  // or subprocess spawn never contends with initial HTML/JS load.
+  computerShell?.start();
+}
+function schedulePostShowWork(delayMs) {
+  if (postShowStarted) return;
+  if (postShowTimer) clearTimeout(postShowTimer);
+  postShowTimer = setTimeout(startPostShowWork, delayMs);
+}
+
+function createSplash(restored = restoredWindowState()) {
   // Same size + center as the main window so swapping splash → app is seamless
   // (no jump in size or position, no white flash).
-  const { bounds } = restoredWindowState();
+  const { bounds } = restored;
   splashWindow = new BrowserWindow({
     ...bounds,
     frame: false,
@@ -347,8 +402,8 @@ function dismissSplash() {
   splashWindow = null;
 }
 
-function createMainWindow() {
-  const restored = restoredWindowState();
+function createMainWindow(restored = restoredWindowState()) {
+  currentZoomFactor = restored.zoomFactor;
 
   const isMac = process.platform === 'darwin';
   const isWindows = process.platform === 'win32';
@@ -361,7 +416,7 @@ function createMainWindow() {
     ...restored.bounds,
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
-    show: false, // revealed once the remote app finishes loading (splash covers the gap)
+    show: false, // revealed on ready-to-show (splash covers the gap)
     backgroundColor: currentBackgroundColor(),
     title: 'Kortix CompanyOS',
     // macOS: hidden title bar, traffic lights centered in the title-bar band
@@ -391,6 +446,12 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Apply the persisted/default desktop zoom before first paint so the page
+      // never rescales and reflows after hydration.
+      zoomFactor: restored.zoomFactor,
+      // Keep SSE reconnect heartbeats, streaming flush timers, and unread
+      // attention badges responsive while agents execute in an occluded window.
+      backgroundThrottling: false,
       // HTML5 drag/drop must reach the page (chat-input dropzone) — Electron
       // does this by default; no native interceptor to disable like Tauri.
     },
@@ -417,38 +478,44 @@ function createMainWindow() {
     mainWindow.webContents.send('kortix:fullscreen', mainWindow.isFullScreen());
   };
 
-  // Reveal once content is in. did-finish-load fires when the document + its
-  // subresources are loaded — good enough to swap the splash for real chrome
-  // instead of a blank window.
-  mainWindow.webContents.once('did-finish-load', () => {
+  // Reveal as soon as Chromium has a first frame painted (ready-to-show),
+  // falling back to did-finish-load or the safety timeout if needed.
+  let revealed = false;
+  let safetyRevealTimer = null;
+  const revealOnce = () => {
+    if (revealed) return;
+    revealed = true;
+    if (safetyRevealTimer) {
+      clearTimeout(safetyRevealTimer);
+      safetyRevealTimer = null;
+    }
     dismissSplash();
-    if (!mainWindow) return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
     if (restored.maximized) mainWindow.maximize();
     refreshNavigationMenu();
     mainWindow.show();
     mainWindow.focus();
+    schedulePostShowWork(300);
+  };
+  mainWindow.once('ready-to-show', revealOnce);
+  mainWindow.webContents.once('did-finish-load', () => {
+    revealOnce();
     deepLinks.windowLoaded();
   });
 
   // Safety net: never leave the user staring at a hidden window if the load
   // stalls/errors — show it anyway after a grace period.
-  setTimeout(() => {
-    if (mainWindow && !mainWindow.isVisible()) {
-      dismissSplash();
-      mainWindow.show();
+  safetyRevealTimer = setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      revealOnce();
     }
   }, 12_000);
 
-  // Inject the drag-zone author style on every full load. The web shell owns
-  // the thin top-edge drag handle; no compositor-level overlay covers content.
-  mainWindow.webContents.on('did-finish-load', () => {
-    mainWindow?.webContents.executeJavaScript(DESKTOP_CHROME_JS).catch(() => {});
+  // Inject the drag-zone author style via Chromium's native insertCSS as soon
+  // as the DOM is ready (no JS eval round-trip, no wait for subresources).
+  mainWindow.webContents.on('dom-ready', () => {
+    mainWindow?.webContents.insertCSS(DESKTOP_CHROME_CSS).catch(() => {});
     syncRendererWindowState();
-    // Render diagnostic (blur): on Retina expect dpr=2 and zoom=1.
-    mainWindow?.webContents
-      .executeJavaScript('window.devicePixelRatio')
-      .then((dpr) => console.log(`[kortix-render] dpr=${dpr} zoom=${mainWindow?.webContents.getZoomFactor()}`))
-      .catch(() => {});
   });
 
   // Persist the last normal bounds. Maximized/full-screen bounds are not valid
@@ -463,27 +530,19 @@ function createMainWindow() {
     writeWindowState({
       bounds: lastNormalBounds,
       maximized: mainWindow.isMaximized(),
+      zoomFactor: currentZoomFactor,
     });
   };
   const schedulePersist = () => {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(persistWindowState, 200);
   };
+  scheduleMainWindowPersist = schedulePersist;
 
-  const emitResized = () => mainWindow?.webContents.send('kortix:resized');
-  mainWindow.on('resize', () => {
-    emitResized();
-    schedulePersist();
-  });
+  mainWindow.on('resize', schedulePersist);
   mainWindow.on('move', schedulePersist);
-  mainWindow.on('maximize', () => {
-    persistWindowState();
-    emitResized();
-  });
-  mainWindow.on('unmaximize', () => {
-    persistWindowState();
-    emitResized();
-  });
+  mainWindow.on('maximize', persistWindowState);
+  mainWindow.on('unmaximize', persistWindowState);
   mainWindow.on('enter-full-screen', () => mainWindow?.webContents.send('kortix:fullscreen', true));
   mainWindow.on('leave-full-screen', () => mainWindow?.webContents.send('kortix:fullscreen', false));
   mainWindow.on('close', persistWindowState);
@@ -498,11 +557,12 @@ function createMainWindow() {
       detail: 'You have unsaved changes. Leaving will discard them.',
     });
     if (shouldAllowPreventedUnload(response)) event.preventDefault();
+    else sendDesktopCommand('window-close-cancelled');
   });
 
   // Navigation gate — top-frame only. Anything that isn't a logged-in product/
   // auth page or a sandbox preview opens in the user's real browser. Iframes
-  // (Pipedream Connect) are NOT gated and load freely in-app.
+  // are NOT gated and load freely in-app.
   const gateTopNavigation = (event, url) => {
     if (shouldLoadInApp(url)) return;
     event.preventDefault();
@@ -531,11 +591,11 @@ function createMainWindow() {
   // window.open(...) / <a target="_blank">.
   //
   // This is the crux of why Electron beats Tauri for the connectors flow.
-  // Pipedream Connect (and other OAuth flows) open the provider in a REAL popup
-  // and rely on `window.opener` + postMessage back into the page. Tauri forces
-  // `window.open` to return `null` (everything is punted to the system browser,
-  // no second window can exist) → Pipedream reports "Connect account popup
-  // blocked." Here we ALLOW genuine popups as child windows so the
+  // Connector sign-in (and other OAuth flows) opens the provider in a REAL
+  // popup and relies on `window.opener` + postMessage back into the page. Tauri
+  // forces `window.open` to return `null` (everything is punted to the system
+  // browser, no second window can exist) → the sign-in reports its popup as
+  // blocked. Here we ALLOW genuine popups as child windows so the
   // popup → OAuth → postMessage-back handshake completes like a normal browser,
   // and only send plain "open in new tab" links to the system browser.
   mainWindow.webContents.setWindowOpenHandler(({ url, disposition, features }) => {
@@ -609,6 +669,8 @@ function createMainWindow() {
 
   mainWindow.on('closed', () => {
     if (persistTimer) clearTimeout(persistTimer);
+    if (safetyRevealTimer) clearTimeout(safetyRevealTimer);
+    if (scheduleMainWindowPersist === schedulePersist) scheduleMainWindowPersist = null;
     clearAttentionBadge();
     mainWindow = null;
     deepLinks.windowClosed();
@@ -643,6 +705,8 @@ function navigateMainWindow(url) {
 function mainHistoryTarget(direction) {
   const history = mainWindow?.webContents.navigationHistory;
   if (!history) return -1;
+  if (direction === 'forward' && typeof history.canGoForward === 'function' && !history.canGoForward()) return -1;
+  if (direction === 'back' && typeof history.canGoBack === 'function' && !history.canGoBack()) return -1;
   return historyTarget(history.getAllEntries(), history.getActiveIndex(), direction, shouldLoadInApp);
 }
 
@@ -669,32 +733,70 @@ function navigateWindow(direction) {
  * page reports again once its strip mounts.
  */
 let desktopTabsActive = false;
+/** Cached native MenuItem references from buildMenu() so refreshNavigationMenu avoids repeated lookups. */
+let navMenuRefs = null;
+/** Last applied navigation-menu state, used to skip no-op native menu writes. */
+let lastNavMenuState = null;
 
 /** Forward needs a history target; Back falls home when there is none. */
 function refreshNavigationMenu() {
-  const menu = Menu.getApplicationMenu();
-  if (!menu) return;
-  const url = mainWindow?.webContents.getURL() || '';
-  const forward = menu.getMenuItemById('kx-go-forward');
-  if (forward) forward.enabled = mainHistoryTarget('forward') >= 0;
+  if (!navMenuRefs) return;
+  const url = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getURL() || '' : '';
+  const forwardEnabled = mainHistoryTarget('forward') >= 0;
   const context = menuContextForUrl(url, desktopTabsActive);
-  for (const id of TAB_MENU_IDS) {
-    const item = menu.getMenuItemById(id);
-    if (!item) continue;
-    item.enabled = desktopTabsActive;
-    item.visible = desktopTabsActive && !HIDDEN_TAB_MENU_IDS.has(id);
+  const canCopy = copyableUrl(url) !== null;
+  const prev = lastNavMenuState;
+  if (
+    prev &&
+    prev.forwardEnabled === forwardEnabled &&
+    prev.desktopTabsActive === desktopTabsActive &&
+    prev.inProject === context.inProject &&
+    prev.hasActiveTab === context.hasActiveTab &&
+    prev.canCopy === canCopy
+  ) {
+    return;
   }
-  const newSession = menu.getMenuItemById('kx-file-new-session');
-  const closeTab = menu.getMenuItemById('kx-file-close-tab');
-  const copyUrl = menu.getMenuItemById('kx-go-copy-url');
-  if (newSession) newSession.enabled = context.inProject;
-  if (closeTab) closeTab.enabled = context.hasActiveTab;
-  if (copyUrl) copyUrl.enabled = copyableUrl(url) !== null;
+  if (!prev || prev.forwardEnabled !== forwardEnabled) {
+    if (navMenuRefs.forward) navMenuRefs.forward.enabled = forwardEnabled;
+  }
+  if (!prev || prev.desktopTabsActive !== desktopTabsActive) {
+    for (const { hidden, item } of navMenuRefs.tabs) {
+      item.enabled = desktopTabsActive;
+      item.visible = desktopTabsActive && !hidden;
+    }
+  }
+  if (!prev || prev.inProject !== context.inProject) {
+    if (navMenuRefs.newSession) navMenuRefs.newSession.enabled = context.inProject;
+  }
+  if (!prev || prev.hasActiveTab !== context.hasActiveTab) {
+    // Off macOS the item stays on without a tab: Ctrl+W then closes the window.
+    if (navMenuRefs.closeTab) {
+      navMenuRefs.closeTab.enabled = context.hasActiveTab || process.platform !== 'darwin';
+    }
+  }
+  if (!prev || prev.canCopy !== canCopy) {
+    if (navMenuRefs.copyUrl) navMenuRefs.copyUrl.enabled = canCopy;
+  }
+  lastNavMenuState = {
+    forwardEnabled,
+    desktopTabsActive,
+    inProject: context.inProject,
+    hasActiveTab: context.hasActiveTab,
+    canCopy,
+  };
 }
 
 function sendDesktopCommand(command) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send('kortix:command', command);
+}
+
+/** Mod+W, as in a browser: a focused popup closes itself, the app window its tab. */
+function closeTabOrWindow(window) {
+  if (quickEntry?.dismissWindow(window)) return;
+  if (window && window !== mainWindow) window.close();
+  else if (lastNavMenuState?.hasActiveTab) sendDesktopCommand('close-tab');
+  else mainWindow?.close();
 }
 
 /**
@@ -1004,6 +1106,7 @@ function buildMenu() {
       checkForUpdates: () => checkForUpdatesInteractive(),
       showQuickEntry: () => quickEntry?.show(),
       chooseQuickEntryShortcut,
+      closeTab: closeTabOrWindow,
       closeWindow: () => mainWindow?.close(),
       back: () => goBackInApp(),
       forward: () => navigateWindow('forward'),
@@ -1015,7 +1118,19 @@ function buildMenu() {
     },
   });
 
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  const appMenu = Menu.buildFromTemplate(template);
+  Menu.setApplicationMenu(appMenu);
+  navMenuRefs = {
+    forward: appMenu.getMenuItemById('kx-go-forward'),
+    tabs: TAB_MENU_IDS.map((id) => ({
+      hidden: HIDDEN_TAB_MENU_IDS.has(id),
+      item: appMenu.getMenuItemById(id),
+    })).filter((entry) => entry.item),
+    newSession: appMenu.getMenuItemById('kx-file-new-session'),
+    closeTab: appMenu.getMenuItemById('kx-file-close-tab'),
+    copyUrl: appMenu.getMenuItemById('kx-go-copy-url'),
+  };
+  lastNavMenuState = null;
   refreshNavigationMenu();
 }
 
@@ -1129,7 +1244,13 @@ function registerIpc() {
       case 'set_zoom': {
         const scale = Math.min(3, Math.max(0.5, Number(args.scale) || 1));
         const wc = BrowserWindow.fromWebContents(event.sender)?.webContents;
-        wc?.setZoomFactor(scale);
+        if (wc && Math.abs(wc.getZoomFactor() - scale) > 0.001) {
+          wc.setZoomFactor(scale);
+        }
+        if (Math.abs(currentZoomFactor - scale) > 0.001) {
+          currentZoomFactor = scale;
+          scheduleMainWindowPersist?.();
+        }
         return null;
       }
       case 'set_native_theme': {
@@ -1272,20 +1393,14 @@ function applyUserAgent() {
 /** Show the app window, recreating it when only the tray is left. */
 function openMainWindow() {
   if (needsMainWindow(mainWindow)) {
-    createSplash();
-    createMainWindow();
+    const restored = restoredWindowState();
+    createSplash(restored);
+    createMainWindow(restored);
   } else {
     revealMainWindow(mainWindow);
   }
 }
 
-// Single-instance lock: a second launch (incl. a kortix:// deep link on
-// Windows/Linux where the URL arrives as an argv) routes to the running window
-// instead of spawning a new process.
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
   // HTTP Basic challenges cover the app origin and authenticating proxies.
   // Dev/staging sit behind one shared origin credential — see apps/web/src/
   // middleware.ts, which answers 401 "Authentication required.".
@@ -1336,14 +1451,29 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    // Register kortix:// so the OS routes auth callbacks back to the app.
-    if (process.defaultApp && process.argv.length >= 2) {
+    // Overlap DNS + TCP + TLS handshake with window creation.
+    const origin = instanceStore.appOrigin();
+    if (origin) session.defaultSession.preconnect?.({ url: origin, numSockets: 4 });
+
+    // Register kortix:// so the OS routes auth callbacks back to the app. An
+    // isolated profile (a test run beside the real app) never takes the links
+    // over: the registration is the machine's and outlives the run.
+    if (process.env.KORTIX_DESKTOP_USER_DATA) {
+      console.log('[kortix] isolated profile: kortix:// links stay with the installed app.');
+    } else if (process.defaultApp && process.argv.length >= 2) {
       app.setAsDefaultProtocolClient(URL_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
     } else {
       app.setAsDefaultProtocolClient(URL_SCHEME);
     }
 
     applyUserAgent();
+    // Browser permissions: the app's own page gets what it uses, the microphone
+    // included; previews and popups only harmless ones. See media-permission.js.
+    installMediaPermissionPolicy(session.defaultSession, {
+      appWebContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+      appUrl: () => instanceStore.appUrl(),
+      onDenied: (url, permission) => console.warn('[permissions] refused', { url, permission }),
+    });
     computerShell = setupComputer({
       channel: CHANNEL,
       appUrl: () => instanceStore.appUrl(),
@@ -1361,28 +1491,28 @@ if (!gotLock) {
     registerIpc();
     nativeTheme.themeSource = readTheme();
     nativeTheme.on('updated', syncWindowTheme);
-    buildMenu();
 
     // First launch of a new profile: choose the instance before anything loads.
-    if (instanceStore.needsSetup() && !(await openInstanceChooser({ mode: 'setup', store: instanceStore }))) {
-      app.quit();
-      return;
+    if (instanceStore.needsSetup()) {
+      buildMenu();
+      if (!(await openInstanceChooser({ mode: 'setup', store: instanceStore }))) {
+        app.quit();
+        return;
+      }
+      const chosenOrigin = instanceStore.appOrigin();
+      if (chosenOrigin && chosenOrigin !== origin) {
+        session.defaultSession.preconnect?.({ url: chosenOrigin, numSockets: 4 });
+      }
     }
 
-    createSplash();
-    createMainWindow();
+    const restored = restoredWindowState();
+    createSplash(restored);
+    createMainWindow(restored);
 
     // After first-launch setup: a submit opens the app window, which setup must not.
     // The menu is rebuilt so it shows whether the shortcut registered.
     quickEntry.start();
     buildMenu();
-
-    // Kick off the background update check (no-ops on dev/unsigned builds).
-    // Getters because both windows are recreated on macOS re-activate.
-    setupAutoUpdates({
-      getSplashWindow: () => splashWindow,
-      getMainWindow: () => mainWindow,
-    });
 
     // A cold-start link in argv (Windows/Linux). A later open-url link wins.
     const firstArgvDeepLink = process.argv.find((a) => a.startsWith(`${URL_SCHEME}://`));
@@ -1390,8 +1520,9 @@ if (!gotLock) {
 
     app.on('activate', openMainWindow);
 
-    // Tray + state watch. After the window, so a slow status never delays it.
-    computerShell.start();
+    // Fallback in case the main window takes longer than 2 s to show: start
+    // updater + computer tray after an idle delay without blocking initial load.
+    schedulePostShowWork(2_000);
   });
 
   // With a paired computer the app stays in the tray on every platform; the
@@ -1400,5 +1531,6 @@ if (!gotLock) {
     if (process.platform !== 'darwin' && !computerShell?.keepRunning()) app.quit();
   });
 
+  app.on('before-quit', flushDirtyStateSync);
   app.on('will-quit', () => globalShortcut.unregisterAll());
 }

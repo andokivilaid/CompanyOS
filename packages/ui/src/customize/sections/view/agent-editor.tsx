@@ -1,6 +1,21 @@
 'use client';
 
 import { useLocalizedUiCatalog } from '../../../i18n/ui-catalog/use-localized-ui-catalog';
+import {
+  AGENT_CONFIG_SECTION_GROUPS,
+  AGENT_CONFIG_SECTIONS,
+  useLocalizedAgentConfigCatalog,
+  type AgentConfigSectionGroup,
+  type AgentConfigSectionKey,
+} from './agent-config-sections';
+
+export {
+  AGENT_CONFIG_SECTION_GROUPS,
+  AGENT_CONFIG_SECTIONS,
+  useLocalizedAgentConfigCatalog,
+  type AgentConfigSectionGroup,
+  type AgentConfigSectionKey,
+};
 import { useTranslations as useI18nTranslations } from '../../../i18n';
 /**
  * The agent editor — every field of one `agents.<name>` block in
@@ -46,11 +61,11 @@ import { useTranslations as useI18nTranslations } from '../../../i18n';
 
 import { Badge } from '../../../primitives/badge';
 import { parseManifestText } from '@kortix/manifest-schema';
-import type { ProjectConfigSummary, SandboxTemplate } from '@kortix/sdk';
+import type { ProjectConfigSummary, WorkspaceEnvironment } from '@kortix/sdk';
 import {
   type AgentConfigBlock,
   listConnectors,
-  listProjectSandboxTemplates,
+  listWorkspaceEnvironments,
   listProjectSecrets,
   type RuntimeAgentConfig,
 } from '@kortix/sdk';
@@ -71,12 +86,8 @@ import type { GrantOption } from './grant-mode-field';
 import { ToolsSection } from './permission-editor';
 
 export {
-  AGENT_MODE_HELP,
-  AGENT_MODE_LABEL,
-  AGENT_MODES,
   KORTIX_PERMISSIONS_CATALOG,
   PERMISSION_ACTION_LABEL,
-  PERMISSION_ACTION_ONLY_GROUP_LABEL,
   PERMISSION_ACTION_ONLY_KEYS,
   PERMISSION_ACTIONS,
   PERMISSION_KEY_HELP,
@@ -129,24 +140,64 @@ export interface AgentDraft {
   discard: () => void;
   /** A save landed: the server's block is the new baseline AND the new draft. */
   commit: (saved: AgentConfigBlock) => void;
+  /**
+   * Another writer saved the block (a change that saves at once, such as
+   * removing a connector): it becomes the baseline, and the draft keeps only
+   * the keys the user changed and has not saved.
+   */
+  rebase: (saved: AgentConfigBlock) => void;
 }
 
 /**
- * A served block with its behavior under `behavior` only. An older API answers
- * the pre-W4 `opencode` alias beside it; a draft that kept both would send two
+ * The draft with one behavior key set or cleared (`undefined` or `''`). A
+ * block whose saved baseline had behavior keeps an empty one: an absent `behavior` tells the
+ * API to keep the saved keys, so clearing the last one (a Reset of
+ * Temperature, say) would not save. Pure.
+ */
+export function withBehaviorKey<K extends keyof RuntimeAgentConfig>(
+  d: AgentConfigBlock,
+  key: K,
+  value: RuntimeAgentConfig[K] | undefined,
+  savedHadBehavior: boolean,
+): AgentConfigBlock {
+  const oc: RuntimeAgentConfig = { ...(d.behavior ?? {}) };
+  if (value === undefined || (value as unknown) === '') delete oc[key];
+  else oc[key] = value;
+  const next = { ...d };
+  if (Object.keys(oc).length > 0 || savedHadBehavior) next.behavior = oc;
+  else delete next.behavior;
+  return next;
+}
+
+/**
+ * A served block with its behavior under `behavior` only, and its tool rules
+ * under `tool_permissions` only. An older API answers the pre-W4 `opencode`
+ * alias beside `behavior`, and the API answers the old name `permission`
+ * beside `tool_permissions` (AD93); a draft that kept both would send two
  * copies of every edit.
  */
 export function behaviorBlock(block: AgentConfigBlock): AgentConfigBlock {
   const { opencode, ...rest } = block;
-  const behavior = block.behavior ?? opencode;
-  return behavior ? { ...rest, behavior } : rest;
+  const served = block.behavior ?? opencode;
+  if (!served) return rest;
+  const { permission: oldRules, ...behavior } = served;
+  const rules = behavior.tool_permissions ?? oldRules;
+  return { ...rest, behavior: rules === undefined ? behavior : { ...behavior, tool_permissions: rules } };
 }
 
 /**
  * The draft of one agent block. `initial` is read once — the caller keys the
  * component on the agent name so switching agents remounts rather than leaks.
  */
-export function useAgentDraft(initial: AgentConfigBlock): AgentDraft {
+export function useAgentDraft(
+  initial: AgentConfigBlock,
+  /**
+   * Clearing the last saved behavior key saves as an empty `behavior`, so a
+   * Reset clears it (the simpler settings, flag `kortix_v2_ux`). Off: the
+   * earlier behavior, where the block omits `behavior` and the API keeps it.
+   */
+  { clearsLastBehaviorKey = false }: { clearsLastBehaviorKey?: boolean } = {},
+): AgentDraft {
   const [draft, setDraft] = useState<AgentConfigBlock>(() => behaviorBlock(initial));
   const [baseline, setBaseline] = useState<AgentConfigBlock>(() => behaviorBlock(initial));
   const isDirty = useMemo(
@@ -167,17 +218,10 @@ export function useAgentDraft(initial: AgentConfigBlock): AgentDraft {
 
   // Behavior fields live nested under `draft.behavior` — same clear-on-empty
   // semantics as `set`, folded into the sub-object.
+  const keepEmptyBehavior = clearsLastBehaviorKey && baseline.behavior !== undefined;
   const setOc = useCallback<SetRuntime>((key, value) => {
-    setDraft((d) => {
-      const oc: RuntimeAgentConfig = { ...(d.behavior ?? {}) };
-      if (value === undefined || value === '') delete oc[key];
-      else oc[key] = value;
-      const next = { ...d };
-      if (Object.keys(oc).length > 0) next.behavior = oc;
-      else delete next.behavior;
-      return next;
-    });
-  }, []);
+    setDraft((d) => withBehaviorKey(d, key, value, keepEmptyBehavior));
+  }, [keepEmptyBehavior]);
 
   const discard = useCallback(() => setDraft(baseline), [baseline]);
   const commit = useCallback((saved: AgentConfigBlock) => {
@@ -186,14 +230,33 @@ export function useAgentDraft(initial: AgentConfigBlock): AgentDraft {
     setDraft(block);
   }, []);
 
-  return { draft, oc: draft.behavior ?? {}, set, setOc, isDirty, baseline, discard, commit };
+  const rebase = useCallback(
+    (saved: AgentConfigBlock) => {
+      const block = behaviorBlock(saved);
+      setDraft((d) => {
+        const next: AgentConfigBlock = { ...block };
+        const keys = new Set([...Object.keys(d), ...Object.keys(baseline)] as Array<keyof AgentConfigBlock>);
+        for (const key of keys) {
+          if (stableStringify(d[key]) === stableStringify(baseline[key])) continue;
+          if (d[key] === undefined) delete next[key];
+          else (next as Record<string, unknown>)[key] = d[key];
+        }
+        return next;
+      });
+      setBaseline(block);
+    },
+    [baseline],
+  );
+
+  return { draft, oc: draft.behavior ?? {}, set, setOc, isDirty, baseline, discard, commit, rebase };
 }
 
 export interface AgentEditorOptions {
   secretOptions: GrantOption[];
   connectorOptions: GrantOption[];
-  sandboxTemplates: SandboxTemplate[];
-  defaultSandboxSlug: string | null;
+  environments: WorkspaceEnvironment[];
+  /** kortix.yaml `default_environment`: what an agent that names none runs in. Null: the Kortix image. */
+  defaultEnvironment: string | null;
 }
 
 const CONNECTOR_STATUS_BADGE: Record<string, { label: string; variant: 'destructive' | 'muted' }> =
@@ -204,11 +267,11 @@ const CONNECTOR_STATUS_BADGE: Record<string, { label: string; variant: 'destruct
   };
 
 /**
- * The option lists behind the Access and Workspace pages. A stale sandbox pin
- * (a slug the project no longer declares) is the Workspace page's concern —
- * it shows the raw slug rather than snapping to "Project default".
+ * The option lists behind the Access and Workspace pages. A stale environment
+ * (a name kortix.yaml no longer declares) is the Workspace page's concern: it
+ * shows the raw name rather than snapping to "Workspace default".
  */
-const EMPTY_TEMPLATES: SandboxTemplate[] = [];
+const EMPTY_ENVIRONMENTS: WorkspaceEnvironment[] = [];
 
 /**
  * The three reads behind {@link useAgentEditorOptions}, as query options. The
@@ -229,9 +292,9 @@ export function agentEditorOptionQueries(projectId: string) {
       queryFn: () => listConnectors(projectId, { includeSchemas: false }),
       ...contract('config'),
     },
-    sandboxes: {
-      queryKey: qk.project.sandboxTemplates(projectId),
-      queryFn: () => listProjectSandboxTemplates(projectId),
+    environments: {
+      queryKey: qk.project.environments(projectId),
+      queryFn: () => listWorkspaceEnvironments(projectId),
       ...contract('config'),
     },
   };
@@ -243,7 +306,7 @@ export function useAgentEditorOptions(projectId: string): AgentEditorOptions {
   const queries = agentEditorOptionQueries(projectId);
   const secretsQuery = useQuery(queries.secrets);
   const connectorsQuery = useQuery(queries.connectors);
-  const sandboxesQuery = useQuery(queries.sandboxes);
+  const environmentsQuery = useQuery(queries.environments);
   // One row per identifier: a secret with a shared value AND a personal
   // override lists twice in the API, once per layer.
   const secretOptions = useMemo<GrantOption[]>(() => {
@@ -282,10 +345,10 @@ export function useAgentEditorOptions(projectId: string): AgentEditorOptions {
         .sort((a, b) => a.label.localeCompare(b.label)),
     [connectorsQuery.data, connectorStatusBadge],
   );
-  const sandboxTemplates = sandboxesQuery.data?.items ?? EMPTY_TEMPLATES;
-  const defaultSandboxSlug = sandboxesQuery.data?.default_slug ?? null;
+  const environments = environmentsQuery.data?.environments ?? EMPTY_ENVIRONMENTS;
+  const defaultEnvironment = environmentsQuery.data?.default_environment ?? null;
 
-  return { secretOptions, connectorOptions, sandboxTemplates, defaultSandboxSlug };
+  return { secretOptions, connectorOptions, environments, defaultEnvironment };
 }
 
 /**
@@ -301,55 +364,10 @@ export function useAgentEditorOptions(projectId: string): AgentEditorOptions {
  * housekeeping switches. `children` slots page-owned sections (triggers,
  * people) into the same stack so the column reads as one list.
  */
-/** The rail's group headings, in order. */
-export const AGENT_CONFIG_SECTION_GROUPS = ['General', 'Access', 'Runtime'] as const;
-export type AgentConfigSectionGroup = (typeof AGENT_CONFIG_SECTION_GROUPS)[number];
 
-/**
- * The page's topics, in rail order, each under a group heading.
- *
- * General is the agent itself and who runs it: the overview (the agent at a
- * glance, every grant summarized), its instructions, people, triggers and the
- * basic switches. Access is one topic per grant set — skills, connectors, secrets,
- * Apps, project actions — each its own page (Marko, 2026-09-03: "split up
- * ACCESS … into its own standalone menu items on the left & we can have nicer
- * UX/UI for each"). Runtime is what a session runs on: model, tools,
- * workspace.
- *
- * `apps` is listed here unconditionally: Apps is generally available, so every
- * project gets the grant page.
- */
-export const AGENT_CONFIG_SECTIONS = [
-  { key: 'overview', label: 'Overview', group: 'General' },
-  { key: 'instructions', label: 'Instructions', group: 'General' },
-  { key: 'people', label: 'People', group: 'General' },
-  { key: 'triggers', label: 'Triggers', group: 'General' },
-  { key: 'basics', label: 'Basics', group: 'General' },
-  { key: 'skills', label: 'Skills', group: 'Access' },
-  { key: 'subagents', label: 'Agents', group: 'Access' },
-  { key: 'tools', label: 'Tools', group: 'Access' },
-  { key: 'commands', label: 'Commands', group: 'Access' },
-  { key: 'extensions', label: 'Extensions', group: 'Access' },
-  { key: 'connectors', label: 'Connectors', group: 'Access' },
-  { key: 'secrets', label: 'Secrets', group: 'Access' },
-  { key: 'apps', label: 'Apps', group: 'Access' },
-  { key: 'drives', label: 'Drives', group: 'Access' },
-  { key: 'actions', label: 'Kortix permissions', group: 'Access' },
-  { key: 'model', label: 'Model', group: 'Runtime' },
-  { key: 'workspace', label: 'Workspace', group: 'Runtime' },
-] as const satisfies readonly { key: string; label: string; group: AgentConfigSectionGroup }[];
-
-export function useLocalizedAgentConfigCatalog() {
-  return useLocalizedUiCatalog({
-    groups: AGENT_CONFIG_SECTION_GROUPS,
-    sections: AGENT_CONFIG_SECTIONS,
-  });
-}
-
-export type AgentConfigSectionKey = (typeof AGENT_CONFIG_SECTIONS)[number]['key'];
 
 /** The grants that name registered entries of the manifest. */
-export const REGISTRY_GRANT_SECTIONS = ['subagents', 'commands', 'extensions'] as const;
+export const REGISTRY_GRANT_SECTIONS = ['commands', 'extensions'] as const;
 export type RegistryGrant = (typeof REGISTRY_GRANT_SECTIONS)[number];
 
 /** The names of one manifest registry (`commands:` or `extensions:`), with descriptions. */
@@ -365,16 +383,15 @@ function registryEntries(manifest: Record<string, unknown>, key: 'commands' | 'e
 }
 
 /**
- * The pick lists behind the registry grant pages. Subagents are the declared,
- * enabled agents with `mode` `subagent` or `all`, never the agent itself.
- * Commands and extensions are the root manifest's registries.
+ * The pick lists behind the registry grant pages: the root manifest's
+ * `commands:` and `extensions:` registries.
  * ponytail: names registered in an `imports:` file are not listed; a picked
  * one still shows as its own row. Read the merged registries from the API when
  * project detail serves them.
  */
 export function registryGrantOptions(
   config: Pick<ProjectConfigSummary, 'manifest_raw'> & {
-    agents: Pick<ProjectConfigSummary['agents'][number], 'name' | 'mode' | 'description' | 'enabled'>[];
+    agents: Pick<ProjectConfigSummary['agents'][number], 'name' | 'description' | 'enabled'>[];
   },
   agentName: string,
 ): Record<RegistryGrant, GrantOption[]> {
@@ -384,22 +401,10 @@ export function registryGrantOptions(
   } catch {
     // A manifest that does not parse lists nothing; the save path reports the error.
   }
-  const subagents = config.agents
-    .filter((a) => a.name !== agentName && a.enabled !== false && (a.mode === 'subagent' || a.mode === 'all'))
-    .map((a) => ({ id: a.name, label: a.name, description: a.description ?? undefined }))
-    .sort((a, b) => a.id.localeCompare(b.id));
   return {
-    subagents,
     commands: registryEntries(manifest, 'commands'),
     extensions: registryEntries(manifest, 'extensions'),
   };
-}
-
-/** The tab the pane opens on, and the one an unknown `?section=` falls back to. */
-export const DEFAULT_AGENT_CONFIG_SECTION: AgentConfigSectionKey = 'overview';
-
-export function isAgentConfigSectionKey(value: string | null): value is AgentConfigSectionKey {
-  return AGENT_CONFIG_SECTIONS.some((s) => s.key === value);
 }
 
 /**
@@ -431,7 +436,7 @@ export function AgentConfigSections({
   section: AgentConfigSectionKey;
   /** `tab` under the agent page's view switcher: the lead title goes, the
    *  switcher names the view. */
-  sectionStyle?: 'panel' | 'tab';
+  sectionStyle?: 'panel' | 'tab' | 'flush';
   editor: AgentDraft;
   options: AgentEditorOptions;
   skillsOptions: GrantOption[];
@@ -470,7 +475,6 @@ export function AgentConfigSections({
         return <>{people}</>;
       case 'skills':
         return skills ?? <SkillsSection draft={draft} set={set} options={skillsOptions} />;
-      case 'subagents':
       case 'commands':
       case 'extensions':
         return (
@@ -510,13 +514,13 @@ export function AgentConfigSections({
           <WorkspaceSection
             draft={draft}
             set={set}
-            sandboxTemplates={options.sandboxTemplates}
-            defaultSandboxSlug={options.defaultSandboxSlug}
+            environments={options.environments}
+            defaultEnvironment={options.defaultEnvironment}
           />
         );
       case 'tools':
         return (
-          <ToolsSection permission={oc.permission} onChange={(next) => setOc('permission', next)} />
+          <ToolsSection permission={oc.tool_permissions} onChange={(next) => setOc('tool_permissions', next)} />
         );
       case 'basics':
         return (

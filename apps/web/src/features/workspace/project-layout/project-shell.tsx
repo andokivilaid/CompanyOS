@@ -1,17 +1,19 @@
 'use client';
 
-import { CommandPaletteBoundary } from '@/features/workspace/command-palette-boundary';
-import { DriveUploadTray } from '@kortix/ui/files';
+import { CommandPaletteHost } from '@/features/workspace/command-palette-boundary';
+import { DriveUploadTray } from '@kortix/ui/files/project/components/drive-upload-tray';
 import { VoiceCallCard } from '@kortix/ui/session/voice/voice-call-card';
 import { AppPreviewPoolLoader, usePreviewPoolProject } from '@/features/apps/app-preview-pool-loader';
 import { ArtifactFramePreloader } from '@/features/artifacts/artifact-frame-preloader';
-import { previewPoolAllowed } from './preview-pool-route';
+import { isPreviewPoolSurface } from './preview-pool-route';
+import { ProjectShellSidebar } from './project-shell-sidebar';
 import { useTranslations } from '@/i18n/use-translations';
 import { useQuery } from '@tanstack/react-query';
 import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useState } from 'react';
 
 import { TITLEBAR_CONTROL_CLASS } from '@kortix/ui/internal/desktop/titlebar-control';
+import { DesktopHistoryControls } from '@kortix/ui/internal/desktop/desktop-history-controls';
 import { PersonalOnboardingWelcome } from '@/components/projects/personal-onboarding-welcome';
 import { ProjectPendingScreen } from '@/components/projects/project-pending-screen';
 import { Button } from '@kortix/ui/button';
@@ -20,13 +22,10 @@ import { SidebarEdgePeek, useSidebar } from '@kortix/ui/sidebar';
 import { useBrandingScope } from '@kortix/ui/internal/branding/branding-provider';
 import { AppProviders } from '@/features/layout/app-providers';
 import { useAuth } from '@/features/providers/auth-provider';
+import { settingsPageHref } from '@kortix/ui/workspace/admin/simple-settings';
 import { useCustomizePrefetch } from '@kortix/ui/customize/shared/use-customize-prefetch';
 import { parseSidebarStateCookie } from '@kortix/ui/workspace/layout/sidebar-cookie';
 import { useDesktopShell } from '@kortix/ui/internal/layout/sidebar-opener';
-import { openCommandPalette } from '@kortix/ui/internal/layout/open-command-palette';
-import { ProjectSidebar } from '@kortix/ui/workspace';
-import { WorkspaceSwitcher } from '@/features/workspace/project-sidebar/workspace-switcher';
-import { DownloadModal } from '@/features/marketing/download/download-modal';
 import { SettingsPanel } from '@/features/workspace/settings/settings-panel';
 import {
   isAccountGraduatedSection,
@@ -38,6 +37,7 @@ import { useProjectShellShortcuts } from '@/hooks/projects/use-project-shell-sho
 import { useSignedOutRedirect } from '@/lib/auth/use-signed-out-redirect';
 import { writeLastProjectId } from '@kortix/ui/internal/lib/onboarding/last-project-cookie';
 import { cn, uiRoutes } from '@kortix/ui';
+import { AgentFacesProvider, WorkspaceChangeRequest } from '@kortix/ui/workspace';
 import { BillingAccountProvider } from '@kortix/ui/internal/stores/billing-account-context';
 import { useProjectSessionTabsStore } from '@/stores/project-session-tabs-store';
 import { getProject, getProjectDetail } from '@kortix/sdk';
@@ -49,18 +49,15 @@ import {
 } from '@kortix/sdk/react';
 import { SidebarGlyph as PanelLeft } from '@kortix/ui/icons';
 import {
-  DesktopTabStrip,
-  useDesktopTabsVisible,
-} from '@/features/desktop-tabs/desktop-tab-strip';
-import {
   DesktopTabsBoundary,
   useDesktopTabsEnabled,
+  useDesktopTabsVisible,
 } from '@/features/desktop-tabs/desktop-tabs-gate';
 import { keepActivePreview } from '@/features/desktop-tabs/desktop-tabs-store';
 
-const CommandPalette = lazy(() =>
-  import('@/features/workspace/command-palette').then((mod) => ({
-    default: mod.CommandPalette,
+const DesktopTabStrip = lazy(() =>
+  import('@/features/desktop-tabs/desktop-tab-strip').then((mod) => ({
+    default: mod.DesktopTabStrip,
   })),
 );
 
@@ -87,10 +84,60 @@ function readSidebarOpenCookie(): boolean | undefined {
   return parseSidebarStateCookie(document.cookie);
 }
 
-export function ProjectShell({ projectId, initialSidebarOpen, children }: ProjectShellProps) {
-  const resolvedSidebarOpen = initialSidebarOpen ?? readSidebarOpenCookie();
+/** Isolated sibling so `useSearchParams()` (legacy settings links) does not re-render `ProjectShell` on every route change. */
+function LegacySettingsRedirect({
+  projectId,
+  projectAccountId,
+}: {
+  projectId: string;
+  projectAccountId: string | undefined;
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  // The project's owning account, falling back to the app-wide selected one
+  // — the same resolution every account-scoped surface uses. Feeds the
+  // `?customize=` redirect below, which can name an account-scoped section.
+  const shellAccountId = useSettingsAccountId(projectAccountId);
+
+  useEffect(() => {
+    if (searchParams.get('apps') === '1') {
+      router.replace(settingsPageHref(projectId, 'connect'));
+      return;
+    }
+    const raw = searchParams.get('customize');
+    if (!raw) return;
+    if (isAccountGraduatedSection(raw) && !shellAccountId) return;
+    const redirect = legacySectionRedirect(projectId, raw, shellAccountId);
+    if (redirect) {
+      router.replace(redirect);
+      return;
+    }
+
+    const next = new URLSearchParams(searchParams.toString());
+    next.delete('customize');
+    const query = next.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}`);
+  }, [projectId, router, searchParams, shellAccountId]);
+
+  return null;
+}
+
+/** Isolated sibling so `useParams()` (`openTab`) does not re-render `ProjectShell` on every route change. */
+function ActiveSessionTabTracker({ projectId }: { projectId: string }) {
+  const params = useParams<{ sessionId?: string }>();
+  const activeSessionId = params?.sessionId ?? null;
+  const openTab = useProjectSessionTabsStore((s) => s.openTab);
+
+  useLayoutEffect(() => {
+    if (activeSessionId) openTab(projectId, activeSessionId);
+  }, [projectId, activeSessionId, openTab]);
+
+  return null;
+}
+
+export function ProjectShell({ projectId, initialSidebarOpen, children }: ProjectShellProps) {
+  const [resolvedSidebarOpen] = useState(() => initialSidebarOpen ?? readSidebarOpenCookie());
+  const router = useRouter();
   const { user, isLoading: authLoading, bootstrapError } = useAuth();
 
   // Warms the config cache for the capability pages; nothing in the shell waits on it.
@@ -112,8 +159,8 @@ export function ProjectShell({ projectId, initialSidebarOpen, children }: Projec
   const projectAccountId = projectRow?.account_id ?? projectDetail?.project?.account_id;
 
   useGatewayCatalogSync(projectId);
-  // Fill every Customize tab's cache on the first idle slot, so opening
-  // Customize renders from memory instead of waiting on the API.
+  // Fill every Customize tab's cache after boot settles (or on Customize intent),
+  // so opening Customize renders from memory without contending with cold load.
   useCustomizePrefetch(projectId);
   // GET needs-input is polled by the session lists (`useSessionNeedsYouCounts`), once per project.
 
@@ -132,60 +179,9 @@ export function ProjectShell({ projectId, initialSidebarOpen, children }: Projec
     writeLastProjectId(user?.id, projectId);
   }, [projectRow, projectRowError, projectRowStale, projectId, user?.id]);
 
-  // The project's owning account, falling back to the app-wide selected one
-  // — the same resolution every account-scoped surface uses. Feeds the
-  // `?customize=` redirect below, which can name an account-scoped section.
-  const shellAccountId = useSettingsAccountId(projectAccountId);
   // An open project brands as ITS account (Enterprise branding), even when the
   // switcher's selected account is another one. Clears on unmount.
   useBrandingScope(projectAccountId);
-
-  useEffect(() => {
-    // Old bookmarks/links carry `?customize=<legacy-section-id>`. Files,
-    // Connectors, Skills, and Commands graduated out of the overlay into
-    // their own pages; every other legacy id resolves through
-    // `legacySectionRedirect` to its `/settings/<tab>` route, which itself
-    // opens the Settings overlay via the store and bounces back here — see
-    // that route's header comment. An unrecognized id just drops the stale
-    // query param.
-    const raw = searchParams.get('customize');
-    if (!raw) return;
-    // Organization, Billing, Usage, Groups, Roles, Identity, Audit log and
-    // API keys resolve to `/accounts/<accountId>`, so they need the id this
-    // shell already holds. Hold the redirect until it resolves rather than
-    // dropping the param — the detail query is in flight for the first few
-    // hundred ms of a cold load, and firing early would silently discard the
-    // destination the link named. Unlike the deep-link routes, this shell has
-    // something to render meanwhile, so waiting costs nothing.
-    if (isAccountGraduatedSection(raw) && !shellAccountId) return;
-    const redirect = legacySectionRedirect(projectId, raw, shellAccountId);
-    if (redirect) {
-      router.replace(redirect);
-      return;
-    }
-
-    const next = new URLSearchParams(searchParams.toString());
-    next.delete('customize');
-    const query = next.toString();
-    // `history.replaceState`, not `router.replace`: this branch only drops a
-    // stale query key the shell already ignores, so there is no server data to
-    // fetch. Dropping a param changes the router cache key, so `router.replace`
-    // would miss the segment cache and run a cold RSC fetch for nothing — on
-    // the component every `/workspaces/*` page mounts. Next patches
-    // `replaceState` and updates its own canonical URL, so `useSearchParams`
-    // still reports the stripped URL. Same mechanism as `openTabAndNavigate` in
-    // `packages/ui/src/internal/stores/tab-store.ts`.
-    //
-    // The path comes from `window.location.pathname`, never a hardcoded
-    // `/workspaces/<id>`. This shell is mounted by
-    // `app/(app)/workspaces/[id]/layout.tsx`, so the effect runs on EVERY route
-    // beneath it, and rewriting the address bar to the project root while
-    // `/workspaces/<id>/files` is still the rendered view desyncs the two: the
-    // sidebar's active-row test stops matching, Back leaves for somewhere the
-    // user never was, and a reload lands on a different screen. Only the query
-    // key is being dropped here — the path must not move.
-    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}`);
-  }, [projectId, router, searchParams, shellAccountId]);
 
   useEffect(() => {
     try {
@@ -209,11 +205,6 @@ export function ProjectShell({ projectId, initialSidebarOpen, children }: Projec
     }
   }, []);
 
-  // The sidebar's Download app row opens this; a stable callback keeps the
-  // sidebar from re-rendering on every shell render.
-  const [downloadOpen, setDownloadOpen] = useState(false);
-  const openDownloadApp = useCallback(() => setDownloadOpen(true), []);
-
   // New-session navigation opens the project composer. The first send creates
   // the durable session.
   const newSession = useNewProjectSession(projectId);
@@ -230,15 +221,6 @@ export function ProjectShell({ projectId, initialSidebarOpen, children }: Projec
     window.dispatchEvent(new CustomEvent('focus-session-textarea'));
   }, [projectId, router]);
   useProjectShellShortcuts({ projectId, onNewSession: channels ? openDefaultChannel : handleNewSession });
-
-  const params = useParams<{ sessionId?: string }>();
-  const activeSessionId = params?.sessionId ?? null;
-
-  const openTab = useProjectSessionTabsStore((s) => s.openTab);
-
-  useLayoutEffect(() => {
-    if (activeSessionId) openTab(projectId, activeSessionId);
-  }, [projectId, activeSessionId, openTab]);
 
   if (bootstrapError) return <ProjectPendingScreen />;
 
@@ -257,71 +239,60 @@ export function ProjectShell({ projectId, initialSidebarOpen, children }: Projec
       accountId={projectAccountId ?? null}
       resolved={!!projectAccountId}
     >
-      <AppProviders
-        showSidebar
-        showGlobalUserSettingsModal={false}
-        defaultSidebarOpen={resolvedSidebarOpen}
-        sidebarContent={
-          <ProjectSidebar
-            projectId={projectId}
-            menu={<WorkspaceSwitcher projectId={projectId} />}
-            onOpenSearch={openCommandPalette}
-            onOpenDownloadApp={openDownloadApp}
-          />
-        }
-      >
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <CommandPaletteBoundary>
-            <CommandPalette />
-          </CommandPaletteBoundary>
+      <AgentFacesProvider projectId={projectId}>
+        <LegacySettingsRedirect projectId={projectId} projectAccountId={projectAccountId} />
+        <ActiveSessionTabTracker projectId={projectId} />
+        <AppProviders
+          showSidebar
+          showGlobalUserSettingsModal={false}
+          defaultSidebarOpen={resolvedSidebarOpen}
+          sidebarContent={<ProjectShellSidebar projectId={projectId} />}
+        >
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            <CommandPaletteHost />
 
-          <ProjectSheelLayout projectId={projectId}>{children}</ProjectSheelLayout>
-        </div>
+            <ProjectSheelLayout projectId={projectId}>{children}</ProjectSheelLayout>
+          </div>
 
-        <SettingsPanel projectId={projectId} />
+          <SettingsPanel projectId={projectId} />
 
-        {/* Outside the sidebar: on a phone the sidebar sheet unmounts its rows. */}
-        <DownloadModal open={downloadOpen} onOpenChange={setDownloadOpen} />
+          {/* Drive uploads report here, on every page of the project, so a batch
+              started in one folder still shows its progress after the user moves
+              on. Empty, it renders nothing. */}
+          <DriveUploadTray />
 
-        {/* Drive uploads report here, on every page of the project, so a batch
-            started in one folder still shows its progress after the user moves
-            on. Empty, it renders nothing. */}
-        <DriveUploadTray />
+          {/* A voice call placed from an agent's page (flag `voice_call`): it goes on wherever the person goes in the
+              project. Without a call, nothing. */}
+          <VoiceCallCard />
 
-        {/* A voice call placed from an agent's page (flag `voice_call`): it goes on wherever the person goes in the
-            project. Without a call, nothing. */}
-        <VoiceCallCard />
+          {/* App previews and artifact pages load here in the background and
+              stay loaded while the project is open, so the Apps and Artifacts
+              pages show them at once. Not started by a settings page. */}
+          <PreviewPool projectId={projectId} />
 
-        {/* App previews and artifact pages load here in the background and
-            stay loaded while the project is open, so the Apps and Artifacts
-            pages show them at once. Not started by a settings page. */}
-        <PreviewPool projectId={projectId} />
+          <Suspense fallback={null}>
+            <PresentationViewerWrapper />
+          </Suspense>
 
-        <Suspense fallback={null}>
-          <PresentationViewerWrapper />
-        </Suspense>
-
-        <PersonalOnboardingWelcome projectId={projectId} />
-      </AppProviders>
+          <PersonalOnboardingWelcome projectId={projectId} />
+        </AppProviders>
+      </AgentFacesProvider>
     </BillingAccountProvider>
   );
 }
 
 /**
- * The background preview pool, started by the first project route that is not
- * a settings page (`previewPoolAllowed`) and kept mounted after that, so a move
- * into settings keeps the warm frames and a move back loads nothing again.
+ * The background preview pool, started only once the user visits `/apps` or
+ * `/artifacts` (`isPreviewPoolSurface`) — never on workspace home or session
+ * boot — and kept mounted after that while inside the same project so warm
+ * frames survive returning from another tab.
  */
 function PreviewPool({ projectId }: { projectId: string }) {
   usePreviewPoolProject(projectId);
-  const allowed = previewPoolAllowed(usePathname());
-  // Started per project. A project switch normally remounts the shell, but
-  // if a shell is ever reused, any project change resets the latch (a
-  // settings page included): the old project's frames are gone
-  // (`usePreviewPoolProject`).
-  const [pool, setPool] = useState({ projectId, started: allowed });
-  if (pool.projectId !== projectId || (allowed && !pool.started)) {
-    setPool({ projectId, started: allowed });
+  const onSurface = isPreviewPoolSurface(usePathname());
+  const [pool, setPool] = useState({ projectId, started: onSurface });
+  if (pool.projectId !== projectId || (onSurface && !pool.started)) {
+    setPool({ projectId, started: onSurface });
   }
   if (pool.projectId !== projectId || !pool.started) return null;
   return (
@@ -345,7 +316,7 @@ const ProjectSheelLayout = ({
   children: React.ReactNode;
 }) => {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const { state, isMobile, toggleSidebar, peek, peekEnter, peekLeave } = useSidebar();
+  const { state, isMobile, toggleSidebar, peek, peekEnter, peekLeave, rail } = useSidebar();
   const isExpanded = !isMobile && state === 'expanded';
   // The sidebar hides fully when collapsed (offcanvas everywhere, no icon
   // rail), so a hidden sidebar means no seam border and no way back from the
@@ -356,10 +327,11 @@ const ProjectSheelLayout = ({
   // The desktop window's tab strip owns the title-bar band; every project view
   // renders below it. Every window width, down to the 720 × 480 minimum (where
   // the sidebar is a sheet and the shell's toggle still opens it).
-  // Behind the project's `desktop_tabs` flag. A strip that throws turns
-  // itself off for this window (`stripFailed`), and the title bar is back.
+  // Behind the person's Tabs preference (Settings > Preferences, on by
+  // default). A strip that throws turns itself off for this window
+  // (`stripFailed`), and the title bar is back.
   const [stripFailed, setStripFailed] = useState(false);
-  const tabsEnabled = useDesktopTabsEnabled(projectId);
+  const tabsEnabled = useDesktopTabsEnabled();
   const tabs = !!desktopShell && tabsEnabled && !stripFailed;
   const tabsVisible = useDesktopTabsVisible(projectId);
   return (
@@ -385,10 +357,16 @@ const ProjectSheelLayout = ({
       // The sidebar navigates and the toggle below owns the band's corner, so
       // the window's desktop Back (root layout) steps aside on every project view.
       data-kx-titlebar-owner=""
+      // The toggle below is followed by Back and Forward: a collapsed view's
+      // title-bar row clears all three (globals.css, `[data-kx-titlebar-nav]`).
+      data-kx-titlebar-nav={desktopShell && !rail ? '' : undefined}
+      // With the icon rail the band holds none of those: a collapsed row clears the window controls only.
+      data-kx-titlebar-rail={desktopShell && rail ? '' : undefined}
     >
       {/* Collapsed: an invisible strip on the viewport's left edge summons
-          the sidebar as a hover flyout; it self-hides while docked open. */}
-      <SidebarEdgePeek />
+          the sidebar as a hover flyout; it self-hides while docked open. With
+          the icon rail (`sidebar_rail`), the rail's hover does that instead. */}
+      {rail ? null : <SidebarEdgePeek />}
       {/* Some project views start with content instead of a titlebar row. Give
           those views the same native drag band without covering controls on
           views that already own the band. CSS disables this fallback whenever
@@ -396,7 +374,9 @@ const ProjectSheelLayout = ({
       <div aria-hidden="true" className="kx-project-shell-drag-region" />
       {tabs && (
         <DesktopTabsBoundary onError={() => setStripFailed(true)}>
-          <DesktopTabStrip projectId={projectId} />
+          <Suspense fallback={null}>
+            <DesktopTabStrip projectId={projectId} />
+          </Suspense>
         </DesktopTabsBoundary>
       )}
       {/* Mobile: the sidebar is a sheet with no docked affordance, and view
@@ -407,7 +387,8 @@ const ProjectSheelLayout = ({
       {/* Page headers can share z-50 with this fixed control. Paint the
           control after them so their macOS drag regions cannot take its click. */}
       {children}
-      {desktopShell && !isExpanded && (
+      <WorkspaceChangeRequest projectId={projectId} />
+      {desktopShell && !isExpanded && !rail && (
         <Hint
           label={
             peek ? tI18nComplete.raw('textbc44e1fccb68') : tI18nComplete.raw('text45609089ee73')
@@ -439,6 +420,12 @@ const ProjectSheelLayout = ({
             <PanelLeft className="cn-rtl-flip size-4" />
           </Button>
         </Hint>
+      )}
+      {/* Back and Forward follow the toggle, as in the open sidebar's
+          title-bar row. Same gate as the toggle, so every view that clears
+          the toggle clears them too. */}
+      {desktopShell && !isExpanded && !rail && (
+        <DesktopHistoryControls className="fixed top-[var(--kx-titlebar-control-top)] left-[calc(var(--kx-titlebar-control-left)+var(--kx-titlebar-control-size)+2px)] z-50" />
       )}
       {/* On the web there is deliberately no shell-level opener: each view
           draws its own, in its own layout, gated by

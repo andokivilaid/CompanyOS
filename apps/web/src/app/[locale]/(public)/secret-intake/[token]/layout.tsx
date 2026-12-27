@@ -1,3 +1,4 @@
+import { InteractionProvider } from '@kortix/ui/interaction-provider';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 
@@ -7,5 +8,5 @@ export const metadata: Metadata = {
 };
 
 export default function SecretIntakeTokenLayout({ children }: { children: ReactNode }) {
-  return children;
+  return <InteractionProvider>{children}</InteractionProvider>;
 }

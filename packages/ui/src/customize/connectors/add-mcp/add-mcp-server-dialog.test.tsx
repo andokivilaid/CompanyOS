@@ -37,7 +37,7 @@ mock.module('../../../primitives/modal', () =>
 );
 // The audience picker is a radio group (DOM-only effects); what it renders
 // is not what these assertions read.
-mock.module('../../sections/add-account-fields', () => ({ AudienceFields: host('div') }));
+mock.module('../../../access/access/audience-fields', () => ({ AudienceFields: host('div') }));
 // The pending-Connect test owns when the connector create resolves; the dialog's
 // real deps go straight to the SDK.
 let releaseConnector: (created: unknown) => void = () => {};

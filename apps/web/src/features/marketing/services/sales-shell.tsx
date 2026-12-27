@@ -18,8 +18,7 @@ export function SalesShell({ children }: { children: ReactNode }) {
   return (
     <div className="bg-background relative min-h-dvh w-full">
       <ConsentGate />
-      {/* The site's own navbar, the same as on every CompanyOS page: Product,
-          Resources, Pricing, and the CompanyOS / Services switcher in the middle. */}
+      {/* Use the same sales entry and navigation as the CompanyOS site. */}
       <div className="fixed top-0 right-0 left-0 z-50" data-kx-titlebar-owner="">
         {/* Solid from the top: the hero's dither field runs under the bar. */}
         <Navbar solidAtTop />

@@ -1,3 +1,5 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { configureKortix, platformConfig } from '@kortix/sdk';
 import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HTML_PREVIEW_IFRAME_CLASS, HtmlPreview } from './html-preview';
@@ -34,7 +36,7 @@ describe('HtmlPreview — waiting state', () => {
   // waiting state — the one branch of this component a harness with no DOM can
   // reach, and the one both surfaces show first.
   const pending = renderToStaticMarkup(
-    <HtmlPreview path="/workspace/index.html" fileName="index.html" />,
+    <QueryClientProvider client={new QueryClient()}><HtmlPreview path="/workspace/index.html" fileName="index.html" /></QueryClientProvider>,
   );
 
   test('the spinner keeps its original size and dimming', () => {
@@ -69,10 +71,14 @@ describe('HtmlPreview — host resolvePreviewUrl', () => {
     const asked: unknown[] = [];
     const fetched: string[] = [];
     const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const previous = platformConfig();
+    const responder = async (input: RequestInfo | URL) => {
       fetched.push(String(input));
-      return new Response(null, { status: 404 });
-    }) as typeof fetch;
+      return Response.json({ error: 'no volume', code: 'no_workspace_volume' }, { status: 404 });
+    };
+    configureKortix({ backendUrl: 'https://api.example.test/v1', getToken: async () => 'synthetic', fetch: responder });
+    globalThis.fetch = Object.assign(responder, { preconnect: realFetch.preconnect });
+    const client = new QueryClient();
     let root!: ReturnType<typeof create>;
     try {
       await act(async () => {
@@ -83,12 +89,15 @@ describe('HtmlPreview — host resolvePreviewUrl', () => {
               return 'https://host.example/frame?scoped=1';
             }}
           >
-            <SessionIdsProvider projectId="p1" sessionId="s1">
-              <HtmlPreview path="/workspace/site/page one.html" fileName="page one.html" />
-            </SessionIdsProvider>
+            <QueryClientProvider client={client}>
+              <SessionIdsProvider projectId="p1" sessionId="s1">
+                <HtmlPreview path="/workspace/site/page one.html" fileName="page one.html" />
+              </SessionIdsProvider>
+            </QueryClientProvider>
           </UiProvider>,
         );
       });
+      for (let i = 0; i < 10 && !root.root.findAllByType('iframe').length; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
       expect(asked).toEqual([
         {
           projectId: 'p1',
@@ -99,10 +108,102 @@ describe('HtmlPreview — host resolvePreviewUrl', () => {
         },
       ]);
       expect(root.root.findByType('iframe').props.src).toBe('https://host.example/frame?scoped=1');
-      expect(fetched).toEqual([]);
+      expect(fetched.some((url) => url.endsWith('/workspace-volume'))).toBe(true);
+      expect(fetched.every((url) => url.endsWith('/workspace-volume') || url.endsWith('/p/config'))).toBe(true);
     } finally {
       await act(async () => root?.unmount());
+      configureKortix(previous);
       globalThis.fetch = realFetch;
     }
   });
+});
+
+// ── A Workspace Volume page with relative assets ───────────────────────────
+// The page, stylesheet and script must share a volume regardless of compute state.
+describe('HtmlPreview — a Workspace Volume page with relative assets', () => {
+  const PAGE = '<!DOCTYPE html><html><head><link rel="stylesheet" href="./style.css"></head><body><h1>Report</h1><p>Loading asset</p><script src="app.js"></script></body></html>';
+  const ASSETS: Record<string, string> = {
+    '/workspace/site/index.html': PAGE,
+    '/workspace/site/style.css': 'h1 { color: green; }',
+    '/workspace/site/app.js': 'document.querySelector("p").textContent = "Asset loaded";',
+  };
+
+  async function open(box: 'stopped' | 'running' | 'none') {
+    const { act, create } = await import('react-test-renderer');
+    const { Window } = await import('happy-dom');
+    const { UiProvider } = await import('../../providers/ui-provider');
+    const { SessionIdsProvider } = await import('../../providers/session-ids');
+    const { setSessionDriveFilesScope } = await import('../../internal/files/session-drive-files');
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const win = new Window();
+    const savedParser = Object.getOwnPropertyDescriptor(globalThis, 'DOMParser');
+    Object.defineProperty(globalThis, 'DOMParser', { value: win.DOMParser, configurable: true, writable: true });
+    const asked: unknown[] = [];
+    const fetched: string[] = [];
+    const realFetch = globalThis.fetch;
+    const previous = platformConfig();
+    const responder = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('blob:')) return realFetch(url);
+      fetched.push(url);
+      if (url.endsWith('/workspace-volume')) return Response.json({ name: 'kws-s1', region: null, mount: '/workspace', box, writable: box !== 'running' });
+      const file = ASSETS[new URL(url).searchParams.get('path') ?? ''];
+      // As the API's content route answers every file: application/octet-stream.
+      if (url.includes('/workspace-volume/files/content') && file) return new Response(file, { headers: { 'content-type': 'application/octet-stream', etag: '"v1"' } });
+      return new Response(null, { status: 404 });
+    };
+    configureKortix({ backendUrl: 'https://api.example.test/v1', getToken: async () => 'synthetic', fetch: responder });
+    globalThis.fetch = Object.assign(responder, { preconnect: realFetch.preconnect });
+    const client = new QueryClient();
+    const undoScope = setSessionDriveFilesScope({ projectId: 'p1', sessionId: 's1', queryClient: client });
+    let root!: ReturnType<typeof create>;
+    try {
+      await act(async () => {
+        root = create(
+          <UiProvider
+            resolvePreviewUrl={async (request) => {
+              asked.push(request);
+              return 'https://host.example/frame?scoped=1';
+            }}
+          >
+            <QueryClientProvider client={client}>
+              <SessionIdsProvider projectId="p1" sessionId="s1">
+                <HtmlPreview path="/workspace/site/index.html" fileName="index.html" />
+              </SessionIdsProvider>
+            </QueryClientProvider>
+          </UiProvider>,
+        );
+      });
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline && !root.root.findAllByType('iframe').length) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+      const frame = root.root.findByType('iframe').props as { src: string; sandbox: string };
+      const framed = frame.src.startsWith('blob:') ? new win.DOMParser().parseFromString(await (await realFetch(frame.src)).text(), 'text/html') : null;
+      return { frame, framed, asked, fetched };
+    } finally {
+      await act(async () => root?.unmount());
+      undoScope();
+      configureKortix(previous);
+      globalThis.fetch = realFetch;
+      if (savedParser) Object.defineProperty(globalThis, 'DOMParser', savedParser);
+      else Reflect.deleteProperty(globalThis, 'DOMParser');
+      await win.happyDOM.abort();
+    }
+  }
+  // A stylesheet applies only as text/css and a script runs as JavaScript, whatever type the volume answered.
+  const decoded = (url: string | null | undefined) => {
+    const match = url?.match(/^data:([^;,]*)[^,]*;base64,(.*)$/);
+    return match ? `${match[1]} ${Buffer.from(match[2], 'base64').toString()}` : null;
+  };
+
+  test.each(['stopped', 'running', 'none'] as const)('box=%s: page and assets use the volume and an opaque-origin frame', async (box) => {
+    const { frame, framed, asked, fetched } = await open(box);
+    expect(frame.sandbox).not.toContain('allow-same-origin');
+    expect(decoded(framed?.querySelector('link[rel=stylesheet]')?.getAttribute('href'))).toBe('text/css h1 { color: green; }');
+    expect(decoded(framed?.querySelector('script')?.getAttribute('src'))).toBe(`text/javascript ${ASSETS['/workspace/site/app.js']}`);
+    expect(asked).toEqual([]);
+    const reads = fetched.filter((url) => url.includes('/files/content')).map((url) => new URL(url).searchParams.get('path')).sort();
+    expect(reads).toEqual(['/workspace/site/app.js', '/workspace/site/index.html', '/workspace/site/style.css']);
+    expect(fetched.every((url) => url.includes('/workspaces/p1/sessions/s1/workspace-volume'))).toBe(true);
+  });
+
 });

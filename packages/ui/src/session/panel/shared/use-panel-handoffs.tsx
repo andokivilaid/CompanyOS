@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslations } from '../../../i18n';
 import { narrationToolName, normalizeActivityToolName } from '@kortix/sdk';
 import { useClearFocusedToolCall, useFocusedAgent, useFocusedToolCallId, useKortixComputerStore } from '../../../internal/stores/kortix-computer-store';
 import { SubagentPanel } from '../../agents/subagent-view';
-import { DetailSidebarToggle, ToolParts } from '../easy/detail-view';
+import { SessionCloudBrowser } from '../session-cloud-browser';
+import { DetailSidebarToggle } from '../../../files/viewer/viewer-chrome';
+import { lazyClient } from '../../../lib/lazy-client';
 import { useSessionBrowserStore } from '../../../internal/stores/session-browser-store';
-import { pathOutput, shouldAutoExpandOutputs, shouldAutoOpenPayoff, stepForCallId } from '../easy/easy-panel-logic';
-import { StepDetailBody } from '../easy/step-detail-body';
+import { pathOutput, shouldAutoOpenPayoff, shownArtifactToOpenWhileRunning, stepForCallId } from '../easy/easy-panel-logic';
 import { StepIcon } from '../easy/step-icon';
+
+// The tool renderers and their markdown stack are only mounted once a tool
+// call is clicked open; keep them out of the session route entry.
+const ToolParts = lazyClient(() => import('../easy/detail-view').then((m) => m.ToolParts));
+const StepDetailBody = lazyClient(() => import('../easy/step-detail-body').then((m) => m.StepDetailBody));
 import { selectPrimaryDeliverable } from './output-priority';
 import type { SessionPanelValue } from '../session-panel-provider';
 import type { usePanelDerivations } from './use-panel-derivations';
@@ -20,21 +27,9 @@ export function usePanelHandoffs({
   sessionId, projectId, projectSessionId, isRunning, outcome, apps, files, steps, calls,
   detail, handleOpenOutput, openDetail, closeDetail, openTerminal, openAudit, openReminders, openDesktop, openBrowser, openFiles,
 }: Handoffs) {
-  // Auto-expand Outputs the moment a run finishes with something to show —
-  // never on every render of an already-finished (or still-running) run, and
-  // never on a failed one: a pile of half-written files is not a celebration.
-  const wasRunningRef = useRef(isRunning);
-  const [outputsDefaultOpen, setOutputsDefaultOpen] = useState(false);
-  useEffect(() => {
-    if (
-      outcome === 'succeeded' &&
-      shouldAutoExpandOutputs(wasRunningRef.current, isRunning, files.length)
-    ) {
-      setOutputsDefaultOpen(true);
-    }
-    wasRunningRef.current = isRunning;
-  }, [isRunning, files.length, outcome]);
-
+  const tCloudBrowser = useTranslations('sessionCloudBrowser');
+  // A string, so the effect below depends on the text, never on the translator's identity.
+  const cloudBrowserTitle = tCloudBrowser('title');
   // Payoff (W2): present the primary deliverable exactly once, at the finish,
   // and only when the user hasn't taken the wheel themselves this run.
   //
@@ -59,7 +54,7 @@ export function usePanelHandoffs({
     // user already saw.
     const freshApps = apps.filter((a) => a.fresh);
     const freshFiles = files.filter((f) => f.fresh);
-    const primary = selectPrimaryDeliverable(freshApps, freshFiles);
+    const primary = selectPrimaryDeliverable(freshApps, freshFiles, { artifactLinks: true });
     if (
       shouldAutoOpenPayoff({
         wasRunning,
@@ -77,6 +72,22 @@ export function usePanelHandoffs({
     }
   }, [isRunning, outcome, detail, apps, files, handleOpenOutput]);
 
+  // A shown artifact opens while the run still works (a deck published slide by slide grows
+  // beside the chat). Once per link; the effect above already reset `interactedThisRunRef`.
+  const openedWhileRunningRef = useRef(new Set<string>());
+  useEffect(() => {
+    const shown = shownArtifactToOpenWhileRunning({
+      isRunning,
+      detailOpen: detail !== null,
+      interactedThisRun: interactedThisRunRef.current,
+      files,
+      opened: openedWhileRunningRef.current,
+    });
+    if (!shown?.url) return;
+    openedWhileRunningRef.current.add(shown.url);
+    handleOpenOutput(shown, files, 'auto');
+  }, [isRunning, detail, files, handleOpenOutput]);
+
   // Chip tap (W1→W2 handoff): the header asked us to open the primary
   // deliverable. Subscribe to the pending-request VALUE, not the (stable)
   // consume action — see this file's header note 1. `consumePrimaryOpen` keeps
@@ -89,7 +100,7 @@ export function usePanelHandoffs({
     // earned by a real finish, possibly in an earlier render than this one —
     // the stale fallback is this path's legitimate purpose, so a user who
     // taps a chip after navigating away still lands on something.
-    const primary = selectPrimaryDeliverable(apps, files);
+    const primary = selectPrimaryDeliverable(apps, files, { artifactLinks: true });
     if (primary) handleOpenOutput(primary, primary.kind === 'app' ? apps : files, 'chip');
   }, [pendingPrimaryOpenSessionId, sessionId, apps, files, handleOpenOutput]);
 
@@ -212,7 +223,7 @@ export function usePanelHandoffs({
           failure={focusedAgent.failure}
           projectId={projectId ?? undefined}
           onClose={closeDetail}
-          leading={<DetailSidebarToggle className="size-7" />}
+          leading={<DetailSidebarToggle />}
         />
       ),
     });
@@ -236,6 +247,15 @@ export function usePanelHandoffs({
       openReminders();
     } else if (view === 'desktop') {
       openDesktop();
+    } else if (view === 'cloud-browser' && projectId && projectSessionId) {
+      // The session's cloud browser (flag `platinum_browser`): Platinum's live view, with take control.
+      openDetail({
+        key: 'cloud-browser',
+        title: cloudBrowserTitle,
+        hideHeader: true,
+        padded: false,
+        body: <SessionCloudBrowser projectId={projectId} projectSessionId={projectSessionId} onClose={closeDetail} />,
+      });
     } else if (view === 'browser') {
       openBrowser(target);
     } else if (view === 'files') {
@@ -252,7 +272,10 @@ export function usePanelHandoffs({
     openDesktop,
     openBrowser,
     openFiles,
+    openDetail,
+    closeDetail,
+    cloudBrowserTitle,
   ]);
 
-  return { outputsDefaultOpen, pendingQuickView };
+  return { pendingQuickView };
 }

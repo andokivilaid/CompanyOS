@@ -9,9 +9,15 @@
  *  2. the person: Inbox (the person's notifications home, every workspace —
  *     KRTX-1742, KRTX-4799) · Preferences (Mod+,) · Apps and extensions
  *     (Chrome, the desktop app, your computer, MCP);
- *  3. Help (docs, support, legal) · Log out.
+ *  3. Log out.
  *
- * Flat: one hover deep at most (Switch workspace, Help), never two. No
+ * With `agentsOnly`, a first group holds what the sidebar no longer lists:
+ * Review (with its count), and Sessions. Drive, Apps, Artifacts and Goals open
+ * from an Agent's detail panel and from search.
+ *
+ * Flat: one hover deep at most (Switch workspace), never two. Help (docs,
+ * support, legal) is not here: it is the help button at the foot of the
+ * sidebar (`apps/web/src/features/layout/help-menu`). No
  * header: the trigger directly above already shows the workspace. Rows that
  * have a better home are not here — Appearance is in Preferences, and
  * Download app is a dismissible row at the foot of the sidebar (and inside
@@ -22,6 +28,8 @@
  * refuses the caller.
  */
 export type WorkspaceMenuRow =
+  | 'review'
+  | 'sessions'
   | 'switch'
   | 'settings'
   | 'invite'
@@ -29,7 +37,6 @@ export type WorkspaceMenuRow =
   | 'inbox'
   | 'preferences'
   | 'apps'
-  | 'help'
   | 'logout';
 
 export interface WorkspaceMenuGates {
@@ -37,6 +44,8 @@ export interface WorkspaceMenuGates {
   canInvite: boolean;
   /** Customize › Workspace settings' gate (`config`). */
   canOpenSettings: boolean;
+  /** `kortix_v2_ux` without the icon rail: the sidebar lists only Agents, so its other rows are here. */
+  agentsOnly?: boolean;
   /** Not the last owner (`useLeaveWorkspace`). */
   canLeave: boolean;
 }
@@ -44,6 +53,7 @@ export interface WorkspaceMenuGates {
 /** The menu's groups, top to bottom; a separator sits between two groups. */
 export function workspaceMenuGroups(gates: WorkspaceMenuGates): WorkspaceMenuRow[][] {
   return [
+    ...(gates.agentsOnly ? [['review', 'sessions'] satisfies WorkspaceMenuRow[]] : []),
     [
       'switch',
       ...(gates.canOpenSettings ? (['settings'] as const) : []),
@@ -51,6 +61,6 @@ export function workspaceMenuGroups(gates: WorkspaceMenuGates): WorkspaceMenuRow
       ...(gates.canLeave && !gates.canOpenSettings ? (['leave'] as const) : []),
     ],
     ['inbox', 'preferences', 'apps'],
-    ['help', 'logout'],
+    ['logout'],
   ];
 }

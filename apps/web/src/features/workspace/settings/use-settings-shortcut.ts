@@ -6,9 +6,8 @@
  * Split in two so the pure constants stay importable from a component that
  * renders without a React harness.
  *
- * `useOptionalSidebar`, not `useSidebar`: `StandaloneSettingsRoute` renders the
- * panel with no `SidebarProvider` above it, and the throwing hook would take
- * the whole route down.
+ * `useOptionalSidebar`, not `useSidebar`: the shortcut must not require a
+ * `SidebarProvider` above it.
  */
 
 import { useEffect } from 'react';
@@ -37,9 +36,7 @@ export function useSettingsKeyboardShortcut() {
       // for from inside the app.
       event.preventDefault();
       openSettings();
-      // The mobile sidebar is a Sheet. Leaving it up would stack the
-      // full-screen overlay on top of an open drawer, and closing the overlay
-      // would reveal it again.
+      // The mobile sidebar is a Sheet: left open, it would cover the page.
       if (isMobile) setOpenMobile?.(false);
     };
     window.addEventListener('keydown', handler);

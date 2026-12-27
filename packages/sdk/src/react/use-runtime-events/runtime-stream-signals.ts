@@ -1,8 +1,7 @@
 /**
  * What a host may observe of the live runtime stream, for its own side effects:
- * a sound or haptic on an event, a "live updates paused" indicator. The SDK has
- * already applied each event to its stores when a subscriber sees it. This is
- * an observer, never a second reducer.
+ * a sound or haptic on an event. The SDK has already applied each event to its
+ * stores when a subscriber sees it. This is an observer, never a second reducer.
  */
 import type { HostSignal } from '../../core/session/host-signals';
 import type { RuntimeEvent } from '../../core/stream/event-stream';
