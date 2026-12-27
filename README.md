@@ -9,8 +9,6 @@
 
 **The open-source CompanyOS: the operating system for the AI-native company.**
 
-The leading open-source alternative to Claude Cowork and ChatGPT Work.
-
 Open Source &nbsp;·&nbsp; Extensible &nbsp;·&nbsp; Multiplayer &nbsp;·&nbsp; Sovereign
 
 [![TRY KORTIX CLOUD →](https://img.shields.io/badge/TRY%20KORTIX%20CLOUD%20%E2%86%92-%230099FF?style=for-the-badge)](https://kortix.com/auth?utm_source=github&utm_medium=readme&utm_campaign=readme_cta)
@@ -24,10 +22,10 @@ Open Source &nbsp;·&nbsp; Extensible &nbsp;·&nbsp; Multiplayer &nbsp;·&nbsp; 
 [![Guide](https://img.shields.io/badge/Guide-kortix.com%2Fdocs-111111.svg)](https://kortix.com/docs/guide)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-111111.svg)](#contributing)
 
-[Website](https://kortix.com) · [Guide](https://kortix.com/docs/guide) · [AI Transformation](https://kortix.com/services) · [Manifesto](MANIFESTO.md)
+[Website](https://kortix.com) · [Guide](https://kortix.com/docs/guide) · [Manifesto](MANIFESTO.md)
 
-Connect every data source, orchestrate agents, and keep their skills, memory and connectors in one
-place, shared across your whole team.
+Connect your data and orchestrate agents across your team. Share agent skills, company memory and
+connectors in one place.
 
 Build custom agents on pi and ship them from your workspace's Git repo. Schedules, webhooks, your tools' events
 and your team's messages start them. My Kortix routes the work, and swarms of agents run it in
